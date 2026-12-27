@@ -1,4 +1,6 @@
 {
+	# Only /data and /config are persistent. Leave the container trust store alone.
+	skip_install_trust
 	# A certificate only for the domain that the owner set in the app. Nyx knows which one that is.
 	on_demand_tls {
 		ask http://sovereign:3080/api/address/allowed
@@ -9,53 +11,16 @@
 (nyx) {
 	encode gzip zstd
 
-	header {
-		X-Content-Type-Options "nosniff"
-		X-Frame-Options "SAMEORIGIN"
-		Referrer-Policy "strict-origin-when-cross-origin"
-		-Server
-	}
+	# Preserve each page's framing policy, including DENY for sign-in and SAMEORIGIN for documents.
+	header ?X-Content-Type-Options "nosniff"
+	header ?X-Frame-Options "DENY"
+	header ?Referrer-Policy "no-referrer"
+	header -Server
+	@secure protocol https
+	header @secure ?Strict-Transport-Security "max-age=31536000"
 
-	# Public liveness probe.
-	handle /api/health {
-		reverse_proxy sovereign:3080
-	}
-
-	# Signed external webhooks bypass basic auth; Nyx OS verifies signatures directly.
-	handle /webhooks/* {
-		reverse_proxy sovereign:3080
-	}
-
-	# Omnichannel inbound webhooks (HMAC-SHA256 / Bearer verified inside @nyx-os/channels).
-	handle /nyx/webhooks/inbound {
-		reverse_proxy sovereign:3080
-	}
-	handle /sovereign/webhooks/inbound {
-		reverse_proxy sovereign:3080
-	}
-
-	# Signs of life from the owner's paired computers (verified inside @nyx-os/mesh).
-	handle /nyx/mesh/heartbeat {
-		reverse_proxy sovereign:3080
-	}
-	handle /sovereign/mesh/heartbeat {
-		reverse_proxy sovereign:3080
-	}
-
-	# Pairing a PC with a single-use 6-digit code (checked and rate limited inside @nyx-os/mesh).
-	handle /nyx/mesh/pair {
-		reverse_proxy sovereign:3080
-	}
-
-	# Signed Artifact Studio links (HMAC-SHA256 + opaque-origin sandbox CSP inside @nyx-os/web).
-	handle /share/* {
-		reverse_proxy sovereign:3080
-	}
-
-	# Nyx herself. She asks for your password and authenticator code (@nyx-os/auth).
-	handle {
-		reverse_proxy sovereign:3080
-	}
+	# Nyx handles authentication, webhooks and the public health check on the same origin.
+	reverse_proxy sovereign:3080
 }
 
 # The domain from .env.

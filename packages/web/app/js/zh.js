@@ -108,6 +108,7 @@ const ZH = {
   'Local or OpenAI-compatible': '本地或兼容 OpenAI 的服务',
   'Model ID': '模型 ID',
   'Verify and start': '验证并开始',
+  'Input tokens': '输入 Token 数',
   'Per million tokens': '每百万 Token',
   'Input': '输入',
   'Output': '输出',

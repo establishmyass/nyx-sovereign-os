@@ -36,7 +36,10 @@ install_docker_mode() {
     chmod 600 "$SCRIPT_DIR/.env"
     echo "Created $SCRIPT_DIR/.env from .env.example. Set the domain here and add a model in the app."
   fi
-  mkdir -p "$SCRIPT_DIR/backups"
+  if ! command -v age >/dev/null || ! command -v age-keygen >/dev/null; then
+    echo "For encrypted server backups install age (Debian or Ubuntu: sudo apt-get install age)." >&2
+  fi
+  (umask 077 && mkdir -p "$SCRIPT_DIR/backups")
   # shellcheck source=addresses.sh
   . "$SCRIPT_DIR/addresses.sh"
   echo "Building and starting Sovereign Agent OS stack..."
@@ -49,6 +52,17 @@ install_docker_mode() {
   echo "For a manual install, use $SCRIPT_DIR/sovereignctl setup domain and $SCRIPT_DIR/sovereignctl setup password. Then add a model in the app."
 }
 
+# Use the same public runtime tree as Docker. Never copy a checkout, its .env or backups to the service.
+install_service_files() (
+  local destination="$1" node="$2" stage
+  cd "$REPO_ROOT"
+  stage="$(mktemp -d)"
+  trap 'rm -rf -- "$stage"' EXIT
+  "$node" scripts/stage-runtime.mjs "$stage/runtime"
+  # Copy the children only, keeping the service directory's own private permissions.
+  cp -a -- "$stage/runtime/"* "$destination/"
+)
+
 install_systemd_mode() {
   if [ "$(id -u)" -ne 0 ]; then
     echo "systemd installation must run as root (try: sudo ./install.sh --mode systemd)." >&2
@@ -57,9 +71,12 @@ install_systemd_mode() {
   if ! id sovereign >/dev/null 2>&1; then
     useradd --system --home-dir /var/lib/sovereign --create-home --shell /usr/sbin/nologin sovereign
   fi
-  mkdir -p /opt/sovereign /var/lib/sovereign /etc/sovereign
+  install -d -o root -g sovereign -m 0750 /opt/sovereign
+  mkdir -p /var/lib/sovereign /etc/sovereign
   chmod 700 /var/lib/sovereign /etc/sovereign
-  if ! /usr/bin/env PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
+  local node
+  node="$(PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin command -v node || true)"
+  if [ -z "$node" ] || ! "$node" -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' 2>/dev/null; then
     echo "The service needs Node 24 or newer in /usr/local/bin or /usr/bin." >&2
     exit 1
   fi
@@ -70,9 +87,7 @@ install_systemd_mode() {
     echo "Install pnpm first, or run 'pnpm install && pnpm run build' in $REPO_ROOT as your own user." >&2
     exit 1
   fi
-  cp -a "$REPO_ROOT/." /opt/sovereign/
-  # Her program belongs to root, so she can't change it.
-  chown -R root:root /opt/sovereign
+  install_service_files /opt/sovereign "$node"
   chown -R sovereign:sovereign /var/lib/sovereign
   if [ ! -f /etc/sovereign/sovereign.env ]; then
     cp "$SCRIPT_DIR/.env.example" /etc/sovereign/sovereign.env

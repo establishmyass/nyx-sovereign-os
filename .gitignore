@@ -11,3 +11,6 @@ deploy/vps/.release
 .nyx-skills/
 *.nyxbak
 apps/desktop/out/
+**/*.p12
+**/*.jks
+**/*.keystore

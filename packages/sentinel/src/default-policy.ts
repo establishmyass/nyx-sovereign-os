@@ -105,6 +105,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       // A project's own hooks run with a commit, and with a change of branch.
       { toolPattern: '^git_ops$', argEquals: { op: ['commit'] } },
       { toolPattern: '^git_ops$', argEquals: { op: ['branch'] }, argPresent: ['branch'] },
+      { toolPattern: '^fs_(?:write|edit)$', gitMetadata: 'path' },
       // Any other tool that starts a shell.
       { toolPattern: '', runsCommands: true },
     ],

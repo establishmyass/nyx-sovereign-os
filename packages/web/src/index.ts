@@ -3,6 +3,7 @@
  * @module @nyx-os/web
  */
 
+import { NYX_VERSION } from '@nyx-os/slots'
 import type { FinishedAnswer, NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import {
   BaseNyxService,
@@ -149,7 +150,7 @@ export class NyxWebService extends BaseNyxService {
           writeJson(res, 200, {
             ok: true,
             name: 'Nyx OS',
-            version: '4.1.0',
+            version: NYX_VERSION,
             uptimeSec: Math.floor(process.uptime()),
           })
         },

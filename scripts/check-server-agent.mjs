@@ -19,15 +19,31 @@ const vault = new CredentialsVault({ homeDir: home, env: {} })
 vault.setSecret('CODING_STANDIN_KEY', 'key-of-the-agent')
 const abilities = new AbilityRegistry(settings, kernel)
 const asked = []
-for (const [name, service] of Object.entries({ settings, vault, abilities, tools: new ToolRegistry(kernel), sentinel: { hasYes: () => true }, router: { isUsedUp: () => false, noteCost: () => true } })) kernel.provide(name, service)
+const charged = []
+for (const [name, service] of Object.entries({ settings, vault, abilities, tools: new ToolRegistry(kernel), sentinel: { hasYes: () => true }, router: { isUsedUp: () => false, noteCost: ({ costUsd }) => { charged.push(costUsd); return true } } })) kernel.provide(name, service)
 kernel.intercept('tools:pre-execute', async (request, next) => { asked.push(request.args.command); return request.args.command === 'git push' ? { allow: false, reason: 'No', args: request.args } : next(request) })
 // Stands for the provider of the key. Only the app gets here, so what the agent asks has to come through the door for keys.
 const keys = []
-const provider = createServer((req, res) => { keys.push(req.headers['x-api-key']); res.end('the provider answers') })
+const provider = createServer(async (req, res) => {
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  if (req.method !== 'POST' || req.url !== '/v1/messages' || body.model !== 'claude-sonnet-5-6'
+    || body.max_tokens !== 64 || body.service_tier !== 'standard_only' || !body.messages?.length) {
+    res.writeHead(400).end()
+    return
+  }
+  keys.push(req.headers['x-api-key'])
+  res.writeHead(200, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({
+    type: 'message', model: body.model, content: [{ type: 'text', text: 'the provider answers' }],
+    usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  }))
+})
 await new Promise(done => provider.listen(0, '127.0.0.1', done))
 const coding = await kernel.mount(new NyxCodingService({ workspace }))
 abilities.slot('coding-agents').fill({
-  id: 'standin', name: 'Standin', company: 'Standin', key: { name: 'CODING_STANDIN_KEY', label: 'Standin' }, provider: { origin: `http://127.0.0.1:${provider.address().port}`, paths: ['/v1/'], header: 'x-api-key' },
+  id: 'standin', name: 'Standin', company: 'Standin', key: { name: 'CODING_STANDIN_KEY', label: 'Standin' }, provider: { origin: `http://127.0.0.1:${provider.address().port}`, allows: (method, path) => method === 'POST' && path === '/v1/messages', header: 'x-api-key' },
   open: place => openAcp({ command: 'node', args: ['--input-type=module', '-e', process.env.STANDIN_PROGRAM], env: { KEY: place.key, BASE: place.keyAddress } }, place),
 })
 
@@ -42,6 +58,6 @@ const first = await work([{ run: look }, { env: 1 }, { think: '/v1/messages' }, 
 const second = await work([{ read: 'index.js' }, { write: ['more.js', 'more\n'] }], first.id)
 await coding.signOut('standin')
 const { ok, stdout } = await workspace.run('bash_exec', { command: `git show ${second.branch}:index.js; git show ${second.branch}:more.js; git status --porcelain; cat .env; git log -1 --format=%an ${second.branch}; ls -A ../.nyx-parcels`, cwd: 'site' })
-console.log(JSON.stringify({ first, second, asked, ok, stdout, keys }))
+console.log(JSON.stringify({ first, second, asked, ok, stdout, keys, charged }))
 await kernel.shutdown()
 process.exit(0)

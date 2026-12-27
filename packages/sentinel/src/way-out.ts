@@ -15,6 +15,7 @@ const PUBLISHES: readonly RegExp[] = [
 ]
 /** Sends with a program for the web. Only a site that isn't this computer counts. */
 const SENDS: readonly RegExp[] = [
+  /\b(?:node:tls|tls\.connect|openssl\s+s_client)\b|\bcurl\b[^\n;|&]*\s(?:-K|--config\b)/,
   /\b(?:curl|curlie|xh|https?)\b[^\n]*(?:\s-[aBfgGiIjJklLMnNOpqRsSvZ#0-6]*[dFT]|\s--(?:data|data-\w+|form|form-string|json|upload-file|url-query)\b|(?:-X|--request)[\s=]*["']?(?!GET|HEAD)[A-Z]+)/,
   /\bwget\b[^\n]*--(?:post-\w+|body-\w+|method)/,
   /\b(?:requests|httpx|session|client|axios|got|ky|superagent|http)\s*\.\s*(?:post|put|patch|delete|request)\s*\(/i,
@@ -52,7 +53,7 @@ export function sendsOut(script: string): boolean {
 export function publishes(script: string): boolean { return PUBLISHES.some(pattern => pattern.test(script)) }
 
 /** Whether this could reach the internet at all. */
-export function goesOut(text: string): boolean { return REACHES.test(text) || hostsIn(text).some(host => !LOCAL.test(host)) }
+export function goesOut(text: string): boolean { return sendsOut(text) || REACHES.test(text) || hostsIn(text).some(host => !LOCAL.test(host)) }
 
 /** Addresses and names that a command asks for without "https://" in front, such as `curl example.com/a` or `dig example.com`. */
 export function bareAddressesIn(command: string): string[] {

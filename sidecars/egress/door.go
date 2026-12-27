@@ -259,20 +259,17 @@ func (d *theDoor) connect(answer http.ResponseWriter, ask *http.Request) {
 	var first []byte
 	var name string
 	if waitsForName {
-		patience := time.Second
-		isWebPort := slices.Contains(d.router.webPorts, port)
-		if isWebPort {
-			// Nobody needs a line there for a program that says nothing.
-			patience = 0
-			near.SetReadDeadline(time.Now().Add(speakTime))
+		local := d.from.mayBeInside && isInside(parsedAddr)
+		// Only a private service configured by the owner may wait for a greeting.
+		patience := time.Duration(0)
+		if local && !slices.Contains(d.router.webPorts, port) {
+			patience = time.Second
 		}
+		near.SetReadDeadline(time.Now().Add(speakTime))
 		first, name, err = d.checkedFirstWords(from, host, patience)
 		near.SetReadDeadline(time.Time{})
-		if err == nil && isWebPort && len(first) == 0 {
-			return
-		}
-		if err == nil && isWebPort && name == "" && !(d.from.mayBeInside && isInside(parsedAddr)) {
-			err = refuse("other-name", "A program connected to %s without saying which site it meant, so its line was closed.", host)
+		if err == nil && !local && name == "" {
+			err = refuse("other-name", "A public address needs a site name while routing rules apply.")
 		}
 		if err == nil {
 			// The server ends the request's own time once its line was taken, so this has another one.
@@ -300,7 +297,15 @@ func (d *theDoor) connect(answer http.ResponseWriter, ask *http.Request) {
 			return
 		}
 	}
-	if _, err = far.Write(first); err == nil {
+	// A named CONNECT is not proof that the stream is for that site.
+	if d.router.hasRules() && name == "" && len(first) > 0 &&
+		(first[0] == 22 || slices.Contains(d.router.webPorts, port)) &&
+		!(d.from.mayBeInside && (isLocalName(host) || parsedAddr.IsValid() && isInside(parsedAddr))) {
+		err = refuse("other-name", "The site did not identify itself.")
+		d.note(host, err)
+	} else if isPlainRequest(first) {
+		err = forwardOneRequest(first, from, far)
+	} else if _, err = far.Write(first); err == nil {
 		_, err = io.Copy(far, from)
 	}
 	if err != nil {
@@ -423,7 +428,7 @@ func firstWords(from net.Conn, patience time.Duration) (first []byte, name strin
 		return nil, "", refuse("other-name", "A program said something that isn't clear, so its line was closed.")
 	}
 	ask, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(first)))
-	if err != nil || ask.ProtoMajor != 1 {
+	if err != nil || ask.ProtoMajor != 1 || ask.Host == "" || ask.Method == http.MethodConnect || !strings.HasPrefix(ask.RequestURI, "/") || ask.URL.IsAbs() || ask.Header.Get("Upgrade") != "" {
 		// It is a request, and which site it means can't be seen.
 		return nil, "", refuse("other-name", "A program said something that isn't clear, so its line was closed.")
 	}
@@ -432,6 +437,18 @@ func firstWords(from net.Conn, patience time.Duration) (first []byte, name strin
 		name = host
 	}
 	return first, name, nil
+}
+
+// Forward one framed request, never an unchecked stream of subsequent HTTP requests.
+// Re-encode through the same parser that selected the destination.
+func forwardOneRequest(first []byte, from io.Reader, far io.Writer) error {
+	request, err := http.ReadRequest(bufio.NewReader(io.MultiReader(bytes.NewReader(first), from)))
+	if err != nil {
+		return err
+	}
+	dropOnlyForThisLine(request.Header)
+	request.Close = true
+	return request.Write(far)
 }
 
 // aRequest is the first line of a plain request, or what may still become one. Any word can be a method, and words like

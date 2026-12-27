@@ -109,10 +109,11 @@ describe('a plugin whose tools changed', () => {
   })
 
   it('sends no key where everybody on the way can read it', async () => {
-    const add = (name: string, more: object): Promise<any> => os.forge.connectMcpServer({ name, transport: 'http', config: { url: 'http://plain.example/mcp', ...more } })
+    // A documentation address outside the LAN keeps this check independent of DNS.
+    const add = (name: string, more: object): Promise<any> => os.forge.connectMcpServer({ name, transport: 'http', config: { url: 'http://192.0.2.8/mcp', ...more } })
     os.vault.setSecret('SOME_KEY', 'a-key-of-the-owner')
     await expect(add('header', { headers: { Authorization: 'Bearer {{secret:SOME_KEY}}' } })).rejects.toThrow('could read its key. Nothing was sent')
-    await expect(add('address', { url: 'http://plain.example/{{secret:SOME_KEY}}/mcp' })).rejects.toThrow('could read its key. Nothing was sent')
+    await expect(add('address', { url: 'http://192.0.2.8/{{secret:SOME_KEY}}/mcp' })).rejects.toThrow('could read its key. Nothing was sent')
     // At home there is often no https, and the owner's own network is no stranger.
     expect(new URL(notes.address).protocol).toBe('http:')
     expect((await use('mcp_notes_search_notes', { query: 'a' })).ok).toBe(true)

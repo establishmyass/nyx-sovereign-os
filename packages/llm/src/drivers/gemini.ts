@@ -13,7 +13,7 @@ import {
   type ResolvedEndpoint,
 } from '../types.ts'
 import { AnswerOrder, piecesOf, startOfTurn } from './provider-parts.ts'
-import { answerLimit, cutOff, openStream } from './request.ts'
+import { answerLimit, cutOff, openStream, versionedBase } from './request.ts'
 
 function attachmentToGeminiPart(att: LlmAttachment): Record<string, unknown> {
   if (att.kind === 'image' || att.kind === 'audio') {
@@ -102,9 +102,9 @@ export async function* streamGemini(
   endpoint: ResolvedEndpoint,
   req: LlmStreamRequest,
 ): AsyncGenerator<LlmStreamEvent, void> {
-  const base = endpoint.baseUrl.replace(/\/+$/, '')
+  const base = versionedBase(endpoint.baseUrl, 'v1beta')
   const headers: Record<string, string> = { 'content-type': 'application/json' }
-  const url = `${base}/v1beta/models/${encodeURIComponent(endpoint.model)}:streamGenerateContent?alt=sse`
+  const url = `${base}/models/${encodeURIComponent(endpoint.model)}:streamGenerateContent?alt=sse`
 
   if (endpoint.apiKey !== undefined && endpoint.apiKey.length > 0) {
     headers['x-goog-api-key'] = endpoint.apiKey

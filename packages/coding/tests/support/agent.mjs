@@ -38,7 +38,7 @@ const acts = {
   files: () => acts.say(`[${readdirSync(cwd, { recursive: true }).filter(name => !name.startsWith('.git/') && name !== '.git').sort().join(' ')}]`),
   env: () => acts.say(JSON.stringify(process.env)),
   // Asks its AI, as a real agent does, with what it was given for that.
-  think: async (path) => { const answer = await fetch(`${process.env.BASE}${path}`, { method: 'POST', headers: { 'x-api-key': process.env.KEY, 'content-type': 'application/json' }, body: '{"q":1}' }); acts.say(`${answer.status}: ${await answer.text()}. `) },
+  think: async (path) => { const answer = await fetch(`${process.env.BASE}${path}`, { method: 'POST', headers: { 'x-api-key': process.env.KEY, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'claude-sonnet-5-6', messages: [{ role: 'user', content: 'Hello.' }], max_tokens: 64 }) }); acts.say(`${answer.status}: ${await answer.text()}. `) },
   run: command => acts.say(execFileSync('bash', ['-c', command], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })),
   wait: async (ms) => { for (let i = 0; i < ms && !isCancelled; i += 20) await wait(20) },
   deaf: ms => wait(ms),

@@ -33,7 +33,7 @@ const examples = EXAMPLES.map(name => quoted(`:(icase,glob)**/${name}`)).join(' 
 const GIT = `set -euo pipefail
 export GIT_TERMINAL_PROMPT=0 GIT_OPTIONAL_LOCKS=0 LC_ALL=C
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
-g() { git -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -c commit.gpgSign=false -c gc.auto=0 -c maintenance.auto=false -c protocol.ext.allow=never -c submodule.recurse=false "$@"; }
+g() { git -c core.pager=cat -c credential.helper= -c core.sshCommand=/bin/false -c safe.bareRepository=explicit -c core.fsmonitor=false -c core.hooksPath=/dev/null -c commit.gpgSign=false -c gc.auto=0 -c maintenance.auto=false -c protocol.ext.allow=never -c submodule.recurse=false "$@"; }
 `
 /** The folder itself and nothing that a link leads to. The settings of a project can name programs that Git starts for each file. */
 const inHere = (root: string, project: string): string => `[ "$(pwd -P)" = "$(cd ${quoted(root)} && pwd -P)/"${quoted(project)} ] || { echo 'A link leads to this folder. Name the project where it really is.' >&2; exit 3; }

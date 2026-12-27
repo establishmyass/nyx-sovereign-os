@@ -1,10 +1,11 @@
+import ts from 'typescript'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '..')
-const SCAN_TARGETS = ['packages', 'deploy', 'scripts', '.github', 'package.json', 'README.md', 'LICENSE', 'NOTICE', 'CONSTITUTION.md']
-const SKIP_DIRS = new Set(['node_modules', 'dist', '.git'])
+const SCAN_TARGETS = ['apps', 'docs', 'install.sh', 'sidecars', 'packages', 'deploy', 'scripts', '.github', 'package.json', 'README.md', 'LICENSE', 'NOTICE', 'CONSTITUTION.md']
+const SKIP_DIRS = new Set(['node_modules', 'dist', '.git', '.gradle', 'build', 'out', 'backups'])
 const BANNED_TOKENS = [
   ['@deepseek', '-ai'].join(''),
   ['deepseeksvc', '.com'].join(''),
@@ -30,6 +31,20 @@ const STARTS_PROGRAMS = new Set([
 ])
 
 const violations = []
+const source = file => readFileSync(join(ROOT, file), 'utf8')
+const version = JSON.parse(source('package.json')).version
+const consistent = (path, value) => {
+  if (value !== version) violations.push(`${path} must match version ${version}`)
+}
+consistent('apps/desktop', JSON.parse(source('apps/desktop/package.json')).version)
+consistent('apps/android', source('apps/android/build.gradle').match(/versionName\s*=\s*'([^']+)'/)?.[1])
+consistent('protocols', source('packages/slots/src/index.ts').match(/NYX_VERSION = '([^']+)'/)?.[1])
+for (const name of readdirSync(join(ROOT, '.github/workflows'))) {
+  const workflow = source(`.github/workflows/${name}`)
+  for (const [, action] of workflow.matchAll(/^\s*(?:-\s*)?uses:\s+(\S+)/gm)) {
+    if (!action.startsWith('./') && !/@[a-f0-9]{40}$/.test(action)) violations.push(`${name} uses an unpinned action: ${action}`)
+  }
+}
 /** Files that hold parts of another project. Each says so itself, and NOTICE names it. */
 const ADAPTED = ['Parts', 'adapted from'].join(' ')
 const notice = readFileSync(join(ROOT, 'NOTICE'), 'utf8')
@@ -78,16 +93,22 @@ for (const name of SCAN_TARGETS) {
 for (const name of readdirSync(join(ROOT, 'packages'))) {
   const list = join(ROOT, 'packages', name, 'package.json')
   if (!existsSync(list)) continue
-  const { dependencies, optionalDependencies, peerDependencies } = JSON.parse(readFileSync(list, 'utf8'))
+  const { version: localVersion, dependencies, optionalDependencies, peerDependencies } = JSON.parse(readFileSync(list, 'utf8'))
+  consistent(name, localVersion)
   for (const needed of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) if (!needed.startsWith('@nyx-os/')) violations.push(`packages/${name} needs ${needed} when she runs, and she uses nothing but Node`)
   for (const folder of ['src', 'app']) for (const file of codeIn(join(ROOT, 'packages', name, folder))) {
-    for (const [, from] of readFileSync(file, 'utf8').matchAll(/^\s*(?:(?:import|export)\b[^'"`;]*?\bfrom\s*|import\s*)['"]([^'"]+)['"]/gm)) if (!/^(?:node:|\.{0,2}\/|@nyx-os\/)/.test(from)) violations.push(`${relative(ROOT, file)} imports ${from}, and she uses nothing but Node`)
+    const code = readFileSync(file, 'utf8')
+    // TypeScript also finds imports in export declarations, literal import() and require() calls.
+    for (const { fileName: from } of ts.preProcessFile(code, true, true).importedFiles) {
+      if (!/^(?:node:|\.{0,2}\/|@nyx-os\/)/.test(from)) violations.push(`${relative(ROOT, file)} imports ${from}, and she uses nothing but Node`)
+    }
+    if (/\bcreateRequire\b/.test(code)) violations.push(`${relative(ROOT, file)} uses createRequire`)
   }
 }
 
 function codeIn(folder) {
   if (!existsSync(folder)) return []
-  return readdirSync(folder, { recursive: true }).filter(name => /\.(?:ts|js)$/.test(name)).map(name => join(folder, name))
+  return readdirSync(folder, { recursive: true }).filter(name => /\.[cm]?[jt]s$/.test(name)).map(name => join(folder, name))
 }
 
 for (const named of notice.matchAll(/^ +(packages\/\S+)/gm)) if (!existsSync(join(ROOT, named[1]))) violations.push(`NOTICE names ${named[1]}, which isn't there`)

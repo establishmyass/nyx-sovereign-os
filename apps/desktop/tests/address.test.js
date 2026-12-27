@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -43,6 +43,19 @@ test('a first sign-in fragment never becomes a server setting or an external lin
 test('takes only shortcuts that leave typing alone', () => {
   for (const shortcut of ['Control+Alt+N', 'Super+Space', 'Alt+F2', 'Control+Shift+1']) assert.ok(isShortcut(shortcut), shortcut)
   for (const shortcut of ['N', 'Shift+N', 'Control+', 'Control+Control+N', 'Hyper+N', 'Control+Alt+Enter', 5, undefined]) assert.ok(!isShortcut(shortcut), String(shortcut))
+})
+
+test('a failed settings write leaves the previous computer key in memory and on disk', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'nyx-settings-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const file = join(folder, 'settings.json')
+  const settings = openSettings(file)
+  const old = { id: 'computer-1', key: 'plain:test' }
+  settings.set({ computer: old })
+  mkdirSync(`${file}.new`)
+  assert.throws(() => settings.set({ computer: { ...old, key: 'sealed:dGVzdA==' } }))
+  assert.deepEqual(settings.get().computer, old)
+  assert.deepEqual(openSettings(file).get().computer, old)
 })
 
 test('keeps good settings and forgets broken ones', () => {

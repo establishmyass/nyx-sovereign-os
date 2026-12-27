@@ -64,9 +64,9 @@ read_env() {
 her_domain() {
   local folder domain=''
   folder="$(docker volume inspect -f '{{.Mountpoint}}' "$DATA_VOLUME" 2>/dev/null || true)"
-  if [ -n "$folder" ] && [ -r "$folder/settings.json" ]; then
+  if [ -n "$folder" ] && [ -f "$folder/settings.json" ] && [ ! -L "$folder/settings.json" ] && [ -r "$folder/settings.json" ]; then
     # Only a plain name counts, because Nyx herself writes this file. It could also be endless or never answer.
-    domain="$(timeout 5 head -c 1000000 "$folder/settings.json" 2>/dev/null | tr -d '\0' | sed -n 's/^  "domain": "\([a-z0-9.-]\{1,253\}\)",\{0,1\}$/\1/p' | sed -n 1p || true)"
+    domain="$(timeout 5 dd if="$folder/settings.json" iflag=nofollow,nonblock bs=1000000 count=1 status=none 2>/dev/null | tr -d '\0' | sed -n 's/^  "domain": "\([a-z0-9.-]\{1,253\}\)",\{0,1\}$/\1/p' | sed -n 1p || true)"
   elif [ "$(id -u)" -ne 0 ] && is_running; then
     domain="$(compose exec -T sovereign node "$NYX_BIN" address 2>/dev/null </dev/null | sed -n 's|^https://||p')"
   fi
@@ -98,6 +98,11 @@ sync_web_rule() {
   fi
 }
 
+# A quoted ExecStart argument still expands systemd specifiers and environment variables.
+unit_argument() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g; s/%/%%/g; s/\$/$$/g'
+}
+
 # The app sets the domain, but only the server can open ports. This has systemd do it as soon as the setting changes.
 watch_domain() {
   local folder units=/etc/systemd/system
@@ -107,11 +112,12 @@ watch_domain() {
 [Unit]
 Description=Open or close the web ports of Nyx, as her domain says
 After=docker.service
-StartLimitIntervalSec=0
+StartLimitIntervalSec=60
+StartLimitBurst=30
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash "$SCRIPT_DIR/sovereignctl" web-ports
+ExecStart=/bin/bash "$(unit_argument "$SCRIPT_DIR/sovereignctl")" web-ports
 EOF
   cat >"$units/nyx-web-ports.path.new" <<EOF
 [Unit]
@@ -222,10 +228,26 @@ list_ports() {
   if [[ "$list" == *,* ]]; then echo "ports $list"; else echo "port $list"; fi
 }
 
+# Only an existing Docker network identifies the clients of a local service.
+allow_local_services() {
+  [ -f "$ENV_FILE" ] || return 0
+  local ports subnet local_port
+  ports="$(grep -v '^[[:space:]]*#' "$ENV_FILE" | grep -oE 'host\.docker\.internal:[0-9]+' | sed 's/.*://' | sort -nu || true)"
+  [ -n "$ports" ] || return 0
+  subnet="$(docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' sovereign_sovereign_edge 2>/dev/null | grep -m 1 '\.' || true)"
+  if ! [[ "$subnet" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]]; then
+    echo 'No Nyx edge subnet yet. No local service ports were opened. Check the network and run nyx firewall on again.' >&2
+    return 0
+  fi
+  for local_port in $ports; do
+    LC_ALL=C ufw allow from "$subnet" to any port "$local_port" proto tcp comment 'Nyx uses this program' >/dev/null
+  done
+}
+
 # Turn the firewall on, or complete it, if something is missing. Without a word it asks first. "install" doesn't ask,
 # because the setup did, and "on" doesn't even mind that the owner said no before.
 guard_server() {
-  local agreed="${1:-}" was_on=false ssh others='' keep='' port name reason local_port subnet rule containers
+  local agreed="${1:-}" was_on=false ssh others='' keep='' port name reason rule containers
   [ "$(id -u)" -eq 0 ] || return 0
   if [ "$(read_env NYX_FIREWALL)" = off ] && [ "$agreed" != on ]; then return 0; fi
   if ufw_is_on; then was_on=true; fi
@@ -233,6 +255,7 @@ guard_server() {
   ssh="$(ssh_ports)"
   if [ "$was_on" = true ] && ufw_closes_the_rest && ufw_guards_ipv6; then
     # Already as it should be. The owner gets in with the rules that are there, so SSH needs none from here.
+    if [ "$agreed" = on ]; then allow_local_services; fi
     echo "The firewall of this server is on, and your rules stay as they are."
     return 0
   fi
@@ -327,12 +350,7 @@ guard_server() {
     done <<<"$others"
   fi
   # Programs on the server that .env has her use, such as a model without Docker.
-  if [ -f "$ENV_FILE" ]; then
-    subnet="$(docker network inspect -f '{{range .IPAM.Config}}{{println .Subnet}}{{end}}' sovereign_sovereign_edge 2>/dev/null | grep -m 1 '\.' || echo 172.16.0.0/12)"
-    for local_port in $(grep -v '^#' "$ENV_FILE" | grep -oE 'host\.docker\.internal:[0-9]+' | sed 's/.*://' | sort -nu); do
-      LC_ALL=C ufw allow from "$subnet" to any port "$local_port" proto tcp comment 'Nyx uses this program' >/dev/null
-    done
-  fi
+  allow_local_services
   LC_ALL=C ufw default deny incoming >/dev/null
   if [ "$was_on" = true ]; then LC_ALL=C ufw reload >/dev/null; else LC_ALL=C ufw --force enable >/dev/null || true; fi
 

@@ -99,10 +99,10 @@ export function askRouter<T>(socket: string, method: 'GET' | 'PUT' | 'POST', pat
 
 /**
  * Which addresses a name has. Behind the router this computer can't ask that itself. For a name that goes through a proxy
- * the router finds none, because the question alone would show where she goes. Her own domain is no such secret.
+ * the router finds none, because the question alone would show where she goes.
  */
-export async function lookUpThrough({ socket }: WayOut, name: string, { isHerOwn = false }: { readonly isHerOwn?: boolean } = {}): Promise<string[]> {
-  const { addresses } = await askRouter<{ addresses: string[] }>(socket, 'GET', `/lookup?name=${encodeURIComponent(name)}${isHerOwn ? '&own=1' : ''}`)
+export async function lookUpThrough({ socket }: WayOut, name: string): Promise<string[]> {
+  const { addresses } = await askRouter<{ addresses: string[] }>(socket, 'GET', `/lookup?name=${encodeURIComponent(name)}`)
   return addresses
 }
 

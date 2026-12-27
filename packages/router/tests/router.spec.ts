@@ -18,6 +18,18 @@ describe('@nyx-os/router', () => {
     }
   })
 
+  it('prices the whole request at the documented threshold, including reads and cache writes', () => {
+    const astra = resolveModelPricing('openai', 'gpt-6.3-astra')
+    expect(estimateUsageCostUsd(astra, 271_990, 20, 5, 5)).toBeCloseTo((271_990 * 8 + 20 * 40 + 5 * 0.4 + 5 * 10) / 1e6, 10)
+    expect(estimateUsageCostUsd(astra, 271_990, 20, 5, 6)).toBeCloseTo((271_990 * 16 + 20 * 60 + 5 * 0.8 + 6 * 20) / 1e6, 10)
+    const grok = resolveModelPricing('xai', 'grok-4.7')
+    expect(estimateUsageCostUsd(grok, 199_999, 1, 0)).toBeCloseTo((199_999 * 2 + 6) / 1e6, 10)
+    expect(estimateUsageCostUsd(grok, 199_999, 1, 1)).toBeCloseTo((199_999 * 4 + 12 + 1) / 1e6, 10)
+    const haiku = resolveModelPricing('anthropic', 'claude-haiku-5-5')
+    expect(estimateUsageCostUsd(haiku, 0, 10, 100_000)).toBeCloseTo(0.001005, 10)
+    expect(estimateUsageCostUsd(haiku, 0, 10, 100_001)).toBeCloseTo(0.00502505, 10)
+  })
+
   it('counts what the model read again at its own price, and starts the day at midnight where the owner lives', async () => {
     kernel = new NyxKernel()
     kernel.provide('agent', { name: 'agent', ownerTimeZone: () => 'America/Chicago' } as never)
@@ -113,6 +125,17 @@ describe('@nyx-os/router', () => {
     expect(router.goalSpend('one').chargedUsd).toBeGreaterThan(0)
     await llm.complete({ route, messages: [], sessionId: 'goal:one:check:1' })
     expect(calls).toBe(2)
+  })
+
+  it('reserves the long-context ceiling even when a live price lists only the base rates', async () => {
+    kernel = new NyxKernel()
+    const llm = await kernel.mount(new NyxLlmService())
+    await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 1.5 }))
+    llm.knowModels('xai', [{ id: 'grok-4.7', inputPerMillion: 2, outputPerMillion: 6 }], Date.now())
+    let sent = false
+    llm.setDriver('xai', async function* () { sent = true; yield { type: 'text-delta', delta: 'x' } })
+    await expect(llm.complete({ route: 'xai/grok-4.7', messages: [] })).rejects.toMatchObject({ code: 'MODEL_BUDGET_EXCEEDED' })
+    expect(sent).toBe(false)
   })
 
   it('reserves before sending and keeps an interrupted bill across competing turns', async () => {
@@ -224,7 +247,11 @@ describe('@nyx-os/router', () => {
     const rule = resolveModelPricing('anthropic', 'claude-opus-5-5')
     const baseCost = estimateUsageCostUsd(rule, 1_000_000, 0, 0, 0)
     const writeCost = estimateUsageCostUsd(rule, 0, 0, 0, 1_000_000)
-    expect(writeCost).toBeCloseTo(baseCost * 1.25, 5)
+    expect(rule.cacheWritePerMillion).toBe(5)
+    expect(writeCost).toBe(5)
+    expect(estimateUsageCostUsd({ ...rule, cacheWritePerMillion: 0 }, 0, 0, 0, 1_000_000)).toBe(0)
+    const noWritePrice = { pattern: 'custom', inputPerMillion: baseCost, outputPerMillion: 0, cacheReadPerMillion: 0 }
+    expect(estimateUsageCostUsd(noWritePrice, 0, 0, 0, 1_000_000)).toBeCloseTo(baseCost * 1.25, 5)
 
     router.setRoleRoute('architect', {
       primaryRoute: 'anthropic/claude-opus-5-5',

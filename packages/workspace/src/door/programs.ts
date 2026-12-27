@@ -10,20 +10,28 @@ import type { Duplex, Readable, Writable } from 'node:stream'
 import { endGroup } from '../commands.ts'
 import { END, ERR, OUT, readWanted, writePart, type Wanted } from './line.ts'
 
-const [FIRST_USER, LAST_USER] = [20_001, 29_999]
+// Preserve existing identities, including removed jobs. Stay within a typical 65536-ID container map.
+const [FIRST_USER, LAST_USER] = [20_001, 59_999]
 export const isPluginUser = (user: number): boolean => user >= FIRST_USER && user <= LAST_USER
 
 /** The plugins with their users. "-" stands for one that was removed: nobody gets its number again. */
 function usersIn(list: string): { readonly name: string, readonly user: number }[] {
+  const seen = new Set<number>()
+  const names = new Set<string>()
   return (existsSync(list) ? readFileSync(list, 'utf8').split('\n').filter(Boolean) : []).map((line) => {
     const [, name = '', user] = /^([a-z0-9_]{1,32}|-) (\d{5})$/.exec(line) ?? []
     // Starting to count again would give one plugin the files of another.
-    if (!isPluginUser(Number(user))) throw new Error('The list of the plugins\' users in her workspace is damaged, so no program of a plugin starts there.')
+    if (!isPluginUser(Number(user)) || seen.has(Number(user)) || (name !== '-' && names.has(name))) throw new Error('The list of the plugins\' users in her workspace is damaged, so no program of a plugin starts there.')
+    seen.add(Number(user))
+    names.add(name)
     return { name, user: Number(user) }
   })
 }
 function keepUsers(list: string, users: readonly { readonly name: string, readonly user: number }[]): void {
-  writeFileSync(`${list}.new`, users.map(({ name, user }) => `${name} ${user}\n`).join(''), { mode: 0o600 })
+  // Only the highest retired UID is needed. No UID is ever recycled.
+  const retired = users.reduce((highest, row) => row.name === '-' ? Math.max(highest, row.user) : highest, 0)
+  const keep = users.filter(row => row.name !== '-' || row.user === retired)
+  writeFileSync(`${list}.new`, keep.map(({ name, user }) => `${name} ${user}\n`).join(''), { mode: 0o600, flush: true })
   renameSync(`${list}.new`, list)
 }
 
@@ -32,7 +40,7 @@ export function userOf(list: string, name: string): number {
   const users = usersIn(list)
   const known = users.find(one => one.name === name)
   if (known !== undefined) return known.user
-  const user = Math.max(FIRST_USER - 1, ...users.map(one => one.user)) + 1
+  const user = users.reduce((highest, one) => Math.max(highest, one.user), FIRST_USER - 1) + 1
   if (!isPluginUser(user)) throw new Error('There were too many plugins in her workspace.')
   keepUsers(list, [...users, { name, user }])
   return user

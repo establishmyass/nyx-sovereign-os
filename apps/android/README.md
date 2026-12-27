@@ -45,7 +45,7 @@ Speech to text goes to your server when you gave her a speech service. If not, t
 
 ## Build it
 
-GitHub does it for every change that touches the app, in `.github/workflows/android.yml`. On your own computer you need JDK 17 or newer, the Android SDK with platform 36, and Gradle 9.6 or newer:
+GitHub does it for every change that touches the app, in `.github/workflows/android.yml`. On your own computer you need JDK 17 or newer, the Android SDK with platform 37.0 and Build Tools 37.0.0, and Gradle 9.9.4 (the CI version):
 
 ```bash
 cd apps/android
@@ -58,7 +58,7 @@ gradle assembleRelease testReleaseUnitTest lintRelease
 
 Android knows an app by the key that signed it, and lets a newer file replace it only when the key is the same.
 
-**Without a key of yours, the files from GitHub are signed with a test key.** Each test build makes a new one and throws it away. Publication requires the permanent signing key and stops if it is missing. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
+**CI artifacts always use a temporary test key.** Each test build makes a new one and throws it away. Publication requires the permanent signing key and stops if it is missing. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
 
 With a key of your own, updates install over the old app. Make it once, on your own computer:
 
@@ -77,21 +77,15 @@ read -rs NYX_ANDROID_KEY_PASSWORD && export NYX_ANDROID_KEY_PASSWORD
 gradle assembleRelease        # build/outputs/apk/release/
 ```
 
-or let GitHub sign what is in `main`, and the app in each release. In the settings of the repository, under Secrets and variables, Actions, add:
+After the isolated workflow reaches main, the repository owner can run `scripts/configure-android-signing.sh /absolute/path/to/nyx-release.p12` locally from the repository root. It needs bash, gh, jq, keytool and openssl. Review the script first. It creates a missing `android-release` environment with the owner as reviewer and main as the only permitted branch. Existing protection rules must already match. Disable administrator bypass. With a single maintainer, allow self-review. Store the certificate fingerprint separately offline. Remove duplicate repository secrets once the environment is configured.
 
-- `NYX_ANDROID_KEY`: what `base64 -w0 nyx-release.p12` prints
-- `NYX_ANDROID_KEY_PASSWORD`: its password
+The environment variable `NYX_ANDROID_CERT_SHA256` is the lowercase SHA-256 of the public certificate in DER form. Signing must match this identity. The two environment secrets hold the credentials.
 
-Pull requests never get the key.
+- `NYX_ANDROID_KEY` holds the base64 encoding of the PKCS12 file.
+- `NYX_ANDROID_KEY_PASSWORD` holds its password.
+
+Dispatch Release on the tested tip of main and review the proposed signing job. Only the isolated signing job reads these secrets. It re-signs the APK tested on Android 16 after both phone and desktop checks pass. No repository checkout, Gradle, emulator, or publishing token runs in this job. The publication job verifies the signed APK and its digest independently. It compares every uploaded asset in a draft with the local checksums before publication. If a comparison fails, review the unpublished draft before retrying.
 
 ## Make a release
 
-Raise `version` in the `package.json` of the repository, and `versionCode` in `build.gradle`, or phones won't take the new file as newer. When that is in `main`, tag it with the same version:
-
-```bash
-git tag v4.2.0 && git push origin v4.2.0
-```
-
-`.github/workflows/release.yml` checks the main commit and its CI results, then builds and tests the clients for Linux, Windows, macOS and Android. Publication requires all of them and the repository signing key.
-
-Alternatively, after the checks on main pass, start **Release** on main from GitHub Actions or explicitly create a branch named `publish/v4.2.0` at that exact main commit. Either action requests publication of the matching version. The workflow creates the tag after the clients pass. Normal pushes to main do not publish releases.
+Update the server and client versions together, and increase Android's integer `versionCode` for every update. Run `pnpm run verify:pure`. Once main is green, run **Release** on main from Actions. The manual run creates its tag after the builds pass. Normal pushes to main and branch creation never publish.

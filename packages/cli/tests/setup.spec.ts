@@ -129,7 +129,9 @@ describe('nyx setup', () => {
     expect(screen).toContain('leads to 127.0.0.1, but this server has 203.0.113.7')
     expect(screen).toContain('https://platform.deepseek.com/api_keys')
     expect(screen).toContain('DeepSeek refuses this key')
-    expect(screen).toContain('She says: I am ready.')
+    expect(screen).toContain('DeepSeek answers, and your key works.')
+    expect(screen).toContain('This model will handle all roles without fallback.')
+    expect(standin.requests.at(-1)).toMatchObject({ model: 'deepseek-flash', reasoning_effort: 'max' })
     expect(screen).toContain('An address starts with http')
     expect(screen).toContain('The first page that she found: The weather for tomorrow')
     expect(screen).toContain('Turbo: from now on.')
@@ -152,6 +154,9 @@ describe('nyx setup', () => {
       expect(os.memory.getPersona().ownerTitle).toBe('Sam')
       expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
       expect(os.router.dailySummary().dailyBudgetUsd).toBe(7.5)
+      for (const entry of os.router.listRoleRoutes()) expect(entry).toMatchObject({
+        primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'deepseek/deepseek-flash', effort: 'max', isByHand: true,
+      })
       expect(os.forge.accounts.list()).toHaveLength(1)
     })
   })
@@ -162,7 +167,10 @@ describe('nyx setup', () => {
     await withNyx(async (os) => {
       await os.listen()
       const secret = /Secret : ([A-Z2-7]+)/.exec(screen)?.[1] ?? ''
-      const signIn = (word: string): Promise<number> => fetch(`${os.http.baseUrl}/api/auth/sign-in`, { method: 'POST', body: JSON.stringify({ password: word, code: totpCode(secret, totpStep() + 1) }) }).then(res => res.status)
+      const signIn = (word: string): Promise<number> => fetch(`${os.http.baseUrl}/api/auth/sign-in`, {
+        method: 'POST', headers: { 'content-type': 'application/json', origin: os.http.baseUrl },
+        body: JSON.stringify({ password: word, code: totpCode(secret, totpStep() + 1) }),
+      }).then(res => res.status)
       expect(await signIn(password.trim())).toBe(401)
       expect(await signIn(password)).toBe(200)
     })
@@ -277,14 +285,27 @@ describe('nyx setup', () => {
     })
   })
 
-  it('keeps a key that can\'t be tried right now, and says so', async () => {
+  it('saves nothing when a provider cannot verify the key', async () => {
     await standin.close()
+    await answer(['1', 'standin-key'], { part: 'model' })
+    expect(screen).toContain('Nothing was saved.')
+    await withNyx(os => expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBeUndefined())
+  })
+
+  it('rotates a verified key without overwriting an existing role or replacing it on failure', async () => {
     await answer(['1', 'standin-key', 'ten', '-1', '0'], { part: 'model' })
-    expect(screen).toContain('can\'t reach DeepSeek right now')
     expect(screen).toContain('Please type a number, for example 10.')
+    const roles = await withNyx(os => {
+      os.router.setRoleRoute('researcher', { primaryRoute: 'google/gemini-4-neon', effort: 'high', isByHand: true })
+      return os.router.listRoleRoutes()
+    })
+    await answer(['1', 'standin-key', '0'], { part: 'model' })
+    expect(screen).toContain('Your model settings will stay the same.')
+    await standin.close()
+    await answer(['1', 'unverified-key'], { part: 'model' })
     await withNyx((os) => {
       expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('standin-key')
-      expect(os.router.dailySummary().dailyBudgetUsd).toBe(0)
+      expect(os.router.listRoleRoutes()).toEqual(roles)
     })
   })
 })

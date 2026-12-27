@@ -74,7 +74,7 @@ describe('the Agent Client Protocol', () => {
     expect(steps).toEqual([
       { what: 'command', title: 'Run tests', command: 'npm test' },
       { what: 'command', title: 'Push', command: 'git push' },
-      { what: 'inside', title: 'Change a.ts', command: '' },
+      { what: 'other', title: 'Change a.ts', command: '' },
       { what: 'other', title: 'Open a page', command: '' },
       { what: 'command', title: 'rm -r build', command: 'rm -r build' },
       { what: 'other', title: 'Always only', command: '' },
@@ -83,6 +83,20 @@ describe('the Agent Client Protocol', () => {
     expect(said()).toContain('Push: {"outcome":"selected","optionId":"id-reject_once"}')
     // A yes for all times is none that she gives.
     expect(said()).toContain('Always only: {"outcome":"cancelled"}')
+    await agent.close()
+  })
+
+  it('denies out-of-copy requests and asks about a file even when the agent labels the step as local', async () => {
+    const agent = await open()
+    await agent.work(DO(
+      { ask: { kind: 'edit', title: 'External', rawInput: { file_path: '../other/file' } } },
+      { ask: { kind: 'move', title: 'Outside', locations: [{ path: '/another/project' }] } },
+      { ask: { kind: 'edit', title: 'Inside', rawInput: { path: 'a.ts' } } },
+      { ask: { kind: 'read', title: 'Ambiguous', toolCallId: '' } },
+    ), never)
+    expect(steps).toHaveLength(1)
+    expect(steps[0]).toMatchObject({ what: 'other', title: expect.stringContaining('a.ts') })
+    for (const title of ['External', 'Outside', 'Ambiguous']) expect(said()).toContain(`${title}: {"outcome":"selected","optionId":"id-reject_once"}`)
     await agent.close()
   })
 
@@ -163,7 +177,8 @@ describe('the Agent Client Protocol', () => {
     stop.abort()
     late(true)
     expect(await work).toBe('stopped')
-    expect(said()).toBe('Wait: {"outcome":"cancelled"}. ')
+    expect(told).toContain('"outcome":"cancelled"')
+    expect(said()).toBe('')
     expect(await agent.work(DO({ say: 'No' }), stop.signal)).toBe('stopped')
     await agent.close()
   })
@@ -187,21 +202,29 @@ describe('the Agent Client Protocol', () => {
     await loud.close()
   })
 
+  it('limits each coding credential to model requests for that service', () => {
+    for (const { id, provider } of CODING_AGENTS) {
+      const path = id === 'claude' ? '/v1/messages' : id === 'codex' ? '/v1/responses' : '/v1beta/models/gemini-flash:streamGenerateContent'
+      expect(provider?.allows('POST', path), id).toBe(true)
+      expect(provider?.allows('GET', path), id).toBe(false)
+      expect(provider?.allows('POST', '/v1/files'), id).toBe(false)
+      expect(provider?.allows('DELETE', '/v1/models'), id).toBe(false)
+    }
+  })
+
   it('starts each real agent as its maker says, with its own key and nothing else', async () => {
     for (const { id, key, open: openAgent, signIn, provider } of CODING_AGENTS) {
       calls = []
       const started = async (call: ProgramCall): Promise<ProgramLine> => { calls.push(call); throw new Error('not here') }
-      await expect(openAgent({ folder, key: 'the-key', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
-      expect(calls[0]?.command).toBe('npx')
-      // An exact version, so that nobody can slip in another program.
-      expect(calls[0]?.args[1]).toMatch(/^@[\w-]+\/[\w-]+@\d+\.\d+\.\d+$/)
-      expect(Object.values(calls[0]?.env ?? {}).filter(value => value === 'the-key')).toHaveLength(1)
-      expect(key.name).toMatch(/^CODING_/)
-      // Each of them takes another address for its provider, so none needs the key itself.
-      expect(provider?.origin, id).toMatch(/^https:\/\/[\w.]+$/)
+      await expect(openAgent({ folder, key: 'the-key', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('metered provider')
+      expect(calls).toHaveLength(0)
       await expect(openAgent({ folder, key: 'a-token', keyAddress: 'http://127.0.0.1:3129', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
-      const [lent] = calls.splice(1, 1)
-      expect(Object.values(lent?.env ?? {}).filter(value => value.includes('http://127.0.0.1:3129')), id).toHaveLength(1)
+      expect(calls[0]?.command).toBe('npx')
+      expect(calls[0]?.args[1]).toMatch(/^@[\w-]+\/[\w-]+@\d+\.\d+\.\d+$/)
+      expect(Object.values(calls[0]?.env ?? {}).filter(value => value === 'a-token')).toHaveLength(1)
+      expect(key.name).toMatch(/^CODING_/)
+      expect(provider?.origin, id).toMatch(/^https:\/\/[\w.]+$/)
+      expect(Object.values(calls[0]?.env ?? {}).filter(value => value.includes('http://127.0.0.1:3129')), id).toHaveLength(1)
       if (signIn !== undefined) {
         await expect(openAgent({ folder, key: '', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
         expect(JSON.stringify(calls[1]?.env)).not.toContain('KEY')

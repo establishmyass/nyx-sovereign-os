@@ -138,5 +138,6 @@ export const keyPage = (provider: string): string => findProviderPreset(provider
  */
 export function dayCost(route: string): number {
   const { provider, model } = splitRoute(route)
-  return estimateUsageCostUsd(resolveModelPricing(provider, model), 470_000, 30_000, 230_000)
+  // The long-context threshold applies per request, even in this twenty-request example.
+  return 20 * estimateUsageCostUsd(resolveModelPricing(provider, model), 23_500, 1_500, 11_500)
 }

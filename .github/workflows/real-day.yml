@@ -1,40 +1,34 @@
 name: A day with a real AI model
 
-# Plays a whole made-up day with a real AI model, and keeps what both said. It costs money, so it runs only when somebody
-# with the right to change this project starts it: by hand, or by pushing a branch that begins with "try/". Pull requests
-# never start it, and those from other people's copies couldn't read the key anyway.
-#
-#   git push origin HEAD:refs/heads/try/<any name>         both days, about 11 cents with DeepSeek
-#   git push origin HEAD:refs/heads/try/only-work-<name>   only the day full of work, about 8 cents
-#   git push origin HEAD:refs/heads/try/only-first-<name>  only the first hours of a new owner, about 3 cents
-#   git push origin HEAD:refs/heads/try/only-learn-<name>  corrections, a night, and what she makes of them, about 2 cents
-#   git push origin HEAD:refs/heads/try/only-plugins-<name>  a plugin and skills that the owner added, about 2 cents
-#   git push origin HEAD:refs/heads/try/only-browser-<name>  orders, appointments and sign-ins on made-up websites, about 5 cents
-#   git push origin HEAD:refs/heads/try/only-files-<name>  a picture and a big table to work on, about 1 cent
-#
-# What both said stands in the log of the step "The day".
+# Paid synthetic traffic is opt-in. Never run on a branch push or expose the key to a pull request.
 on:
   workflow_dispatch:
-  push:
-    branches: ['try/**']
+    inputs:
+      scenario:
+        description: Synthetic day (each run has a separate meter)
+        required: true
+        default: work
+        type: choice
+        options: [work, first, learn, plugins, browser, files]
 
 permissions:
   contents: read
 
 jobs:
   day:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        day: ${{ fromJSON(startsWith(github.ref_name, 'try/only-work') && '["work"]' || startsWith(github.ref_name, 'try/only-first') && '["first"]' || startsWith(github.ref_name, 'try/only-learn') && '["learn"]' || startsWith(github.ref_name, 'try/only-plugins') && '["plugins"]' || startsWith(github.ref_name, 'try/only-browser') && '["browser"]' || startsWith(github.ref_name, 'try/only-files') && '["files"]' || '["work","first"]') }}
+    env:
+      DAY: ${{ inputs.scenario }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.28.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -51,12 +45,12 @@ jobs:
         env:
           NYX_TEST_KEY: ${{ secrets.NYX_TEST_KEY }}
         run: |
-          mkdir -p notes/requests && chmod 777 notes notes/requests
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout notes/requests/tls.key -out notes/requests/tls.crt -days 2 \
+          mkdir -p notes "$RUNNER_TEMP/meter"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$RUNNER_TEMP/meter"/tls.key -out "$RUNNER_TEMP/meter"/tls.crt -days 2 \
             -subj /CN=api.deepseek.com -addext subjectAltName=DNS:api.deepseek.com 2>/dev/null
-          chmod 644 notes/requests/tls.key
+          chmod 600 "$RUNNER_TEMP/meter"/tls.key
           docker network create day
-          docker run -d --name meter -e NYX_TEST_KEY -v "$PWD:/repo:ro" -v "$PWD/notes/requests:/meter" \
+          docker run -d --name meter -e NYX_TEST_KEY -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/meter:/meter" \
             --add-host "api.deepseek.com:$(getent ahostsv4 api.deepseek.com | awk 'NR == 1 { print $1 }')" \
             nyx-day node /repo/scripts/try-day/meter.mjs /meter 0.5
           docker network connect --alias api.deepseek.com day meter
@@ -65,18 +59,19 @@ jobs:
       - name: The day
         run: |
           docker run --rm --network day -v "$PWD:/repo:ro" -v "$PWD/notes:/notes" -e TZ=UTC \
-            -e NODE_EXTRA_CA_CERTS=/repo/notes/requests/tls.crt nyx-day bash /repo/scripts/try-day/start.sh /notes ${{ matrix.day }}
+            -v "$RUNNER_TEMP/meter/tls.crt:/meter.crt:ro" -e NODE_EXTRA_CA_CERTS=/meter.crt \
+            nyx-day bash /repo/scripts/try-day/start.sh /notes "$DAY"
       - name: What it cost
         if: always()
         run: |
-          cat notes/requests/spent.json
-          docker logs meter 2>&1 | tail -n 5
-          docker rm -f meter >/dev/null
-          rm -f notes/requests/tls.key notes/requests/tls.crt
-      - uses: actions/upload-artifact@v4
+          cat "$RUNNER_TEMP/meter/spent.json" || true
+          docker logs meter 2>&1 | tail -n 5 || true
+          docker rm -f meter >/dev/null || true
+          rm -f "$RUNNER_TEMP/meter"/tls.key "$RUNNER_TEMP/meter"/tls.crt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: day-${{ matrix.day }}
+          name: day-${{ inputs.scenario }}
           path: notes
           if-no-files-found: ignore
           retention-days: 14

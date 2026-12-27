@@ -1,9 +1,11 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
 import { HerBrowser, LoginBook, makePassword, siteOf } from '../src/index.ts'
+import { LOGIN_TARGET } from '../src/page-scripts.ts'
 import { startBrowserStandin, type BrowserStandin } from './support/browser-standin.ts'
 
 const CODE = 'JBSWY3DPEHPK3PXP'
@@ -15,7 +17,7 @@ describe('the owner\'s logins for websites', () => {
 
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-logins-'))
-    const vault = new CredentialsVault({ homeDir: folder })
+    const vault = new CredentialsVault({ homeDir: folder, env: {} })
     settings = new SettingsStore(join(folder, 'settings.json'))
     book = new LoginBook(() => vault, () => settings)
   })
@@ -31,10 +33,46 @@ describe('the owner\'s logins for websites', () => {
   it('counts for its own site only, and for where the owner allowed it', () => {
     const { id } = book.save({ site: 'google.com', user: 'sam', password: 'quiet moon' })
     const isFor = (host: string): boolean => book.isFor(book.list().find(login => login.id === id)!, host)
-    expect(['google.com', 'www.google.com', 'GOOGLE.com.'].map(isFor)).toEqual([true, true, true])
+    expect(['google.com', 'https://GOOGLE.com:443/', 'www.google.com', 'google.com.'].map(isFor)).toEqual([true, true, false, false])
     for (const host of ['accounts.google.com', 'notgoogle.com', 'google.com.evil.example', 'google.co', 'com', '']) expect(isFor(host), host).toBe(false)
     book.allowAt(id, 'accounts.google.com')
     expect(['accounts.google.com', 'google.com', 'mail.google.com', 'x.accounts.google.com'].map(isFor)).toEqual([true, true, false, false])
+  })
+
+  it('keeps the original origin through a Settings edit and requires approval for each additional port', () => {
+    const saved = book.save({ site: 'https://www.shop.example/login', user: 'sam', password: 'quiet moon', code: CODE })
+    const edited = book.save({ id: saved.id, site: saved.site, user: 'alex', password: '' })
+    expect(edited.site).toBe('shop.example')
+    expect(book.isFor(edited, 'https://www.shop.example/')).toBe(true)
+    expect(book.isFor(edited, 'https://shop.example/')).toBe(false)
+    expect(() => book.save({ id: saved.id, site: 'www.shop.example:8443', user: 'alex', password: '' })).toThrow('type the password again')
+    book.allowAt(saved.id, 'www.shop.example:8443')
+    const login = book.list()[0]!
+    expect(book.isFor(login, 'https://www.shop.example:8443/')).toBe(true)
+    expect(book.isFor(login, 'https://www.shop.example:9443/')).toBe(false)
+    const local = book.save({ site: 'http://localhost:8080/login', user: 'sam', password: 'quiet moon' })
+    expect(book.isFor(local, 'http://localhost:8080/')).toBe(true)
+    expect(book.isFor(local, 'http://localhost:9090/')).toBe(false)
+    expect(book.isFor(local, 'https://localhost:8080/')).toBe(false)
+    expect(() => book.allowAt(local.id, 'http://shop.example')).toThrow('without https')
+  })
+
+  it('checks relative form actions and associated submit buttons against the exact document origin', () => {
+    const location = new URL('https://shop.example:8443/login')
+    const document = { baseURI: location.href }
+    const accepts = (action: string, buttonAction: string) => {
+      const button = { getAttribute: () => buttonAction, form: {} }
+      const form = { getAttribute: () => action, getRootNode: () => ({ querySelectorAll: () => [button] }) }
+      button.form = form
+      const el = { isConnected: true, ownerDocument: document, form }
+      return runInNewContext(`${LOGIN_TARGET}(el)`, { document, location, el, URL }) as boolean
+    }
+    expect(accepts('/session', './next')).toBe(true)
+    expect(accepts('', 'https://shop.example:8443/session')).toBe(true)
+    expect(accepts('https://shop.example/session', '')).toBe(false)
+    expect(accepts('/session', 'https://shop.example/next')).toBe(false)
+    document.baseURI = 'https://shop.example/'
+    expect(accepts('session', '')).toBe(false)
   })
 
   it('remembers which sites the owner used, with all that belongs to one owner', () => {
@@ -95,11 +133,39 @@ describe('the owner\'s logins for websites', () => {
       const fields = { hasUser: true, passwords: 1 }
       standin = await startBrowserStandin(join(folder, 'door'), {
         'https://shop.example/login': { fields }, 'http://shop.example/login': { fields }, 'https://login.shop.example/': { fields }, 'https://shop.example.evil.example/': { fields },
+        'https://shop.example/other-form': { fields: { ...fields, safe: false } }, 'https://shop.example/changed': { fields: { ...fields, ready: false } },
+        'https://shop.example/receipt': { text: 'Receipt: coco and quiet moon' },
         'https://shop.example/code': { fields: { codes: 1 } }, 'https://shop.example/boxes': { fields: { codes: 6 } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {}, 'https://shop.example/moves': { fields, movedTo: 'https://evil.example/' },
       })
       browser = new HerBrowser({ address: { door: join(folder, 'door') }, workspace: () => { throw new Error('No files here.') }, logins: book })
     })
     afterEach(async () => { browser.close(); await standin.close() })
+
+    it('checks the form both before filling and before submitting', async () => {
+      book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon' })
+      await browser.open('one', 'shop.example/other-form')
+      await expect(browser.signIn('one')).rejects.toThrow('sign-in form')
+      await expect(browser.newLogin('one', 'alex')).rejects.toThrow('sign-in form')
+      expect(standin.filled).toEqual({})
+      await browser.open('one', 'shop.example/changed')
+      await expect(browser.signIn('one')).rejects.toThrow('sign-in form')
+      expect(standin.hand).toEqual([])
+      expect(standin.cleared).toEqual(['password[0]'])
+      await expect(browser.newLogin('one', 'alex')).rejects.toThrow('sign-in form')
+      expect(standin.cleared).toEqual(['password[0]', 'password[0]'])
+      expect(book.list().map(login => login.user)).toEqual(['sam'])
+    })
+
+    it('hides short and long saved values and declines pictures even if the new document reports no secret', async () => {
+      book.save({ site: 'shop.example', user: 'sam', password: 'coco' })
+      book.save({ site: 'club.example', user: 'joe', password: 'quiet moon' })
+      await browser.open('one', 'shop.example/receipt')
+      const view = await browser.look('one', true)
+      expect(view.text).toContain('Receipt: ••• and •••')
+      expect(view.text).toContain('No picture')
+      expect(view.picture).toBeUndefined()
+      expect(standin.told.join(' ')).not.toContain('Page.captureScreenshot')
+    })
 
     it('fills them in at their own site, and she reads nothing of it', async () => {
       const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })

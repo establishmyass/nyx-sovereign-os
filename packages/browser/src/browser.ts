@@ -15,8 +15,8 @@ import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
 import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, namesPrice, showsPrice, stricter, type Effect } from './effects.ts'
 import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn, pressesOf, signOf } from './keys.ts'
-import { LoginBook, LoginError, makePassword, siteOf, type SavedLogin } from './logins.ts'
-import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
+import { LoginBook, LoginError, loginSite, makePassword, type SavedLogin } from './logins.ts'
+import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, LOGIN_READY, POINT, READ, SET, SET_LOGIN, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
 import { doorSocket, knock, type BrowserAddress } from './wire.ts'
 
 export interface BrowserOptions {
@@ -89,6 +89,8 @@ interface Tab {
   total: string
   /** A password can be read on it. */
   showsSecret: boolean
+  /** A code just entered. Keep it out of the result even when a new document has replaced the form. */
+  filledCode?: string
   /** Frames of other sites are pages of their own to the browser: their session, and the one of the page around them. */
   readonly frames: Map<string, { readonly frameId: string, readonly parent: string }>
   dialog: Dialog | undefined
@@ -104,6 +106,8 @@ const MOST_TEXT = 6000
 const LARGEST_FILE = 100_000_000
 const cut = (text: string, most: number): string => text.length > most ? `${text.slice(0, most - 1)}…` : text
 const hostOf = (url: string): string => URL.parse(url)?.host ?? ''
+const loginAt = (address: string): string => { const page = URL.parse(address); return page === null ? '' : loginSite(page) }
+const changedLogin = () => new LoginError('The sign-in form changed or sends to another site. Please sign in by hand.')
 /** Whose a frame is. One without an address of its own was written by the page around it. */
 const siteOfFrame = (frame: FrameAt): string => [...frame.parents, frame.url].map(hostOf).findLast(host => host !== '') ?? ''
 
@@ -347,7 +351,7 @@ export class HerBrowser {
   }
 
   /** A page behind another one stands still: it draws nothing, and a press on it waits for ever. */
-  private async toFront(tab: Tab): Promise<void> { if (tab.dialog === undefined) await this.send('Page.bringToFront', {}, tab.session).catch(() => undefined) }
+  private async toFront(tab: Tab): Promise<void> { if (tab.dialog === undefined && (this.inHands.length === 0 || this.inHands.includes(tab.owner))) await this.send('Page.bringToFront', {}, tab.session).catch(() => undefined) }
 
   /** Run one step after the steps before it. While the owner has a page in hand, she doesn't touch it, and other chats go on with theirs. `isFree` for a step that a question of the page doesn't hold up. */
   private step<T>(owner: string, work: () => Promise<T>, isFree = false): Promise<T> {
@@ -473,19 +477,27 @@ export class HerBrowser {
     return { text: texts.join('\n'), view, showsSecret }
   }
 
-  private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false): Promise<View> {
-    const { text, view, showsSecret } = await this.read(tab, isScreen)
+  private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false, filled: readonly string[] = []): Promise<View> {
+    const page = await this.read(tab, isScreen)
+    const { view } = page
+    // The page may show a copy after the field is cleared. Inspect the full text before clipping or taking a picture.
+    const hide = (words: string): string => {
+      const safe = this.logins.maskPasswords(words, tab.filledCode ? [...filled, tab.filledCode] : filled)
+      if (safe !== words) tab.showsSecret = true
+      return safe
+    }
+    const text = hide(page.text)
     const tabs = this.tabsOf(tab.owner)
     const most = isScreen ? MOST_TEXT : 9000
     const part = text.slice(from, from + most)
     const head = [
-      `${tabs.length > 1 ? `Tab ${tabs.indexOf(tab) + 1} of ${tabs.length}: ` : ''}"${cut(tab.title, 150)}" ${cut(this.shownAddress(tab.url), 300)}`,
-      ...tab.news.splice(0),
+      `${tabs.length > 1 ? `Tab ${tabs.indexOf(tab) + 1} of ${tabs.length}: ` : ''}"${cut(hide(tab.title), 150)}" ${cut(hide(this.shownAddress(tab.url)), 300)}`,
+      ...tab.news.splice(0).map(hide),
       ...(isScreen && view.full > view.height + 5 ? [`Screen ${Math.round(view.top / view.height) + 1} of ${Math.ceil(view.full / view.height)}.${view.top + view.height < view.full - 5 ? ' Scroll down for more, or use `read` for the whole page.' : ''}`] : []),
       ...(tab.isLoading ? ['It is still loading.'] : []),
     ]
     const more = text.length > from + most ? `\n[The text goes on. Use \`read\` with from: ${isScreen ? 0 : from + most}.]` : ''
-    const picture = withPicture ? await this.pictureOf(tab, showsSecret) : undefined
+    const picture = withPicture ? await this.pictureOf(tab, tab.showsSecret) : undefined
     return { text: `${head.join('\n')}\n\n${part === '' ? 'The page shows no text. It may be drawn as a picture: use `look` with picture: true.' : part}${more}${withPicture && picture === undefined ? '\n[No picture, because a password can be read on the page.]' : ''}`, ...(picture === undefined ? {} : { picture }) }
   }
 
@@ -640,18 +652,17 @@ export class HerBrowser {
       await this.read(tab, true)
     }
     this.compare(asked, this.effectOfStep(tab.owner, step))
-    for (const place of [step.target, step.op === 'drag' ? step.to : undefined]) if (/^(?:click|drag|type)$/.test(step.op) && typeof place === 'object' && this.lastSeen(tab.owner, place) === undefined) await this.lookUnder(tab, place, asked)
+    for (const place of [step.target, step.op === 'drag' ? step.to : undefined]) if (/^(?:click|drag|type)$/.test(step.op) && typeof place === 'object') await this.lookUnder(tab, place, asked)
   }
 
   /** At a point where nothing has a number, only the words right there tell what a press does. */
   private async lookUnder(tab: Tab, at: { readonly x: number, readonly y: number }, asked: StepEffect): Promise<void> {
-    let under: { readonly words: string, readonly isFrame?: boolean, readonly isDrawn?: boolean } | undefined
-    for (const frame of await this.framesOf(tab)) {
-      const corner = await this.cornerOf(tab, frame.session, frame.frameId)
-      if (corner === undefined || (under !== undefined && under.isFrame !== true)) continue
-      const found = await this.inFrame(frame, `${UNDER}(${at.x - corner.x}, ${at.y - corner.y})`).catch(() => undefined)
-      under = (found?.value as typeof under | null | undefined) ?? under
-    }
+    // Hit-test the outer document first. A child frame may be hidden by a sibling or a parent overlay.
+    const main = (await this.framesOf(tab))[0]
+    const found = main && await this.inFrame(main, `${UNDER}(${at.x}, ${at.y})`).catch(() => undefined)
+    const under = found?.value as { readonly words: string, readonly isFrame?: boolean, readonly isDrawn?: boolean } | null | undefined
+    if (!under || typeof under.words !== 'string') throw new PageError('This point cannot be checked. Look again or hand over.')
+    if (under?.isFrame) throw new PageError('This point is in an embedded page. Choose a numbered control or hand over.')
     const { effect } = judgeWords(tab, under?.words ?? '')
     const isGuess = under?.isDrawn === true && (tab.showsPrice || tab.takesCard || tab.hasDraft)
     if (stricter(asked.effect, isGuess ? 'messages' : effect) === asked.effect) return
@@ -871,10 +882,10 @@ export class HerBrowser {
   /** What a sign-in here would use, without anything secret. For the question to the owner. */
   loginFor(owner: string, id?: string): { readonly host: string, readonly login: SavedLogin | undefined, readonly isKnownPage: boolean } {
     const tab = this.tabs.get(this.current.get(owner) ?? '')
-    const host = hostOf(tab?.url ?? '')
+    const host = loginAt(tab?.url ?? '')
     const all = this.logins.list()
-    const login = id === undefined ? all.find(item => this.logins.isFor(item, URL.parse(tab?.url ?? '')?.hostname ?? '')) : all.find(item => item.id === id)
-    return { host, login, isKnownPage: login !== undefined && this.logins.isFor(login, URL.parse(tab?.url ?? '')?.hostname ?? '') }
+    const login = id === undefined ? all.find(item => this.logins.isFor(item, host)) : all.find(item => item.id === id)
+    return { host, login, isKnownPage: login !== undefined && this.logins.isFor(login, host) }
   }
 
   /**
@@ -887,7 +898,8 @@ export class HerBrowser {
       if (asked !== undefined) this.compare(asked, { ...asked, host: hostOf(tab.url), tab: tab.targetId })
       const { host, login } = this.loginFor(owner, id)
       if (login === undefined) throw new LoginError(`There is no saved login for ${host}. The owner can add one in the app under Settings, Website sign-ins. Or hand the page over to them with \`hand_over\`.`)
-      const { frame, fields } = await this.loginFrame(tab, false, url => this.isPageOf(login, url))
+      const { frame, fields } = await this.loginFrame(tab, false, url => this.logins.isFor(login, url))
+      const origin = new URL(fields.page).origin
       const { password, code } = this.logins.secrets(login.id)
       const filled: string[] = []
       const values: [string, string, boolean][] = []
@@ -898,23 +910,30 @@ export class HerBrowser {
       if (fields.codes > 0 && code === undefined && values.length === 0) throw new LoginError('The page asks for a code, and there is no authenticator key saved for this login. A code by mail you may find in the mailbox. Otherwise hand the page over to the owner with `hand_over`.')
       if (values.length === 0) throw new LoginError('There is no field for a user name or a password on this page. Go to the page where one signs in.')
       const secrets: string[] = []
-      for (const [name, value, isSecret] of values) {
-        const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.${name}`, false)
-        if (typeof objectId !== 'string') throw new PageError('The page changed in the meantime. Try again.')
-        if (isSecret) { const type = await this.onElement(frame.session, objectId, NOTE_FILLED); if (!name.startsWith('code') && type !== 'password') throw new LoginError('The field shows what is typed, so the password stays out of it.'); secrets.push(objectId) }
-        await this.onElement(frame.session, objectId, SET, [value])
-        await this.send('DOM.focus', { objectId }, frame.session).catch(() => undefined)
-        const what = name === 'user' ? 'the user name' : name.startsWith('code') ? 'the code' : 'the password'
-        if (!filled.includes(what)) filled.push(what)
+      let now: Tab
+      try {
+        for (const [name, value, isSecret] of values) {
+          const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.${name}`, false)
+          if (typeof objectId !== 'string') throw changedLogin()
+          const kind = name === 'user' ? 'user' : name.startsWith('code') ? 'code' : 'password'
+          if (isSecret) secrets.push(objectId)
+          if (kind === 'code' && code) tab.filledCode = code
+          if (await this.onElement(frame.session, objectId, SET_LOGIN, [value, origin, kind, kind === 'code' ? code : '']) !== true) throw changedLogin()
+          await this.send('DOM.focus', { objectId }, frame.session)
+          const what = kind === 'user' ? 'the user name' : kind === 'code' ? 'the code' : 'the password'
+          if (!filled.includes(what)) filled.push(what)
+        }
+        if ((await this.inFrame(frame, `${LOGIN_READY}(${JSON.stringify(origin)})`)).value !== true) throw changedLogin()
+        await this.act(tab, () => this.keys(tab, 'Enter'))
+        now = await this.settle(tab)
+        await pause(1500)
+      } finally {
+        for (const objectId of secrets) await this.onElement(frame.session, objectId, CLEAR).catch(() => undefined)
       }
-      await this.act(tab, () => this.keys(tab, 'Enter'))
-      const now = await this.settle(tab)
-      await pause(1500)
-      // What wasn't sent must not stay there.
-      for (const objectId of secrets) await this.onElement(frame.session, objectId, CLEAR).catch(() => undefined)
       // They are signed in there now, and what the pages show may be meant for them alone.
       if (login.isHers !== true) this.noteUse(now)
-      const view = await this.viewOf(now, true)
+      // The owner may have removed or changed the saved login while the server answered.
+      const view = await this.viewOf(now, true, 0, false, [password, code ?? ''])
       return { ...view, text: `Filled in ${filled.join(' and ')} for ${login.site} and pressed Enter. Look whether it worked. If the page wants another step, such as a code, use \`sign_in\` again. At a check for humans, use \`hand_over\`.\n${view.text}` }
     })
   }
@@ -924,39 +943,47 @@ export class HerBrowser {
     return this.step(owner, async () => {
       const tab = this.tabFor(owner)
       if (asked !== undefined) this.compare(asked, { ...asked, host: hostOf(tab.url), tab: tab.targetId })
-      const site = siteOf(tab.url)
-      const { frame, fields } = await this.loginFrame(tab, true, url => siteOf(url) === site)
+      const page = new URL(tab.url)
+      if (page.protocol !== 'https:' && !(page.protocol === 'http:' && page.hostname === 'localhost')) throw new LoginError('This page needs https before a password can go there.')
+      const site = loginSite(page)
+      const { frame, fields } = await this.loginFrame(tab, true, url => URL.parse(url)?.origin === page.origin)
       if (fields.passwords === 0) throw new LoginError('There is no field for a password on this page yet. Go to the page where a new account gets one.')
-      const old = this.logins.list().find(login => login.site === site && login.user === user)
+      const old = this.logins.list().find(login => this.logins.isFor({ ...login, alsoAt: [] }, site) && login.user === user)
       if (old !== undefined && old.isHers !== true) throw new LoginError(`The owner saved a login for ${user} at ${site} already. A new password would take its place, so use \`sign_in\`, or another name for the new account.`)
       const password = makePassword()
-      const login = this.logins.save({ ...(old === undefined ? {} : { id: old.id }), site, user, password, isHers: true })
-      for (let i = 0; i < Math.min(3, fields.passwords); i += 1) {
-        const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.password[${i}]`, false)
-        if (typeof objectId !== 'string' || await this.onElement(frame.session, objectId, NOTE_FILLED) !== 'password') continue
-        await this.onElement(frame.session, objectId, SET, [password])
+      let login: SavedLogin
+      const secrets: string[] = []
+      try {
+        for (let i = 0; i < Math.min(3, fields.passwords); i += 1) {
+          const { objectId } = await this.inFrame(frame, `globalThis.__nyxLogin?.password[${i}]`, false)
+          if (typeof objectId !== 'string') throw changedLogin()
+          secrets.push(objectId)
+          if (await this.onElement(frame.session, objectId, SET_LOGIN, [password, page.origin, 'password', '']) !== true) throw changedLogin()
+        }
+        if ((await this.inFrame(frame, `${LOGIN_READY}(${JSON.stringify(page.origin)})`)).value !== true) throw changedLogin()
+        login = this.logins.save({ ...(old === undefined ? {} : { id: old.id }), site, user, password, isHers: true })
+      } catch (error) {
+        for (const objectId of secrets) await this.onElement(frame.session, objectId, CLEAR).catch(() => undefined)
+        throw error
       }
-      const view = await this.viewOf(tab, true)
+      const view = await this.viewOf(tab, true, 0, false, [password])
       return { ...view, text: `Made a password for ${user} at ${site}, saved it for later sign-ins (login ${login.id}), and filled it in. Nothing is sent yet: fill in the rest and press the button.\n${view.text}` }
     })
   }
 
-  private isPageOf(login: SavedLogin, url: string): boolean {
-    const page = URL.parse(url)
-    return page !== null && (page.protocol === 'https:' || page.hostname === 'localhost') && this.logins.isFor(login, page.hostname)
-  }
-
   /** The frame with the fields of a sign-in. The page itself and every frame around it must belong to the login's site too. */
-  private async loginFrame(tab: Tab, isNew: boolean, isRight: (url: string) => boolean): Promise<{ readonly frame: FrameAt, readonly fields: { hasUser: boolean, passwords: number, codes: number } }> {
-    let best: { frame: FrameAt, fields: { hasUser: boolean, passwords: number, codes: number } } | undefined
+  private async loginFrame(tab: Tab, isNew: boolean, isRight: (url: string) => boolean) {
+    type Fields = { page: string, around: string[], safe: boolean, hasUser: boolean, passwords: number, codes: number }
+    let best: { frame: FrameAt, fields: Fields } | undefined
     let stranger = ''
     for (const frame of await this.framesOf(tab)) {
       const answer = await this.inFrame(frame, `${LOGIN_FIELDS}(${String(isNew)})`).catch(() => undefined)
-      const fields = answer?.value as { page: string, around: string[], hasUser: boolean, passwords: number, codes: number } | undefined
+      const fields = answer?.value as Fields | undefined
       if (fields === undefined || (fields.passwords === 0 && fields.codes === 0 && !fields.hasUser)) continue
       // The page itself says where it is, because it may have moved since the frames were listed. Its fields are gone when it moves on.
       const foreign = [fields.page, ...fields.around, ...frame.parents].find(url => !isRight(url))
       if (foreign !== undefined) { stranger ||= foreign; continue }
+      if (fields.safe !== true) throw changedLogin()
       if (best === undefined || (best.fields.passwords === 0 && fields.passwords > 0)) best = { frame, fields }
     }
     if (best !== undefined) return best
@@ -1048,20 +1075,22 @@ export class HerBrowser {
 
   /** The owner saved a login for this page, and named it by that. */
   hasOwnersLogin(owner: string): boolean {
-    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
+    const name = loginAt(this.addressFor(owner))
     return this.logins.list().some(login => login.isHers !== true && this.logins.isFor(login, name))
   }
 
   /** Somebody is signed in there, the owner or she herself. */
   private mayBeSignedIn(owner: string): boolean {
-    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
+    const name = loginAt(this.addressFor(owner))
     return this.isOwnersPage(owner) || this.logins.list().some(login => this.logins.isFor(login, name))
   }
 
   /** There is an account of hers or of the owner for this page already. */
   hasLogin(owner: string): boolean {
-    const name = URL.parse(this.addressFor(owner))?.hostname ?? ''
-    return this.logins.list().some(login => this.logins.isFor(login, name))
+    const address = this.addressFor(owner)
+    const name = URL.parse(address)?.hostname ?? ''
+    // Creating another account on a different port still merits asking. This gives no right to fill a saved login.
+    return this.logins.list().some(login => this.logins.isFor(login, loginAt(address)) || this.logins.isFor(login, name))
   }
 
   /** An address without what nobody should read in it: a form that a page sends badly puts the password there. */

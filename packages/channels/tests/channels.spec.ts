@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CredentialsVault, NyxHttpServer, NyxKernel, ToolRegistry } from '@nyx-os/kernel'
 import { NyxPulseService } from '@nyx-os/pulse'
 import { NyxChannelsService, TelegramBotBridge } from '../src/index.ts'
+import { FEISHU_TEST_KEY, feishuCall } from './support/feishu-call.ts'
 
 describe('@nyx-os/channels', () => {
   let kernel: NyxKernel | undefined
@@ -61,6 +62,18 @@ describe('@nyx-os/channels', () => {
       body: ghRaw,
     })
     expect(ghOk.status).toBe(200)
+    for (const path of ['/nyx/webhooks/inbound', '/sovereign/webhooks/inbound']) {
+      const retry = await fetch(http.baseUrl + path, { method: 'POST', headers: { 'x-nyx-signature': sig }, body: raw })
+      expect(await retry.json()).toMatchObject({ ok: true, duplicate: true })
+    }
+    const retry = await fetch(`${http.baseUrl}/webhooks/github`, {
+      method: 'POST', headers: { 'x-github-event': 'issues', 'x-github-delivery': 'another-retry', 'x-hub-signature-256': ghSig }, body: ghRaw,
+    })
+    expect(await retry.json()).toMatchObject({ ok: true, duplicate: true })
+    const conflicting = await fetch(`${http.baseUrl}/nyx/webhooks/inbound`, {
+      method: 'POST', headers: { 'x-nyx-signature': 'invalid', authorization: 'Bearer inbound-sec' }, body: raw,
+    })
+    expect(conflicting.status).toBe(401)
     expect(channels.listInbox(10)).toHaveLength(2)
   })
 
@@ -270,6 +283,7 @@ describe('@nyx-os/channels', () => {
       homeDir: '/tmp/nyx-channels-feishu-none',
       env: {
         FEISHU_VERIFICATION_TOKEN: 'fs-verify-77',
+        FEISHU_ENCRYPT_KEY: FEISHU_TEST_KEY,
         FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/mock-hook',
         FEISHU_WEBHOOK_SECRET: 'fs-hmac-secret',
         FEISHU_ALLOWED_USER_IDS: 'ou_owner',
@@ -300,37 +314,32 @@ describe('@nyx-os/channels', () => {
     })
     expect(badRes.status).toBe(401)
 
-    const chRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ type: 'url_verification', challenge: 'nyx-ch-42', token: 'fs-verify-77' }),
-    })
+    const endpoint = `${http.baseUrl}/webhooks/feishu`
+    const challenge = { type: 'url_verification', challenge: 'nyx-ch-42', token: 'fs-verify-77' }
+    expect((await fetch(endpoint, { method: 'POST', body: JSON.stringify(challenge) })).status).toBe(401)
+    for (const drift of [-310_000, 310_000]) expect((await fetch(endpoint, feishuCall(challenge, true, Date.now() + drift))).status).toBe(401)
+    const chRes = await fetch(endpoint, feishuCall(challenge, true))
     expect(chRes.status).toBe(200)
     expect((await chRes.json() as { challenge: string }).challenge).toBe('nyx-ch-42')
 
-    const noTokenRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        header: { event_type: 'im.message.receive_v1' },
-        event: { message: { message_type: 'text', content: JSON.stringify({ text: 'no token' }) } },
-      }),
-    })
+    const noTokenRes = await fetch(endpoint, feishuCall({
+      header: { event_type: 'im.message.receive_v1' },
+      event: { message: { message_type: 'text', content: JSON.stringify({ text: 'no token' }) } },
+    }))
     expect(noTokenRes.status).toBe(401)
     expect(seen).toEqual([])
 
-    const msgRes = await fetch(`${http.baseUrl}/webhooks/feishu`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        header: { event_type: 'im.message.receive_v1', token: 'fs-verify-77' },
-        event: {
-          sender: { sender_id: { open_id: 'ou_owner' } },
-          message: { message_id: 'om_1', chat_id: 'oc_1', message_type: 'text', content: JSON.stringify({ text: '@_user_1 hello feishu' }) },
-        },
-      }),
+    const delivery = feishuCall({
+      header: { event_type: 'im.message.receive_v1', token: 'fs-verify-77' },
+      event: {
+        sender: { sender_id: { open_id: 'ou_owner' } },
+        message: { message_id: 'om_1', chat_id: 'oc_1', message_type: 'text', content: JSON.stringify({ text: '@_user_1 hello feishu' }) },
+      },
     })
+    expect((await fetch(endpoint, { ...delivery, body: `${String(delivery.body)} ` })).status).toBe(401)
+    const msgRes = await fetch(endpoint, delivery)
     expect(msgRes.status).toBe(200)
+    expect(await (await fetch(endpoint, delivery)).json()).toMatchObject({ handled: false })
     expect(seen).toEqual(['hello feishu'])
 
     const sendRes = await channels.send({ channel: 'feishu', text: 'Ping from Nyx' })

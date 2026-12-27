@@ -37,6 +37,10 @@ describe('her files and the settings of this computer', () => {
 
       const jobs = new LocalWorkspace({ root: ws, hidden: [outside] })
       try {
+        symlinkSync(outside, join(ws, 'another-folder'))
+        await expect(jobs.makeFolder('../outside/new')).rejects.toThrow()
+        await expect(jobs.makeFolder('another-folder/new')).rejects.toThrow()
+        expect(() => assertSafeFilePath(join(ws, '.master.salt'), ws, { isConfined: true })).toThrow()
         const searchRes = await jobs.run('fs_search', { query: '0123456789abcdef' }) as { hits: unknown[] }
         expect(searchRes.hits).toHaveLength(0)
         const searchOld = await jobs.run('fs_search', { query: 'fedcba9876543210' }) as { hits: unknown[] }

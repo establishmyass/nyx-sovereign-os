@@ -7,6 +7,7 @@
  * @module @nyx-os/forge/connectors
  */
 
+import { NYX_VERSION } from '@nyx-os/slots'
 import { X_TOKEN } from './x-account.ts'
 
 export type ProductivityConnectorKind =
@@ -309,12 +310,15 @@ export async function runProductivityConnector(
 
   if (connector === 'notion') {
     const token = ctx.resolveSecret('NOTION_API_KEY')
-    const headers = bearerHeaders(connector, token, { 'Notion-Version': '2022-06-28' })
+    // Search only returns the title by default on 2026-12-01. Keep full page properties unless the owner opts in.
+    const version = ctx.resolveSecret('NOTION_API_VERSION')?.trim() || '2026-03-11'
+    if (!['2022-06-28', '2025-09-03', '2026-03-11', '2026-12-01'].includes(version)) throw new Error('Unknown NOTION_API_VERSION. Remove the setting to use the default.')
+    const headers = bearerHeaders(connector, token, { 'Notion-Version': version })
     if (op === 'search') {
       return fetchJson(fetchFn, 'https://api.notion.com/v1/search', {
         method: 'POST',
         headers,
-        body: JSON.stringify({ query: typeof params.query === 'string' ? params.query : '' }),
+        body: JSON.stringify(typeof params.query === 'string' && params.query !== '' ? { query: params.query } : {}),
       }, timeoutMs)
     }
     if (op === 'read_page') {
@@ -371,7 +375,7 @@ export async function runProductivityConnector(
     const headers = bearerHeaders(connector, token, {
       accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28',
-      'user-agent': 'NyxOS/4.0',
+      'user-agent': `NyxOS/${NYX_VERSION}`,
     })
     const repo = String(params.repo ?? '').trim()
     if (!GITHUB_REPO_RE.test(repo)) {

@@ -123,7 +123,7 @@ async function unpackerFor(encoding: string | null, answer: IncomingMessage): Pr
 export interface GuardedRequest {
   readonly method?: string
   readonly headers: Readonly<Record<string, string>>
-  readonly body?: string
+  readonly body?: string | Uint8Array<ArrayBuffer>
   readonly signal: AbortSignal
   readonly redirect?: 'manual'
 }
@@ -144,7 +144,8 @@ export async function guardedFetch(url: URL, init: GuardedRequest, isBlocked: (i
       method: init.method ?? 'GET',
       headers: { 'accept-encoding': 'gzip, deflate, br', ...init.headers, ...(init.body === undefined ? {} : { 'content-length': String(Buffer.byteLength(init.body)) }) },
       signal: init.signal,
-      ...(line === undefined ? { lookup: guardedLookup(isBlocked) }
+      // An owner's LAN request must never supply a pooled socket to a public-only request for the same name.
+      ...(line === undefined ? { agent: false, lookup: guardedLookup(isBlocked) }
         : { defaultPort: isSafe ? 443 : 80, createConnection: () => isSafe ? connectTls({ socket: line, host, ALPNProtocols: ['http/1.1'], ...(isIP(host) === 0 ? { servername: host } : {}) }) : line }),
     }, resolve)
     request.on('error', reject)

@@ -1,7 +1,6 @@
 name: Mac app
 
-# The check "desktop (mac)" in ci.yml starts this when the desktop app changed. You can also start it by hand under
-# Actions, Mac app, Run workflow. A release runs it too, from release.yml.
+# Run by CI and Release, and available on demand.
 on:
   workflow_dispatch:
   workflow_call:
@@ -14,11 +13,13 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 11.28.5
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
@@ -36,7 +37,7 @@ jobs:
           cp -R /tmp/nyx-disk/Nyx.app /Applications/
           hdiutil detach /tmp/nyx-disk
           node apps/desktop/tests/installed.mjs /Applications/Nyx.app/Contents/MacOS/Nyx pictures
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: pictures-mac
@@ -44,7 +45,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
       # The finished app, to download from the page of this check.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nyx-desktop-mac
           path: apps/desktop/out/*

@@ -273,10 +273,11 @@ describe('a hand on a whole computer', () => {
     for (const more of [{ target: 'p1' }, {}]) expect((await use({ op: 'type', text: 'x', ...more })).output).toContain('only the owner writes it')
     expect((await use({ op: 'type', text: 'x', target: '10,10' })).output).toContain('name the field that you mean by its id')
     // Sign by sign, out of the clipboard, or with a tab into the next field.
-    for (const text of ['h', 'Control+V', 'Enter', 'Tab Enter']) expect((await use({ op: 'keys', text })).output, text).toContain('only keys that write nothing work here')
+    for (const text of ['h', 'Control+V', 'Control+C', 'Control+Z', 'Tab', 'Enter', 'Tab Enter']) expect((await use({ op: 'keys', text })).output, text).toContain('only keys that write nothing work here')
     expect((await use({ op: 'type', text: 'ada\thunter2', target: 'f1' })).output).toContain('a tab could lead into it')
     expect(driver.did).toEqual([])
-    expect((await use({ op: 'keys', text: 'Tab' })).ok).toBe(true)
+    expect((await use({ op: 'press', target: '10,10' })).output).toContain('named control')
+    expect((await use({ op: 'keys', text: 'ArrowDown' })).ok).toBe(true)
     expect((await use({ op: 'type', text: 'x', target: 'f1' })).ok).toBe(true)
     expect(driver.did).toHaveLength(2)
     // Nobody was asked about any of it.

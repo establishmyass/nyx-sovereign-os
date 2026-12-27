@@ -29,7 +29,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxPaymentsService } from '@nyx-os/payments'
 import { NyxPulseService, type QuietHoursWindow } from '@nyx-os/pulse'
 import { NyxRouterService } from '@nyx-os/router'
-import { CODING_SLOT, MAIL_SLOT, READER_SLOT, SEARCH_SLOT, type Recording } from '@nyx-os/slots'
+import { NYX_VERSION, CODING_SLOT, MAIL_SLOT, READER_SLOT, SEARCH_SLOT, type Recording } from '@nyx-os/slots'
 import { NyxVoiceService } from '@nyx-os/voice'
 import type { Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
@@ -43,7 +43,7 @@ import { chosenMeaning, memoryPlaces } from './her-memory.ts'
 import { openHerWorkspace } from './her-workspace.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
-export const NYX_OS_VERSION = '4.1.0'
+export const NYX_OS_VERSION = NYX_VERSION
 
 export interface NyxOsBootOptions {
   readonly homeDir?: string
@@ -266,7 +266,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   if (serverDesktop !== undefined) kernel.provide('serverDesktop', serverDesktop)
   computer.connect(computers)
   const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
-    route: 'google/gemini-3.8-flash', purpose: 'auxiliary', signal,
+    route: llm.geminiTranscriptionRoute(), exactModel: true, purpose: 'auxiliary', signal,
     messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words.', attachments: [{ kind: 'audio', mimeType, dataBase64: bytes.toString('base64') }] }],
   })).text
   for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)

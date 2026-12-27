@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { crc32, deflateSync } from 'node:zlib'
-import { AGAIN, FIELD, LOGIN_FIELDS, NOTE_FILLED, POINT, READ, SET, UNDER, type Mark } from '../../src/page-scripts.ts'
+import { AGAIN, CLEAR, FIELD, LOGIN_FIELDS, LOGIN_READY, POINT, READ, SET, SET_LOGIN, UNDER, type Mark } from '../../src/page-scripts.ts'
 
 type Said = Record<string, unknown>
 
@@ -32,7 +32,7 @@ export interface StandinPage {
   /** Where the page went right after the browser said where it is. */
   readonly movedTo?: string
   /** What a sign-in finds there. */
-  readonly fields?: { readonly hasUser?: boolean, readonly passwords?: number, readonly codes?: number }
+  readonly fields?: { readonly hasUser?: boolean, readonly passwords?: number, readonly codes?: number, readonly safe?: boolean, readonly ready?: boolean }
 }
 
 export interface BrowserStandin {
@@ -42,6 +42,7 @@ export interface BrowserStandin {
   readonly told: string[]
   /** What was filled into the fields of a sign-in, by their names. */
   readonly filled: Record<string, string>
+  readonly cleared: string[]
   /** The debugging port, when it has no door. */
   readonly address: string
   /** The size of the page right now. */
@@ -67,6 +68,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   const hand: Said[] = []
   const told: string[] = []
   const filled: Record<string, string> = {}
+  const cleared: string[] = []
   /** Every line to the app, with the way to write on it. */
   const lines = new Map<Duplex, (text: string) => void>()
   const visited = ['about:blank']
@@ -83,9 +85,10 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   const keyboard = (): Said => { const on = marks().find(({ number }) => number === pages[url()]?.keyboard); return { ...(on === undefined ? {} : { on }), isHere: on !== undefined, takesCard: false, hasDraft: pages[url()]?.hasDraft === true } }
   const evaluate = (expression: string): Said => {
     if (expression.startsWith('[innerWidth')) return { value: [size.width, size.height] }
+    if (expression.startsWith(LOGIN_READY)) return { value: pages[url()]?.fields?.ready !== false }
     const thing = /__nyxBook\?\.things\.get\((\d+)\)|__nyxLogin\?\.(.+)$/.exec(expression)
     if (thing !== null) return { objectId: thing[2] ?? thing[1] }
-    if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], hasUser: false, passwords: 0, codes: 0, ...pages[url()]?.fields } }
+    if (expression.startsWith(LOGIN_FIELDS)) return { value: { page: pages[url()]?.movedTo ?? url(), around: [], safe: true, hasUser: false, passwords: 0, codes: 0, ...pages[url()]?.fields } }
     if (expression.startsWith(UNDER)) return { value: pages[url()]?.under ?? null }
     if (!expression.startsWith(READ)) return {}
     return { value: { title: 'The page', url: url(), text: pages[url()]?.text ?? '# Are you a human?', marks: marks(), view: { ...size, top: 0, full: size.height }, showsSecret: false, sum: pages[url()]?.sum ?? '', isNew: false, next: marks().length + 1, keyboard: keyboard() } }
@@ -96,8 +99,11 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     if (code === FIELD) return { isText: mark?.what === 'field', isRich: false, isPassword: false, isEmpty: true, isDate: false }
     if (code === POINT && mark === undefined) return { isGone: true }
     if (code === POINT && mark !== undefined) return { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 }
-    if (code === NOTE_FILLED) return String(objectId).startsWith('password') ? 'password' : 'text'
-    if (code === SET) filled[String(objectId)] = String((args as { value: unknown }[])[0]?.value)
+    if (code === CLEAR) cleared.push(String(objectId))
+    if (code === SET || code === SET_LOGIN) {
+      filled[String(objectId)] = String((args as { value: unknown }[])[0]?.value)
+      return true
+    }
     return undefined
   }
   const answers: Record<string, (params: Said) => Said> = {
@@ -145,6 +151,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     hand,
     told,
     filled,
+    cleared,
     address: door === undefined ? `http://127.0.0.1:${(server.address() as AddressInfo).port}` : '',
     size: () => size,
     tell: (method, params) => { for (const write of lines.values()) write(JSON.stringify({ method, params, sessionId: 'line' })) },

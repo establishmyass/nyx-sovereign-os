@@ -28,7 +28,7 @@ export interface CodingJob {
   readonly changed: string
   /** What is worth knowing beside it, such as a step that was refused. */
   readonly note: string
-  /** What the agent says that it cost. */
+  /** Estimated USD from verified provider usage. Outstanding reservations are kept separately. */
   readonly usd: number
   /** The commit that it was given, in the agent's copy. */
   readonly given: string

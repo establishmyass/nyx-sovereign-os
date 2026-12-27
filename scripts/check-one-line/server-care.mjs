@@ -103,7 +103,7 @@ export async function checkServerCare({ run, talk, call, until, check, restartSe
   check(updates.result.includes('"state":"done"') || updates.result.includes('Everything is up to date'), 'she installs updates, or says that there are none', updates.result)
   if (isLong) {
     run(`git clone -q --bare /opt/nyx /srv/newer.git && git --git-dir=/srv/newer.git update-ref refs/heads/main HEAD && git -C /opt/nyx remote set-url origin /srv/newer.git
-      git clone -q -b main /srv/newer.git /srv/newer && cd /srv/newer && echo "Something new" > NEW && git add NEW && git -c user.name=check -c user.email=check@example.com commit -qm "Bring something new" && git push -q origin main`)
+      git clone -q -b main /srv/newer.git /srv/newer && cd /srv/newer && echo "Something new" > packages/web/app/nyx-update-test.txt && git add packages/web/app/nyx-update-test.txt && git -c user.name=check -c user.email=check@example.com commit -qm "Bring something new" && git push -q origin main`)
     const rules = run('ufw show added')
     const updated = await ask('Update yourself', 'server_change', { action: 'update_nyx' }, { seconds: 1200 })
     check(updated.detail.includes('- Bring something new'), 'she shows what an update of herself brings', updated.detail)
@@ -112,8 +112,8 @@ export async function checkServerCare({ run, talk, call, until, check, restartSe
       const { result: now } = await ask('How did it end?', 'server_look', { what: 'changes' })
       return !now.includes('"what":"Update Nyx","state":"running"') && now
     }, 300)
-    check(/"what":"Update Nyx","state":"done"/.test(result) && run('docker exec sovereign-agent cat /app/NEW').includes('Something new'), 'she updates herself, comes back, and knows how it ended', result)
-    check(run('ufw show added') === rules && run('ls /opt/nyx/deploy/vps/backups').includes('sovereign-backup-'), 'with a backup first, and without touching the firewall')
+    check(/"what":"Update Nyx","state":"done"/.test(result) && run('docker exec sovereign-agent cat /app/packages/web/app/nyx-update-test.txt').includes('Something new'), 'she updates herself, comes back, and knows how it ended', result)
+    check(run('ufw show added') === rules && run('ls /opt/nyx/deploy/vps/backups').includes('.tar.gz.age') && run('stat -c %u:%a /root/.config/nyx/server.agekey').trim() === '0:600', 'with a backup first, and without touching the firewall')
   }
 
   // ── A restart ──

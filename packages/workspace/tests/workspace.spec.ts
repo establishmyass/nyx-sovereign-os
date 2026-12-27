@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -42,6 +43,24 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     await workspace.close()
     if (kind === 'door') standin.close()
     rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('keeps ordinary Git queries local and declines projects that require external filters', async () => {
+    const git = (...args: string[]): void => {
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgSign=false', ...args], { cwd: root })
+    }
+    git('init', '-q', '-b', 'main')
+    writeFileSync(join(root, 'note.txt'), 'one\n')
+    git('add', 'note.txt')
+    git('commit', '-qm', 'First')
+    writeFileSync(join(root, 'note.txt'), 'two\n')
+    for (const [op, text] of [['status', 'note.txt'], ['diff', '+two'], ['log', 'First'], ['branch', 'main']] as const) {
+      expect(await workspace.run('git_ops', { op })).toMatchObject({ ok: true, output: expect.stringContaining(text) })
+    }
+    git('config', 'filter.example.clean', 'example-filter')
+    for (const op of ['status', 'diff']) {
+      expect(await workspace.run('git_ops', { op })).toMatchObject({ ok: false, error: expect.stringContaining('external file filters') })
+    }
   })
 
   it('runs commands, and ends one with everything that it started', async () => {

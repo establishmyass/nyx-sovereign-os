@@ -58,7 +58,11 @@ GNOME on Wayland is stricter, and so a few things are different there:
 - **macOS** asks you to allow Nyx under System Settings, Privacy & Security: Accessibility, Input Monitoring, and Screen Recording for pictures of the screen. Because the app isn't signed, macOS asks again after each new version.
 - **Windows** asks for nothing. She can't use programs that run as administrator.
 
-The app opens the line to your server, and nothing on this computer listens. The key for it lies in the settings of the app, sealed by your system where it can do that.
+The app opens the line to your server, and nothing on this computer listens. This feature needs an unlocked system keyring. On Linux, use GNOME Keyring with libsecret or KWallet. Chat works without a keyring.
+
+Before sending the six digits, Nyx checks that the system can protect and read back a key. If the check fails, unlock or enable the keyring and try again. The app saves only encrypted keys for new connections. If the keyring locks while the server is answering, the digits may already be used. Remove the new computer on your server before pairing again.
+
+When a saved key is locked, Nyx keeps it and retries every 15 seconds. Older versions may have saved a key as plain text. The app tells you when it finds one it cannot protect. It leaves the original record in place and waits until it can save the encrypted copy before reconnecting.
 
 ## How it stays safe
 

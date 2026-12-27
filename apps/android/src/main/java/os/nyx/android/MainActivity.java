@@ -88,7 +88,7 @@ public final class MainActivity extends Activity {
             return;
         }
         setContentView(R.layout.main);
-        root = findViewById(R.id.root);
+        root = findViewById(android.R.id.content);
         web = findViewById(R.id.web);
         unreachable = findViewById(R.id.unreachable);
         Look.fit(this, root);
@@ -395,6 +395,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (web != null) {
+            files.close();
             voice.close();
             ears.close();
             page = null;

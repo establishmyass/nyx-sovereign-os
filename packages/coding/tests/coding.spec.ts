@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openAcp } from '../../adapters/src/index.ts'
 import { AbilityRegistry, CredentialsVault, NyxKernel, SettingsStore, ToolRegistry, type ToolOutcome, type ToolPreExecuteDecision, type ToolPreExecuteRequest } from '@nyx-os/kernel'
 import type { CodingAgent } from '@nyx-os/slots'
@@ -15,6 +15,7 @@ const STANDIN = fileURLToPath(new URL('./support/agent.mjs', import.meta.url))
 const DO = (...acts: object[]): string => `Do this. DO:${JSON.stringify(acts)}`
 const agentCalled = (id: string, name: string, standin: object = {}): CodingAgent => ({
   id, name, company: `${name} Inc`, key: { name: `CODING_${id.toUpperCase()}_KEY`, label: name, page: 'https://keys.example.com' },
+  provider: { origin: 'https://api.anthropic.com', header: 'x-api-key', allows: () => false },
   signIn: { plan: 'Plan', sites: ['example.com'], command: process.execPath, args: ['-e', 'console.log("\\u001b[1mOpen https://login.example.com/a?b=1\\u001b[0m or https://evil.test/x"); process.stdin.once("data", d => { require("fs").writeFileSync("token", d); console.log("Welcome"); process.exit(String(d).startsWith("code") ? 0 : 1) })'], env: {} },
   open: place => openAcp({ command: process.execPath, args: [STANDIN], env: { STANDIN: JSON.stringify(standin), ...(place.key === '' ? {} : { KEY: place.key }) } }, place),
 })
@@ -110,6 +111,21 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     git(site, '-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', 'commit', '-qam', 'Mine')
   })
 
+  it('uses separate homes for paid tasks and keeps a continuation in the original home', async () => {
+    kernel.get<CredentialsVault>('vault')?.setSecret('CODING_HELPER_KEY', 'its-own')
+    const one = await start([{ run: 'echo one > "$HOME/note"' }])
+    const two = await start([{ run: 'test ! -e "$HOME/note" && echo separate' }])
+    expect(two.report).toBe('separate')
+    const again = await call({ op: 'go_on', id: one.id, task: DO({ run: 'cat "$HOME/note"' }) })
+    expect(JSON.parse(again.output)).toMatchObject({ state: 'done', report: 'one' })
+    kernel.get<CredentialsVault>('vault')?.deleteSecret('CODING_HELPER_KEY')
+    expect((await call({ op: 'go_on', id: one.id, task: DO() })).output).toContain('sign-in method changed')
+    const forget = vi.spyOn(workspace, 'forgetProgram')
+    await coding.signOut('helper')
+    expect(forget).toHaveBeenCalledWith(`_${one.id}`)
+    expect(forget).toHaveBeenCalledWith(`_${two.id}`)
+  })
+
   it('shows an agent nothing but the project: no history, no key files, no key of anybody else', async () => {
     put('site/.env', 'KEY=1')
     put('site/config/.env.production', 'KEY=2')
@@ -126,8 +142,9 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     delete process.env.SOMEBODY_ELSES_KEY
     expect(job.report).toContain('[.gitignore config config/.env.example index.js]')
     expect(job.report).toContain('The project as it stands\nAgent\n')
-    expect(job.report).toContain(join(standin.plugins, '_agent_helper', 'work', job.id ?? ''))
-    expect(job.report).toContain('"KEY":"its-own"')
+    expect(job.report).toContain(join(standin.plugins, `_${job.id}`, 'work', job.id ?? ''))
+    expect(job.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+    expect(job.report).not.toContain('its-own')
     for (const secret of ['A secret plan', 'never', 'hers-alone', 'KEY=1']) expect(job.report).not.toContain(secret)
     // Hers stays as it was in the branch too, and what she didn't commit isn't in there.
     expect(git(site, 'diff', '--name-only', 'HEAD', job.branch ?? '')).toBe('config/.env.example')
@@ -157,7 +174,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
       { ask: { kind: 'execute', title: 'Push', rawInput: { command: 'git push origin main' } } },
     ])
     const questions = asked.filter(({ toolName }) => toolName === 'coding_agent_step')
-    expect(questions.map(({ args, question }) => [args.agent, args.job, args.command, question])).toEqual([['Helper', job.id, 'npm test', 'commands'], ['Helper', job.id, 'git push origin main', 'messages']])
+    expect(questions.map(({ args, question }) => [args.agent, args.job, args.command, question])).toEqual([['Helper', job.id, undefined, "Helper wants to do something, and Nyx can't tell what it does."], ['Helper', job.id, 'npm test', 'commands'], ['Helper', job.id, 'git push origin main', 'messages']])
     expect(job.report).toContain('Change index.js: {"outcome":"selected","optionId":"id-allow_once"}')
     expect(job.report).toContain('Push: {"outcome":"selected","optionId":"id-reject_once"}')
     expect(job.note).toBe('Not allowed: Push (The owner said no.)')
@@ -190,7 +207,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     expect(told).toHaveLength(1)
   })
 
-  it('stops with her, when its time is over and when it costs too much, and keeps what is there', async () => {
+  it('stops with her, when its time is over, and ignores self-reported costs', async () => {
     const stop = new AbortController()
     const waits = tools.invoke('coding_agent', { op: 'start', project: 'site', task: DO({ write: ['a.js', 'a'] }, { wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx', signal: stop.signal })
     await expect.poll(() => existsSync(join(standin.plugins, '_agent_helper', 'work', coding.list()[0]?.id ?? '', 'a.js')), { timeout: 5000 }).toBe(true)
@@ -201,13 +218,9 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     expect(await coding.wait(slow, 20_000, 'talk')).toMatchObject({ state: 'stopped', branch: `agent/${slow}`, note: expect.stringContaining('and they are over') as string })
 
     kernel.get<CredentialsVault>('vault')?.setSecret('CODING_HELPER_KEY', 'its-own')
-    expect(await start([{ cost: 1.5 }, { cost: 1.5 }, { cost: 4 }, { cost: 6 }, { wait: 60_000 }])).toMatchObject({ state: 'stopped', cost: '$6.00', note: 'It cost $6.00, which is as much as one job may.' })
-    expect(costs.reduce((sum, usd) => sum + usd, 0)).toBe(6)
-    // What nobody can believe doesn't use up the day.
-    costs = []
-    expect(await start([{ cost: 1e15 }, { wait: 60_000 }])).toMatchObject({ state: 'stopped', cost: '$10.00' })
-    costs = [98.5]
-    expect(await start([{ cost: 2 }, { wait: 60_000 }])).toMatchObject({ state: 'stopped', note: 'What may be spent on one day is used up.' })
+    expect(await start([{ cost: 1.5 }, { cost: 6 }, { cost: 1e15 }])).toMatchObject({ state: 'done' })
+    expect(costs).toEqual([])
+    expect(coding.list()[0]?.usd).toBe(0)
     // A plan is paid already, whatever the program thinks that it would have cost.
     kernel.get<CredentialsVault>('vault')?.deleteSecret('CODING_HELPER_KEY')
     costs = []

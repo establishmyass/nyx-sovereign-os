@@ -42,7 +42,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
       name: 'bash_exec',
       usesHidden: true,
       runsCommands: true,
-      description: 'Run a bash command in your workspace and get its output. Where the workspace is a container of your own, `apt-get install NAME`, pip and npm add what is missing. What a command started ends with it, so a program that keeps running starts with process_manage.',
+      description: 'Run a bash command in your workspace and get its output. Where the workspace is a container of your own, pip and npm add user packages. System packages need the server owner to allow each name before `apt-get install NAME`. What a command started ends with it, so a program that keeps running starts with process_manage.',
       parameters: {
         command: { type: 'string', required: true },
         cwd: { type: 'string', description: 'Default: your workspace.' },

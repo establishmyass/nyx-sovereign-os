@@ -85,8 +85,9 @@ export function whyNotFolder(asked: string, homeDir: string, { isWorkspace = fal
   if (path === '/' || holds(homedir())) return isWorkspace ? 'Her workspace is your whole home folder, so nothing can be kept away from her programs.' : 'This is your whole home folder, with the keys of your other programs in it. Choose a folder in it.'
   if (holds(homeDir)) return 'Nyx keeps her memory and keys in this folder.'
   if (mayChange && (holds(PACKAGES) || holds(process.execPath))) return 'The program of Nyx herself lies in this folder.'
+  if (/^\/(?:etc|proc|sys|dev|run|boot|root|usr|bin|sbin|lib\w*|opt|var|srv)(?:\/|$)/.test(path) && isOutsideRoot(realpathSync(homeDir), path)) return 'Choose a personal folder outside system and service directories.'
   if (isWorkspace) return undefined
   if (!isOutsideRoot(realpathSync(homeDir), path)) return 'Nyx keeps her memory and keys in this folder.'
-  if (path.split('/').some(part => part.startsWith('.')) || /^\/(?:(?:etc|proc|sys|dev|run|boot|root|usr|bin|sbin|lib\w*)(?:\/|$)|(?:home|tmp|var|opt|srv|mnt|media)$)/.test(path)) return 'Settings and keys of other programs lie in such folders, so she gets none of them.'
+  if (path.split('/').some(part => part.startsWith('.')) || /^\/(?:home|tmp|mnt|media)$/.test(path)) return 'Settings and keys of other programs lie in such folders, so she gets none of them.'
   return undefined
 }

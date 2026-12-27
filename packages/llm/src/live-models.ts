@@ -14,6 +14,7 @@ export interface LiveModel {
   readonly inputPerMillion?: number
   readonly outputPerMillion?: number
   readonly cacheReadPerMillion?: number
+  readonly cacheWritePerMillion?: number
 }
 
 type Json = Readonly<Record<string, unknown>>
@@ -50,6 +51,7 @@ export function readLiveModels(body: unknown): LiveModel[] {
       inputPerMillion: perMillion(price.prompt),
       outputPerMillion: perMillion(price.completion),
       cacheReadPerMillion: perMillion(price.input_cache_read),
+      cacheWritePerMillion: perMillion(price.input_cache_write),
     }
     found.set(id, { id, ...Object.fromEntries(Object.entries(about).filter(([, value]) => value !== undefined)) } as LiveModel)
   }

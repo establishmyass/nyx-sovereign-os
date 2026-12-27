@@ -12,6 +12,8 @@ export interface SavedLogin {
   readonly id: string
   /** The host of the page where it is used, such as `github.com`. */
   readonly site: string
+  /** The exact origin when the shorter site shown in Settings omits part of the host. */
+  readonly origin?: string
   /** Other pages where the owner allowed it, such as `accounts.google.com` for `google.com`. */
   readonly alsoAt?: readonly string[]
   readonly user: string
@@ -43,12 +45,25 @@ export function domainOf(host: string): string {
 const isLookup = (host: string, path: string): boolean => /^\/(?:$|\?|(?:search|webhp|s|images|imgres|sorry|url|html|web|videos|news|ml|m)(?:[/?]|$))/.test(path) && /^(?:(?:www\.)?google\.(?:com?\.)?[a-z]{2,3}|(?:www\.)?bing\.com|(?:html\.|www\.)?duckduckgo\.com|search\.brave\.com|search\.yahoo\.com|www\.baidu\.com|(?:www\.)?ecosia\.org|(?:www\.)?startpage\.com|consent\.google\.[a-z.]+)$/.test(host.toLowerCase())
 
 /** The host of what an owner types: an address, or only the name of the site. */
-export function siteOf(address: string): string {
+function addressOf(address: string): URL {
   const text = address.trim()
   const url = URL.parse(/^[a-z][a-z\d+.-]*:\/\//i.test(text) ? text : `https://${text}`)
-  if (url === null || !/^https?:$/.test(url.protocol) || (!url.hostname.includes('.') && url.hostname !== 'localhost')) throw new LoginError('Type the address of the page where you sign in, such as github.com/login.')
-  return bare(url.hostname)
+  if (url === null || url.username || url.password || !/^https?:$/.test(url.protocol) || (!url.hostname.includes('.') && url.hostname !== 'localhost')) throw new LoginError('Type the address of the page where you sign in, such as github.com/login.')
+  return url
 }
+
+export function siteOf(address: string): string { return bare(addressOf(address).hostname) }
+
+/** A bare saved hostname always denotes the default HTTPS origin. Keep explicit ports and local HTTP distinct. */
+export function loginSite(url: URL): string { return url.protocol === 'https:' ? url.host : url.origin }
+
+function checkedAddress(address: string): URL {
+  const url = addressOf(address)
+  if (url.protocol !== 'https:' && url.hostname !== 'localhost') throw new LoginError("This login isn't for that page without https. Nothing was filled in.")
+  return url
+}
+
+function originOf(login: SavedLogin): string { return login.origin ?? addressOf(login.site).origin }
 
 /** The key of an authenticator app, as a site shows it: letters in groups, or a whole otpauth:// address. */
 function codeKey(text: string): string {
@@ -73,21 +88,25 @@ export class LoginBook {
 
   /** Save a new one, or change one by its id. An empty password keeps the old one. */
   save(input: { readonly id?: string, readonly site: string, readonly user: string, readonly password: string, readonly code?: string, readonly isHers?: boolean }): SavedLogin {
-    const site = siteOf(input.site)
     const old = this.list().find(login => login.id === input.id)
+    // Settings sends the short label back when only the username or password changes.
+    const url = checkedAddress(old?.site === input.site && old.origin ? old.origin : input.site)
+    const site = url.protocol === 'https:' ? bare(url.hostname) + (url.port ? `:${url.port}` : '') : url.origin
+    const moved = old !== undefined && originOf(old) !== url.origin
     const user = input.user.trim().slice(0, 200)
     if (input.password === '' && old === undefined) throw new LoginError('The password is missing.')
     if (input.password.length > 500) throw new LoginError('This password is too long.')
     // What belongs to one site must not travel along to another.
-    if (old !== undefined && old.site !== site && input.password === '') throw new LoginError('For another site, type the password again.')
+    if (moved && input.password === '') throw new LoginError('For another site, type the password again.')
     const id = old?.id ?? randomBytes(5).toString('hex')
     const code = input.code === undefined ? undefined : codeKey(input.code)
     if (input.password !== '') this.vault().setSecret(passwordName(id), input.password)
     if (code !== undefined && code !== '') this.vault().setSecret(codeName(id), code)
-    else if (code === '' || (old !== undefined && old.site !== site)) this.vault().deleteSecret(codeName(id))
+    else if (code === '' || moved) this.vault().deleteSecret(codeName(id))
     const login: SavedLogin = {
       id, site, user, savedAt: Date.now(), hasCode: this.vault().has(codeName(id)),
-      ...(old?.site === site && old.alsoAt !== undefined ? { alsoAt: old.alsoAt } : {}),
+      ...(site === loginSite(url) ? {} : { origin: url.origin }),
+      ...(!moved && old?.alsoAt !== undefined ? { alsoAt: old.alsoAt } : {}),
       ...(input.isHers === true || old?.isHers === true ? { isHers: true } : {}),
     }
     this.settings().set(SETTING, [...this.list().filter(item => item.id !== id), login])
@@ -102,10 +121,16 @@ export class LoginBook {
 
   /** The owner allowed this login on one more page. */
   allowAt(id: string, host: string): void {
-    this.settings().set(SETTING, this.list().map(login => login.id === id ? { ...login, alsoAt: [...new Set([...login.alsoAt ?? [], bare(host)])] } : login))
+    const site = loginSite(checkedAddress(host))
+    this.settings().set(SETTING, this.list().map(login => login.id === id ? { ...login, alsoAt: [...new Set([...login.alsoAt ?? [], site])] } : login))
   }
 
-  isFor(login: SavedLogin, host: string): boolean { return login.site === bare(host) || login.alsoAt?.includes(bare(host)) === true }
+  isFor(login: SavedLogin, address: string): boolean {
+    try {
+      const page = checkedAddress(address)
+      return originOf(login) === page.origin || login.alsoAt?.includes(loginSite(page)) === true
+    } catch { return false }
+  }
 
   /** The owner used this site in her browser with their own hands, so they may be signed in there. */
   noteUse(host: string, path = '/'): void {
@@ -117,7 +142,8 @@ export class LoginBook {
   /** They used it, or saved a login for it: whoever signs in at accounts.example.com is signed in at mail.example.com too. */
   isUsedByOwner(host: string, path = '/'): boolean {
     const site = domainOf(host)
-    return !isLookup(host, path) && site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(at => domainOf(at) === site)))
+    const sameSite = (at: string) => domainOf(URL.parse(at.startsWith('http://') ? at : `https://${at}`)?.hostname ?? '') === site
+    return !isLookup(host, path) && site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(sameSite)))
   }
   private used(): string[] {
     const saved = this.settings().get(USED)
@@ -126,6 +152,15 @@ export class LoginBook {
 
   /** Whether this is one of the saved passwords, wherever it turned up. */
   isPassword(words: string): boolean { return words !== '' && this.list().some(login => this.vault().resolve(passwordName(login.id)) === words) }
+
+  /** Only the server compares saved passwords. Never hand the page a list of secrets. */
+  maskPasswords(text: string, extra: readonly string[] = []): string {
+    const saved = this.list().map(login => this.vault().resolve(passwordName(login.id)) ?? '')
+    for (const value of [...saved, ...extra].sort((a, b) => b.length - a.length)) {
+      if (value && text.includes(value)) text = text.replaceAll(value, '•••')
+    }
+    return text
+  }
 
   secrets(id: string): LoginSecrets {
     const code = this.vault().resolve(codeName(id))

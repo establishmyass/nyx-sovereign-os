@@ -28,7 +28,7 @@ describe('the way out', () => {
   const controls = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://router')
     const say = (status: number, body: object): void => { res.writeHead(status); res.end(JSON.stringify(body)) }
-    if (url.pathname === '/lookup') say(200, { addresses: url.searchParams.get('own') === '1' ? ['203.0.113.5'] : [] })
+    if (url.pathname === '/lookup') say(200, { addresses: url.searchParams.get('name') === 'direct.example' && !url.searchParams.has('own') ? ['203.0.113.5'] : [] })
     else if (url.pathname === '/why') say(200, url.searchParams.get('host') === 'closed.example' ? { reason: 'proxy-down', words: 'The proxy is down.' } : { at: '0001-01-01T00:00:00Z' })
     else say(400, { error: 'These rules make no sense.' })
   })
@@ -115,7 +115,7 @@ describe('the way out', () => {
   it('asks the router for the addresses of a name, and passes on its no', async () => {
     const way = readWayOut()!
     expect(await lookUpThrough(way, 'nyx.example')).toEqual([])
-    expect(await lookUpThrough(way, 'nyx.example', { isHerOwn: true })).toEqual(['203.0.113.5'])
+    expect(await lookUpThrough(way, 'direct.example')).toEqual(['203.0.113.5'])
     await expect(askRouter(socket, 'PUT', '/settings', {})).rejects.toThrow('These rules make no sense.')
     await expect(askRouter(join(folder, 'gone'), 'GET', '/status')).rejects.toThrow('nyx logs egress')
   })

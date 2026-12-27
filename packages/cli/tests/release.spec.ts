@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const SCRIPT = join(import.meta.dirname, '../../../scripts/release.sh')
-const DESKTOP = ['linux-amd64.deb', 'linux-amd64.AppImage', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-1.0.0-${kind}`)
+const DESKTOP = ['linux-amd64.deb', 'linux-amd64.AppImage', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-4.1.0-${kind}`)
 
 let folder = ''
 const at = (path: string): string => join(folder, path)
@@ -34,6 +34,7 @@ describe('a release', () => {
     writeFileSync(at('files/nyx-android.apk'), 'apk')
     expect(release().status).toBe(0)
     const asked = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
+    expect(asked).toContain('--draft')
     expect(asked.slice(0, 3)).toEqual(['release', 'create', 'v4.1.0'])
     expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', 'nyx-android.apk', ...DESKTOP].sort())
     execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
@@ -41,6 +42,19 @@ describe('a release', () => {
     const notes = readFileSync(at('notes'), 'utf8')
     expect(notes).toContain('`.AppImage`')
     expect(notes).toContain('https://github.com/someone/nyx/blob/v4.1.0/apps/desktop/README.md')
+  })
+
+  it('can run twice without including stale files or hashing the manifest itself', () => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    writeFileSync(at('files/nyx-desktop-1.0.0-mac-intel.dmg'), 'old')
+    writeFileSync(at('files/notes.txt'), 'left over')
+    expect(release().status).toBe(0)
+    const first = readFileSync(at('files/SHA256SUMS.txt'), 'utf8')
+    expect(release().status).toBe(0)
+    expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8')).toBe(first)
+    expect(readFileSync(at('asked'), 'utf8')).not.toMatch(/notes\.txt|1\.0\.0/)
+    rmSync(at('files/nyx-desktop-4.1.0-mac-intel.dmg'))
+    expect(release().status).toBe(1)
   })
 
   it('stops before publication if the signed APK is absent', () => {
@@ -58,7 +72,7 @@ describe('a release', () => {
   })
 
   it('isn\'t made when an app for one system is missing', () => {
-    rmSync(at('files/nyx-desktop-1.0.0-mac-intel.dmg'))
+    rmSync(at('files/nyx-desktop-4.1.0-mac-intel.dmg'))
     const { status, stdout } = release()
     expect([status, stdout]).toEqual([1, 'There is no file for mac-intel.dmg.\n'])
     expect(existsSync(at('asked'))).toBe(false)

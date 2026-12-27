@@ -132,7 +132,7 @@ public final class EverydayTest {
         phone.untilPage("The page gets dark", "matchMedia('(prefers-color-scheme: dark)').matches");
         phone.picture("07-dark");
         MainActivity screen = phone.onScreen(MainActivity.class);
-        Phone.until("The bars get dark", () -> android.graphics.Color.luminance(((android.graphics.drawable.ColorDrawable) screen.findViewById(R.id.root).getBackground()).getColor()) < 0.1);
+        Phone.until("The bars get dark", () -> android.graphics.Color.luminance(((android.graphics.drawable.ColorDrawable) screen.findViewById(android.R.id.content).getBackground()).getColor()) < 0.1);
         phone.device.setOrientationLeft();
         phone.untilPage("The page gets wide", "innerWidth > innerHeight");
         phone.picture("08-sideways");

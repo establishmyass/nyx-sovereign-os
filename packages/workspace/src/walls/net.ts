@@ -5,7 +5,7 @@
  */
 
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { connect, isIP, type Socket } from 'node:net'
+import { BlockList, connect, isIP, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { INWARD_PORT } from './ports.ts'
@@ -27,7 +27,13 @@ export interface NetOptions {
 class NotThereError extends Error {}
 
 /** An address of this very computer, also one that everybody on the internet can reach. */
-const isThisComputer = (ip: string): boolean => Object.values(networkInterfaces()).some(all => all?.some(({ address }) => address === ip) === true)
+export function isThisComputer(ip: string, interfaces = networkInterfaces()): boolean {
+  const local = new BlockList()
+  for (const addresses of Object.values(interfaces)) {
+    for (const { address, family } of addresses ?? []) local.addAddress(address.split('%')[0]!, family === 'IPv6' ? 'ipv6' : 'ipv4')
+  }
+  return local.check(ip.split('%')[0]!, isIP(ip) === 6 ? 'ipv6' : 'ipv4')
+}
 
 /** `example.com:443`, `[2001:db8::1]:443` or `example.com`. */
 function readGoal(goal: string, usual: number): { readonly host: string, readonly port: number } | undefined {

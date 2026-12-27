@@ -171,12 +171,16 @@ describe('the user of a plugin', () => {
     expect(cleared).toEqual([20_001])
     expect(['notes', 'home'].map(name => userOf(list, name))).toEqual([20_004, 20_002])
     expect(readFileSync(list, 'utf8')).toBe('- 20001\nhome 20002\n__proto__ 20003\nnotes 20004\n')
-    for (const bad of ['notes 0\n', 'notes 10003\n', 'notes 20001', 'notes 20001\nho', 'notes 20000\n', 'x 30000\n']) {
+    for (const bad of ['notes 0\n', 'notes 10003\n', 'notes 20001', 'notes 20001\nho', 'notes 20000\n', 'x 60000\n', 'a 20001\nb 20001\n', 'a 20001\na 20002\n']) {
       writeFileSync(list, bad)
       if (bad === 'notes 20001') expect(userOf(list, 'home')).toBe(20_002)
       else expect(() => userOf(list, 'home'), bad).toThrow('damaged')
     }
-    writeFileSync(list, 'last 29999\n')
+    writeFileSync(list, '- 20001\n- 29998\nlast 29999\n')
+    await forgetPlugin(list, 'last', () => {})
+    expect(userOf(list, 'firstnew')).toBe(30_000)
+    expect(readFileSync(list, 'utf8')).toBe('- 29999\nfirstnew 30000\n')
+    writeFileSync(list, 'last 59999\n')
     expect(() => userOf(list, 'home')).toThrow('too many')
     rmSync(folder, { recursive: true, force: true })
   })

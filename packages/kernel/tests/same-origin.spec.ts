@@ -14,7 +14,10 @@ describe('whether her own page sent a request', () => {
     expect(isOwn({ host: 'nyx.example', origin: page })).toBe(true)
     expect(isOwn({ host: 'nyx.example', referer: `${page}/settings` })).toBe(true)
     expect(isOwn({ host: '127.0.0.1:3080', origin: 'http://127.0.0.1:3080' })).toBe(true)
-    expect(isOwn({ host: 'nyx.example' })).toBe(true)
+    expect(isOwn({ host: 'nyx.example', 'content-type': 'application/json; charset=utf-8' })).toBe(true)
+    expect(isOwn({ host: 'nyx.example' })).toBe(false)
+    expect(isOwn({ host: 'nyx.example', 'content-type': 'text/plain', cookie: 'nyx_session=test' })).toBe(false)
+    expect(isOwn({ host: 'nyx.example', 'content-type': 'application/json', 'sec-fetch-site': 'none' })).toBe(false)
   })
 
   it('keeps every other website out, whatever stands beside it', () => {

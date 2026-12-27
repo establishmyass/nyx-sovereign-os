@@ -102,12 +102,27 @@ export async function readFileFrom(response: Response): Promise<Buffer> {
  * @param hosts names, or endings that begin with a dot
  */
 export async function fetchFile(address: string, hosts: readonly string[], { fetchFn, headers = {} }: { readonly fetchFn: typeof fetch, readonly headers?: Record<string, string> }): Promise<Buffer> {
-  const url = URL.canParse(address) ? new URL(address) : undefined
-  if (url?.protocol !== 'https:' || !hosts.some(host => host.startsWith('.') ? url.hostname.endsWith(host) : url.hostname === host)) throw new Error('The file is at an address that isn\'t the app\'s own.')
-  const response = await fetchFn(address, { headers, signal: AbortSignal.timeout(60_000) })
-  // Without the right to see files, some apps send her to their sign-in page instead of saying no.
-  if (response.redirected && /text\/html/.test(response.headers.get('content-type') ?? '')) throw new Error('She may not open files there.')
-  return readFileFrom(response)
+  let url = URL.parse(address)
+  const first = url?.origin
+  const signal = AbortSignal.timeout(60_000)
+  for (let hop = 0; hop <= 4; hop += 1) {
+    const hostname = url?.hostname ?? ''
+    if (url?.protocol !== 'https:' || url.username || url.password || url.port || !hosts.some(host => host.startsWith('.') ? hostname.endsWith(host) : hostname === host)) throw new Error('The file is at an address that isn\'t the app\'s own.')
+    const response = await fetchFn(url.href, { headers: url.origin === first ? headers : {}, redirect: 'manual', signal })
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const next = response.headers.get('location')
+      await response.body?.cancel()
+      if (!next) break
+      url = URL.parse(next, url)
+      continue
+    }
+    if (response.redirected || (hop > 0 && /text\/html/.test(response.headers.get('content-type') ?? ''))) {
+      await response.body?.cancel()
+      break
+    }
+    return readFileFrom(response)
+  }
+  throw new Error('She may not open files there.')
 }
 
 /** Only Telegram and Discord make a link out of words with an address behind them. Elsewhere the pages stand below the answer, each once. */

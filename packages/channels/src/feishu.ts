@@ -3,12 +3,31 @@
  * @module @nyx-os/channels/feishu
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { ChatProblem, readFileFrom, sessionIn, type ChatFile, type ChatMessage } from './chat.ts'
 import { sendPieces } from './pieces.ts'
 
 export const FEISHU_API = 'https://open.feishu.cn'
 export const LARK_API = 'https://open.larksuite.com'
+
+/** Feishu event subscriptions sign the original request bytes. This is separate from a custom bot's outgoing HMAC. */
+export function verifyFeishuCall(raw: Buffer, key: string, timestamp: string, nonce: string, signature: string, now = Date.now()): boolean {
+  if (!key || !/^\d{10}$/.test(timestamp) || Math.abs(now - Number(timestamp) * 1000) > 300_000 ||
+      !nonce || nonce.length > 256 || !/^[a-f\d]{64}$/i.test(signature)) return false
+  const expected = createHash('sha256').update(timestamp).update(nonce).update(key).update(raw).digest()
+  return timingSafeEqual(expected, Buffer.from(signature, 'hex'))
+}
+
+/** Open only a verified envelope. Feishu prefixes the ciphertext with a 16-byte IV. */
+export function openFeishuEvent(encrypted: unknown, key: string): Buffer | undefined {
+  if (typeof encrypted !== 'string' || !key) return undefined
+  try {
+    const bytes = Buffer.from(encrypted, 'base64')
+    if (bytes.length < 32 || bytes.length % 16 !== 0) return undefined
+    const cipher = createDecipheriv('aes-256-cbc', createHash('sha256').update(key).digest(), bytes.subarray(0, 16))
+    return Buffer.concat([cipher.update(bytes.subarray(16)), cipher.final()])
+  } catch { return undefined }
+}
 
 /** How she reaches the owner's app at Feishu. */
 export interface FeishuWay {
@@ -147,7 +166,7 @@ export function readFeishuEvent(body: Record<string, unknown>, way: FeishuWay): 
   const messageId = String(msg.message_id ?? '')
   const load = (key: string, type: 'image' | 'file') => async (): Promise<Buffer> => readFileFrom(await way.fetchFn(
     `${way.api}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(key)}?type=${type}`,
-    { headers: { authorization: `Bearer ${await feishuToken(way)}` }, signal: AbortSignal.timeout(60_000) },
+    { headers: { authorization: `Bearer ${await feishuToken(way)}` }, redirect: 'error', signal: AbortSignal.timeout(60_000) },
   ))
   const image = (key: string): ChatFile => ({ kind: 'image', mimeType: 'image/jpeg', load: load(key, 'image') })
   // Several messages that were passed on together come with a word in this place, and without what they say.

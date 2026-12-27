@@ -4,7 +4,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 #
-# You need a domain whose DNS records you can change. It installs Docker if it is missing, gets her code into /opt/nyx and
+# You need a domain whose DNS records you can change. It installs Docker and age if missing, gets her code into /opt/nyx and
 # builds her. Then it asks only for the domain. First sign-in and the AI model are set in the app. Run this again
 # at any time to update her. Her memory,
 # chats and settings stay.
@@ -153,12 +153,14 @@ nyx_make_env() {
 }
 
 nyx_make_command() {
-  local command_file=/usr/local/bin/nyx
-  if [ -e "$command_file" ] && ! grep -q 'deploy/vps/sovereignctl' "$command_file"; then
+  local command_file=/usr/local/bin/nyx control
+  if [ -L "$command_file" ] || { [ -e "$command_file" ] && ! grep -q 'deploy/vps/sovereignctl' "$command_file"; }; then
     nyx_say "$command_file is another program, so I left it alone. Use $NYX_DIR/deploy/vps/sovereignctl instead of 'nyx'."
     return 0
   fi
-  printf '#!/bin/sh\n# Looks after Nyx on this server. "nyx help" shows what it can do.\n[ "$(id -u)" -eq 0 ] || exec sudo SSH_CONNECTION="$SSH_CONNECTION" "$0" "$@"\nexec bash %s/deploy/vps/sovereignctl "$@"\n' "$NYX_DIR" >"$command_file"
+  # %q quotes one Bash word. Keep the absolute path even when the installer used a relative directory.
+  control="$(cd -- "$NYX_DIR" && pwd -P)/deploy/vps/sovereignctl"
+  printf '#!/bin/bash\n# Looks after Nyx on this server. "nyx help" shows what it can do.\n[ "$(id -u)" -eq 0 ] || exec sudo SSH_CONNECTION="$SSH_CONNECTION" "$0" "$@"\nexec bash %q "$@"\n' "$control" >"$command_file"
   chmod 755 "$command_file"
 }
 
@@ -186,6 +188,7 @@ nyx_main() {
     nyx_stop "NYX_DOMAIN has to be a name like nyx.example.com, and not '$NYX_DOMAIN'."
   fi
 
+  if [[ "$NYX_DIR" == *[[:cntrl:]]* ]]; then nyx_stop "Use an installation directory without control characters."; fi
   local memory_mb disk_mb is_new=true
   memory_mb=$(($(awk '/^MemTotal:/ { print $2 }' /proc/meminfo) / 1024))
   disk_mb=$(($(df -Pk /var | awk 'NR == 2 { print $4 }') / 1024))
@@ -201,7 +204,7 @@ nyx_main() {
     nyx_say "You need a domain whose DNS records you can change, such as nyx.example.com."
     nyx_say ""
     nyx_say "What changes on this server:"
-    nyx_say "  - Docker, if it isn't here yet"
+    nyx_say "  - Docker and age for encrypted recovery copies, if missing"
     nyx_say "  - her code in $NYX_DIR, and her data in Docker's own storage"
     nyx_say "  - the command 'nyx', to look after her"
     nyx_say "  - the public list of app checksums from GitHub Releases, if available"
@@ -225,10 +228,10 @@ nyx_main() {
   nyx_ask_yes "Go on?" || nyx_stop "Stopped. Nothing was changed."
 
   # ── What she needs ──
-  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
-    nyx_step "Installing git and curl"
+  if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v age >/dev/null 2>&1 || ! command -v age-keygen >/dev/null 2>&1 || [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
+    nyx_step "Installing git, curl and age"
     nyx_apt update
-    nyx_apt install -y git curl ca-certificates
+    nyx_apt install -y git curl ca-certificates age
   fi
   nyx_install_docker
   nyx_check_ports
@@ -245,6 +248,10 @@ nyx_main() {
     backup_out="$(bash "$control" backup)"
     printf '%s\n' "$backup_out"
     backup_file="$(printf '%s\n' "$backup_out" | sed -n 's/^Backup created: //p' | tail -n 1)"
+    if [[ "$backup_file" == "$NYX_DIR/deploy/vps/backups/"*.tar.gz ]] && [ -f "$backup_file" ] && [ ! -L "$backup_file" ]; then
+      chmod 600 -- "$backup_file"
+      nyx_say "The previous version made an unencrypted rollback copy. Store it privately after the update."
+    fi
   fi
   nyx_get_code
   nyx_make_env

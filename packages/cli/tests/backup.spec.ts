@@ -12,7 +12,8 @@ import { runSetup } from '../src/setup.ts'
 const PHRASE = 'seven quiet moons'
 const HOUR = 3_600_000
 
-describe('backups', () => {
+// Several round trips use the production scrypt cost, even on shared CI runners.
+describe('backups', { timeout: 20_000 }, () => {
   let folder: string
   let home: string
   let os: NyxOsInstance | undefined
@@ -38,6 +39,47 @@ describe('backups', () => {
     const restored = await boot(other, env)
     expect(restored.auth.isSetUp).toBe(false)
     expect(restored.auth.firstLink()).toBeUndefined()
+  })
+
+  it('authenticates the backup metadata and payload before extraction', async () => {
+    mkdirSync(home)
+    writeFileSync(join(home, 'settings.json'), '{}')
+    const outPath = join(folder, 'fresh.nyxbak')
+    await exportSovereignBackup({ homeDir: home, outPath, passphrase: PHRASE })
+    const bytes = readFileSync(outPath)
+    const header = JSON.parse(bytes.subarray(0, bytes.indexOf(10)).toString())
+    expect(header.format).toBe('nyx-backup-v3')
+    header.createdAt++
+    writeFileSync(outPath, Buffer.concat([Buffer.from(JSON.stringify(header)), bytes.subarray(bytes.indexOf(10))]))
+    const restored = join(folder, 'restored')
+    await expect(importSovereignBackup({ homeDir: restored, inPath: outPath, passphrase: PHRASE })).rejects.toThrow('damaged')
+    expect(existsSync(join(restored, 'settings.json'))).toBe(false)
+    expect(readdirSync(restored).filter(file => file.startsWith('.restoring-'))).toEqual([])
+  })
+
+  it('restores the per-installation salt of a nightly backup without including the master secret', async () => {
+    const env = { NYX_MASTER_KEY: 'test key for nightly backup' }
+    const original = await boot(home, env)
+    original.vault.setSecret('TEST_TOKEN', 'preserved')
+    const sealed = original.vault.seal('known', 'sample')
+    await stop()
+    const before = process.env.NYX_MASTER_KEY
+    process.env.NYX_MASTER_KEY = env.NYX_MASTER_KEY
+    const outPath = join(folder, 'nightly.nyxbak')
+    const other = join(folder, 'restored')
+    try {
+      await exportSovereignBackup({ homeDir: home, outPath })
+      await importSovereignBackup({ homeDir: other, inPath: outPath })
+    } finally {
+      if (before === undefined) delete process.env.NYX_MASTER_KEY
+      else process.env.NYX_MASTER_KEY = before
+    }
+    expect(existsSync(join(other, '.master.key'))).toBe(false)
+    expect(existsSync(join(other, '.old-keys'))).toBe(false)
+    expect(readFileSync(join(other, '.master.salt'))).toEqual(readFileSync(join(home, '.master.salt')))
+    const restored = await boot(other, env)
+    expect(restored.vault.resolve('TEST_TOKEN')).toBe('preserved')
+    expect(restored.vault.unseal(sealed, 'sample')).toBe('known')
   })
 
   it('brings everything back on another server, also with another key there', async () => {
@@ -219,10 +261,10 @@ describe('backups', () => {
     expect(await isWithout(os)).toBe(true)
   })
 
-  it('gives the owner a copy only with their password and a code', async () => {
+  it('gives a copy only to the device that confirmed the owner with a password and code', async () => {
     const nyx = await boot(home)
     const post = async (path: string, body: object, cookie = ''): Promise<{ status: number, data: any, cookie: string }> => {
-      const res = await fetch(`${nyx.http.baseUrl}${path}`, { method: 'POST', headers: { cookie }, body: JSON.stringify(body) })
+      const res = await fetch(`${nyx.http.baseUrl}${path}`, { method: 'POST', headers: { cookie, origin: nyx.http.baseUrl, 'content-type': 'application/json' }, body: JSON.stringify(body) })
       return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
     }
     const password = 'quiet moon over water'
@@ -236,6 +278,10 @@ describe('backups', () => {
     expect(readdirSync(home).includes('backups') ? readdirSync(join(home, 'backups')) : []).toEqual([])
     const { data: { id } } = await post('/api/backup/copy', { passphrase: PHRASE, password, code: recovery }, cookie)
     expect((await fetch(`${nyx.http.baseUrl}/api/backup/copy?id=${id}`)).status).toBe(401)
+    const other = nyx.auth.addDevice({ name: 'Another phone' })
+    const otherHeaders = { authorization: `Bearer ${other.key}` }
+    expect((await fetch(`${nyx.http.baseUrl}/api/backup`, { headers: otherHeaders })).status).toBe(200)
+    expect((await fetch(`${nyx.http.baseUrl}/api/backup/copy?id=${id}`, { headers: otherHeaders })).status).toBe(404)
     const res = await fetch(`${nyx.http.baseUrl}/api/backup/copy?id=${id}`, { headers: { cookie } })
     expect(res.headers.get('content-disposition')).toMatch(/nyx-[\d-]+\.nyxbak/)
     const copy = join(folder, 'mine.nyxbak')

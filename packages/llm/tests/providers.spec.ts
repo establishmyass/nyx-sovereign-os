@@ -67,6 +67,21 @@ describe('what each provider demands', () => {
     expect(standin.dropped.count).toBe(0)
   })
 
+  it.each([
+    ['anthropic', 'claude-sonnet-5-6', startClaude, '/gateway/v1', '/messages'],
+    ['google', 'gemini-4-neon', startGemini, '/gateway/v1beta', '/models/gemini-4-neon:streamGenerateContent?alt=sse'],
+  ] as const)('%s keeps one API version for model discovery and streaming', async (provider, model, start, prefix, path) => {
+    const { llm, standin } = await connect(provider, start(() => ({ text: 'Hello.' })), prefix + '/')
+    const { models } = await llm.inspectModels(await llm.resolveEndpoint(`${provider}/${model}`), async url => {
+      expect(new URL(String(url)).pathname).toBe(prefix + '/models')
+      return Response.json({ data: [{ id: model }] })
+    })
+    expect(models).toEqual([{ id: model }])
+    const answer = await ask(llm, `${provider}/${model}`, [{ role: 'user', content: 'Hi' }])
+    expect(answerOf(answer).content).toBe('Hello.')
+    expect(standin.asked[0]?.path).toBe(prefix + path)
+  })
+
   it('lets each provider go on with a call that another one made', async () => {
     const made: LlmMessage[] = [
       { role: 'user', content: 'Read a.txt' },
@@ -137,6 +152,8 @@ describe('what each provider demands', () => {
     expect(effort('openai', 'gpt-5.4', 'max')).toBe('high')
     expect(effort('openai', 'gpt-4o', 'high')).toBeUndefined()
     expect(effort('xai', 'grok-4.7', 'max')).toBe('high')
+    expect(effort('xai', 'grok-4.7-latest', 'max')).toBe('high')
+    expect(effort('xai', 'grok-4.3-2026-04-17', 'max')).toBe('medium')
     expect(effort('xai', 'grok-4.3', 'high')).toBe('medium')
     expect(effort('xai', 'grok-4.3', 'low')).toBe('low')
     expect(effort('xai', 'grok-4.20-0309-non-reasoning', 'low')).toBeUndefined()
@@ -171,17 +188,23 @@ describe('what each provider demands', () => {
     expect(await llm.tryRoute('openai/gpt-6-luna')).toMatchObject({ works: false, problem: { kind: 'cut-off' } })
   })
 
-  it('OpenAI: an address of the owner\'s own that speaks only the older way still works', async () => {
+  it.each(['openai', 'openai-codex', 'chatgpt-api'])('%s keeps the OpenAI token limit on a chat-only gateway', async provider => {
     const paths: string[] = []
-    const server = createServer((req, res) => {
+    let payload: Json = {}
+    const server = createServer(async (req, res) => {
       paths.push(req.url ?? '')
       if (req.url !== '/v1/chat/completions') { res.writeHead(404).end('{"error":{"message":"Not Found"}}'); return }
+      let body = ''
+      for await (const data of req) body += String(data)
+      payload = JSON.parse(body) as Json
       res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: {"choices":[{"delta":{"content":"Hi."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
     })
     const llm = new NyxLlmService()
     const url = await listen(server)
-    llm.setDynamicEndpointResolver('openai', model => ({ provider: 'openai', model, baseUrl: `${url}/v1`, apiKey: 'k' }))
-    expect(await llm.tryRoute('openai/my-model')).toMatchObject({ works: true, text: 'Hi.' })
+    llm.setDynamicEndpointResolver(provider, model => ({ provider, model, baseUrl: `${url}/v1`, apiKey: 'k' }))
+    expect(await llm.tryRoute(`${provider}/my-model`)).toMatchObject({ works: true, text: 'Hi.' })
+    expect(payload).toMatchObject({ max_completion_tokens: 256, reasoning_effort: 'low' })
+    expect(payload).not.toHaveProperty('max_tokens')
     expect(paths).toEqual(['/v1/responses', '/v1/chat/completions'])
   })
 

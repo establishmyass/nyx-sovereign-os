@@ -19,7 +19,7 @@ import { NyxMeshService } from '@nyx-os/mesh'
 import { NyxRouterService } from '@nyx-os/router'
 import { AUTONOMY_PRESETS, DEFAULT_POLICY_GROUPS, readOwnChoices } from '@nyx-os/sentinel'
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
-import { CHOICE_IDS, OUTSIDE_SETTING, PLUGIN_PICKS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, thinksWith, tiersOf, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
+import { OUTSIDE_SETTING, PLUGIN_PICKS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, thinksWith, tiersOf, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 import { readDailyLimit } from './daily-limit.ts'
 import { memoryPlaces } from './her-memory.ts'
 import { Questions, SetupStopped, WentBack } from './setup-questions.ts'
@@ -35,7 +35,7 @@ export class SetupProblem extends Error {}
 /** Where a name leads, or nothing while nobody knows it. */
 const readAddresses = async (domain: string): Promise<string[]> => {
   const wayOut = readWayOut()
-  return (wayOut === undefined ? lookup(domain, { all: true }).then(found => found.map(item => item.address)) : lookUpThrough(wayOut, domain, { isHerOwn: true })).catch(() => [])
+  return (wayOut === undefined ? lookup(domain, { all: true }).then(found => found.map(item => item.address)) : lookUpThrough(wayOut, domain)).catch(() => [])
 }
 
 /** The domain that the owner chose, or the one in the server's own settings. */
@@ -282,22 +282,50 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         if (now === '') record.pass('model')
         return
       }
+      const roles = router.listRoleRoutes()
+      const current = roles.find(entry => entry.role === 'coordinator')
+      // Rotating a key must never change a manual route, the effort or the owner's routing strategy.
+      const keep = current?.primaryRoute.startsWith(`${pair.provider}/`) && (now !== '' || current.isByHand) ? current : undefined
+      const route = keep?.primaryRoute ?? pair.fast
+      const effort = keep?.effort ?? (route === 'deepseek/deepseek-flash' || route === 'google/gemini-4-neon' ? 'max' : '')
+      const strategy = now === '' || roles.some(entry => entry.isByHand) ? 'custom' : readModelChoice(router)
+      const endpoint = await llm.resolveEndpoint(route, true)
+      const recipient = new URL(endpoint.baseUrl).origin
       steps([`Open ${keyPage(pair.provider)} and sign in.`, ...(pair.pay === undefined ? [] : [pair.pay]), 'Create an API key and paste it below. It is stored encrypted.'])
+      questions.tell(`One short test of ${route} at ${recipient} may cost money. No chats or memories are sent.`)
+      if (keep) questions.tell('Your model settings will stay the same.')
+      else if (strategy === 'custom') questions.tell('This model will handle all roles without fallback.')
+      else questions.tell(`Your ${strategy} model strategy will stay in place.`)
       for (;;) {
         const key = await askKey(`${pair.label} API key`)
         if (key === '') break
-        const trial = await questions.spin(`Testing ${pair.label} API key…`, () => llm.tryRoute(pair.fast, { apiKey: key }))
-        if (!trial.works && trial.problem.kind === 'budget') { questions.bad(trial.problem.words); return }
-        if (!trial.works && (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) {
-          questions.bad(`${pair.label} refuses this key. Copy it again.`)
-          continue
+        const trial = await questions.spin(`Testing ${pair.label} API key…`, () => llm.tryRoute(route, { endpoint: { ...endpoint, apiKey: key }, ...(effort ? { effort } : {}) }))
+        if (!trial.works) {
+          if (trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed') {
+            questions.bad(`${pair.label} refuses this key. Copy it again.`)
+            continue
+          }
+          questions.bad(trial.problem.kind === 'other' ? 'No reply. Check the address and model ID.' : trial.problem.words)
+          questions.bad('Nothing was saved. Try again when the model is available.')
+          return
         }
-        vault.setSecret(pair.key, key)
-        const choice = CHOICE_IDS.find(id => id === readModelChoice(router)) ?? 'mixed'
-        chooseModels(router, pair, choice)
-        const { primaryRoute } = router.resolveRolePlan('coordinator')
-        report(record.keep('model', trial.works ? { state: 'works', words: `${pair.label} answers, and your key works.` } : { state: 'broken', words: trial.problem.words }, primaryRoute))
-        if (trial.works) questions.tell(`She says: ${trial.text}`)
+        if (JSON.stringify(roles) !== JSON.stringify(router.listRoleRoutes()) || (await llm.resolveEndpoint(route, true)).baseUrl !== endpoint.baseUrl) {
+          questions.bad('The destination changed. Check it again.')
+          return
+        }
+        const previous = vault.listVaultKeys().includes(pair.key) ? vault.resolve(pair.key) : undefined
+        try {
+          vault.setSecret(pair.key, key)
+          if (!keep) {
+            if (strategy === 'custom') router.useOnly(route, effort)
+            else chooseModels(router, pair, strategy)
+          }
+        } catch (error) {
+          if (previous === undefined) vault.deleteSecret(pair.key)
+          else vault.setSecret(pair.key, previous)
+          throw error
+        }
+        report(record.keep('model', { state: 'works', words: `${pair.label} answers, and your key works.` }, router.resolveRolePlan('coordinator').primaryRoute))
         await setLimit()
         return
       }

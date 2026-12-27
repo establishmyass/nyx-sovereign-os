@@ -9,7 +9,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 const MAX_SYMLINK_HOPS = 32
 
 const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
-  /\.master\.key$/i,
+  /\.master\.(?:key|salt)$/i,
   /(?:^|\/)\.old-keys$/i,
   /vault\.enc\.json$/i,
   // Her owner's sign-in, audit ledger, and approval store.
@@ -18,7 +18,7 @@ const FORBIDDEN_PATH_PATTERNS: readonly RegExp[] = [
   /(?:^|\/)approvals\.sqlite(?:-wal|-shm|-journal)?$/i,
   /(?:^|\/)\.nyx-os\/(?:settings\.json|state(?:\/.*)?)$/i,
   /^\/etc\/shadow$/i,
-  /^\/proc\/(?:self|\d+)\/environ$/i,
+  /^\/proc\/(?:self|thread-self|\d+)(?:\/task\/\d+)?\/environ$/i,
   /(?:^|\/)\.ssh\/(?:id_(?:rsa|ed25519|ecdsa|dsa)|authorized_keys)$/i,
 ]
 

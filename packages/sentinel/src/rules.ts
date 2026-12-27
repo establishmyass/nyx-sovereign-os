@@ -22,7 +22,7 @@ const CATASTROPHIC_ARG_PATTERNS: readonly PatternCheck[] = [
   { label: 'filesystem formatting command (mkfs)', regex: /\bmkfs(?:\.[a-z0-9]+)?\b/ },
   { label: 'raw disk overwrite via dd', regex: /\bdd\b[^\n]*\bof=\/dev\// },
   { label: 'access to /etc/shadow password database', regex: /\/etc\/shadow\b/ },
-  { label: 'direct access to Nyx OS encrypted vault or master key', regex: /(?:\$NYX_HOME|~\/\.nyx-os|\/data\/sovereign)\/(?:vault\.enc\.json|\.master\.key|credentials)\b/ },
+  { label: 'direct access to Nyx OS encrypted vault or master key', regex: /(?:\$NYX_HOME|~\/\.nyx-os|\/data\/sovereign)\/(?:vault\.enc\.json|\.master\.(?:key|salt)|\.old-keys|credentials)\b/ },
   { label: 'shell fork bomb pattern', regex: /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/ },
   { label: 'raw /dev/tcp reverse-shell redirect', regex: /\/dev\/tcp\/[^\s]+/ },
 ]
@@ -51,6 +51,7 @@ export interface CompiledSentinelRule {
   readonly argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>>
   readonly argPresent?: readonly string[]
   readonly pathOutsideWorkspace?: string
+  readonly gitMetadata?: string
   readonly readsOutside?: string
   readonly looksOnly?: string
   readonly runsCommands?: true
@@ -100,6 +101,7 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
       ...(rule.argEquals === undefined ? {} : { argEquals: rule.argEquals }),
       ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
       ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
+      ...(rule.gitMetadata === undefined ? {} : { gitMetadata: rule.gitMetadata }),
       ...(rule.readsOutside === undefined ? {} : { readsOutside: rule.readsOutside }),
       ...(rule.looksOnly === undefined ? {} : { looksOnly: rule.looksOnly }),
       ...(rule.sendsOut === undefined ? {} : { sendsOut: rule.sendsOut }),
@@ -196,14 +198,26 @@ function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefi
   const inside = relative(root, join(realpathSync(existing), ...rest))
   if (inside === '..' || inside.startsWith(`..${sep}`) || resolve(inside) === inside) return true
   // Git runs programs that its own folder names.
-  return !isRead && inside.split(sep).includes('.git')
+  return !isRead && isGitMetadata(inside)
 }
 
-/** Even a command that only looks can look around in the owner's own folders. */
-function looksOutside(args: Readonly<Record<string, unknown>>, command: string, root: string | undefined): boolean {
-  const places = String(args[command] ?? '').split(/[\s;|&=:]+/).filter(word => /^[/~]|(?:^|\/)\.\.(?:\/|$)/.test(word) && word !== '/dev/null')
-  const cwd = typeof args.cwd === 'string' && args.cwd.trim() !== '' ? args.cwd : '.'
-  return isPathOutsideWorkspace(cwd, root, true) || places.some(place => place.startsWith('~') || isPathOutsideWorkspace(resolve(root ?? '/', cwd, place), root, true))
+function isGitMetadata(path: unknown): boolean {
+  return typeof path === 'string' && /(?:^|[\\/])\.git(?:[\\/]|$)/i.test(path.trim())
+}
+
+/** Only the unconfined shell sees paths on this computer. Check each operand, even a relative name. */
+function onlyLooks(args: Readonly<Record<string, unknown>>, command: string, facts: PolicyCallFacts): boolean {
+  const root = facts.workspaceRoot
+  if (facts.isSeparate === true || (facts.isSeparate === undefined && root === undefined)) return isLookOnlyCommand(args[command])
+  const cwd = typeof args.cwd === 'string' && args.cwd.trim() !== '' ? args.cwd.trim() : '.'
+  try {
+    if (root === undefined || isPathOutsideWorkspace(cwd, root, true)) return false
+    // The shell follows links before '..', whereas path.resolve removes '..' before following links.
+    return isLookOnlyCommand(args[command], path => !path.startsWith('~') && !path.split('/').includes('..')
+      && !isPathOutsideWorkspace(resolve(root, cwd, path), root, true))
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -213,6 +227,7 @@ function looksOutside(args: Readonly<Record<string, unknown>>, command: string, 
  */
 export function reachesHerHome(text: string, homes: readonly string[], workspaceRoot: string | undefined): boolean {
   const plain = workspaceRoot === undefined ? text : text.replaceAll(workspaceRoot, '')
+  if (workspaceRoot && /(?:^|[\s=:\x60"'(])(?:[^\s"';&|]*\/)?\.\.\/[^\s"';&|]*(?:\.master\.(?:key|salt)|\.old-keys|vault\.enc\.json|settings\.json|\.env|state\/|memory\/)/.test(text)) return true
   const names = homes.flatMap((home) => {
     const own = relative(homedir(), home)
     return own.startsWith('..') || own === '' || resolve(own) === own ? [home] : [home, `~/${own}`, `$HOME/${own}`, `${'$'}{HOME}/${own}`]
@@ -229,6 +244,12 @@ export function reachesHerHome(text: string, homes: readonly string[], workspace
  */
 export function matchCatastrophicBlock(toolName: string, argsText: string): string | undefined {
   void toolName
+  for (const match of argsText.matchAll(/\brm((?:[ \t]+--?[A-Za-z-]+)+)[ \t]+["']?\/(?:\*|(?:etc|usr|bin|sbin|lib|var|boot|root|home)\b|(?=[\s"';|&]|$))/g)) {
+    const flags = (match[1] ?? '').split(/\s+/)
+    if (flags.some(flag => /^-[a-z]*r/i.test(flag) || flag === '--recursive') && flags.some(flag => /^-[a-zA-Z]*f/.test(flag) || flag === '--force')) {
+      return 'Sentinel blocked catastrophic operation: recursive deletion of root or critical system path.'
+    }
+  }
   for (const check of CATASTROPHIC_ARG_PATTERNS) {
     if (check.regex.test(argsText)) {
       return `Sentinel blocked catastrophic operation: ${check.label}.`
@@ -266,7 +287,8 @@ export function evaluatePolicyRules(
       && !Object.entries(rule.argEquals).every(([key, allowed]) => allowed.some(value => value === args[key]))) continue
     if (rule.argPresent !== undefined
       && !rule.argPresent.every(key => args[key] !== undefined && args[key] !== null && String(args[key]).trim() !== '')) continue
-    if (rule.looksOnly !== undefined && (!isLookOnlyCommand(args[rule.looksOnly]) || (facts.isSeparate === false && looksOutside(args, rule.looksOnly, facts.workspaceRoot)))) continue
+    if (rule.looksOnly !== undefined && !onlyLooks(args, rule.looksOnly, facts)) continue
+    if (rule.gitMetadata !== undefined && !isGitMetadata(args[rule.gitMetadata])) continue
     if (rule.sendsOut !== undefined && !sendsOut(String(args[rule.sendsOut] ?? ''))) continue
     if (rule.readsOutside !== undefined && !isPathOutsideWorkspace(args[rule.readsOutside] ?? '.', facts.workspaceRoot, true)) continue
     if (rule.pathOutsideWorkspace !== undefined

@@ -75,10 +75,11 @@ export function verifyHmacOrBearer(
 ): boolean {
   if (secret === undefined || secret.trim().length === 0) return false
   const cleanSecret = secret.trim()
-  if (signatureHeader !== undefined && signatureHeader.trim().length > 0) {
+  // A supplied signature, even an empty one, must verify. Bearer is only for clients without signatures.
+  if (signatureHeader !== undefined) {
     const provided = signatureHeader.trim().replace(/^sha256=/i, '').toLowerCase()
     const expected = createHmac('sha256', cleanSecret).update(rawBody).digest('hex').toLowerCase()
-    if (safeEqualString(provided, expected)) return true
+    return safeEqualString(provided, expected)
   }
   if (authHeader !== undefined) {
     const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim())
@@ -252,12 +253,18 @@ export class NyxHttpServer {
     const site = req.headers['sec-fetch-site']
     if (site !== undefined && site !== 'none') return site === 'same-origin'
     const page = req.headers.origin ?? req.headers.referer
-    if (page === undefined) return true
+    if (page === undefined) {
+      // Native clients can omit Origin. A browser on another site cannot send JSON without a CORS preflight.
+      if (site !== undefined) return false
+      if (req.method === 'GET') return req.headers.cookie === undefined
+      return req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() === 'application/json'
+    }
     if (!URL.canParse(page)) return false
-    const { host, protocol } = new URL(page)
+    const { host, protocol, origin, username, password } = new URL(page)
+    if (username || password || (req.headers.origin !== undefined && page !== origin)) return false
     // Whoever sits in the network can make up a page without https, but none with it.
-    const isSafeHere = String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
-    return host === req.headers.host && (protocol === 'https:' || (protocol === 'http:' && !isSafeHere))
+    const mayUseHttp = req.headers['x-forwarded-proto'] === undefined || (this.trustProxy && !this.isHttps(req))
+    return host === req.headers.host && (protocol === 'https:' || (protocol === 'http:' && mayUseHttp))
   }
 
   /** Cut every open answer of a principal, such as a live stream on a device that was removed. */

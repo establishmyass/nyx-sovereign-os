@@ -4,6 +4,7 @@
  * @module @nyx-os/llm/drivers/openai
  */
 
+import { findProviderPreset } from '../catalog.ts'
 import { profileOf } from '../profile.ts'
 import {
   LlmHttpError,
@@ -14,7 +15,7 @@ import {
   type ResolvedEndpoint,
 } from '../types.ts'
 import { AnswerOrder } from './provider-parts.ts'
-import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
+import { answerLimit, cutOff, openStream, readArguments, splitUsage } from './request.ts'
 
 function attachmentToOpenAiPart(att: LlmAttachment): Record<string, unknown> {
   if (att.kind === 'image') {
@@ -159,9 +160,8 @@ export async function* streamOpenAiCompatible(
 
   const base = endpoint.baseUrl.replace(/\/+$/, '')
   const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`
-  const supportsReasoningEffort = [
-    'openai', 'openai-codex', 'openrouter', 'xai', 'deepseek',
-  ].includes(endpoint.provider)
+  const isOpenAi = findProviderPreset(endpoint.provider)?.id === 'openai'
+  const supportsReasoningEffort = isOpenAi || ['openrouter', 'xai', 'deepseek'].includes(endpoint.provider)
   // DeepSeek takes `max` as it is. The others stop at `high`.
   const topEffort = endpoint.provider === 'deepseek' ? 'max' : 'high'
 
@@ -172,9 +172,8 @@ export async function* streamOpenAiCompatible(
     stream: true,
     stream_options: { include_usage: true },
     messages: formatOpenAiMessages(req.messages, req.systemPrompt, { returnReasoning: mustReturnReasoning(endpoint) || (WANT_REASONING.test(endpoint.provider) ? 'where-there-is-some' : false) }),
-    // OpenAI's own models refuse the name that everybody else took over from it.
     ...(endpoint.provider === 'deepseek' && req.reasoningEffort === 'max' ? { thinking: { type: 'enabled' } } : {}),
-    ...(limit === undefined ? {} : { [endpoint.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens']: limit }),
+    ...(limit === undefined ? {} : { [isOpenAi ? 'max_completion_tokens' : 'max_tokens']: limit }),
     ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
     // Behind this relay, Claude remembers the conversation only when it is asked to: https://openrouter.ai/docs/guides/best-practices/prompt-caching
     ...(endpoint.provider === 'openrouter' && req.enablePromptCaching !== false && profileOf(endpoint.model, 0).cache === 'marked' ? { cache_control: { type: 'ephemeral' } } : {}),
@@ -222,6 +221,7 @@ export async function* streamOpenAiCompatible(
   let inputTokens = 0
   let outputTokens = 0
   let cacheReadTokens = 0
+  let cacheWriteTokens = 0
   let stopReason: string | undefined
   let sawEnd = false
   const details: Record<string, unknown>[] = []
@@ -276,13 +276,14 @@ export async function* streamOpenAiCompatible(
     const usage = chunk.usage as {
       prompt_tokens?: number
       completion_tokens?: number
-      prompt_tokens_details?: { cached_tokens?: number }
+      prompt_tokens_details?: { cached_tokens?: number, cache_write_tokens?: number }
       prompt_cache_hit_tokens?: number
     } | undefined
     if (usage !== undefined && usage !== null) {
       inputTokens = usage.prompt_tokens ?? inputTokens
       outputTokens = usage.completion_tokens ?? outputTokens
       cacheReadTokens = usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? cacheReadTokens
+      cacheWriteTokens = usage.prompt_tokens_details?.cache_write_tokens ?? cacheWriteTokens
     }
   }
 
@@ -296,6 +297,6 @@ export async function* streamOpenAiCompatible(
   const order = new AnswerOrder()
   for (const detail of details) order.block(detail)
   yield* order.events(endpoint)
-  yield { type: 'usage', usage: { inputTokens: Math.max(0, inputTokens - cacheReadTokens), outputTokens, cacheReadTokens } }
+  yield { type: 'usage', usage: splitUsage(inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens) }
   yield { type: 'done', stopReason: stopReason ?? 'stop', routeUsed: `${endpoint.provider}/${endpoint.model}` }
 }

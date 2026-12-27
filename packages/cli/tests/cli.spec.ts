@@ -92,7 +92,7 @@ describe('@nyx-os/cli', () => {
     })
     await os.listen()
     const post = async (path: string, body: object): Promise<{ status: number, data: Record<string, string>, cookie: string }> => {
-      const res = await fetch(`${os!.http.baseUrl}${path}`, { method: 'POST', body: JSON.stringify(body) })
+      const res = await fetch(`${os!.http.baseUrl}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: os!.http.baseUrl }, body: JSON.stringify(body) })
       return { status: res.status, data: await res.json() as Record<string, string>, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
     }
     const { draftId, secret } = os.auth.beginLocalSetup()

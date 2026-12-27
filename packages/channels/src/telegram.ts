@@ -217,7 +217,7 @@ export class TelegramBotBridge {
     const info = await this.callApi('getFile', { file_id: fileId }).catch(() => ({ ok: false as const, result: undefined }))
     const filePath = (info.result as { file_path?: string } | undefined)?.file_path
     if (!info.ok || !filePath) return undefined
-    const fileRes = await this.fetchImpl(`${this.apiBase}/file/bot${this.token}/${filePath}`).catch(() => undefined)
+    const fileRes = await this.fetchImpl(`${this.apiBase}/file/bot${this.token}/${filePath}`, { redirect: 'error', signal: AbortSignal.timeout(60_000) }).catch(() => undefined)
     if (!fileRes || !fileRes.ok) return undefined
     const buf = Buffer.from(await fileRes.arrayBuffer())
     return buf.toString('base64')

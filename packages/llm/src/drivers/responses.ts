@@ -17,7 +17,7 @@ import {
   type ResolvedEndpoint,
 } from '../types.ts'
 import { AnswerOrder, piecesOf } from './provider-parts.ts'
-import { answerLimit, cutOff, openStream, readArguments } from './request.ts'
+import { answerLimit, cutOff, openStream, readArguments, splitUsage } from './request.ts'
 
 type Item = Record<string, unknown>
 
@@ -71,9 +71,10 @@ export function formatResponsesInput(messages: readonly LlmMessage[], systemProm
 
 /** `undefined` for a model that takes no such setting. */
 function effortFor({ model }: ResolvedEndpoint, effort: ReasoningEffort | undefined): string | undefined {
-  if (effort === undefined || !/^(?:gpt-(?:5(?!-chat)|[6-9])|o\d|grok-4\.[3-9]$)/.test(model)) return undefined
+  const base = model.replace(/-(?:latest|\d{4}-\d{2}-\d{2})$/, '')
+  if (effort === undefined || !/^(?:gpt-(?:5(?!-chat)|[6-9])|o\d|grok-4\.[3-9]$)/.test(base)) return undefined
   // https://docs.x.ai/developers/model-capabilities/text/reasoning
-  if (model === 'grok-4.3' && (effort === 'high' || effort === 'max')) return 'medium'
+  if (base === 'grok-4.3' && (effort === 'high' || effort === 'max')) return 'medium'
   // The older ones and xAI stop below that.
   return effort === 'max' && !/^gpt-(?:5\.6|[6-9])/.test(model) ? 'high' : effort
 }
@@ -174,8 +175,6 @@ export async function* streamResponses(endpoint: ResolvedEndpoint, req: LlmStrea
 
   yield* order.events(endpoint)
   const { input_tokens: read = 0, output_tokens: outputTokens = 0, input_tokens_details: details } = end.usage ?? {}
-  const cacheReadTokens = details?.cached_tokens ?? 0
-  const cacheWriteTokens = details?.cache_write_tokens ?? 0
-  yield { type: 'usage', usage: { inputTokens: Math.max(0, read - cacheReadTokens - cacheWriteTokens), outputTokens, cacheReadTokens, ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}) } }
+  yield { type: 'usage', usage: splitUsage(read, outputTokens, details?.cached_tokens, details?.cache_write_tokens) }
   yield { type: 'done', stopReason, routeUsed: `${provider}/${model}` }
 }

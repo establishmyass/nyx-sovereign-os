@@ -35,7 +35,6 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:gravity="center"
-            android:labelFor="@id/address"
             android:text="@string/connect_about"
             android:textColor="@color/soft"
             android:textSize="16sp" />

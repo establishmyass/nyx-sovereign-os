@@ -14,7 +14,7 @@ describe('her browser', () => {
   const folder = mkdtempSync(join(tmpdir(), 'nyx-her-browser-'))
   let standin: BrowserStandin | undefined
   let browser: HerBrowser | undefined
-  const connect = (address: BrowserAddress, settings?: SettingsStore): HerBrowser => browser = new HerBrowser({ address, ...(settings === undefined ? {} : { settings: () => settings }), workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined, isPassword: (words: string) => words === 'quiet moon' } as unknown as LoginBook })
+  const connect = (address: BrowserAddress, settings?: SettingsStore): HerBrowser => browser = new HerBrowser({ address, ...(settings === undefined ? {} : { settings: () => settings }), workspace: () => { throw new Error('No files here.') }, logins: { noteUse: () => undefined, isPassword: (words: string) => words === 'quiet moon', maskPasswords: (text: string) => text } as unknown as LoginBook })
 
   afterEach(async () => {
     browser?.close()

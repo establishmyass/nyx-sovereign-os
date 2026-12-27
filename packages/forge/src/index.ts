@@ -13,6 +13,7 @@ import {
   type AbilityRegistry,
   defineTool,
   guardedFetch,
+  isHostersOwn,
   isLocalHost,
   type CredentialsVault,
   type Disposer,
@@ -191,7 +192,7 @@ export class NyxForgeService extends BaseNyxService {
     super('forge')
     this.opts = options
     this.plugins = new PluginClients({
-      resolveSecret: name => this.resolveForTool(name),
+      resolveSecret: (key, plugin, legacy) => this.kernelRef?.get<CredentialsVault>('vault')?.resolveForTool(key, plugin, legacy),
       reach: (url, init, isSeen) => this.reach(url, init, isSeen),
       renew: async (name, isRefused) => this.signIns?.renew(name, isRefused) ?? false,
       startProgram: (program, config) => this.startProgram(program, config),
@@ -247,12 +248,6 @@ export class NyxForgeService extends BaseNyxService {
   private get workspace(): Workspace {
     this.ownWorkspace ??= this.opts.workspace ?? new LocalWorkspace({ root: process.cwd() })
     return this.ownWorkspace
-  }
-
-  /** For plugins. Nyx's own keys stay out. */
-  private resolveForTool(name: string): string | undefined {
-    const vault = this.kernelRef?.get<CredentialsVault>('vault')
-    return vault?.resolveForTool(name)
   }
 
   private unmountMcpServer(serverName: string): void {
@@ -335,7 +330,7 @@ export class NyxForgeService extends BaseNyxService {
             parameters: {
               name: { type: 'string', required: true, description: 'A short name, such as Weather.' },
               transport: { type: 'string', required: true, enum: ['stdio', 'http'], description: 'http for an address, stdio for a program.' },
-              configJson: { type: 'string', required: true, description: 'As JSON. For http {"url": "https://example.com/mcp", "headers": {"authorization": "Bearer {{secret:NAME}}"}}. For stdio {"command": "npx", "args": ["-y", "some-server"], "env": {"API_KEY": "{{secret:NAME}}"}}. The owner saves a key in the app under Settings, Saved keys.' },
+              configJson: { type: 'string', required: true, description: 'As JSON. For http {"url": "https://example.com/mcp", "headers": {"authorization": "Bearer {{secret:NAME}}"}}. For stdio {"command": "npx", "args": ["-y", "some-server"], "env": {"API_KEY": "{{secret:NAME}}"}}. Use only keys saved for this plugin in the app.' },
             },
             needsYes: (args) => { const plugin = pluginFrom(args); return whyAskForPlugin(plugin, this.store.getMcpServer(plugin.name)) ?? this.whyStillWaits(other => placeOf(other) === placeOf(plugin)) },
             describe: (args) => {
@@ -632,9 +627,11 @@ export class NyxForgeService extends BaseNyxService {
 
   /** Her way to a plugin's service. She goes into the owner's own network only where they saw the address. */
   private reach(url: URL, init: Parameters<Reach>[1], isSeen: boolean): Promise<Response> {
+    if (isHostersOwn(url.hostname) || url.username || url.password) return Promise.reject(new ForgeValidationError('This plugin address is not allowed.'))
     if (this.opts.fetchFn !== undefined) return this.opts.fetchFn(url, { ...init, redirect: 'manual' })
     // An address that is plainly inside was shown to the owner when it was added.
-    return isSeen || isLocalHost(url.hostname) ? fetch(url, { ...init, redirect: 'manual' }) : guardedFetch(url, init)
+    // A local plugin can use the owner's network, but even its DNS answers must stay off the hoster's services.
+    return guardedFetch(url, init, isSeen || isLocalHost(url.hostname) ? isHostersOwn : undefined)
   }
 
   private needSignIns(): PluginSignIns {

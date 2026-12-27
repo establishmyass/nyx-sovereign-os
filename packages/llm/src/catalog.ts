@@ -1,5 +1,5 @@
 /**
- * Dec-2026 Magpie-aligned provider preset & model catalog (`yetone/magpie` + `models.dev`).
+ * Nyx provider catalog, initially based on yetone/magpie and models.dev. See NOTICE for provenance.
  * Zero external runtime dependencies.
  * @module @nyx-os/llm/catalog
  */
@@ -26,6 +26,8 @@ export interface CatalogModelSpec {
   readonly outputPerMillion: number
   readonly cacheReadPerMillion: number
   readonly cacheWritePerMillion?: number
+  /** Whole-request tier. Count cached reads and writes toward the first input token charged at this rate. */
+  readonly longContext?: { readonly fromInputTokens: number, readonly inputAndCache: number, readonly output: number }
 }
 
 export interface ProviderRegionSpec {
@@ -118,8 +120,14 @@ const m = (
   inputPerMillion: opts.inputPerMillion ?? 0,
   outputPerMillion: opts.outputPerMillion ?? 0,
   cacheReadPerMillion: opts.cacheReadPerMillion ?? 0,
+  ...(opts.longContext === undefined ? {} : { longContext: opts.longContext }),
   ...(opts.cacheWritePerMillion === undefined ? {} : { cacheWritePerMillion: opts.cacheWritePerMillion }),
 })
+
+// Standard text rates. OpenAI prices short-retention writes separately from extended storage.
+// https://developers.openai.com/api/docs/pricing and https://docs.grok.com/developers/pricing
+const OPENAI_LONG = { fromInputTokens: 272_001, inputAndCache: 2, output: 1.5 } as const
+const GROK_LONG = { fromInputTokens: 200_000, inputAndCache: 2, output: 2 } as const
 
 /**
  * 26 providers, as they were on Dec 26, 2026. The page behind the numbers stands above each list. Where there is none,
@@ -136,8 +144,8 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     baseUrlEnv: 'ANTHROPIC_BASE_URL',
     apiKeyEnvs: ['ANTHROPIC_API_KEY'],
     supportsLiveModels: true,
-    docsUrl: 'https://docs.anthropic.com',
-    keysUrl: 'https://console.anthropic.com/settings/keys',
+    docsUrl: 'https://platform.claude.com/docs/en/home',
+    keysUrl: 'https://platform.claude.com/settings/keys',
     note: 'Native Messages API with ephemeral prompt caching & adaptive thinking',
     // https://platform.claude.com/docs/en/about-claude/pricing. Opus 5.6 needs an account that keeps data for 30 days.
     models: [
@@ -157,7 +165,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
         releaseDate: '2026-09-28', vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1, cacheWritePerMillion: 2.5,
       }),
       m('claude-haiku-5-5', 'Claude Haiku 5.5', {
-        releaseDate: '2026-10-07', vision: true, inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01, cacheWritePerMillion: 0.125,
+        releaseDate: '2026-10-07', vision: true, inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01, cacheWritePerMillion: 0.125, longContext: { fromInputTokens: 100_001, inputAndCache: 5, output: 5 },
       }),
     ],
   },
@@ -178,25 +186,25 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     // https://developers.openai.com/api/docs/pricing
     models: [
       m('gpt-6.3-astra', 'GPT-6.3 Astra', {
-        releaseDate: '2026-12-11', contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4, cacheWritePerMillion: 10,
+        releaseDate: '2026-12-11', contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4, cacheWritePerMillion: 10, longContext: OPENAI_LONG,
       }),
       m('gpt-6.2-astra', 'GPT-6.2 Astra', {
-        releaseDate: '2026-11-17', contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4, cacheWritePerMillion: 10,
+        releaseDate: '2026-11-17', contextWindow: 1_050_000, vision: true, inputPerMillion: 8, outputPerMillion: 40, cacheReadPerMillion: 0.4, cacheWritePerMillion: 10, longContext: OPENAI_LONG,
       }),
       m('gpt-6.2-sol', 'GPT-6.2 Sol', {
-        releaseDate: '2026-11-17', contextWindow: 1_050_000, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1, cacheWritePerMillion: 2.5,
+        releaseDate: '2026-11-17', contextWindow: 1_050_000, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1, cacheWritePerMillion: 2.5, longContext: OPENAI_LONG,
       }),
       m('gpt-6.1-terra', 'GPT-6.1 Terra', {
-        releaseDate: '2026-10-26', contextWindow: 1_050_000, vision: true, inputPerMillion: 1, outputPerMillion: 5, cacheReadPerMillion: 0.05, cacheWritePerMillion: 1.25,
+        releaseDate: '2026-10-26', contextWindow: 1_050_000, vision: true, inputPerMillion: 1, outputPerMillion: 5, cacheReadPerMillion: 0.05, cacheWritePerMillion: 1.25, longContext: OPENAI_LONG,
       }),
       m('gpt-6.1-sol', 'GPT-6.1 Sol', {
-        releaseDate: '2026-09-29', contextWindow: 1_050_000, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1,
+        releaseDate: '2026-09-29', contextWindow: 1_050_000, vision: true, inputPerMillion: 2, outputPerMillion: 10, cacheReadPerMillion: 0.1, cacheWritePerMillion: 2.5, longContext: OPENAI_LONG,
       }),
       m('gpt-6-luna', 'GPT-6 Luna', {
-        releaseDate: '2026-09-22', contextWindow: 1_050_000, vision: true, inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01,
+        releaseDate: '2026-09-22', contextWindow: 1_050_000, vision: true, inputPerMillion: 0.1, outputPerMillion: 0.5, cacheReadPerMillion: 0.01, cacheWritePerMillion: 0.125, longContext: OPENAI_LONG,
       }),
       m('gpt-6-astra', 'GPT-6 Astra', {
-        releaseDate: '2026-09-04', contextWindow: 1_050_000, vision: true, inputPerMillion: 10, outputPerMillion: 50, cacheReadPerMillion: 1,
+        releaseDate: '2026-09-04', contextWindow: 1_050_000, vision: true, inputPerMillion: 10, outputPerMillion: 50, cacheReadPerMillion: 1, cacheWritePerMillion: 12.5, longContext: OPENAI_LONG,
       }),
     ],
   },
@@ -228,7 +236,6 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       m('gemini-4-hydrogen', 'Gemini 4 Hydrogen', {
         releaseDate: '2026-11-12', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.075,
       }),
-      // Half of this until the end of 2026.
       m('gemini-3.8-flash', 'Gemini 3.8 Flash', {
         releaseDate: '2026-09-02', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: true, inputPerMillion: 1.5, outputPerMillion: 7.5, cacheReadPerMillion: 0.15,
       }),
@@ -284,13 +291,13 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
     // https://docs.grok.com/developers/models
     models: [
       m('grok-4.7', 'Grok 4.7', {
-        releaseDate: '2026-09-21', contextWindow: 500_000, maxOutputTokens: 500_000, vision: true, inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5,
+        releaseDate: '2026-09-21', contextWindow: 500_000, maxOutputTokens: 500_000, vision: true, inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5, longContext: GROK_LONG,
       }),
       m('grok-4.6', 'Grok 4.6', {
-        releaseDate: '2026-08-12', contextWindow: 500_000, maxOutputTokens: 500_000, vision: true, inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5,
+        releaseDate: '2026-08-12', contextWindow: 500_000, maxOutputTokens: 500_000, vision: true, inputPerMillion: 2, outputPerMillion: 6, cacheReadPerMillion: 0.5, longContext: GROK_LONG,
       }),
       m('grok-4.3', 'Grok 4.3', {
-        releaseDate: '2026-04-17', contextWindow: 1_000_000, maxOutputTokens: 30_000, vision: true, inputPerMillion: 1.25, outputPerMillion: 2.5, cacheReadPerMillion: 0.2,
+        releaseDate: '2026-04-17', contextWindow: 1_000_000, maxOutputTokens: 30_000, vision: true, inputPerMillion: 1.25, outputPerMillion: 2.5, cacheReadPerMillion: 0.2, longContext: GROK_LONG,
       }),
     ],
   },
@@ -589,6 +596,7 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       m('hy4-flash', 'Hunyuan 4 Flash', { contextWindow: 1_000_000 }),
       m('glm-5.4', 'GLM-5.4 (TokenHub)', { vision: true }),
       m('kimi-k3.1-pro', 'Kimi K3.1 Pro (TokenHub)', { vision: true }),
+      m('deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash 1214', { contextWindow: 1_048_576 }),
       m('deepseek-v4.1-flash-1017', 'DeepSeek V4.1 Flash 1017', { contextWindow: 1_048_576 }),
       m('minimax-m3.1-flash', 'MiniMax M3.1 Flash (TokenHub)', { contextWindow: 1_000_000 }),
     ],

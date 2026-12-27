@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SettingsStore } from '@nyx-os/kernel'
+import * as network from '../../kernel/src/guarded-fetch.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -384,10 +385,8 @@ describe('the app', { timeout: 15_000 }, () => {
   it('sends an alert with the question to a phone, and none for an answer that is being read', async () => {
     await boot([{ toolCalls: [{ name: 'bash_exec', arguments: { command: 'echo hi' } }] }, { content: 'Done.' }])
     const sent: Headers[] = []
-    const realFetch = globalThis.fetch
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (!String(input).startsWith('https://push.example/')) return realFetch(input, init)
-      sent.push(new Headers(init?.headers))
+    const push = vi.spyOn(network, 'guardedFetch').mockImplementation(async (_input, init) => {
+      sent.push(new Headers(init.headers))
       return new Response(null, { status: 201 })
     })
     const keys = createECDH('prime256v1')
@@ -397,6 +396,9 @@ describe('the app', { timeout: 15_000 }, () => {
     })).ok).toBe(true)
     const { runId } = await post('/api/messages', { text: 'Say hi', sessionId: 's' })
     await until('the alert is sent', () => sent.length === 1)
+    expect(push.mock.calls[0]?.[0].origin).toBe('https://push.example')
+    expect(push.mock.calls[0]?.[1].redirect).toBe('manual')
+    expect(push.mock.calls[0]?.[1].body).toBeInstanceOf(Uint8Array)
     expect(sent[0]?.get('urgency')).toBe('high')
     // A phone that is off gets the question later, for as long as it can be answered.
     expect(Number(sent[0]?.get('ttl'))).toBeGreaterThan(80_000)

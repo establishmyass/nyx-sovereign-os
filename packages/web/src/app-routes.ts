@@ -11,7 +11,6 @@ import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import {
   DOMAIN_SETTING,
   chosenDomain,
-  lookUpThrough,
   parseDomain,
   publicAddress,
   readWayOut,
@@ -58,7 +57,7 @@ export async function testDomain(domain: string): Promise<{ works: boolean, reas
   const wayOut = readWayOut()
   try {
     if (wayOut === undefined) await lookup(domain)
-    else if ((await lookUpThrough(wayOut, domain, { isHerOwn: true })).length === 0) throw new Error('nobody knows it')
+    // With the router enabled the HTTPS check below resolves the domain on its assigned route.
   } catch {
     return { works: false, reason: `Nobody knows ${domain} yet. Where you got the domain, add an A record for it with your server's IP address. It can take a while until it counts everywhere.` }
   }

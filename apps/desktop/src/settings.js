@@ -1,4 +1,4 @@
-/** The app's settings: one small file on this computer. Your sign-in isn't in it. The key with which Nyx knows this computer is, sealed where the system can do that. */
+/** The app's settings. New computer keys are always sealed. Older keys are migrated by the computer switch. */
 
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -31,12 +31,13 @@ export function openSettings(file) {
     get: () => copy(current),
     /** @param {Record<string, unknown>} patch */
     set(patch) {
-      current = copy({ ...current, ...clean(patch) })
+      const pending = copy({ ...current, ...clean(patch) })
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
       const next = `${file}.new`
-      writeFileSync(next, JSON.stringify(current, null, 2), { mode: 0o600 })
+      writeFileSync(next, JSON.stringify(pending, null, 2), { mode: 0o600 })
       if (process.platform !== 'win32') chmodSync(next, 0o600)
       renameSync(next, file)
+      current = pending
       return copy(current)
     },
   }

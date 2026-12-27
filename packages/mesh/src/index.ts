@@ -191,17 +191,21 @@ export class NyxMeshService extends BaseNyxService {
         auth: 'anonymous',
         handler: async (req, res) => {
           const ip = http.clientIp(req)
+          const raw = await readBoundedBody(req, 16_384)
+          if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
           const now = Date.now()
+          if (this.pairFailures.size >= 4096) {
+            for (const [addr, state] of this.pairFailures) if (state.resetAt <= now) this.pairFailures.delete(addr)
+          }
           const failState = this.pairFailures.get(ip)
-          if (failState !== undefined && failState.resetAt > now && failState.count >= 8) {
+          if (failState === undefined ? this.pairFailures.size >= 4096 : failState.resetAt > now && failState.count >= 8) {
             writeJson(res, 429, { ok: false, error: 'too_many_attempts' })
             return
           }
-          const raw = await readBoundedBody(req, 16_384)
-          if (raw === undefined) { writeJson(res, 413, { ok: false, error: 'payload_too_large' }); return }
           let payload: Record<string, unknown>
           try {
             payload = JSON.parse(raw.toString('utf8')) as Record<string, unknown>
+            if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('invalid_json')
           } catch {
             writeJson(res, 400, { ok: false, error: 'invalid_json' })
             return

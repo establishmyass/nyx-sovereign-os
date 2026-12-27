@@ -1,13 +1,8 @@
 name: Release
 
-# A tag such as v4.1.0 on a commit of main builds the apps for Linux, Windows, macOS and Android, tries them as every
-# change is tried, and puts them into a release on GitHub. Nothing is released when one of them fails.
+# Run manually on the tested tip of main. Only this workflow creates the release tag.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
-  # Creating publish/vX.Y.Z on the current green main commit is an explicit release request.
-  create:
 
 permissions:
   contents: read
@@ -15,7 +10,6 @@ permissions:
 jobs:
   # The owner's Android key signs what comes out of this, so it has to be what is in main.
   check:
-    if: github.event_name != 'create' || (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'publish/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -23,8 +17,9 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - name: Require a matching version and a tested main commit
         id: version
@@ -34,12 +29,8 @@ jobs:
           set -euo pipefail
           tag="v$(node -p "require('./package.json').version")"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          case "$GITHUB_EVENT_NAME" in
-            push) [ "$GITHUB_REF" = "refs/tags/$tag" ] ;;
-            create) [ "$GITHUB_REF" = "refs/heads/publish/$tag" ] ;;
-            workflow_dispatch) [ "$GITHUB_REF" = refs/heads/main ] ;;
-            *) exit 1 ;;
-          esac
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ] || exit 1
+          scripts/check-android-release.sh
           [ "$(git rev-parse origin/main)" = "$GITHUB_SHA" ] || { echo '::error::Use the current commit on main.'; exit 1; }
           for workflow in ci.yml screens.yml android.yml; do
             state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | if . then (.conclusion // .status) else "absent" end')"
@@ -60,25 +51,64 @@ jobs:
   android:
     needs: check
     uses: ./.github/workflows/android.yml
-    with:
-      publish: true
-    secrets:
-      NYX_ANDROID_KEY: ${{ secrets.NYX_ANDROID_KEY }}
-      NYX_ANDROID_KEY_PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
+
+  # A fresh runner gets only the already tested APK. Never check out or run project code here.
+  sign:
+    needs: [check, desktop, mac, android]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    environment: android-release
+    outputs:
+      apk_digest: ${{ steps.signing.outputs.apk_digest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nyx-android-test
+          path: tested
+      - name: Sign the tested app
+        id: signing
+        env:
+          CERT: ${{ vars.NYX_ANDROID_CERT_SHA256 }}
+          KEY: ${{ secrets.NYX_ANDROID_KEY }}
+          PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${KEY:?Missing NYX_ANDROID_KEY}" "${PASSWORD:?Missing NYX_ANDROID_KEY_PASSWORD}"
+          [[ "$CERT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Missing publisher certificate fingerprint"; exit 1; }
+          store="$(mktemp "$RUNNER_TEMP/nyx-sign.XXXXXXXX")"
+          trap 'rm -f -- "$store"' EXIT
+          printf '%s' "$KEY" | base64 --decode > "$store"
+          unset KEY
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" sign --ks "$store" --ks-type PKCS12 --ks-key-alias nyx \
+            --ks-pass env:PASSWORD --key-pass env:PASSWORD --v4-signing-enabled false \
+            --out nyx-android.apk tested/nyx-android.apk
+          unset PASSWORD
+          actual="$("$tools/apksigner" verify --print-certs nyx-android.apk | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }')"
+          [ "$actual" = "$CERT" ] || { echo '::error::Publisher certificate mismatch'; exit 1; }
+          echo "apk_digest=$(sha256sum nyx-android.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nyx-android-release
+          path: nyx-android.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   release:
-    needs: [check, desktop, mac, android]
+    needs: [check, sign]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: nyx-desktop-*
           path: files
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nyx-android-release
           path: files
@@ -86,17 +116,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
+          APK_DIGEST: ${{ needs.sign.outputs.apk_digest }}
         run: |
           set -euo pipefail
+          [[ "$APK_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  files/nyx-android.apk\n' "$APK_DIGEST" | sha256sum --check -
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs files/nyx-android.apk | tee "$RUNNER_TEMP/nyx-cert.txt"
           if grep -Fiq 'CN=Android Debug' "$RUNNER_TEMP/nyx-cert.txt"; then echo '::error::Test certificate refused'; exit 1; fi
           [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" ] || { echo '::error::Main changed during the build.'; exit 1; }
-          if [ "$GITHUB_REF_TYPE" != tag ]; then
-            git push origin "$GITHUB_SHA:refs/tags/$TAG"
-          fi
+          existing="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
+          if [ -z "$existing" ]; then git push origin "$GITHUB_SHA:refs/tags/$TAG"; else [ "$existing" = "$GITHUB_SHA" ]; fi
           GITHUB_REF_NAME="$TAG" scripts/release.sh files
-          # The installer reads this public manifest. Check every uploaded file against the build.
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP"
-          cmp files/SHA256SUMS.txt "$RUNNER_TEMP/SHA256SUMS.txt"
-          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | select(.name != "SHA256SUMS.txt") | [(.digest | sub("^sha256:"; "")), .name] | join("  ")' | LC_ALL=C sort > "$RUNNER_TEMP/remote-sums"
-          LC_ALL=C sort files/SHA256SUMS.txt | diff -u - "$RUNNER_TEMP/remote-sums"
+          # Compare the digest of every asset, including the installer's manifest, before making it public.
+          releases="repos/$GITHUB_REPOSITORY/releases"
+          draft="$(gh api --paginate "$releases?per_page=100" | jq -esr --arg tag "$TAG" '
+            [ .[][] | select(.tag_name == $tag and .draft == true) ] |
+            if length == 1 then .[0].id else error("Expected exactly one draft") end')"
+          [[ "$draft" =~ ^[0-9]+$ ]]
+          gh api "$releases/$draft/assets?per_page=100" --paginate |
+            jq -er '.[] | select(.state == "uploaded") | [(.digest | sub("^sha256:"; "")), .name] | join("  ")' |
+            LC_ALL=C sort > "$RUNNER_TEMP/remote-sums"
+          (cd files && { cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt; }) | LC_ALL=C sort | diff -u - "$RUNNER_TEMP/remote-sums"
+          [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" ]
+          [ "$(git ls-remote origin "refs/tags/$TAG" | cut -f1)" = "$GITHUB_SHA" ]
+          gh api -X PATCH "$releases/$draft" -F draft=false | jq -e '.draft == false'

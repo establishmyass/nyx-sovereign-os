@@ -11,13 +11,15 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 import { PluginDesk, WAY_BACK, WHO_SHE_IS, wordsForTrouble } from './plugin-desk.ts'
 import { PLUGIN_PICKS } from './ready-made.ts'
 
-/** The address that the owner's browser is on. A service sends it back there. */
+/** A native client can supply its own Origin. Only the actual loopback listener or configured public site may receive the code. */
 export function wayBackTo(kernel: NyxKernel, origin: string): string {
-  const here = URL.canParse(origin) ? new URL(origin) : undefined
-  if (here !== undefined && (here.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(here.hostname))) return here.origin
-  const own = publicAddress(kernel.get<SettingsStore>('settings'), kernel.get<CredentialsVault>('vault')?.resolve('NYX_PUBLIC_URL')) ?? ''
-  if (!own.startsWith('https:')) throw new RequestError('To sign in at a service, open her at her own address first. Services send you back only to an address with https.')
-  return own
+  const own = URL.parse(publicAddress(kernel.get<SettingsStore>('settings'), kernel.get<CredentialsVault>('vault')?.resolve('NYX_PUBLIC_URL')) ?? '')
+  if (own?.protocol === 'https:' && !own.username && !own.password) return own.origin
+  const here = URL.parse(origin)
+  const port = kernel.get<NyxHttpServer>('http')?.port
+  if (here && here.origin === origin && here.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(here.hostname)
+      && Number(here.port || 80) === port) return here.origin
+  throw new RequestError('To sign in at a service, open her at her own address first. Services send you back only to an address with https.')
 }
 
 export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {

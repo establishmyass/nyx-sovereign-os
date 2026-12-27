@@ -35,7 +35,7 @@ export class BackupKeeper {
   private readonly options: BackupKeeperOptions
   private readonly folder: string
   private readonly disposers: Disposer[] = []
-  private readonly copies = new Map<string, { readonly path: string, readonly timer: ReturnType<typeof setTimeout> }>()
+  private readonly copies = new Map<string, { readonly principalId: string, readonly path: string, readonly timer: ReturnType<typeof setTimeout> }>()
   private working: Promise<BackupResult> | undefined
   private worker: Worker | undefined
   private isStopped = false
@@ -54,6 +54,7 @@ export class BackupKeeper {
       http.register({
         kind: 'exact', method: 'POST', path: '/api/backup/copy', auth: 'required',
         handler: async (req, res) => {
+          const principal = http.principalOf(req)
           const raw = await readBoundedBody(req, 16_384)
           let body: Record<string, unknown> = {}
           try { body = JSON.parse(raw?.toString('utf8') ?? '') as Record<string, unknown> } catch { /* Refused below. */ }
@@ -62,7 +63,8 @@ export class BackupKeeper {
             if ((passphrase ?? '').trim().length < MIN_PASSPHRASE) throw new Error(`Choose a passphrase of at least ${MIN_PASSPHRASE} characters.`)
             // It holds every key, so an unlocked phone alone is not enough.
             if (options.auth.isSetUp) await options.auth.confirmOwner(req, password ?? '', code ?? '')
-            writeJson(res, 200, { ok: true, ...await this.makeCopy(passphrase ?? '') })
+            if (principal === undefined || !options.auth.isCurrent(principal)) throw new Error('Sign in again to make a copy.')
+            writeJson(res, 200, { ok: true, ...await this.makeCopy(passphrase ?? '', principal.id) })
           } catch (error) {
             // Never 401: the app would take that for "signed out" and forget what it keeps.
             const status = error instanceof Error && 'status' in error && typeof error.status === 'number' && error.status !== 401 ? error.status : 403
@@ -72,10 +74,11 @@ export class BackupKeeper {
       }),
       http.register({
         kind: 'exact', method: 'GET', path: '/api/backup/copy', auth: 'required',
-        handler: (_req, res, url) => {
+        handler: (req, res, url) => {
           const id = url.searchParams.get('id') ?? ''
           const copy = this.copies.get(id)
-          if (copy === undefined || !existsSync(copy.path)) { writeJson(res, 404, { ok: false, error: 'This copy is gone. Make another one.' }); return }
+          // A different signed-in device should not learn whether this copy exists.
+          if (copy === undefined || copy.principalId !== http.principalOf(req)?.id || !existsSync(copy.path)) { writeJson(res, 404, { ok: false, error: 'This copy is gone. Make another one.' }); return }
           res.writeHead(200, {
             'content-type': 'application/octet-stream', 'content-length': statSync(copy.path).size, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
             'content-disposition': `attachment; filename="nyx-${new Date().toISOString().slice(0, 10)}.nyxbak"`,
@@ -129,7 +132,7 @@ export class BackupKeeper {
     return result
   }
 
-  private async makeCopy(passphrase: string): Promise<{ readonly id: string, readonly size: number, readonly leftOut: number }> {
+  private async makeCopy(passphrase: string, principalId: string): Promise<{ readonly id: string, readonly size: number, readonly leftOut: number }> {
     const id = randomBytes(24).toString('base64url')
     const path = join(this.folder, `copy-${id}.nyxbak`)
     const { bytes, leftOut, isWithoutFiles } = await this.write({ outPath: path, passphrase })
@@ -137,7 +140,7 @@ export class BackupKeeper {
     // An hour is enough to save it.
     const timer = setTimeout(() => { this.drop(id) }, HOUR)
     timer.unref()
-    this.copies.set(id, { path, timer })
+    this.copies.set(id, { principalId, path, timer })
     return { id, size: bytes, leftOut }
   }
 

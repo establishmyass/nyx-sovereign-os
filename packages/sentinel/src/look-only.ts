@@ -1,31 +1,56 @@
 /**
- * Recognizes commands that only show the state of the computer, so that the owner isn't asked about them.
- * Whatever is not clearly one of them counts as a command that acts.
+ * Recognizes a small set of state queries. Anything else follows the owner's normal command policy.
  * @module @nyx-os/sentinel/look-only
  */
 
-/** Programs that can't change anything, whatever their options are, and don't print what is in a file. */
-const STATE = new Set(['df', 'du', 'free', 'uptime', 'uname', 'nproc', 'whoami', 'id', 'lscpu', 'lsblk', 'ls', 'pwd'])
-/** Filters for the output of the programs above. Without a file name they read only that. */
-const FILTERS = new Set(['sort', 'head', 'tail', 'wc'])
-/** Options of a filter: `-n 5`, `-20`, `-rh`, `-k2`. `sort -o` writes a file, so letters are named one by one. */
-const FILTER_OPTION = /^(?:-[nrhk]*\d*(?:,\d+)?|-[lcwu]|\d+)$/
-/** Letters, digits and signs that mean nothing to a shell. No quotes, variables, wildcards, or anything that starts another command. */
+// These options have no file arguments. Only df, du and ls also accept paths, checked separately.
+const OPTIONS = new Map<string, RegExp>([
+  ['df', /^-(?:[ahHiklmPT]+|-human-readable)$/],
+  ['du', /^-(?:[ahckmsx]+|[ahckmsx]*d\d{1,4}|-(?:max-depth=\d{1,4}|summarize|human-readable|one-file-system))$/],
+  ['ls', /^-(?:[1aAdFghilnpqrSstUX]+|-color=(?:auto|never|always))$/],
+  ['free', /^-[bhklmgtw]+$/],
+  ['uptime', /^-[ps]$/],
+  ['uname', /^-[aimnoprsv]+$/],
+  ['nproc', /^--all$/],
+  ['whoami', /^--version$/],
+  ['id', /^-[gGnru]+$/],
+  ['lscpu', /^-[abceJx]+$/],
+  ['lsblk', /^-[abdfijlmnoprstx]+$/],
+  ['pwd', /^-[LP]$/],
+])
+const PATHS = new Set(['df', 'du', 'ls'])
 const PLAIN_WORD = /^[\w./:=,@%+~-]+$/
 
-export function isLookOnlyCommand(command: unknown): boolean {
-  if (typeof command !== 'string' || command.length > 500) return false
+/** A number is a count only immediately after its flag. All filters read from the pipe. */
+function filterOnly(program: string, words: string[]): boolean {
+  if (program === 'wc') return words.every(word => /^-[clmw]+$/.test(word))
+  if (program === 'sort') return words.every(word => /^-(?:[hnru]+|k\d+(?:,\d+)?)$/.test(word))
+  if (program !== 'head' && program !== 'tail') return false
+  const [first = '', second = ''] = words
+  return words.length === 0 || (words.length === 1 && /^-[nc]?\d+$/.test(first))
+    || (words.length === 2 && /^-[nc]$/.test(first) && /^\d+$/.test(second))
+}
+
+export function isLookOnlyCommand(command: unknown, allowsPath?: (path: string) => boolean): boolean {
+  if (typeof command !== 'string' || command.length > 500 || /[\r\n]/.test(command)) return false
   // Leaving error messages out is the only redirect that is allowed.
-  const parts = command.replace(/\s2>\s?\/dev\/null(?=\s|;|$)/g, ' ').split(/(;|&&|\|\||\|)/)
+  const parts = command.replace(/[ \t]2>[ \t]?\/dev\/null(?=[ \t;|&]|$)/g, ' ').split(/(;|&&|\|\||\|)/)
   for (let i = 0; i < parts.length; i += 2) {
     const [program = '', ...words] = (parts[i] ?? '').replace(/^[ \t]+|[ \t]+$/g, '').split(/[ \t]+/)
-    const isPiped = parts[i - 1] === '|'
     if (program === '' && i === parts.length - 1 && parts[i - 1] === ';') continue
     if (!words.every(word => PLAIN_WORD.test(word))) return false
-    if (isPiped && FILTERS.has(program)) {
-      if (!words.every(word => FILTER_OPTION.test(word))) return false
-    } else if (!STATE.has(program)) {
-      return false
+    if (parts[i - 1] === '|') {
+      if (!filterOnly(program, words)) return false
+      continue
+    }
+    const options = OPTIONS.get(program)
+    if (!options) return false
+    for (let n = 0; n < words.length; n++) {
+      const word = words[n]!
+      if (program === 'du' && word === '-d' && /^\d{1,4}$/.test(words[n + 1] ?? '')) { n++; continue }
+      if (word.startsWith('-')) {
+        if (!options.test(word)) return false
+      } else if (!PATHS.has(program) || allowsPath?.(word) === false) return false
     }
   }
   return true

@@ -64,7 +64,7 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
       case 'press': return press(thing)
       case 'type': {
         // Into a field, words are only words. Anywhere else, and at a point in a picture, writing begins with a press there.
-        const into = words(args.target) === '' || (thing !== undefined && isField(thing.kind)) ? { effect: said, isBlind: false } : press(thing)
+        const into = thing !== undefined && isField(thing.kind) ? { effect: said, isBlind: false } : press(thing)
         // A new line in them is a press on Enter, and a tab leads on to something else.
         return { ...into, isBlind: into.isBlind || /\p{Cc}/u.test(String(args.text ?? '')) }
       }

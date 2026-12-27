@@ -6,7 +6,7 @@
 import { openSseStream, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { keepStreamAlive } from './run-routes.ts'
-import type { WebPushHub } from './web-push.ts'
+import { isPushEndpoint, type WebPushHub } from './web-push.ts'
 
 const MOST_BYTES = 16_384
 
@@ -26,7 +26,7 @@ export function registerPushRoutes(kernel: NyxKernel, http: NyxHttpServer, hub: 
           const endpoint = text(body.endpoint)
           const keys = (body.keys ?? {}) as JsonBody
           const [p256dh, auth] = [text(keys.p256dh), text(keys.auth)]
-          if (!endpoint.startsWith('https://') || p256dh === '' || auth === '') throw new RequestError('This device sent no address for alerts.')
+          if (!isPushEndpoint(endpoint) || p256dh === '' || auth === '') throw new RequestError('This device sent no address for alerts.')
           // The server's own token is no device, so its alerts don't end with one.
           const principalId = http.principalOf(req)?.id
           const deviceId = kernel.get<{ listDevices(): readonly { readonly id: string }[] }>('auth')?.listDevices().find(device => device.id === principalId)?.id

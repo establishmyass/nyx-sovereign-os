@@ -3,7 +3,7 @@
  * @module @nyx-os/auth/totp
  */
 
-import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 export const TOTP_STEP_SECONDS = 30
@@ -66,7 +66,15 @@ export function matchTotpStep(secret: string, code: string, now: number = Date.n
   const digits = code.replace(/\s/g, '')
   if (!/^\d{6}$/.test(digits)) return undefined
   const current = totpStep(now)
-  return [current, current - 1, current + 1].find(step => totpCode(secret, step) === digits)
+  const supplied = Buffer.from(digits)
+  let match: number | undefined
+  // Compare every window, keeping the current step first if two codes happen to coincide.
+  for (const step of [current, current - 1, current + 1]) {
+    if (step < 0) continue
+    const same = timingSafeEqual(Buffer.from(totpCode(secret, step)), supplied)
+    if (same && match === undefined) match = step
+  }
+  return match
 }
 
 export function totpUri(secret: string, account: string): string {

@@ -118,6 +118,7 @@ export class ComputerGuard {
     if (!seen.things.some(({ takesSecret }) => takesSecret === true)) return undefined
     // Here a field for a password is in reach. Whatever could end up in it needs a place of its own.
     if (act.do === 'keys') return isQuietKey(act.keys) ? undefined : 'There is a field for a password or a code on this screen, so only keys that write nothing work here. Press a button by its id, or use op: hand_over.'
+    if ((act.do === 'press' || act.do === 'drag') && ('x' in act.at || (act.do === 'drag' && 'x' in act.to))) return 'Use a named control while a password field is visible, or hand over to the owner.'
     if (act.do !== 'type') return undefined
     if (act.at === undefined || this.thingAt(act.at)?.takesSecret === true) return SECRET_HERE
     if ('x' in act.at) return 'There is a field for a password or a code on this screen, so name the field that you mean by its id.'
