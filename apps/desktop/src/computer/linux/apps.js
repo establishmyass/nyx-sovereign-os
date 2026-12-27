@@ -10,8 +10,8 @@ import { basename, delimiter, join } from 'node:path'
 /** The menu changes when the owner installs something, and hardly else. */
 const KEEP_MS = 30_000
 const INTERPRETERS = /^(?:python|perl|ruby|node|gjs|bash|sh|java|mono|electron)[\d.]*$/
-/** What Electron and a desktop put into the surroundings of this app is wrong for another one. */
-const OURS = /^(?:ELECTRON_|CHROME_|GIO_LAUNCHED_|DESKTOP_STARTUP_ID|XDG_ACTIVATION_TOKEN|NODE_OPTIONS|INVOCATION_ID|JOURNAL_STREAM)/
+/** What Electron and a desktop put into the surroundings of this app is wrong for another one. With NO_AT_BRIDGE it would even say nothing about itself. */
+const OURS = /^(?:ELECTRON_|CHROME_|NO_AT_BRIDGE|EGL_PLATFORM|FC_FONTATIONS|GIO_LAUNCHED_|DESKTOP_STARTUP_ID|XDG_ACTIVATION_TOKEN|NODE_OPTIONS|INVOCATION_ID|JOURNAL_STREAM)/
 
 /** The command in such a file, without the places for files. @param {string} text */
 export function readCommand(text) {
