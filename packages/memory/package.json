@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/memory",
   "version": "4.1.0",
-  "description": "Hybrid FTS5 + local vector memory, HippoRAG 2 spreading, Zep/Graphiti bi-temporal KG, MemGate trust tiers, EverOS superseding, and Nyx live soul engine.",
+  "description": "What she knows: files that people can read, Git behind them, and an index for words, meaning and relations.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

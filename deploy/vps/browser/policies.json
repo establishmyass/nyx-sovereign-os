@@ -16,5 +16,8 @@
   "ExternalProtocolDialogShowAlwaysOpenCheckbox": false,
   "PromptForDownloadLocation": false,
   "AlwaysOpenPdfExternally": true,
-  "MetricsReportingEnabled": false
+  "MetricsReportingEnabled": false,
+  "DefaultSearchProviderEnabled": false,
+  "SpellcheckEnabled": false,
+  "BrowserNetworkTimeQueriesEnabled": false
 }

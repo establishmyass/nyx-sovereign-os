@@ -516,10 +516,6 @@ export class NyxRouterService extends BaseNyxService {
     return this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
   }
 
-  recentDays(limit: number = 14): { day: string; calls: number; costUsd: number }[] {
-    return this.ledger.recentDays(limit)
-  }
-
   /** What the owner didn't choose by name follows the newest version of its model. */
   listRoleRoutes(): RoleRouteEntry[] {
     return this.ledger.listRoleRoutes().map((entry) => {

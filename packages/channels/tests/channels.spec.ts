@@ -34,7 +34,7 @@ describe('@nyx-os/channels', () => {
     await kernel.mount(new NyxPulseService({ watchdogIntervalMs: 0 }))
     const channels = await kernel.mount(new NyxChannelsService({ dbPath: ':memory:', enableTelegramPolling: false }))
     await http.listen()
-    expect(tools.list().length).toBe(6) // 2 pulse + 4 channels
+    expect(tools.list().length).toBe(5) // 2 pulse + 3 channels
 
     const raw = JSON.stringify({ source: 'ci', title: 'Build done', body: 'ok', urgency: 'normal' })
     const sig = `sha256=${createHmac('sha256', 'inbound-sec').update(raw).digest('hex')}`
@@ -142,7 +142,7 @@ describe('@nyx-os/channels', () => {
     expect(draftDecisions).toEqual(['drf_123:approve'])
   })
 
-  it('handles WhatsApp challenge/HMAC, Slack v0 HMAC mentions, reactive webhooks, and spotlighted email triage', async () => {
+  it('handles WhatsApp challenge/HMAC, Slack v0 HMAC mentions, and reactive webhooks', async () => {
     kernel = new NyxKernel()
     const vault = new CredentialsVault({
       homeDir: '/tmp/nyx-channels-v2-none',
@@ -152,7 +152,6 @@ describe('@nyx-os/channels', () => {
         WHATSAPP_ALLOWED_PHONES: '15551234567',
         SLACK_SIGNING_SECRET: 'slk-secret',
         SLACK_ALLOWED_USER_IDS: 'U1',
-        EMAIL_INBOX_API_URL: 'https://inbox.example.test/unread',
         SOVEREIGN_INBOUND_SECRET: 'inb-secret',
       },
     })
@@ -218,11 +217,6 @@ describe('@nyx-os/channels', () => {
       body: inbRaw,
     })
     expect(reactiveSeen).toEqual(['cron'])
-
-    // Spotlighting on email_inbox_triage
-    const triaged = await tools.invoke('email_inbox_triage', { limit: 5 }, { sessionId: 'em1', actor: 'agent' })
-    expect(triaged.ok).toBe(true)
-    expect(triaged.output).toContain('<<<UNTRUSTED_EMAIL_DATA>>>')
   })
 
   it.each([

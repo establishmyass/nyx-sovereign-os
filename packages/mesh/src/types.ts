@@ -39,14 +39,6 @@ export interface MeshRegisterNodeInput {
   readonly capabilities?: readonly string[]
 }
 
-/** Input accepted when dispatching a remote action to a registered device. */
-export interface MeshDispatchInput {
-  readonly nodeId: string
-  readonly command?: string
-  readonly action?: string
-  readonly payload?: Readonly<Record<string, unknown>>
-}
-
 /** Result returned by remote SSH or webhook dispatch. */
 export interface MeshDispatchResult {
   readonly ok: boolean

@@ -167,26 +167,12 @@ describe('@nyx-os/agent', () => {
       await expect(agent.handoffToTeammate({ fromTeammateId: researcher.id, toTeammateId: researcher.id, task: 'Loop' })).rejects.toThrow(/Scout may not hand work on to Scout/)
 
       // SKILL.md crystallization + non-owner diff guard
-      const saved = agent.crystallizeSkill({
-        name: 'Weekly Brief',
-        description: 'Summarize priorities',
-        triggers: ['weekly brief'],
-        stepsMarkdown: '1. Gather notes\n2. Draft summary',
-        actor: 'owner',
-      })
-      expect(saved.status).toBe('saved')
-      const staged = agent.crystallizeSkill({
-        name: 'Weekly Brief',
-        description: 'Modified',
-        triggers: ['weekly brief'],
-        stepsMarkdown: '1. Updated step',
-        actor: 'agent',
-      })
-      expect(staged.status).toBe('diff-pending')
-      if (staged.status === 'diff-pending') {
-        const approved = agent.decideSkillDiff(staged.diff.id, 'approve')
-        expect(approved?.status).toBe('approved')
-      }
+      agent.saveSkill(undefined, { name: 'Weekly Brief', description: 'Summarize priorities', stepsMarkdown: '1. Gather notes\n2. Draft summary' })
+      await tools.invoke('skill_crystallize', { name: 'Weekly Brief', description: 'Modified', stepsMarkdown: '1. Updated step' }, { sessionId: 'sk1', actor: 'agent' })
+      expect(agent.listSkills()).toMatchObject([{ description: 'Summarize priorities' }])
+      const [waiting] = agent.listPendingSkillDiffs()
+      expect(agent.decideSkillDiff(waiting?.id ?? '', 'approve')?.status).toBe('approved')
+      expect(agent.listSkills()).toMatchObject([{ description: 'Modified' }])
 
       // Dynamic tool_search
       const ts = await tools.invoke('tool_search', { query: 'artifact publish', limit: 3 }, { sessionId: 's_ts', actor: 'agent' })
@@ -194,15 +180,11 @@ describe('@nyx-os/agent', () => {
       expect(ts.output).toContain('artifact_publish')
 
       // Signed Artifact Studio deliverable
-      const art = agent.publishArtifact({
-        title: 'KPI Board',
-        kind: 'html-dashboard',
-        content: '<h1>KPI</h1>',
-        ttlHours: 2,
-      })
-      const validRead = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, art.signature)
+      const { id: pageId } = agent.library.addPage({ title: 'KPI Board', kind: 'html-dashboard', content: '<h1>KPI</h1>' })
+      const link = agent.shareItem(pageId, 2)
+      const validRead = agent.verifyAndReadSharedArtifact(pageId, link.until, link.signature)
       expect(validRead.ok).toBe(true)
-      const tampered = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, 'deadbeef')
+      const tampered = agent.verifyAndReadSharedArtifact(pageId, link.until, 'deadbeef')
       expect(tampered.ok).toBe(false)
 
       // Tokenized multi-word session_recall

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { MIN_PASSWORD_LENGTH } from '@nyx-os/auth'
 import { describe, expect, it } from 'vitest'
 // The app's own files, as the browser gets them.
 import { browserSpeechCtor, BLOCK_MS, SpeechDetector, toWav } from '../app/js/mic.js'
@@ -59,6 +61,12 @@ describe('voice', () => {
   it('returns undefined for browser speech recognition outside a browser', () => {
     expect(browserSpeechCtor()).toBeUndefined()
   })
+})
+
+it('asks for a password as long as the sign-in wants it, in both languages', () => {
+  const words = `New password, at least ${MIN_PASSWORD_LENGTH} characters`
+  expect(readFileSync(new URL('../app/js/security.js', import.meta.url), 'utf8')).toContain(`'${words}'`)
+  expect(t(words, 'zh')).toContain(String(MIN_PASSWORD_LENGTH))
 })
 
 describe('i18n', () => {

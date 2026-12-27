@@ -195,6 +195,15 @@ describe('backups', () => {
     expect((await importSovereignBackup({ homeDir: home, inPath: file })).restoredFiles).toBeGreaterThan(5)
   })
 
+  it('says when her files lie in a folder of the owner, which no backup holds', async () => {
+    const isWithout = async (nyx: NyxOsInstance): Promise<unknown> => (await (await fetch(`${nyx.http.baseUrl}/api/backup`, { headers: { authorization: 'Bearer start-token-0123456789' } })).json() as { isWithoutFolder: unknown }).isWithoutFolder
+    expect(await isWithout(await boot(home))).toBe(false)
+    await stop()
+    os = await createNyxOs({ homeDir: home, workspaceRoot: join(folder, 'projects'), port: 0, authToken: 'start-token-0123456789', env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, scryptCost: 1024 })
+    await os.listen()
+    expect(await isWithout(os)).toBe(true)
+  })
+
   it('gives the owner a copy only with their password and a code', async () => {
     const nyx = await boot(home)
     const post = async (path: string, body: object, cookie = ''): Promise<{ status: number, data: any, cookie: string }> => {

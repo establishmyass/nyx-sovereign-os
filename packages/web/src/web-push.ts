@@ -199,10 +199,6 @@ export class WebPushHub {
     vault.setSecret('WEB_PUSH_SUBSCRIPTIONS', JSON.stringify(Array.from(this.subscriptions.values())))
   }
 
-  getPublicKey(vault: CredentialsVault | undefined): string {
-    return this.ensureLoaded(vault).publicKeyBase64Url
-  }
-
   status(vault: CredentialsVault | undefined): { publicKey: string; subscriberCount: number } {
     const keys = this.ensureLoaded(vault)
     return { publicKey: keys.publicKeyBase64Url, subscriberCount: this.subscriptions.size }
