@@ -21,7 +21,6 @@ describe('the few tools that are always there, and the way to the others', () =>
   const say = (message: string, more: object = {}): Promise<unknown> => os.agent.chat({ message, sessionId: 's', ...more })
   const seen = (index: number): string[] => (model.requests.at(index)?.tools ?? []).map(tool => tool.function.name)
   const prompt = (): string => String(model.requests.at(-1)?.messages[0]?.content)
-  const lastResult = (): string => String(model.requests.at(-1)?.messages.findLast(message => message.role === 'tool')?.content)
   const made: string[] = []
   const add = (name: string, more: Partial<NyxTool> = {}): void => { os.tools.register(defineTool({ name, description: `Does ${name}.`, parameters: {}, execute: () => { made.push(name); return 'ran' }, ...more })) }
 
@@ -32,12 +31,12 @@ describe('the few tools that are always there, and the way to the others', () =>
     rmSync(folder, { recursive: true, force: true })
   })
 
-  it('sends twelve tools with a message that needs none, and one line for every other ability', async () => {
+  it('sends thirteen tools with a message that needs none, and one line for every other ability', async () => {
     await boot()
     await say('hello')
     expect(seen(-1)).toEqual(ALWAYS_THERE)
-    expect(ALWAYS_THERE).toHaveLength(12)
-    expect(JSON.stringify(model.requests.at(-1)?.tools).length + prompt().length).toBeLessThan(18_000)
+    expect(ALWAYS_THERE).toHaveLength(13)
+    expect(JSON.stringify(model.requests.at(-1)?.tools).length + prompt().length).toBeLessThan(19_500)
     const lines = [...prompt().matchAll(/^- ([a-z-]+): /gm)].map(([, id]) => id)
     // Every ability that is on and has more to offer stands there, and what is off is only named.
     const more = os.abilities.list().filter(({ id }) => os.abilities.isOn(id) && os.tools.list().some(({ name, behind }) => behind === undefined && !ALWAYS_THERE.includes(name) && os.abilities.ofTool(name)?.id === id)).map(({ id }) => id)
@@ -56,7 +55,7 @@ describe('the few tools that are always there, and the way to the others', () =>
     await boot()
     await say(message)
     expect(seen(-1)).toContain(tool)
-    expect(seen(-1).slice(0, 12)).toEqual(ALWAYS_THERE)
+    expect(seen(-1).slice(0, 13)).toEqual(ALWAYS_THERE)
     expect(seen(-1).length).toBeLessThan(26)
   })
 
@@ -110,12 +109,16 @@ describe('the few tools that are always there, and the way to the others', () =>
   })
 
   it('shows a helper or a plan with a few tools exactly those, and reaches nothing behind them that they may not use', async () => {
-    await boot([{ toolCalls: [{ name: 'memory_recall', arguments: { where: 'chats', query: 'bank' } }] }])
+    await boot([{ content: 'Noted.' }, { toolCalls: [{ name: 'memory_recall', arguments: { where: 'chats', query: 'bank' } }] }, { toolCalls: [{ name: 'memory_recall', arguments: { number: 1 } }] }])
+    await say('My bank is the one at the corner', { sessionId: 'private' })
     const allowedTools = new Set(['memory_recall', 'fs_list', 'draft_list'])
     await say('hello', { allowedTools })
-    expect(seen(0).sort()).toEqual(['draft_list', 'fs_list', 'memory_recall'])
+    // What belongs to its own conversation it can always put aside and find again, and nothing of the owner's chats.
+    expect(seen(1).sort()).toEqual(['context_fold', 'draft_list', 'fs_list', 'memory_recall'])
     expect(prompt()).not.toContain('What else you can do')
-    expect(lastResult()).toContain('"session_recall" is not available in this conversation')
+    const results = model.requests.at(-1)?.messages.filter(({ role }) => role === 'tool').map(({ content }) => String(content))
+    expect(results?.[0]).toMatch(/\{"hits":\[\]\}$/)
+    expect(results?.[1]).toContain('There is no message #1 that you can open from here.')
     const ctx = { sessionId: 's', actor: 'owner' as const, allowedTools }
     expect(await os.tools.invoke('fs_read', { path: 'x', list: true }, ctx)).toMatchObject({ ok: false, blocked: true })
     expect(await os.tools.invoke('fs_list', {}, ctx)).toMatchObject({ ok: true })
@@ -162,7 +165,7 @@ describe('the few tools that are always there, and the way to the others', () =>
     await boot()
     const calls: [string, Record<string, unknown>][] = [
       ['fs_read', { path: 'a' }], ['fs_read', {}], ['fs_read', { path: 'a', list: true }], ['fs_read', { path: 'a', find: 'x' }], ['fs_read', { path: '' }], ['fs_write', { path: 'a' }],
-      ['memory_recall', { query: 'x' }], ['memory_recall', { where: 'memory', query: 'x' }], ['memory_recall', { where: 'chats', query: 'x' }], ['memory_recall', { where: 'promises' }], ['memory_recall', { where: 'pinned' }], ['memory_recall', { about: 'Ana' }],
+      ['memory_recall', { query: 'x' }], ['memory_recall', { where: 'memory', query: 'x' }], ['memory_recall', { where: 'chats', query: 'x' }], ['memory_recall', { where: 'promises' }], ['memory_recall', { where: 'pinned' }], ['memory_recall', { about: 'Ana' }], ['memory_recall', { number: 12 }],
       ['memory_remember', { content: 'x' }], ['memory_remember', { content: 'x', kind: 'fact' }], ['memory_remember', { content: 'x', kind: 'promise' }], ['memory_remember', { from: 'a', relation: 'b', to: 'c' }], ['memory_remember', { kind: 'relation', from: 'a', relation: 'b', to: 'c' }], ['memory_remember', { content: 'x', replaces: 'y' }],
       ['memory_forget', { idOrKey: 'x' }], ['memory_forget', { idOrKey: 'x', isKeptPromise: true }], ['memory_forget', { from: 'a', relation: 'b', to: 'c' }],
     ]

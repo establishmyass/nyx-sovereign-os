@@ -109,6 +109,31 @@ describe('every provider, with tools, in the whole program', () => {
     expect(standin.dropped.count).toBeGreaterThan(0)
   })
 
+  it.each([
+    ['OpenAI', 'openai/gpt-6.3-astra', startOpenAi, (url: string) => ({ OPENAI_API_KEY: 'k', OPENAI_BASE_URL: `${url}/v1` })],
+    ['Claude', 'anthropic/claude-opus-5-6', startClaude, (url: string) => ({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: url })],
+    ['Gemini', 'google/gemini-4-neon', startGemini, (url: string) => ({ GEMINI_API_KEY: 'k', GEMINI_BASE_URL: url })],
+  ] as const)('%s: takes every step of a turn that is so long that older steps become notes', async (_name, route, start, envFor) => {
+    const steps = 16
+    let step = 0
+    let notes = 0
+    const isForNotes = (body: Json): boolean => JSON.stringify(body).includes('You are taking notes on a part')
+    standin = await start((body) => {
+      if (isForNotes(body)) { notes += 1; return { text: `Note ${notes}: the files so far hold only the letter x.` } }
+      step += 1
+      return step > steps ? { thinks: true, text: 'All read.' } : { thinks: true, text: `File ${step}: ${Array.from({ length: 800 }, (_, word) => `${step}-${word * word}`).join(' ')}`, calls: [{ name: 'fs_read', arguments: { path: `long${step}.txt` } }] }
+    })
+    for (let i = 1; i <= steps; i += 1) writeFileSync(join(folder, `long${i}.txt`), `${i} x y z \n`.repeat(3000))
+    await boot(envFor(standin.url))
+    const { provider, model } = { provider: route.split('/')[0]!, model: route.split('/')[1]! }
+    os.llm.knowModels(provider, [{ id: model, contextWindow: 60_000 }], Date.now())
+    expect(await say('Read them all', route)).toBe('All read.')
+    expect(standin.refusals).toEqual([])
+    expect(notes).toBeGreaterThan(0)
+    // The newest thoughts still go back to whoever sealed them.
+    expect(JSON.stringify(standin.asked.findLast(({ body }) => !isForNotes(body))?.body)).toMatch(/sealed-\d|"signature":"|c2VhbGVk\d/)
+  })
+
   it('keeps what was sealed out of the app, the search and other providers, and forgets it with the turn', async () => {
     standin = await startOpenAi((body, index) => index < 1 ? threeSteps(body, 0) : { status: 500, message: 'The server had an error' })
     const second = await startGemini(() => ({ text: 'Then I do it.' }))

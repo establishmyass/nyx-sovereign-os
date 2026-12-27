@@ -7,7 +7,7 @@
 import { helperOfChat, isOwnerActor, type NyxTool } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { showRule } from '@nyx-os/memory'
-import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
+import { ONLY_OWN_WORK, renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
 import { cutWords } from '../library.ts'
 import type { LiveRun } from '../live-runs.ts'
 import { nextDays, zoneName } from '../owner-time.ts'
@@ -18,14 +18,15 @@ import type { TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { storable, type AgentChatRequest } from '../types.ts'
 import { chooseModel } from '../work-kind.ts'
+import { Reading } from './conversation.ts'
 import { newsOfDrafts } from './drafts.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
 import { RepeatedCalls } from './guards.ts'
-import { recallMarks } from './marks.ts'
+import { SKILLS_START, recallMarks } from './marks.ts'
 import type { Resumed, Turn, TurnContext } from './turn.ts'
 
 /** Steps that leave nothing behind. She needn't hear about them again when the owner changes a message. */
-const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read|data_query|fs_(?:read|list|search))/
+const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|context_fold|tool_search|skill_read|data_query|fs_(?:read|list|search))/
 const DEFAULT_STEPS = 30
 const MOST_STEPS = 60
 
@@ -50,7 +51,11 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, isOwners, route: route.route })
   const allowedTools = toolLimit(req, session, helper)
   const systemPrompt = isPrivate ? writePrompt(ctx, req, session, helper, allowedTools) : renderNonPrivatePrompt(session.audience, parts.memory?.getPersona().agentName ?? 'Nyx')
-  bringTools(parts, session.id, req.message, systemPrompt)
+  // Skills that fit stand beside the message, and what they name is needed too.
+  const asked = parts.store.listMessages(session.id, 100).findLast(message => message.role === 'user')
+  bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked?.context ?? ''}`)
+  const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
+  const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
 
   return {
     run,
@@ -68,6 +73,9 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
     signal: run.controller.signal,
     repeated: new RepeatedCalls(),
+    opener,
+    canFold: opener !== undefined && there.has('context_fold'),
+    reading: new Reading(),
     shownTools: undefined,
     toolsThere: undefined,
     steps: 0,
@@ -134,6 +142,7 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
     ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
     ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
     ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
+    ...isPrivate ? fittingSkills(parts, session.id, req.message) : [],
   ].join('\n')
   const saved = ctx.keep(run, {
     role: 'user',
@@ -147,7 +156,18 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
 
 const readerOf = (session: SessionRecord, helper: TeammateRecord | undefined): string | undefined => helper?.id ?? helperOfChat(session.id)
 
-/** The same limit filters the list that the model sees and guards every call it makes. */
+/** How the owner wants such a job done. It stands with the message, so that the system prompt stays the same. */
+function fittingSkills({ skills, store }: AgentParts, sessionId: string, message: string): string[] {
+  const fitting = skills.matchSkillsForMessage(message, 2).map(({ name, stepsMarkdown }) => ({ name, text: `### ${name}\n${stepsMarkdown}` }))
+  if (fitting.length === 0) return []
+  const standing = store.listStanding(sessionId).filter(({ id }) => id > store.notes.shortUpTo(sessionId)).map(({ context = '' }) => context)
+  return [`${SKILLS_START}\nThey say how the owner wants such a job done. Follow one when it really fits.`, ...fitting.map(({ name, text }) => standing.some(context => context.includes(text)) ? `### ${name}\nIts steps stand with an earlier message in this conversation.` : text)]
+}
+
+/**
+ * The same limit filters the list that the model sees and guards every call it makes. In a private conversation she can
+ * always put parts of it aside and open them again. Without a right to the owner's chats, that is all that she can open.
+ */
 function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined): ReadonlySet<string> | undefined {
   const limits = [
     toolsForAudience(session.audience),
@@ -155,7 +175,11 @@ function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: Teamma
     helper !== undefined && helper.allowedTools.length > 0 ? new Set([...helper.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), 'tool_search']) : undefined,
   ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
   const [first] = limits
-  return first === undefined ? undefined : new Set([...first].filter(name => limits.every(limit => limit.has(name))))
+  if (first === undefined) return undefined
+  const allowed = new Set([...first].filter(name => limits.every(limit => limit.has(name))))
+  if (session.audience !== 'private') return allowed
+  if (limits.some(limit => !limit.has('session_recall') || limit.has(ONLY_OWN_WORK))) allowed.add(ONLY_OWN_WORK)
+  return allowed.add('session_recall').add('context_fold')
 }
 
 /** Have at hand what this message will most likely need, and every tool that a text in front of her names. */
@@ -167,8 +191,7 @@ function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: str
 
 /** What she is told about herself and the owner in a private conversation. */
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, limit: ReadonlySet<string> | undefined): string {
-  const fitting = parts.skills.matchSkillsForMessage(req.message, 2)
-  const others = parts.skills.listSkills().filter(skill => !fitting.some(({ slug }) => slug === skill.slug)).slice(0, 40)
+  const skills = parts.skills.listSkills().slice(0, 40)
   const reader = readerOf(session, helper)
   const assembled = parts.prompts?.assemble(reader === undefined ? {} : { helper: reader })
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
@@ -178,9 +201,8 @@ function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: Ses
     limit === undefined && parts.tools !== undefined ? listAbilities(parts.abilities, parts.tools.list()) : '',
     assembled?.runtimeContext ?? '',
     helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}\nYour own folder in the workspace: ${helper.workspaceSubdir}`,
-    fitting.length === 0 ? '' : `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${fitting.map(skill => `### ${skill.name}\n${skill.stepsMarkdown}`).join('\n\n')}`,
-    others.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${others.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
-    `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
+    skills.length === 0 ? '' : `## Skills\nBefore a job that one of these is about, read it with skill_read, unless its steps stand beside the message already.\n${skills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
+    `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with its number and the time it was sent, on their clock, and each result of a tool with its number. Don't write such a line yourself. The numbers are for you, so don't tell them to the owner.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',
   ].filter(Boolean).join('\n\n')
 }

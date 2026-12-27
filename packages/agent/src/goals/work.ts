@@ -19,7 +19,7 @@ const KEPT_STEPS = 12
 /** The turn broke off because Nyx stops or starts again. */
 const GOES_OFF = /Nyx is shutting down/
 /** Steps that say nothing about how far the work is. */
-const NO_PROGRESS = /^(?:goal_|tool_search$|skill_read$)/
+const NO_PROGRESS = /^(?:goal_|tool_search$|skill_read$|context_fold$)/
 
 export type GoalOutcome = 'went-on' | 'waits' | 'asks' | 'done' | 'broke-off' | 'cut-off' | 'let-go'
 

@@ -1,0 +1,120 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { describe, expect, it } from 'vitest'
+import { reaches } from '../src/chat-search.ts'
+import { AgentSessionStore } from '../src/session-store.ts'
+
+function chat(): { store: AgentSessionStore, say: (sessionId: string, content: string, more?: object) => number } {
+  const store = new AgentSessionStore()
+  return { store, say: (sessionId, content, more = {}) => { store.ensureSession({ id: sessionId }); return store.appendMessage(sessionId, { role: 'user', content, ...more }).id } }
+}
+
+describe('finding what was said', () => {
+  it('brings the message that fits best first, and doesn\'t look for filler words', () => {
+    const { store, say } = chat()
+    for (let i = 0; i < 40; i += 1) say('s', `The weather is nice for the walk number ${i}`)
+    say('s', 'I like it when it is spring')
+    const price = say('s', 'The roofer wrote: the price for the new roof is 8,450')
+    for (let i = 0; i < 40; i += 1) say('s', `And the dog is in the garden ${i}`)
+    expect(store.searchMessages('what was the price for the roof?').map(({ messageId }) => messageId)).toEqual([price])
+    // No message holds all of the words. The one with most of them comes first, and not the oldest one.
+    say('s', 'Spring is here')
+    expect(store.searchMessages('the price of the roof in spring')[0]?.messageId).toBe(price)
+    // Only filler words are better than nothing.
+    expect(store.searchMessages('is the').length).toBe(15)
+    expect(store.searchMessages('?!')).toEqual([])
+  })
+
+  it('finds Chinese words inside of a sentence', () => {
+    const { store, say } = chat()
+    say('s', '今天天气很好')
+    const roof = say('s', '师傅说新屋顶的价格是八千四百五十元，下周开始')
+    say('s', '价格不重要')
+    expect(store.searchMessages('屋顶价格')[0]).toMatchObject({ messageId: roof, snippet: expect.stringContaining('[屋顶]的价格') })
+  })
+
+  it('looks into goals, plans and helpers only from the work that they belong to', () => {
+    const { store, say } = chat()
+    const goal = 'goal_0a1b2c3d-0000-4000-8000-000000000001'
+    say('app-1', 'Start it')
+    store.appendMessage('app-1', { role: 'tool', toolCallId: 'c', toolName: 'goal_start', content: JSON.stringify({ id: goal }) })
+    store.appendMessage('app-1', { role: 'tool', toolCallId: 'd', toolName: 'schedule_manage', content: JSON.stringify({ id: 'tsk_0a1b2c3d' }) })
+    const sessions = { turn: `goal:${goal}:turn:1`, helper: 'app-1:sub:abc', plan: 'job:tsk_0a1b2c3d', other: 'goal:goal_other:turn:1' }
+    const ids = Object.fromEntries(Object.entries(sessions).map(([name, id]) => [name, say(id, 'The orchid costs 40')]))
+    const found = (from: string, onlyOwn = false): number[] => store.searchMessages('orchid', 15, store.reachOf(from, onlyOwn)).map(({ messageId }) => messageId).sort((a, b) => a - b)
+    expect(found('app-1')).toEqual([ids.turn, ids.helper, ids.plan])
+    expect(found('app-2')).toEqual([])
+    expect(found(`goal:${goal}:turn:2`)).toEqual([ids.turn])
+    expect(store.searchMessages('orchid')).toEqual([])
+    // Somebody who may use only some tools reads neither the owner's chats nor the chat that it works for.
+    const helper = store.reachOf('app-1:sub:abc', true)
+    expect(reaches(helper, 'app-1:sub:abc')).toBe(true)
+    expect(reaches(helper, 'app-1')).toBe(false)
+    expect(reaches(store.reachOf('app-1:sub:abc', false), 'app-1')).toBe(true)
+  })
+
+  it('knows a plan that she made for a goal by its chat, and takes none from a list for her own', () => {
+    const { store, say } = chat()
+    const goal = 'goal_0a1b2c3d-0000-4000-8000-000000000001'
+    const mine = store.scheduleTask({ sessionId: 'job:0a1b2c3d', prompt: 'Look at the orchids' })
+    const other = store.scheduleTask({ sessionId: 'job:ffffffff', prompt: 'Read the mail' })
+    say(`goal:${goal}:turn:1`, 'Go on')
+    const bring = (content: object): void => { store.appendMessage(`goal:${goal}:turn:1`, { role: 'tool', toolCallId: 'c', toolName: 'schedule_manage', content: JSON.stringify(content) }) }
+    bring({ id: mine.id, title: '', prompt: 'Look at the orchids' })
+    bring({ plans: [{ id: mine.id }, { id: other.id }] })
+    const reach = store.reachOf(`goal:${goal}:check:1`, true)
+    expect(['job:0a1b2c3d', `job:${mine.id}`, 'job:ffffffff', `job:${other.id}`].map(id => reaches(reach, id))).toEqual([true, true, false, false])
+  })
+})
+
+describe('notes on parts of a conversation', () => {
+  const note = (from: number, upTo: number, text = 'x') => ({ from, upTo, parts: [[from, upTo] as const], text })
+
+  it('go beside each other, and leave every message where it is', () => {
+    const { store, say } = chat()
+    for (let i = 0; i < 10; i += 1) say('s', `m${i}`)
+    store.notes.put('s', note(3, 4))
+    store.notes.put('s', note(1, 2))
+    store.notes.put('other', note(5, 6))
+    expect(store.notes.list('s').map(({ from }) => from)).toEqual([1, 3])
+    expect(store.listStanding('s').map(({ id }) => id)).toEqual([5, 6, 7, 8, 9, 10])
+    store.notes.put('s', note(1, 5, 'All of it'))
+    expect(store.notes.list('s')).toEqual([note(1, 5, 'All of it')])
+    expect(store.listMessages('s')).toHaveLength(10)
+  })
+
+  it('go away together with the messages that the owner takes back, and hold back what they cover', () => {
+    const { store, say } = chat()
+    say('s', 'first'); const last = say('s', 'second')
+    for (let i = 0; i < 4; i += 1) store.appendMessage('s', { role: 'assistant', content: `a${i}` })
+    store.notes.put('s', note(last + 1, last + 2))
+    expect(store.takeBackFrom('s', last)).toHaveLength(5)
+    expect(store.notes.list('s')).toEqual([])
+    const again = say('s', 'third')
+    store.notes.put('s', note(1, again))
+    expect(store.takeBackFrom('s', again)).toBeUndefined()
+  })
+
+  it('take over the one note of an earlier version, once', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'nyx-notes-'))
+    const path = join(folder, 'agent.sqlite')
+    const before = new AgentSessionStore(path)
+    before.ensureSession({ id: 'x' }); before.appendMessage('x', { role: 'user', content: 'elsewhere' })
+    before.ensureSession({ id: 's' })
+    for (let i = 0; i < 6; i += 1) before.appendMessage('s', { role: i % 2 === 0 ? 'user' : 'assistant', content: `m${i}` })
+    before.close()
+    const db = new DatabaseSync(path)
+    db.exec("DROP TABLE context_notes; DROP TABLE context_short; INSERT INTO conversation_notes VALUES ('s', 5, 'The code word is marigold.', 1), ('empty', 3, 'Of a chat without messages', 1)")
+    db.close()
+    for (let start = 0; start < 2; start += 1) {
+      const store = new AgentSessionStore(path)
+      expect(store.notes.list('s')).toEqual([note(2, 5, 'The code word is marigold.')])
+      expect(store.notes.list('empty')).toEqual([])
+      expect(store.listStanding('s').map(({ id }) => id)).toEqual([6, 7])
+      store.close()
+    }
+    rmSync(folder, { recursive: true, force: true })
+  })
+})

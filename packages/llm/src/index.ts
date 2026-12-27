@@ -23,6 +23,7 @@ import { withOwnParts } from './drivers/provider-parts.ts'
 import { streamResponses } from './drivers/responses.ts'
 import { readLiveModels, type LiveModel } from './live-models.ts'
 import { LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem } from './problems.ts'
+import { profileOf, type ModelProfile } from './profile.ts'
 import { movedTo } from './retry.ts'
 import {
   LlmHttpError,
@@ -54,6 +55,7 @@ export { buildAnthropicPayload } from './drivers/anthropic.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { readArguments } from './drivers/request.ts'
 export type { LiveModel } from './live-models.ts'
+export { countText, profileOf, type ModelProfile } from './profile.ts'
 export { RETRYABLE_HTTP_STATUSES, fetchWithRetry } from './retry.ts'
 export { LASTING_PROBLEMS, LlmAnswerError, explainLlmProblem, providerLabel, type LlmProblem, type LlmProblemKind } from './problems.ts'
 export {
@@ -423,11 +425,14 @@ export class NyxLlmService extends BaseNyxService {
     return this.toldAbout(route)?.vision ?? seesPictures(provider, model) ?? true
   }
 
-  /** How much a model reads at once, in tokens. A model at home that nobody knows usually reads little. */
+  /** How much a model reads at once, in tokens: what its provider says, or else what is known. One that nobody knows, at an address of the owner's own, usually reads little. */
   contextWindow(route: string): number {
     const { provider, model } = splitRoute(route)
-    return this.toldAbout(route)?.contextWindow ?? findRelative(provider, model)?.contextWindow ?? (findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
+    return this.toldAbout(route)?.contextWindow ?? findRelative(provider, model)?.contextWindow ?? (this.customProviders.has(provider) || findProviderPreset(provider)?.keyOptional === true ? 32_768 : 128_000)
   }
+
+  /** How a model reads. */
+  profile(route: string): ModelProfile { return profileOf(splitRoute(route).model, this.contextWindow(route)) }
 
   /** The name of the provider when it needs a key that isn't set. A server of the owner's own may work without one. */
   async missingKey(route: string, known?: ResolvedEndpoint): Promise<string | undefined> {
