@@ -55,6 +55,8 @@ export interface HttpAuthenticator {
 }
 
 export const SESSION_COOKIE = 'nyx_session'
+/** So long somebody who isn't let in may take to read that. */
+const TO_LEAVE_MS = 2000
 
 /** Constant-time string comparison guarding against timing attacks. */
 export function safeEqualString(a: string, b: string): boolean {
@@ -303,7 +305,11 @@ export class NyxHttpServer {
   }
   private openSocket(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     socket.on('error', () => undefined)
-    const refuse = (status: string): void => { socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`) }
+    const refuse = (status: string): void => {
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+      // Whoever isn't let in and keeps their end open would hold it forever, and this server could never stop.
+      setTimeout(() => { socket.destroy() }, TO_LEAVE_MS).unref()
+    }
     const spec = this.socketFor(req)
     if (spec === undefined) { refuse('404 Not Found'); return }
     // Only a page in a browser says where it comes from, and no other website may speak here.
@@ -327,7 +333,7 @@ export class NyxHttpServer {
     const srv = createServer(options, (req, res) => {
       void this.handleIncoming(req, res).catch(() => { res.destroy() })
     })
-    srv.on('upgrade', (req, socket, head) => { this.openSocket(req, socket, head) })
+    srv.on('upgrade', (req, socket, head) => { try { this.openSocket(req, socket, head) } catch { socket.destroy() } })
     await new Promise<void>((resolve, reject) => {
       srv.once('error', reject)
       srv.listen(this.requestedPort, this.host, () => {

@@ -16,7 +16,7 @@ describe('a line that stays open', () => {
     http = new NyxHttpServer({ port: 0, authToken: 'owner' })
     http.registerSocket({
       path: '/line', protocol: 'talk.1', limits: { maxBytes: 100_000, perSecond: 20 },
-      signIn: req => req.headers.authorization === 'Bearer right' ? 'desk' : undefined,
+      signIn: (req) => { if (req.headers.authorization === 'Bearer broken') throw new Error('The vault is gone.'); return req.headers.authorization === 'Bearer right' ? 'desk' : undefined },
       open: (opened) => { line = opened; return { heard: (message) => { heard.push(message) }, closed: () => { closed += 1 } } },
     })
     await http.listen()
@@ -57,6 +57,24 @@ describe('a line that stays open', () => {
     expect(await statusOf({ 'sec-websocket-version': '8' })).toBe('HTTP/1.1 426 Upgrade Required')
     // Whoever offers another protocol elsewhere gets the plain answer, as before.
     expect(await statusOf({ upgrade: 'h2c' }, '/nowhere')).toMatch(/^HTTP\/1\.1 404/)
+  })
+
+  it('holds no line for somebody who isn\'t let in, and goes on when the sign-in itself breaks', async () => {
+    // It never closes its own end.
+    const socket = connect({ port: http.port ?? 0, host: '127.0.0.1', allowHalfOpen: true })
+    sockets.push(socket)
+    let said = ''
+    let isOver = false
+    socket.on('data', (part: Buffer) => { said += part.toString() }).on('error', () => undefined)
+    socket.write(`GET /line HTTP/1.1\r\nhost: a\r\nconnection: Upgrade\r\nupgrade: websocket\r\nauthorization: Bearer wrong\r\n\r\n`)
+    await expect.poll(() => said).toContain('401 Unauthorized')
+    const broken = connect(http.port ?? 0, '127.0.0.1').on('error', () => undefined).on('close', () => { isOver = true }).resume()
+    sockets.push(broken)
+    broken.write(`GET /line HTTP/1.1\r\nhost: a\r\nconnection: Upgrade\r\nupgrade: websocket\r\nauthorization: Bearer broken\r\n\r\n`)
+    await expect.poll(() => isOver).toBe(true)
+    expect(await statusOf({})).toContain('101')
+    // Otherwise Nyx could never stop.
+    await http.close()
   })
 
   it('says over a plain request why it doesn\'t open', async () => {
