@@ -2,7 +2,7 @@
 
 import { abilitiesPage } from './abilities.js'
 import { call, callPatiently, load } from './api.js'
-import { browserScreen } from './browser.js'
+import { browserScreen, desktopScreen } from './browser.js'
 import { codingPage } from './coding.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
@@ -47,6 +47,7 @@ function dress(what, value) {
 export function settingsScreen() {
   const wanted = new URLSearchParams(location.search).get('page') ?? ''
   if (wanted === 'browser') return browserScreen()
+  if (wanted === 'desktop') return desktopScreen()
   const known = PAGES[wanted]
   return known === undefined ? index() : below(known)
 }

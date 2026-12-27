@@ -140,6 +140,12 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 - **How you see it:** in the app, under Settings, Her browser. The page at `/browser-live` and its password are gone. `VNC_PASSWORD` and `BROWSER_RESOLUTION` in an older `.env` do nothing any more. Where she was signed in, she stays signed in.
 - **Another size of its screen:** `BROWSER_SIZE=1600x900` in `.env`.
 
+**Her desktop** is the container `sovereign-desktop`: a screen of her own with a text editor, LibreOffice Writer and Calc, and her files. It is off. `nyx desktop on` builds and starts it, `nyx desktop off` takes it away again, and `nyx desktop` says how it stands.
+
+- **How she uses it:** in the app, open **Connections, Her desktop** and press **Let her use it**. She asks you each time which programs she may use there and for how long, as on a computer of yours. You watch her in the app, and a press on the picture gives you mouse and keyboard.
+- **What keeps it apart:** it has no network at all, not even to the internet. Only the app gets to it, through a socket. Its programs run without any rights, and can write only into her workspace and into their own settings. They do reach everything in her workspace.
+- **What it needs:** about 500 MB of memory while she works in it, 1.5 GB at most, and 1.2 GB of disk. `NYX_DESKTOP_MEMORY=2g` in `.env` allows more, and `NYX_DESKTOP_SIZE=1600x900` makes the screen larger.
+
 **Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
 
 - **What keeps it apart:** it holds none of her memory, keys or sign-ins, and has a network of its own. The programs of plugins run there too, each as a user of its own, with only the key that you gave it. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
@@ -220,6 +226,7 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl restore <file.tar.gz>   # put them back
 ./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs browser-vault      # why her browser is off, or when it started again
+./sovereignctl logs desktop            # the same for her desktop
 ./sovereignctl logs sovereign          # tail live logs
 ./sovereignctl setup-link              # link to set your password and authenticator app
 ./sovereignctl auth status             # devices and recovery codes

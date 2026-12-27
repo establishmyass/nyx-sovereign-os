@@ -11,7 +11,7 @@ import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, createDefaultChannelBus, type ChannelAccessStatus, type PluggableChannelBus } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { NyxGoalsService } from '@nyx-os/goals'
-import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
+import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
 import { LocalCompanionController, NyxComputerService } from '@nyx-os/computer'
 import {
@@ -263,6 +263,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
   kernel.on<{ id: string }>('mesh:removed', ({ id }) => { computers.drop(id) })
   kernel.on<{ sessionId: string }>('computer:stopped', ({ sessionId }) => { agent.abortSession(sessionId) })
+  // The desktop in a container beside her, when the owner turned it on there.
+  const desktopDoor = env.NYX_DESKTOP_DOOR ?? ''
+  const serverDesktop = desktopDoor === '' ? undefined : new ServerDesktop(desktopDoor, computers)
+  if (serverDesktop !== undefined) kernel.provide('serverDesktop', serverDesktop)
   computer.connect(computers)
   const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
     route: 'google/gemini-3.8-flash', purpose: 'auxiliary', signal,
@@ -503,6 +507,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       offAuth()
       offResumed()
       await backups.stop()
+      serverDesktop?.close()
       await http.close()
       await kernel.shutdown()
       await workspace.close()
