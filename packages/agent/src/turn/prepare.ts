@@ -14,7 +14,7 @@ import { nextDays, zoneName } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
 import { RECEIVED_LINE } from '../received-files.ts'
 import type { SessionRecord } from '../session-store.ts'
-import type { TeammateRecord } from '../teammates.ts'
+import { toolsOfHelper, type TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { storable, type AgentChatRequest } from '../types.ts'
 import { newsOfDrafts } from './drafts.ts'
@@ -154,10 +154,11 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwn
 
 /** The same limit filters the list that the model sees and guards every call it makes. */
 function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined): ReadonlySet<string> | undefined {
+  const own = helper === undefined ? undefined : toolsOfHelper(helper)
   const limits = [
     toolsForAudience(session.audience),
     req.allowedTools,
-    helper !== undefined && helper.allowedTools.length > 0 ? new Set([...helper.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), ...NEEDED_ANYWAY]) : undefined,
+    own === undefined ? undefined : new Set([...own, ...NEEDED_ANYWAY]),
   ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
   const [first] = limits
   return first === undefined ? undefined : new Set([...first].filter(name => limits.every(limit => limit.has(name))))

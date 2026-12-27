@@ -101,6 +101,10 @@ describe('goals among everything else that she does', () => {
     expect(await look('other')).toEqual([])
     os.sentinel.decidePending(asked[1]?.code ?? '', 'approve')
     expect((await turn).outcome).toBe('asks')
+    // The question in the chat may stand for a day, and the alert leads there now. So the screen shows the news at once.
+    const shown: string[] = []
+    os.agent.followRun(os.agent.openRuns('talk')[0]?.runId ?? '', 0, ({ event }) => { if (event.type === 'news') shown.push(event.text) }, () => undefined)?.()
+    expect(shown).toEqual(['**I need you for this: Files**\n\nRed or blue?'])
     // Her own step in the chat is still open, and nothing comes between a step and its result.
     expect(os.agent.listMessages('talk').map(({ role }) => role)).toEqual(['user', 'assistant'])
     os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')

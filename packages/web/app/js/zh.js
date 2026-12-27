@@ -1841,6 +1841,7 @@ const ZH_PATTERNS = [
   [/^(.+) wants to do something, and Nyx can't tell what it does\.$/, agent => `${agent} 想做一件事，但 Nyx 无法判断它会做什么。`],
   [/^She wants to pay (.+) to (\S+)\.$/, (sum, site) => `她想向 ${site} 支付 ${sum}。`],
   [/^Pay: (.+?)(?:, for a price of (.+))?\nTo: (\S+), which calls itself "(.*)"\nFor: (.*)\nWith: (.*)$/s, (sum, price, site, name, what, way) => `支付：${sum}${price === '' ? '' : `（标价 ${price}）`}\n收款方：${site}，自称“${name}”\n用途：${what}\n方式：${way}`],
+  [/^Name: (.*)\nJob: (.*)\nMay use: (.*)\nLimit for a day: (.*)$/, (name, job, tools, limit) => `名字：${name}\n职责：${job}\n可以使用：${tools === 'everything that Nyx may use' ? 'Nyx 能用的全部' : tools}\n每日限额：${limit === 'none' ? '无' : limit}`],
   [/^She wants to use (.+) on (.+)\.$/, (apps, computer) => `她想在 ${computer} 上使用 ${apps}。`],
   [/^On: (.*)\nApps: (.*)\nFor: (\d+) minutes\nTo do: (.*)$/s, (computer, apps, n, what) => `电脑：${computer}\n应用：${apps}\n时间：${n} 分钟\n要做的事：${what}`],
   [/^She needs you at (.+?)\. (.*)$/s, (computer, what) => `${computer} 上需要你帮忙。${what}`],

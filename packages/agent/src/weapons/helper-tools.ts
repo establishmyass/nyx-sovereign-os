@@ -10,7 +10,7 @@ import { needOwner } from '../goals/tools.ts'
 import type { Helpers } from '../helpers.ts'
 import type { LiveRuns } from '../live-runs.ts'
 import type { AgentParts } from '../parts.ts'
-import type { TeammateRecord, UpsertTeammateInput } from '../teammates.ts'
+import { toolsOfHelper, type TeammateRecord, type UpsertTeammateInput } from '../teammates.ts'
 import { THINKS, readThinks, thinksOf, workFor } from '../thinking.ts'
 
 const HOW_WELL = '"strong" for hard work, which costs more.'
@@ -18,14 +18,15 @@ const BACKGROUND = 'True for work of more than a few minutes. It goes on after y
 const USUAL_BUDGET = 5
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 
-/** What the owner reads before a helper that stays is made or gets more. */
+/** What the owner reads before a helper that stays is made or gets more. Each part is one line, so that no job can write a limit of its own below it. */
 const describeHelper = (args: Readonly<Record<string, unknown>>, old: TeammateRecord | undefined): string => {
+  const line = (value: string): string => value.replace(/\s+/g, ' ')
   const tools = Array.isArray(args.allowedTools) ? args.allowedTools.map(String) : old?.allowedTools ?? []
   const budget = typeof args.dailyBudgetUsd === 'number' ? args.dailyBudgetUsd : old?.dailyBudgetUsd ?? USUAL_BUDGET
   return [
-    `Name: ${words(args.name) || old?.name || 'Helper'}`,
-    `Job: ${words(args.personaPrompt) || old?.personaPrompt || 'none yet'}`,
-    `May use: ${tools.length === 0 ? 'everything that Nyx may use' : tools.join(', ')}`,
+    `Name: ${line(words(args.name) || old?.name || 'Helper')}`,
+    `Job: ${line(words(args.personaPrompt) || old?.personaPrompt || 'none yet')}`,
+    `May use: ${tools.length === 0 ? 'everything that Nyx may use' : line(tools.join(', '))}`,
     `Limit for a day: ${budget === 0 ? 'none' : `$${budget.toFixed(2)}`}`,
   ].join('\n')
 }
@@ -39,7 +40,8 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
     const goals = parts.abilities.isOn('projects') ? parts.kernel.get<NyxGoalsService>('goals') : undefined
     if (goals === undefined) throw new Error('Nothing can go on in the background here. Do it without "background".')
     // Never more than the helper may use, nor more than whoever sends it.
-    const own = helper === undefined || helper.allowedTools.length === 0 ? undefined : new Set([...helper.allowedTools, 'tool_search'])
+    const limit = helper === undefined ? undefined : toolsOfHelper(helper)
+    const own = limit === undefined ? undefined : new Set([...limit, 'tool_search'])
     const tools = own === undefined || ctx.allowedTools === undefined ? own ?? ctx.allowedTools : new Set([...own].filter(name => ctx.allowedTools?.has(name)))
     const by = helper?.id ?? ctx.helperId
     const title = task.replace(/\s+/g, ' ').slice(0, 80)

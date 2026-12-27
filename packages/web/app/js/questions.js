@@ -73,7 +73,7 @@ export function questionCard(question) {
     )
   } else {
     // What she wants to do in her browser is told in words of the app, with the site and the text as they are.
-    const step = question.toolName.startsWith('browser') ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
+    const step = question.toolName.startsWith('browser') || question.toolName === 'teammate_manage' ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
     card.append(
       h('h3', {}, icon('shield'), h('span', {}, question.reason)),
       question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, step) : '',
