@@ -70,5 +70,7 @@ export {
   type HttpPrincipal,
   type HttpRouteSpec,
   type RouteHandler,
+  type SocketRouteSpec,
   type SseStreamHandle,
 } from './http.ts'
+export { ServerSocket, type SocketEars, type SocketLimits, type SocketLine } from './web-socket.ts'

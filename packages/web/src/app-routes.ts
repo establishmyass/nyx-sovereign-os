@@ -25,7 +25,6 @@ import {
 } from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
 import { toScope, type MemoryCategory, type NyxMemoryService } from '@nyx-os/memory'
-import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
@@ -305,12 +304,6 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         writeText(res, isAllowed ? 200 : 404, 'text/plain; charset=utf-8', isAllowed ? 'yes' : 'no')
       },
     }),
-
-    get('/api/computers', () => ({
-      computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt }) => ({ id, name, platform, lastSeenAt, isOnline: Date.now() - lastSeenAt < 90_000 })),
-    })),
-    post('/api/computers/pair', () => ({ code: kernel.require<NyxMeshService>('mesh').createPairingCode().code })),
-    post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
 
     get('/api/memories', async (url) => {
       const query = url.searchParams.get('q')?.trim() ?? ''

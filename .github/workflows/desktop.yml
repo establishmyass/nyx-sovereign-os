@@ -34,13 +34,18 @@ jobs:
       - run: pnpm --dir apps/desktop install --frozen-lockfile
       - run: pnpm exec tsc -p apps/desktop
       - run: pnpm --dir apps/desktop test
+      # She opens a program that Windows brings, looks, types, presses and stops. When this computer doesn't allow it, the check says so.
+      - name: Let her use a program (Windows)
+        if: matrix.name == 'windows'
+        run: node apps/desktop/tests/real-driver.mjs pictures
       - run: pnpm --dir apps/desktop package
       - name: Install it and use it (Linux)
         if: matrix.name == 'linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y ./apps/desktop/out/*.deb xvfb openbox > /dev/null
-          xvfb-run -a -s '-screen 0 1280x900x24' sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
+          sudo apt-get install -y ./apps/desktop/out/*.deb xvfb openbox dbus at-spi2-core xdotool python3-gi gir1.2-gtk-3.0 > /dev/null
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/linux-desktop.mjs'
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
       - name: Install it and use it (Windows)
         if: matrix.name == 'windows'
         shell: pwsh

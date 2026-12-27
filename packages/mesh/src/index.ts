@@ -123,6 +123,18 @@ export class NyxMeshService extends BaseNyxService {
     return verifyHmacOrBearer(shared, raw, signature, authorization) || verifyMeshHeartbeatAuth(shared, raw, signature, authorization) ? '' : undefined
   }
 
+  /**
+   * The paired computer that asks for a line of its own, by the key that it got for the six digits. The shared secret
+   * from `.env` names no computer, so it isn't enough here.
+   */
+  computerBehind({ [PC_HEADER]: id, authorization }: IncomingHttpHeaders): { readonly id: string, readonly name: string } | undefined {
+    const node = typeof id === 'string' ? this.store.getNode(id) : undefined
+    const key = node === undefined ? undefined : this.resolveSecret(pcKeyName(node.id))
+    return node !== undefined && verifyHmacOrBearer(key, Buffer.alloc(0), undefined, authorization) ? { id: node.id, name: node.name } : undefined
+  }
+  /** It is there right now. */
+  saw(id: string): void { if (this.storeInstance?.getNode(id) !== undefined) this.store.recordHeartbeat({ id }) }
+
   private resolveMeshSecret(): string | undefined {
     const primary = this.resolveSecret(this.opts.meshSecretRef ?? 'SOVEREIGN_MESH_SECRET')
     if (primary !== undefined && primary.length > 0) return primary
@@ -329,7 +341,9 @@ export class NyxMeshService extends BaseNyxService {
 
   removeNode(id: string): boolean {
     this.kernelRef?.get<CredentialsVault>('vault')?.deleteSecret(pcKeyName(id))
-    return this.store.removeNode(id)
+    const isRemoved = this.store.removeNode(id)
+    this.kernelRef?.emit('mesh:removed', { id })
+    return isRemoved
   }
 
   listNodes(): MeshNodeRecord[] {

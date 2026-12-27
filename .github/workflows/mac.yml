@@ -26,6 +26,9 @@ jobs:
       - run: pnpm --dir apps/desktop install --frozen-lockfile
       - run: pnpm exec tsc -p apps/desktop
       - run: pnpm --dir apps/desktop test
+      # She opens a program that macOS brings, looks, types, presses and stops. When this Mac doesn't allow it, the check says so.
+      - name: Let her use a program
+        run: node apps/desktop/tests/real-driver.mjs pictures
       - run: pnpm --dir apps/desktop package
       - name: Install it and use it
         run: |

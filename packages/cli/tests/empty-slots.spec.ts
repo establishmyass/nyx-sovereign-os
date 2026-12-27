@@ -29,12 +29,13 @@ describe('what waits for somebody to fill it, and what is the owner\'s own', () 
     rmSync(homeDir, { recursive: true, force: true })
   })
 
-  it('shows nothing of payments and computers while nobody can do either', async () => {
+  it('shows nothing of payments while nobody can pay, and gives her no computer that nobody connected', async () => {
     await boot()
-    expect(os.tools.listAll().map(({ name }) => name).filter(name => /payment|computer/.test(name))).toEqual([])
-    expect(os.abilities.list().map(({ id }) => id).filter(id => /payment|computer-use/.test(id))).toEqual([])
+    expect(os.tools.listAll().map(({ name }) => name).filter(name => /payment/.test(name))).toEqual([])
+    expect(os.abilities.list().map(({ id }) => id).filter(id => /payment/.test(id))).toEqual([])
+    expect(os.abilities.isOn('computer-use')).toBe(false)
     await os.agent.chat({ sessionId: 'talk', message: 'Can you pay for something, or use the apps on my computer?' })
-    expect(JSON.stringify(model.requests)).not.toMatch(/"name":"(?:payment|computer)"|Computer use/)
+    expect(JSON.stringify(model.requests)).not.toMatch(/"name":"(?:payment|computer)"/)
     expect(existsSync(join(homeDir, 'state', 'payments.sqlite'))).toBe(false)
     expect(await os.tools.invoke('payment', { op: 'list' }, { sessionId: 'talk', actor: 'nyx' })).toMatchObject({ ok: false })
   })

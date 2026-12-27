@@ -81,4 +81,12 @@ describe('i18n', () => {
       expect(t(words, 'zh').replace(/web_fetch|Notes|Nyx/g, ''), words).not.toMatch(/[A-Za-z]{3}/)
     }
   })
+
+  it('says in Chinese what she wants to do on a computer, and leaves names and text as they are', () => {
+    expect(t('Press "Send"\nIn: Notes, on Work laptop', 'zh')).toBe('点击 “Send”\n应用：Notes\n电脑：Work laptop')
+    expect(t('Press at 640,300 and type: Buy on time\nIn: Notes, on her server\'s desktop', 'zh')).toBe('点击 画面中的位置 640,300 并输入：Buy on time\n应用：Notes\n电脑：她服务器上的桌面')
+    expect(t('Drag "Bold" to at 5,6\nIn: Notes, on Mac', 'zh')).toBe('把 “Bold” 拖到 画面中的位置 5,6\n应用：Notes\n电脑：Mac')
+    // A page in her browser keeps its own words.
+    expect(t('Press "Sign on" on example.com', 'zh')).toBe('在 example.com 点击 "Sign on"')
+  })
 })
