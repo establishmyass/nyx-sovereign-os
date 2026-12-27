@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/agent",
   "version": "4.1.0",
-  "description": "The conversation itself: thinking and using tools, chats, plans, goals, helpers, skills and pages.",
+  "description": "The conversation itself: the loop of thinking and using tools, chats, goals, plans, helpers, skills and pages.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

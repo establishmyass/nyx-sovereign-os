@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/memory",
   "version": "4.1.0",
-  "description": "What she knows: files that people can read, Git behind them, and an index for words, meaning and relations.",
+  "description": "What she knows, as Markdown files with Git behind them, and an index of them in SQLite.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",
