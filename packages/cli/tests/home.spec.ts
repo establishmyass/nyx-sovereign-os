@@ -40,7 +40,7 @@ describe('the first screen, and what the owner brings along', () => {
   })
 
   it('shows the chats with their last words, the helpers with a face, and what waits', async () => {
-    expect(await get('/api/home')).toEqual({ ok: true, chats: [], helpers: [], earlier: '', waiting: 0 })
+    expect(await get('/api/home')).toEqual({ ok: true, chats: [], helpers: [], waiting: 0 })
     const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Help me run more.', reach: 'web', budget: '0' })
     await talk('app-1', 'Buy flowers')
     await talk(`app-with-${id}--abc`, 'Shall I run today?')

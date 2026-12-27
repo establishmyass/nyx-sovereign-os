@@ -207,7 +207,7 @@ small.waits { color: var(--gold) !important; }
 /* ── Groups and rows ───────────────────────────────────────────────── */
 .group { display: grid; grid-template-columns: minmax(0, 1fr); gap: .55rem; }
 .label { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: 0 1rem; }
-.label h2, .day summary h2, .fold-body h3 { font-size: .9rem; font-weight: 500; color: var(--soft); }
+.label :is(h2, h3), .day summary h2, .fold-body h3 { font-size: .9rem; font-weight: 500; color: var(--soft); }
 .label .small { flex: none; white-space: nowrap; margin: -.25rem -.35rem -.25rem 0; }
 .note { padding: 0 1rem; font-size: .875rem; line-height: 1.45; color: var(--faint); }
 .note.center { text-align: center; }

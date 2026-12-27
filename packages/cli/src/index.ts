@@ -39,6 +39,7 @@ import { holdHome, tidyRestores } from './backup.ts'
 import { readDailyLimit } from './daily-limit.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
+import { chosenMeaning, memoryPlaces } from './her-memory.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = '4.1.0'
@@ -117,7 +118,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   // On a server with Docker it is a container of its own. Then nothing of hers ever runs in here, also when that one is away.
   const door = env.NYX_WORKSPACE_DOOR?.trim()
   if (!door) mkdirSync(workspaceRoot, { recursive: true })
-  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) })
+  const workspace = options.workspace ?? openWorkspace({ root: workspaceRoot, ...(door ? { door: resolvePath(door) } : {}) }, { memory: memoryPlaces(homeDir).folder })
 
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
@@ -150,7 +151,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
 
   const llm = await kernel.mount(new NyxLlmService())
   const memory = await kernel.mount(new NyxMemoryService({
-    path: join(dbDir, 'memory.sqlite'),
+    ...memoryPlaces(homeDir),
+    meaning: () => chosenMeaning(settings, vault),
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),
@@ -241,28 +243,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
   if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
-
-  // Searching her memory by meaning takes a small model too: OpenAI's. Without it she searches by words.
-  memory.setDenseEmbedder(async (text) => {
-    const key = vault.resolve('OPENAI_API_KEY')
-    if (!key) return undefined
-    try {
-      const res = await fetch(`${(vault.resolve('OPENAI_BASE_URL') ?? 'https://api.openai.com/v1').replace(/\/+$/, '')}/embeddings`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-        body: JSON.stringify({ model: 'text-embedding-3-small', input: text.slice(0, 4000) }),
-        // Sent on to another address, her memory would go along.
-        redirect: 'error',
-        signal: AbortSignal.timeout(4000),
-      })
-      if (!res.ok) return undefined
-      const data = await res.json() as { data?: { embedding?: number[] }[] }
-      const arr = data.data?.[0]?.embedding
-      return Array.isArray(arr) && arr.length > 0 ? new Float32Array(arr) : undefined
-    } catch {
-      return undefined
-    }
-  })
 
   // What she noted after mistakes in earlier versions stands with everything else that she learned now.
   if (settings.get('lessonsMoved') !== true) {

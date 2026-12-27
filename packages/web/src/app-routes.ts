@@ -24,7 +24,7 @@ import {
   type AbilityRegistry,
 } from '@nyx-os/kernel'
 import type { NyxLlmService } from '@nyx-os/llm'
-import type { MemoryCategory, NyxMemoryService } from '@nyx-os/memory'
+import { toScope, type MemoryCategory, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
@@ -162,7 +162,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const draft = await inWords(() => kernel.require<NyxForgeService>('forge').decideDraft({ id: text(body.id), decision: body.decision === 'approve' ? 'approve' : 'reject', ...(edited === undefined ? {} : { editedPayloadJson: edited }) }))
       return { draft }
     }, 1_048_576),
-    post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id)) })),
+    post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id), 'owner') })),
 
     post('/api/activity/goal', (body) => {
       const goals = kernel.require<NyxGoalsService>('goals')
@@ -322,18 +322,18 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     post('/api/computers/pair', () => ({ code: kernel.require<NyxMeshService>('mesh').createPairingCode().code })),
     post('/api/computers/remove', body => ({ removed: kernel.get<NyxMeshService>('mesh')?.removeNode(text(body.id)) ?? false })),
 
-    get('/api/memories', (url) => {
+    get('/api/memories', async (url) => {
       const query = url.searchParams.get('q')?.trim() ?? ''
-      return { memories: query === '' ? memory().listRecent(100) : memory().recall({ query, limit: 50 }).map(hit => hit.record) }
+      return { memories: query === '' ? memory().listRecent(100) : (await memory().recallAsync({ query, limit: 50 })).map(hit => hit.record) }
     }),
     post('/api/memories/save', (body) => {
       const content = text(body.content)
       if (content === '') throw new RequestError('Write what she should remember.')
       const category = MEMORY_CATEGORIES.has(text(body.category)) ? text(body.category) as MemoryCategory : 'knowledge'
-      const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const }
       const id = text(body.id)
-      if (id === '') return { memory: memory().remember(input, OWNER) }
       return inWords(async () => {
+        const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const, ...(text(body.scope) === '' ? {} : { scope: toScope(text(body.scope)) }) }
+        if (id === '') return { memory: memory().remember(input, OWNER) }
         const saved = memory().remember({ ...input, id }, OWNER)
         // They read it and wrote it, so it is theirs now.
         kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)

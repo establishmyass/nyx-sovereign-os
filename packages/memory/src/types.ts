@@ -4,6 +4,9 @@
  */
 
 import type { Branded, ChangedBy } from '@nyx-os/kernel'
+import type { MemoryScope } from './scopes.ts'
+
+export type { MemoryScope }
 
 /** Branded identifier of one stored memory entry. */
 export type MemoryId = Branded<'MemoryId'>
@@ -31,13 +34,15 @@ export type MemoryTrustTier = 'owner-verified' | 'agent-inferred' | 'external-un
 /** Lifecycle status of a tracked personal commitment. */
 export type CommitmentStatus = 'open' | 'done'
 
-/** Durable personal memory entry stored in the local SQLite database. */
+/** One thing that she knows. */
 export interface MemoryRecord {
   readonly id: MemoryId
   /** Optional stable key used for idempotent upsert and direct lookup. */
   readonly key?: string
   readonly category: MemoryCategory
   readonly content: string
+  /** Who of the family knows it. */
+  readonly scope: MemoryScope
   readonly tags: readonly string[]
   /** Priority weight from 1 (low) to 10 (critical). */
   readonly importance: number
@@ -66,6 +71,8 @@ export interface MemoryUpsertInput {
   readonly pinned?: boolean
   readonly source?: string
   readonly trustTier?: MemoryTrustTier
+  /** Without it everybody in the family knows it, or whoever knew what it changes. */
+  readonly scope?: MemoryScope
 }
 
 /** Query parameters for hybrid full-text and semantic vector memory retrieval. */
@@ -78,6 +85,10 @@ export interface MemorySearchQuery {
   readonly includeSuperseded?: boolean
   /** Exclude memories below this MemGate trust tier. */
   readonly minTrustTier?: MemoryTrustTier
+  /** Who looks: `primary`, or the id of a helper. Without it the owner does, and sees all. */
+  readonly bot?: string
+  /** A look of the program itself. It says nothing about what matters to somebody. */
+  readonly isQuiet?: boolean
 }
 
 /** One ranked search match returned from hybrid BM25 + semantic vector + graph spreading + recency scoring. */
@@ -94,7 +105,7 @@ export interface MemorySearchHit {
 }
 
 /** A memory as a version keeps it: everything that the owner or she can change. */
-export type MemoryState = Pick<MemoryRecord, 'category' | 'content' | 'tags' | 'importance' | 'pinned' | 'source' | 'trustTier'> & { readonly key: string, readonly supersededBy: string }
+export type MemoryState = Pick<MemoryRecord, 'category' | 'content' | 'tags' | 'importance' | 'pinned' | 'source' | 'trustTier'> & { readonly key: string, readonly supersededBy: string, readonly scope?: MemoryScope }
 
 /** What a memory was before. `id` is another one when this one took its place. */
 export interface EarlierMemory {
@@ -117,6 +128,7 @@ export interface EntityRecord {
 
 /** Directed bi-temporal relationship between two entity nodes (Zep/Graphiti style). */
 export interface EntityRelationRecord {
+  readonly id: string
   readonly fromEntityId: EntityId
   readonly fromName: string
   readonly relation: string
@@ -154,15 +166,6 @@ export interface MemoryProfileSnapshot {
   readonly omittedCount: number
 }
 
-/** The characters of earlier versions. A new Nyx has none. */
-export type PersonaArchetype = 'hacker-girlfriend' | 'chief-of-staff' | 'warm-companion' | 'shadow-operator'
-
-/** A character from an earlier version. It counts no more, but the owner can bring it back as words of their own. */
-export interface EarlierCharacter {
-  readonly label: string
-  readonly words: string
-}
-
 /** Who she is, as far as the owner decided it. */
 export interface PersonaProfile {
   readonly agentName: string
@@ -170,7 +173,6 @@ export interface PersonaProfile {
   readonly ownerTitle: string
   /** How the owner wants her to be, in their own words. */
   readonly customCharter: string
-  readonly earlier?: EarlierCharacter
   readonly updatedAt: number
 }
 
@@ -178,8 +180,6 @@ export interface PersonaProfilePatch {
   readonly agentName?: string
   readonly ownerTitle?: string
   readonly customCharter?: string
-  /** `none` forgets an earlier character. */
-  readonly archetype?: PersonaArchetype | 'none'
 }
 
 /** Sculpted silhouette IDs for the living bot face system. */
@@ -260,18 +260,4 @@ export interface BotAvatarPatch {
   readonly accessory?: AvatarAccessoryId
   readonly label?: string
   readonly customImage?: string
-}
-
-/** Plugin configuration for {@link PersonalMemoryService}. */
-export interface PersonalMemoryConfig {
-  /** SQLite file path, or `:memory:` for an ephemeral in-process store. */
-  path: string
-  /** UTF-8 byte ceiling on the pinned profile snapshot injected into model context. */
-  maxPinnedBytes: number
-  /** UTF-8 byte ceiling on a single memory entry's content. */
-  maxContentBytes: number
-  /** Register personal memory, commitment, and persona tools when `ctx.tools` is present. */
-  registerTools: boolean
-  /** Contribute the bounded pinned profile and open commitments snapshot to `ctx.systemPrompt` when present. */
-  injectPinnedContext: boolean
 }

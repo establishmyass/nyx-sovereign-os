@@ -71,9 +71,36 @@ describe('what she learned, and who she is', () => {
     store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192)
     const persona = store.getPersona()
     expect(persona).toMatchObject({ agentName: 'Luna', ownerTitle: '', customCharter: 'Answer in English.' })
-    expect(persona.earlier).toBeUndefined()
     expect(renderPersonaCharter(persona)).not.toMatch(/partner|playful|darling|girlfriend/i)
-    expect(store.updatePersona({ agentName: 'Nyx', archetype: 'none' })).toMatchObject({ agentName: 'Nyx', customCharter: 'Answer in English.' })
-    expect(store.getPersona().earlier).toBeUndefined()
+    expect(store.updatePersona({ agentName: 'Nyx' })).toMatchObject({ agentName: 'Nyx', customCharter: 'Answer in English.' })
+    // One that somebody chose stays, whatever it is, and can be set again.
+    for (const title of ['Honey', 'darling']) {
+      store.updatePersona({ ownerTitle: title })
+      store.close()
+      store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192, { titleSetting: 'darling' })
+      store.updatePersona({ agentName: 'Luna' })
+      expect(store.getPersona()).toMatchObject({ agentName: 'Luna', ownerTitle: title })
+    }
+  })
+
+  it('takes away the pet name that came from the settings of the server, once, and keeps a title beside an old character', () => {
+    const row = (title: string, character: string, isCommandLineFirst = false): void => {
+      store.close()
+      const db = new DatabaseSync(join(folder, 'memory.sqlite'))
+      db.exec("DELETE FROM persona_profile; DELETE FROM memory_notes WHERE name = 'names'")
+      db.prepare("INSERT INTO persona_profile VALUES ('default', 'Nyx', ?, ?, 'warm', 5, '', 1)").run(title, character)
+      db.close()
+      // It doesn't know the setting, so it can't answer the question.
+      if (isCommandLineFirst) new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192).close()
+      store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192, { titleSetting: '亲爱的' })
+    }
+    row('亲爱的', 'none')
+    expect(store.getPersona().ownerTitle).toBe('')
+    row('亲爱的', 'none', true)
+    expect(store.getPersona().ownerTitle).toBe('')
+    row('亲爱的', 'warm-companion')
+    expect(store.getPersona().ownerTitle).toBe('')
+    row('Honey', 'hacker-girlfriend')
+    expect(store.getPersona().ownerTitle).toBe('Honey')
   })
 })

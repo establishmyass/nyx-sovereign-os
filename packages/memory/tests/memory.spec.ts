@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxKernel, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
-import { MemoryPoisoningError, NyxMemoryService } from '../src/index.ts'
+import { AVATAR_COLORS, AVATAR_SHAPES, MemoryPoisoningError, NyxMemoryService } from '../src/index.ts'
 
 describe('@nyx-os/memory', () => {
   let kernel: NyxKernel | undefined
@@ -64,28 +64,28 @@ describe('@nyx-os/memory', () => {
     expect(prompts.assemble().systemPrompt).toContain('in their own words\nShort answers.')
   })
 
-  it('recalls zero-lexical-overlap synonyms via setDenseEmbedder and RRF fusion', async () => {
+  it('finds by meaning what has no word in common, with the service that the owner chose', async () => {
     kernel = new NyxKernel()
-    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
-    memory.setDenseEmbedder((text) => {
+    const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:', meaning: () => ({ name: 'stand-in', embed: (text) => {
       if (text.includes('忌口') || text.includes('花生') || text.includes('海鲜') || text.includes('过敏')) {
         return new Float32Array([0.95, 0.05, 0.0, 0.0])
       }
       return new Float32Array([0.0, 0.0, 1.0, 0.0])
-    })
+    } }) }))
 
-    const saved = await memory.rememberAsync({
+    const saved = memory.remember({
       category: 'preference',
       content: '对花生和海鲜严重过敏',
       importance: 9,
       trustTier: 'owner-verified',
     })
-    await memory.rememberAsync({
+    memory.remember({
       category: 'knowledge',
       content: 'VPS deployed on Ubuntu 24.04',
       importance: 5,
     })
 
+    await new Promise(done => setTimeout(done, 5))
     const hits = await memory.recallAsync({ query: '主人饮食忌口', limit: 3 })
     expect(hits[0]?.record.id).toBe(saved.id)
     expect((hits[0]?.semanticScore ?? 0) > 0.9).toBe(true)
@@ -101,7 +101,9 @@ describe('@nyx-os/memory', () => {
     const initial = memory.listBotAvatars()
     expect(initial.length).toBe(1)
     expect(initial[0]?.botId).toBe('primary')
-    expect(initial[0]?.shape).toBe('hexagon')
+    // A new Nyx has a warm face, and no helper that nobody gave one looks like her.
+    expect(initial[0]).toMatchObject({ shape: 'circle', color: 'porcelain', expression: 'attentive', accessory: 'crescent' })
+    expect([AVATAR_SHAPES[0], AVATAR_COLORS[0]]).toEqual(['circle', 'porcelain'])
 
     const saved = memory.upsertBotAvatar({
       botId: 'researcher-1',
