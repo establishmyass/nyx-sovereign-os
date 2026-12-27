@@ -1,8 +1,8 @@
 # How she is built
 
-Nyx is one Node.js program in TypeScript, made of 21 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
+Nyx is one Node.js program in TypeScript, made of 21 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks in every pull request that no package from npm is named or imported. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`, and what she remembers in files that people can read. She has 85 tools, of which 8 are off until the owner wants them. Fourteen are always in front of her, and she gets the others when she needs them. A plain message sends the model 21 KB that way, and it was 35 KB with the 39 tools from before.
+Data lives in SQLite files in her home folder, through `node:sqlite`, and what she remembers in files that people can read. She has 84 tools, of which 8 are off until the owner wants them. Fourteen are always in front of her, and she gets the others when she needs them. The first message in a new chat sends the model about 24 KB that way.
 
 ## The packages
 
@@ -13,7 +13,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`, and what s
 | `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
 | `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
 | `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI (`/responses` for OpenAI and xAI, `/chat/completions` for everybody else), with 26 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. What a provider seals in an answer, such as its reasoning or a signature, goes back to it unchanged while the turn goes on, and to nobody else (`drivers/provider-parts.ts`). A key never follows a redirect. |
-| `router` | Chooses a model and an effort for each kind of work, writes down what became of each run and learns from it, counts what it costs, and keeps the daily limit. |
+| `router` | Chooses a model and an effort for each kind of work, writes down what became of each run and learns from it, counts what it costs, and keeps the daily limit when the owner set one. |
 | `memory` | What she knows, as files that people can read, with Git behind them and an index for full text, vectors and relations: since when something is true, who of the family knows it, and how far to trust it. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
 | `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, goals that she works on by herself (`src/goals`, with a limit for each), helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
 | `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
@@ -23,14 +23,14 @@ Data lives in SQLite files in her home folder, through `node:sqlite`, and what s
 | `computer` | The guard between her and a driver for a whole computer. |
 | `voice` | Turns speech into text and back, with a provider or a program of the owner. |
 | `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
-| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, MCP servers, and other connectors. |
+| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, plugins (MCP servers), the owner's account at X, and services with a key. |
 | `channels` | Telegram, Discord, Slack, WhatsApp, Feishu, QQ (through a OneBot server), SMS (through Twilio) and mail, and signed calls from GitHub and other services. |
 | `pulse` | Alerts, quiet hours and a look at the server's own health. |
-| `mesh` | The owner's other computers: pairing, and commands over SSH. |
+| `mesh` | The owner's other computers: pairing with six digits, and commands over SSH. |
 | `web` | The app, its API and alerts by Web Push. |
-| `cli` | The command `nyx`: start, ask, back up, restore and check. |
+| `cli` | The command `nyx`: set up, start, ask, back up, restore and check. It puts all the others together. |
 
-`apps/desktop` is the desktop app, a window around the same pages. It is the only part that uses Electron, and has a folder of its own for it.
+Two apps stand beside the packages, and both show the same pages from the owner's server. `apps/desktop` is a window for Linux, Windows and macOS, with a tray icon, a shortcut and alerts, and it holds the drivers that let her use that computer. It is the only part that uses Electron. `apps/android` is an app in Java with one library, `androidx.webkit`. It keeps a line to the server for alerts, so that none passes Google.
 
 ## The app
 
@@ -38,7 +38,7 @@ Data lives in SQLite files in her home folder, through `node:sqlite`, and what s
 
 - `main.js` switches between the screens. `parts.js` has the few pieces that every screen is made of: the bar, groups, rows, switches and choices.
 - `app.css` has all colors and sizes at the top. Gold is only for Nyx and for what waits for the owner.
-- `face-drawing.js` draws the characters, and the icon uses the same file. `face-mood.js` decides what a face shows by itself, from what she does, how it ended, the hour and her mood, and reads what a hand on it means. Two rules hold: no words describe her, and nobody chooses a state for her. Screen readers get the state as a label.
+- `face-drawing.js` draws the characters: twelve shapes in twelve colors, and what they can wear. The picture of her mark is `docs/pictures/nyx.svg`, and `scripts/generate-brand-assets.py` makes the icons of the web app and the desktop app from it. `face-mood.js` decides what a face shows by itself, from what she does, how it ended, the hour and her mood, and reads what a hand on it means. Two rules hold: no words describe her, and nobody chooses a state for her. Screen readers get the state as a label.
 - `zh.js` has the Chinese words. English is the key, so a missing entry shows in English. A check in `scripts/check-screens` fails when a screen still has some.
 - `sw.js` keeps the app and the last chats on the device, and sends what was written without a connection.
 
@@ -48,7 +48,7 @@ Every package that brings an ability, such as mail, the browser or plans, says s
 
 Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
 
-**Which tools she sees** (`tool-router.ts`): thirteen that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
+**Which tools she sees** (`tool-router.ts`): fourteen that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
 
 **One tool in front of several steps:** `memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each stand for several steps that were tools of their own. `stepOf` says which step a call means, and from there on everything goes by the name of that step: the shield, the log, the rules of the owner and the short list of a helper. So the four are only a shorter way to say the same, and the names from before still work.
 
@@ -64,6 +64,16 @@ Every message, call and result has a number, and none is ever thrown away. What 
 - **How much fits** depends on the model: its window, how much history helps it, how its tokens count and how its cache is marked (`packages/llm/src/profile.ts`).
 
 `packages/cli/tests/long-job.spec.ts` plays a job of 200 messages and measures how much is read again for the full price.
+
+## Which model does the work
+
+The router (`packages/router`) chooses a model and an effort, which is how long it thinks, for each kind of work: a chat, a helper, a goal, the second look at a goal, a second try, a plan, her own small questions, and pictures (`work.ts`).
+
+- **The usual choice** comes from the owner's provider. With "Mixed" its fast model does most of the work, and its best one hard work and a second try. "Fast" and "Best" take one of the two for everything. Once a day she asks each provider that has a key which models it has now. The list in `packages/llm/src/catalog.ts` counts only where a provider says nothing. A model that the owner named stays.
+- **What became of it** is written down for every run (`run-book.ts`): what it cost, whether the second look was content, and whether the owner went on, asked again or corrected her.
+- **From 40 judged runs on she learns** (`learning.ts`). The usual choice stays until its own runs speak against it. For a goal, another model or effort may take over when it is 90% sure that it does the work well at least eight times out of ten. Of those the cheapest one is taken, and when none is good enough, the strongest. In a chat silence proves little, so there only the strong model may step in. Older runs count less and less.
+- **Trying something cheaper** happens in one of eight runs at most, only for goals, and never where the words speak of money, messages or a deadline. The owner can switch the learning off.
+- **In one conversation the choice stays,** because another model would have to read all of it again for the full price.
 
 ## Slots: where a better one next month fits in
 
@@ -142,7 +152,7 @@ The model does the work, and `packages/agent/src/goals/work.ts` decides in code 
 - **Home again:** a goal knows the chat where it began. Its result and what it needs from the owner stand there, and what ended in the last day stands in her prompt.
 - **For somebody else:** work that a helper does in the background is a goal too, with the job, the limit and the tools of that helper, and never more tools than whoever sent it has.
 
-Everything that happens to a goal is a line in `goal_events`, and the database refuses to change or delete one. Only a message of the owner can start a goal, answer for them or give it more money, so no page that she reads in the background or in a plan can. What the shield knows about outside text goes with the goal from turn to turn.
+Everything that happens to a goal is a line in `goal_events`, and the database refuses to change or delete one. Only a message of the owner can start a goal, answer for them or give it more money, so no page that she reads in the background or in a plan can. In a chat that holds text from outside, a goal, a repeating plan or other work in the background waits for a yes, unless its words are the owner's own. What the shield knows about outside text goes with the goal from turn to turn.
 
 Helpers have no roles. What a helper is stands in its job, in words. A turn of a helper gets the same prompt parts as one of hers, but each part knows who reads: pinned memories are picked by the job, and what the owner told one helper stays with that one. Who hands work on, and through how many hands it went, is counted along the runs and never taken from what a model says. A plan keeps the tools of whoever made or changed it. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
 
@@ -186,7 +196,19 @@ A tool call passes through `sentinel` before it runs. The rules put it into one 
 
 Changes on the server itself go one step further. `deploy/vps/server-care/helper.py` runs there as root, with a fixed list of steps and one socket that only her container has. It writes the question itself, and checks a signature over it that only a device of the owner can make. `sentinel` just carries both.
 
+**A plugin can't change its words in silence** (`packages/forge/src/mcp-pinning.ts`). What the owner accepted of it is kept with its SHA-256: the name, the description and the arguments of each tool. When the plugin offers something else, she goes on with the old words, the owner gets an alert, and the new ones wait until they are accepted.
+
 Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts. Mail that starts a plan is read by a question of its own to a model without tools (`packages/agent/src/mail-reader.ts`). It fills in fixed fields, and only those and the id of the mail reach her. A call from outside isn't read this way: what a service sends has no fixed form, and she has nothing there that it could misuse.
+
+## The chat apps
+
+A message from any of the seven apps is brought into one form (`packages/channels/src/chat.ts`), and only then anybody looks at it. Telegram has a bridge of its own, because it can show buttons and answers that grow.
+
+- **How they reach her:** she asks Telegram for what is new, and keeps a line open to Discord, Feishu and the owner's OneBot server for QQ (`live-connection.ts`). A lost one comes back by itself, more slowly after each failure. Slack, WhatsApp, Twilio, and Feishu if the owner wants it so, call her under `/webhooks/…`, and each call has to be signed or carry the token that was agreed.
+- **Who gets an answer:** only the accounts on the owner's list (`access.ts`). An empty list lets nobody in, and files are fetched only after the sender was let in.
+- **Rooms:** where others can read, she has none of the owner's memory, files or accounts, can only search and read the web, and remembers nothing from there.
+- **Long answers** go out in pieces that each app takes, with code still readable in each one (`pieces.ts`).
+- **Texts by SMS from strangers,** such as codes, are kept for a week. She can read them and does nothing that they say.
 
 ## Her workspace
 
@@ -209,7 +231,7 @@ On a Linux computer without that container, `packages/workspace/src/walls` build
 
 ## Her way out
 
-`sidecars/egress` is a router in Go, about 2,100 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
+`sidecars/egress` is a router in Go, about 2,200 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
 
 - **Doors:** the router has an address of its own in the network of each container, so it knows who asks without believing anybody. The app has two: one for what the owner set up, which may be a model at home, and a strict one for every address that a model, a page or a mail named.
 - **Rules** (`rules.go`): the first that fits counts, and what none names stays closed. A name for a proxy goes to that proxy as a name, so nobody here asks where it is. Settings that can't be read close everything.
@@ -240,4 +262,4 @@ For pages that need more than reading she has a real Chromium. On a server it ru
 
 `packages/cli/tests/outside` starts the finished program and uses it only from outside: the web page's API, the chat apps, a stand-in for the AI model, and a restart in the middle. These tests know nothing of how she is built, so they hold any two versions against each other: `NYX_OUTSIDE_BIN` names another build to test, and `NYX_OLD_BIN` an older one for the tests of an update and the way back.
 
-`.github/workflows/ci.yml` runs types, lint, tests, the mail tests against a real mail server, the one-line install on four systems, and the desktop app on Linux and Windows. `release.yml` does the same for a tag such as `v4.2.0`, with the Mac and Android too, and puts the finished apps into a release. `screens.yml` uses the app in a real browser with a stand-in for the AI model, on a phone and a computer, and keeps the pictures.
+`.github/workflows/ci.yml` runs types, lint and tests, the update from the version before and the way back, the mail tests against a real mail server, her browser on hard pages, the server with Docker and with `systemd`, the router with its plug pulled, the one-line install on four systems, and the desktop app on Linux, Windows and a Mac. `android.yml` uses the Android app on virtual phones. For a tag such as `v4.2.0`, `release.yml` builds and tries the apps for all systems and puts them into a release. `screens.yml` uses the app in a real browser with a stand-in for the AI model, on a phone and a computer, and keeps the pictures.

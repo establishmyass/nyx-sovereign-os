@@ -14,9 +14,11 @@ How to install Nyx, and how each part of her works. The short version is in the 
 - [Library](#library)
 - [Chat apps](#chat-apps)
 - [AI models](#ai-models)
+- [Coding agents](#coding-agents)
 - [Voice](#voice)
 - [Sign-in and backups](#sign-in-and-backups)
 - [Her way out](#her-way-out)
+- [Your computers](#your-computers)
 - [For developers](#for-developers)
 
 ## Install
@@ -47,9 +49,9 @@ There she needs no domain. Then open `http://127.0.0.1:3080` and sign in.
 | Domain | A name such as nyx.example.com, with an A record that leads to your server | Where the name leads |
 | Password | An authenticator app on your phone | The first code from it |
 | AI model | A key from DeepSeek, Anthropic, OpenAI, Google, xAI or OpenRouter | One real question to the model |
-| Web search | A key from Tavily, Firecrawl, Brave or Exa, or your own SearXNG server | One real search |
-| Mail and calendar | Gmail, Outlook, iCloud or another account | A sign-in, new mail and your next appointment |
-| Plugins | An account at the service, and for some a token | That the plugin answers |
+| Web search | Nothing, because Keenable works without a key. Or a key from Keenable, Tavily, Firecrawl, Brave or Exa, or your own SearXNG server | One real search with the key |
+| Mail and calendar | Gmail, iCloud, Yahoo, Fastmail or another account. Outlook takes a sign-in at Microsoft, so connect it in the app | A sign-in, new mail and your next appointment |
+| Plugins | A token for GitHub or Zapier, or the address or command of another one. Those with a sign-in, such as Notion, are in the app | That the plugin answers |
 | What she may do | Your choice: ask me first, approve for me, turbo, or full access | |
 
 Chat apps such as Telegram are connected in the app, under **Connections**.
@@ -79,13 +81,13 @@ In a chat you can change your last message, have her answer again, rename the ch
 
 ## What she asks before doing
 
-On a server she has a workspace of her own: a container where she runs programs, installs them, and writes and deletes files without asking. Nothing else is in there. Your memory, keys, sign-ins and home network can't be reached from it, only the internet. The files in it can, so a program that she installs could read an attachment that she saved there.
+On a server she has a workspace of her own: a container where she runs programs, installs them, and writes and deletes files. With "Ask me first" she asks there too before each command that does more than look. With the other three she doesn't. Nothing else is in there. Your memory, keys, sign-ins and home network can't be reached from it, only the internet. The files in it can, so a program that she installs could read an attachment that she saved there.
 
 A file that you attach in a chat, such as a photo or a table, stays with your memory first, for a month at most. She puts it into her workspace only when she wants to work on it with a program.
 
-She asks you before she controls another device, moves mail to another folder, makes a link for others, writes to someone else, or approves something she proposed. The question shows the exact command or message. It reaches you in the app and as an alert on your phone. In the chat app where you wrote, and in your private Telegram chat, you get a notice with a link.
+Unless you say otherwise, she asks you before she controls another device, moves mail to another folder, makes a link for others, writes to someone else, or approves something she proposed. The question shows the exact command or message. It reaches you in the app and as an alert on your phone. In the chat app where you wrote, and in your private Telegram chat, you get a notice with a link.
 
-Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Three start off, because most people never need them: the apps on your computer, commands on your other computers, and coding agents. They switch themselves on when you connect something for them.
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Three start off, because most people never need them: the apps on your computer, your other computers, and coding agents. They switch themselves on when you connect something for them.
 
 Under **Settings, Permissions** you choose how much she does by herself: "Ask me first", "Approve for me", "Turbo" or "Full access". The app says what each one means. Below, you can set each kind of step to always, ask or never yourself, and that stays when you take another preset. When you take a preset, or set a step to ask or never, everything that you allowed for 30 minutes ends too. A few dangerous commands stay blocked either way.
 
@@ -95,7 +97,7 @@ In a conversation with you the question waits for up to a day, also through a re
 
 She also asks before she opens a web address that could carry something away: when a chat holds private data and text from the web, and she put the address together herself instead of following a link.
 
-With "Ask me first" she asks before each command there too, unless it only looks. In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you allowed her to send things in your name. In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
+In her workspace she still asks before a command hands something to other people, such as `git push` or an upload, unless you allowed her to send things in your name. In a chat with private data and text from outside, she also asks before a command sends something to a place that you didn't name, or takes words from your mail, memory or calendar out to the internet.
 
 On a Linux computer without that container, as at home or with `systemd`, she builds walls around her programs with [Bubblewrap](https://github.com/containers/bubblewrap), which most systems have as the package `bubblewrap`. Then it is as on a server: her programs see her folder, reach the internet, and find neither your other files nor her memory and keys, your network or Nyx herself. She tries at each start whether the walls hold. Under **Settings, Permissions** you see which of the two it is, and open single folders for her, to read or to change. A page that a program of hers serves there doesn't open in your own browser.
 
@@ -202,7 +204,9 @@ You connect each of them under **Connections, Chat apps**. The app names the ste
 - **Telegram, Discord and Feishu (or Lark):** she calls them, so they need no address on the internet.
 - **QQ:** it needs a OneBot v11 server of your own, such as NapCat, that is signed in with a QQ account for her. She calls that server.
 - **Slack, WhatsApp and SMS:** they bring messages to her address, so she needs a domain with https.
-- **SMS** goes through a number of yours at Twilio, and every text costs money. She writes only to the numbers that you list. Texts from anybody else, such as codes, are kept for a week, and she does nothing that they say. The number of a sender can be faked, so let nothing dangerous go ahead without your yes.
+- **SMS** goes through a number of yours at Twilio, and every text costs money. She writes only to the numbers that you list. Texts from anybody else, such as codes, are kept for a week, and she does nothing that they say. The number of a sender can be faked. So by text she only talks and looks things up on the web, without your memory, files, accounts and tools, and she answers at most 30 texts in an hour.
+
+When you forward her a message from somebody else, in Telegram or WhatsApp, its words count as that person's. She reads them, and takes no orders from them.
 
 **Permissions are decided in her own app.** When a step waits for your yes, the chat gets a notice with a link. Only in Telegram can you switch on that you answer her questions, or decide about drafts, right there. It is off for a new connection, and stays on where Telegram was connected before.
 
@@ -214,7 +218,7 @@ Under **Settings, AI model** you add a key, choose the provider and how she thin
 
 A model that can't see pictures gives way to one that can. If your account can't use the model that you chose, she tells you, and the other one of the pair answers until you choose again. Claude Opus 5.6 is only there for accounts at Anthropic that keep their data for 30 days, which is what they do unless you agreed on something else with Anthropic.
 
-A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key. For code there is a way to use your plan:
+A personal plan, such as Claude Max or ChatGPT Pro, is no key. The companies allow it only inside their own programs, so she thinks with an API key. For code there is a way to use your plan, as the next part says.
 
 ## Coding agents
 
@@ -234,7 +238,7 @@ For turning speech into text she uses an OpenAI or Gemini key, or a program of y
 
 Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use a recovery code, or run `nyx auth reset --yes` on the server. Then `nyx setup` asks for a new password. Her memory stays.
 
-She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy of everything to keep somewhere else, and `nyx restore <file>` brings it back. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
+She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy to keep somewhere else, and `nyx restore <file>` brings it back. It holds her chats, memory, keys, plans, pages and the files in her workspace. When you gave her a folder of yours on this computer, its files are not in it. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
 
 Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in her folder.
 
@@ -253,6 +257,8 @@ On a server, everything that she opens goes out with the server's address. With 
 - To end it for good, turn the switch off, or remove the computer under Connections.
 
 **A desktop of her own.** On a server with Docker, `nyx desktop on` gives her a screen with a text editor, an office and her files, and without internet. Under **Connections, Her desktop** you let her use it. She asks in the same way, and you watch her in the app or take over with a press on the picture. [What it needs](../deploy/vps/README.md#2-by-hand-docker-compose)
+
+**Commands on another computer.** First switch on **Your other computers** under **Settings, What she can do**. She signs in over SSH as the user that she runs as, so the other computer has to let the key of that user in. Then tell her its address and the user name in a chat. She adds it after your yes, and asks before each command there, unless you chose "Full access" or set that step to always.
 
 ## For developers
 

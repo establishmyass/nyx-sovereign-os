@@ -143,14 +143,16 @@ export function readFeishuEvent(body: Record<string, unknown>, way: FeishuWay): 
   const msg = event?.message
   if (header?.event_type !== 'im.message.receive_v1' || msg === undefined || event?.sender?.sender_type === 'app') return undefined
   let content: FeishuContent = {}
-  try { content = JSON.parse(String(msg.content)) as FeishuContent } catch { /* It stays empty, and she says that she can't read it. */ }
+  try { content = (JSON.parse(String(msg.content)) ?? {}) as FeishuContent } catch { /* It stays empty, and she says that she can't read it. */ }
   const messageId = String(msg.message_id ?? '')
   const load = (key: string, type: 'image' | 'file') => async (): Promise<Buffer> => readFileFrom(await way.fetchFn(
     `${way.api}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(key)}?type=${type}`,
     { headers: { authorization: `Bearer ${await feishuToken(way)}` }, signal: AbortSignal.timeout(60_000) },
   ))
   const image = (key: string): ChatFile => ({ kind: 'image', mimeType: 'image/jpeg', load: load(key, 'image') })
-  const parts = (content.content ?? []).flat()
+  // Several messages that were passed on together come with a word in this place, and without what they say.
+  const written: NonNullable<FeishuContent['content']> = Array.isArray(content.content) ? content.content : []
+  const parts = written.flat()
   const files: ChatFile[] = [
     ...(content.image_key === undefined ? [] : [image(content.image_key)]),
     ...parts.flatMap(part => part.image_key === undefined ? [] : [image(part.image_key)]),
@@ -159,7 +161,7 @@ export function readFeishuEvent(body: Record<string, unknown>, way: FeishuWay): 
       : { kind: 'document' as const, mimeType: 'application/octet-stream', filename: content.file_name ?? 'file', load: load(content.file_key, 'file') }]),
   ]
   // A longer text with a format comes in lines of parts.
-  const lines = (content.content ?? []).map(line => line.map(part => part.tag === 'a' ? `${part.text ?? ''} (${part.href ?? ''})` : part.text ?? '').join(''))
+  const lines = written.map(line => line.map(part => part.tag === 'a' ? `${part.text ?? ''} (${part.href ?? ''})` : part.text ?? '').join(''))
   const { open_id, user_id, union_id } = event?.sender?.sender_id ?? {}
   const senderIds = [open_id, user_id, union_id].filter((id): id is string => typeof id === 'string' && id !== '')
   const isPrivate = msg.chat_type === 'p2p'

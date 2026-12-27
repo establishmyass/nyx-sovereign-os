@@ -206,10 +206,6 @@ export class ToolRegistry {
     }
   }
 
-  unregister(name: string): boolean {
-    return this.tools.delete(name)
-  }
-
   get(name: string): NyxTool<Record<string, unknown>, unknown> | undefined {
     return this.tools.get(name)
   }
@@ -226,10 +222,6 @@ export class ToolRegistry {
 
   private offReason(name: string): string | undefined {
     return this.kernel.get<AbilityRegistry>('abilities')?.offReason(name)
-  }
-
-  toJsonSchemas(): NyxToolSchema[] {
-    return this.list().map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
   }
 
   /** Invoke a registered tool through pre-execute guards, vault redaction, and post-execute hooks. */

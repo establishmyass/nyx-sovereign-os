@@ -31,7 +31,7 @@ import { MemoryFiles, newId, type Shelf, type Standing, type Times } from './fil
 import { MemoryHistory, type GitRunner } from './history.ts'
 import { LearnedStore } from './learned.ts'
 import { settleNames } from './names.ts'
-import { firstWords, isYes, readList, readPage, type Page } from './page.ts'
+import { firstWords, isYes, plain, readList, readPage, type Page } from './page.ts'
 import { PromiseStore } from './promises.ts'
 import { RelationStore, ThingStore } from './relations.ts'
 import { canSee, folderOfScope, membersOf, readFolder, seenBy, toScope, type MemoryScope } from './scopes.ts'
@@ -146,7 +146,6 @@ const keyInTable = (key: string, scope: MemoryScope): string => scope === 'share
 const keyOf = (row: SqlRow): string => { const key = asString(row.key); const end = `@${scopeOf(row)}`; return key.endsWith(end) ? key.slice(0, -end.length) : key }
 /** What an address such as nyx://preference/mem_1 names. An id or a key stands for itself. */
 export const idOf = (address: string): string => address.trim().startsWith('nyx://') ? address.trim().split('/').at(-1) ?? '' : address.trim()
-const plain = (text: string): string => text.replace(/\r\n?/g, '\n').trim()
 
 function rowToMemory(row: SqlRow): MemoryRecord {
   const key = keyOf(row) || undefined
@@ -1219,23 +1218,6 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
       customImage: '',
       updatedAt: 0,
     }
-  }
-
-  /**
-   * List all persisted bot face identities, always placing `'primary'` first.
-   * @returns array of avatar profiles including default `'primary'` if unset.
-   */
-  listBotAvatars(): BotAvatarProfile[] {
-    this.ensureOpen()
-    const rows = this.db.prepare('SELECT * FROM bot_avatars ORDER BY updated_at DESC').all() as SqlRow[]
-    const map = new Map<string, BotAvatarProfile>()
-    for (const row of rows) {
-      const profile = this.rowToBotAvatar(row)
-      map.set(profile.botId, profile)
-    }
-    const primary = map.get('primary') ?? DEFAULT_PRIMARY_AVATAR
-    map.delete('primary')
-    return [primary, ...map.values()]
   }
 
   /**

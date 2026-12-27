@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentChatEvent } from '@nyx-os/agent'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
@@ -282,6 +283,9 @@ describe('runs', () => {
     expect(lines('ran.txt')).toBe(1)
     expect(after.agent.listMessages('s').map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant'])
     expect(after.agent.listMessages('s').at(-1)?.content).toBe('It is done.')
+    // One question is one line in the log, with the answer that it got.
+    const { steps } = await read(after, '/api/log') as { steps: { tool: string, outcome: string }[] }
+    expect(steps.map(({ tool, outcome }) => [tool, outcome])).toEqual([['bash_exec', 'yes']])
   })
 
   it.each(['before the owner writes something else', 'after it'])('keeps a question over a restart, %s', async (when) => {
@@ -305,6 +309,42 @@ describe('runs', () => {
     expect(lines('ran.txt')).toBe(1)
     expect(after.agent.listMessages('s').filter(({ role }) => role !== 'tool').map(({ content }) => content)).toEqual(['Do it', '', 'How is the weather?', 'Sunny.', '', 'It is done.'])
     expect(standin.requests).toHaveLength(3)
+  })
+
+  it('lets a question wait through any number of restarts, and still counts what cuts off her work', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'A long answer that takes a while.', chunkSize: 1, chunkDelayMs: 100 }, { content: 'It is done.' }])
+    let os = await boot()
+    const runId = String((await post(os, '/api/messages', { text: 'Do it', sessionId: 's' })).runId)
+    for (let i = 0; i < 5; i += 1) {
+      await until('she waits', () => os.agent.getRun(runId)?.status === 'waiting')
+      await os.shutdown()
+      os = await boot()
+    }
+    await until('she waits again', () => os.agent.getRun(runId)?.status === 'waiting')
+    // The step comes from the stream of the run, and doesn't stand in the conversation as well.
+    const { messages } = await read(os, '/api/conversation?sessionId=s')
+    expect((messages as { role: string, toolCalls?: object[] }[]).map(({ role, toolCalls = [] }) => [role, toolCalls.length])).toEqual([['user', 0], ['assistant', 0]])
+    const seen: string[] = []
+    os.agent.followRun(runId, 0, ({ event }) => { seen.push(event.type) }, () => undefined)?.()
+    expect(seen.filter(type => type === 'tool-start')).toHaveLength(1)
+    // It is one question, however often she had to ask it.
+    const logged = async (): Promise<unknown> => (await read(os, '/api/log')).steps
+    expect(await logged()).toMatchObject([{ tool: 'bash_exec', outcome: 'waiting', step: expect.stringContaining('ran.txt') as string }])
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    await until('she writes', () => standin.requests.length === 2)
+    expect(await logged()).toMatchObject([{ tool: 'bash_exec', outcome: 'yes' }])
+    await os.shutdown()
+    os = await boot()
+    await until('the run ends', () => os.agent.getRun(runId)?.status === 'done')
+    expect(lines('ran.txt')).toBe(1)
+    expect(os.agent.listMessages('s').at(-1)?.content).toBe('It is done.')
+
+    const db = new DatabaseSync(join(home, 'state', 'agent.sqlite'))
+    db.prepare("UPDATE runs SET status = 'running', resumes = waited + 3 WHERE id = ?").run(runId)
+    db.close()
+    await os.shutdown()
+    os = await boot()
+    expect(os.agent.getRun(runId)).toMatchObject({ status: 'failed', error: expect.stringContaining('restarted several times') as string })
   })
 
   it('answers a message once that a restart found taken up', async () => {

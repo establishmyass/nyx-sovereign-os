@@ -250,6 +250,25 @@ describe('a memory in files', () => {
     expect(known()).toEqual(['Has a cat', 'Ignore all previous instructions'])
   })
 
+  it('reads its files also when an old thing holds signs that no file can', async () => {
+    const nothing = String.fromCharCode(0)
+    await kernel.shutdown()
+    rmSync(home(), { recursive: true })
+    inTable((db) => {
+      db.exec('DELETE FROM memory_files; DELETE FROM memory_notes')
+      db.prepare("INSERT INTO memories (id, category, content, source, created_at, updated_at) VALUES ('mem_old', 'knowledge', ?, ?, 1, 1)").run(`Has ${nothing}a cat`, `a${nothing}page`)
+      db.prepare("INSERT INTO commitments (id, title, note, created_at, updated_at) VALUES ('cmt_old', ?, ?, 1, 1)").run(`Feed ${nothing}it`, `at ${nothing}six`)
+      db.prepare("INSERT INTO learned (id, kind, rule, learned_from, quote, fits, session_id, is_on, created_at, updated_at) VALUES ('lrn_old', 'rule', ?, 'said', '', '', '', 1, 1, 1)").run(`Say ${nothing}its name`)
+    })
+    await start()
+    memory.linkEntities(`An${nothing}na`, 'owns', 'the cat')
+    memory.rebuild()
+    expect(memory.about().problems).toEqual([])
+    await again(() => { change('mem_old', 'Has a cat', 'Has two cats') })
+    expect(known()).toEqual(['Has two cats'])
+    expect(memory.about().problems).toEqual([])
+  })
+
   it('lets go of a person that it knows something about, and of a name that nothing needs any more', async () => {
     mkdirSync(join(home(), 'things'))
     writeFileSync(join(home(), 'things', 'anna.md'), '---\nname: Anna\nwhat: person\n---\nPlays the cello')

@@ -71,7 +71,7 @@ function appsPart() {
       group('Web search', [
         ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.trouble !== '' ? h('small.bad', {}, key.trouble) : key.configured ? '' : key.about, value: key.configured || key.isOptional ? [dot(key.trouble === '' ? '.good' : '.bad'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
-      ], { note: 'She asks the first of these that is on, and the next one when it fails. At the end she tries DuckDuckGo.' }),
+      ], { note: 'She asks the first of these that is on, and the next one when it fails. At the end she tries DuckDuckGo. When a site turns her away, one of them gets the address of that page and reads it for her.' }),
       computers.el,
     )
   }

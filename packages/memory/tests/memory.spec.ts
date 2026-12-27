@@ -98,11 +98,8 @@ describe('@nyx-os/memory', () => {
     const memory = await kernel.mount(new NyxMemoryService({ path: ':memory:' }))
 
     expect(tools.list().length).toBe(13)
-    const initial = memory.listBotAvatars()
-    expect(initial.length).toBe(1)
-    expect(initial[0]?.botId).toBe('primary')
     // A new Nyx has a warm face, and no helper that nobody gave one looks like her.
-    expect(initial[0]).toMatchObject({ shape: 'circle', color: 'porcelain', expression: 'attentive', accessory: 'crescent' })
+    expect(memory.getBotAvatar()).toMatchObject({ botId: 'primary', shape: 'circle', color: 'porcelain', expression: 'attentive', accessory: 'crescent' })
     expect([AVATAR_SHAPES[0], AVATAR_COLORS[0]]).toEqual(['circle', 'porcelain'])
 
     const saved = memory.upsertBotAvatar({
@@ -113,8 +110,7 @@ describe('@nyx-os/memory', () => {
       accessory: 'antenna',
       label: '深度调研员',
     })
-    expect(saved.botId).toBe('researcher-1')
-    expect(memory.listBotAvatars().length).toBe(2)
+    expect(memory.getBotAvatar('researcher-1')).toEqual(saved)
 
     expect(() => memory.upsertBotAvatar({
       botId: 'primary',

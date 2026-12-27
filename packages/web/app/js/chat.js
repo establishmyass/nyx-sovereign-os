@@ -1,6 +1,6 @@
 /** The Chat screen. */
 
-import { OfflineError, SignedOutError, call, db, load, newKey, timeZone } from './api.js'
+import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
 import { helperOf, home, loadHome, manageChat, onHome, placeOf } from './chats.js'
 import { computerStrip } from './computers.js'
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
@@ -10,6 +10,7 @@ import { jobLine } from './jobs.js'
 import { correct } from './learned.js'
 import * as live from './live.js'
 import { BLOCK_MS, browserSpeechCtor, openMic, toWav } from './mic.js'
+import { sendOutbox } from './outbox.js'
 import { bar } from './parts.js'
 import { plainAnswer } from './plain-answer.js'
 import { questionCard } from './questions.js'
@@ -135,6 +136,16 @@ export function chatScreen() {
     showState()
   }
 
+  /** After a restart she takes up a step that is saved already, and the stream shows it again. It stands there once. */
+  const dropDoubles = () => {
+    for (const step of saved.querySelectorAll('.step[data-state=running]')) {
+      if (now.querySelector(`.step[data-call="${CSS.escape(step.dataset.call)}"]`) === null) continue
+      const turn = step.closest('.hers')
+      step.remove()
+      if (turn?.childElementCount === 0) turn.remove()
+    }
+  }
+
   function showMessages() {
     saved.replaceChildren(
       ...(hasMore ? [h('button.small.older', { type: 'button', onclick: loadOlder }, 'Show earlier messages')] : []),
@@ -151,6 +162,7 @@ export function chatScreen() {
         ...(withHelper !== '' ? {} : { learned, onCorrect: messageId => { void correct(sessionId, messageId, refresh) } }),
       }),
     )
+    dropDoubles()
   }
 
   async function showWaiting() {
@@ -327,7 +339,7 @@ export function chatScreen() {
     })
     listen('text-delta', event => turn.addText(event.delta))
     listen('thinking-delta', event => turn.addThought(event.delta))
-    listen('tool-start', event => turn.startStep(event.call))
+    listen('tool-start', (event) => { turn.startStep(event.call); dropDoubles() })
     // News may have come below a step that waits for a yes.
     listen('tool-end', (event) => { for (const each of turns) each.endStep(event.call.id, event.output, event.ok, event.blocked) })
     listen('approval', event => { turn.ask(event.approval); stick = true })
@@ -439,38 +451,10 @@ export function chatScreen() {
     await flush()
   }
 
-  const nextOut = async () => (await db.outbox()).filter((/** @type {any} */ message) => message.problem === undefined)
-
-  let flushing = false
-  let flushAgain = false
-  /** Send what waits, in the order in which it was written. */
+  /** Send what waits, and show what became of it. */
   async function flush() {
-    // A message can come while the last ones are on their way. The list is read again for it.
-    if (flushing) { flushAgain = true; return }
-    flushing = true
-    try {
-      for (let [message] = await nextOut(); message !== undefined; [message] = await nextOut()) {
-        try {
-          await call('/api/messages', message)
-          await db.dropFromOutbox(message.clientKey)
-        } catch (error) {
-          if (error instanceof SignedOutError) return
-          if (error instanceof OfflineError) {
-            const worker = /** @type {any} */ (await navigator.serviceWorker?.getRegistration())
-            await worker?.sync?.register('nyx-outbox').catch(() => undefined)
-            if (!closed && live.isOnline) setTimeout(() => { if (!closed) void flush() }, 3000)
-            break
-          }
-          await db.addToOutbox({ ...message, problem: error instanceof Error ? error.message : String(error) })
-        }
-      }
-    } finally {
-      flushing = false
-    }
-    if (flushAgain) {
-      flushAgain = false
-      await flush()
-    } else if (!closed) await refresh()
+    await sendOutbox()
+    if (!closed) await refresh()
   }
 
   async function stop() {

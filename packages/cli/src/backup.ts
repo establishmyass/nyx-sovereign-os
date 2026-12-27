@@ -34,6 +34,9 @@ export interface BackupResult {
   readonly isWithoutFiles: boolean
 }
 
+/** Her workspace is a folder of the owner outside of her home. They keep it themselves, so no backup holds it. */
+export const isTheirOwn = (homeDir: string, { door, root }: WorkspaceAddress): boolean => door === undefined && !resolve(root).startsWith(resolve(homeDir) + sep)
+
 const linesOf = (path: string): string[] => existsSync(path) ? readFileSync(path, 'utf8').split('\n').map(line => line.trim()).filter(Boolean) : []
 
 /** What opens a backup: the passphrase, or else a key that this server has or had. The first one also closes a new backup. */
@@ -182,7 +185,7 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
   }
   // In a container of their own, or in a folder that belongs to her home.
   async function* herFiles(): AsyncGenerator<Buffer> {
-    if (place.door === undefined && !resolve(place.root).startsWith(homeDir + sep)) return
+    if (isTheirOwn(homeDir, place)) return
     const folder = place.door === undefined ? resolve(place.root) : join(homeDir, 'workspace')
     const files = openWorkspace(place, { watches: false }).keep()
     let next: Awaited<ReturnType<typeof files.next>>

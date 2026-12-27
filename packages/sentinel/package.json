@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/sentinel",
   "version": "4.1.0",
-  "description": "Sentinel security guardrails, SHA-256 hash-chained audit ledger, trust leases, CaMeL taint, Spotlighting, Anti-Zombie-Agent write lock, and Lethal Trifecta firewall.",
+  "description": "Decides which steps need a yes, marks text from outside, and keeps a log whose entries are chained by SHA-256.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

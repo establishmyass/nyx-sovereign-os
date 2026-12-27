@@ -41,6 +41,7 @@ export function extractWhatsAppMessages(payload: unknown, way: WhatsAppWay): Cha
     const text = type === 'text' ? part.body ?? '' : type === 'location' ? `My place: ${part.name ?? ''} ${part.latitude}, ${part.longitude}`.replace('  ', ' ') : part.caption ?? ''
     return [{
       channel: 'whatsapp', messageId, sessionId: sessionIn('wa', from, true), senderIds: [from], isPrivate: true, text: text.trim(),
+      ...(inside(msg.context).forwarded === true || inside(msg.context).frequently_forwarded === true ? { isPassedOn: true as const } : {}),
       files: id === undefined || !['image', 'audio', 'voice', 'document', 'video', 'sticker'].includes(type) ? [] : [{
         kind: kindOf(mimeType), mimeType, ...(part.filename === undefined ? {} : { filename: part.filename }), load: () => fetchWhatsAppFile(id, way),
       }],

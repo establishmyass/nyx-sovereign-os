@@ -15,7 +15,7 @@ export interface Page {
 }
 
 /** A value that needs no quotes in YAML, so that other programs read the same as this one. */
-const isPlain = (value: string): boolean => /^[\p{L}\p{N}_./+-][^\n\r"\\]*$/u.test(value) && !/:\s|\s#|[\s:]$/.test(value) && !/^[-.]+$/.test(value)
+const isPlain = (value: string): boolean => /^[\p{L}\p{N}_./+-][^\n\r"\\]*$/u.test(value) && !value.includes('\0') && !/:\s|\s#|[\s:]$/.test(value) && !/^[-.]+$/.test(value)
 const show = (value: string | readonly string[]): string => typeof value === 'string' && isPlain(value) ? value : JSON.stringify(value)
 
 export function writePage(head: Head, text: string): string {
@@ -66,6 +66,9 @@ export function readTime(value: string | undefined): number | undefined {
   if (!Number.isFinite(at)) throw new Error(`"${value.slice(0, 40)}" is no time that she can read. Write it like 2026-12-31 or 2026-12-31T18:00:00Z.`)
   return at
 }
+
+/** Text as it stands in a file. A zero sign, as a copied document can hold, makes it no text for every other program. */
+export const plain = (text: unknown): string => String(text ?? '').replaceAll('\0', '').replace(/\r\n?/g, '\n').trim()
 
 /** A few words of a text as the name of a file. */
 export const fileName = (words: string): string => [...(words.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join('-')].slice(0, 40).join('').replace(/-$/, '')

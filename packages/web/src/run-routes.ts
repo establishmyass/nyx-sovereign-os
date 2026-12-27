@@ -172,6 +172,8 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       // The open run's own steps come from its stream, so they are left out here.
       const base = Math.min(...openRuns.map(run => run.baseMessageId ?? Number.MAX_SAFE_INTEGER))
       const messages = agent().listMessages(sessionId, 100, before > 0 ? before : undefined)
+      // After a restart the stream also begins the steps again that were cut off.
+      const ended = new Set(messages.map(message => message.toolCallId))
       // Whoever wasn't there when the last answer failed should still see why.
       // One that waited for a yes ends later than the messages that were answered meanwhile.
       const lastRun = agent().listRuns({ sessionId, limit: 20 }).toSorted((a, b) => b.endedAt - a.endedAt)[0]
@@ -180,6 +182,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         ok: true,
         messages: messages.filter(message => message.id <= base).map(({ attachments, ...message }) => ({
           ...message,
+          ...(openRuns.length === 0 ? {} : { toolCalls: message.toolCalls.filter(({ id }) => ended.has(id)) }),
           ...(attachments === undefined ? {} : { attachments: attachments.map(({ dataBase64: _data, ...attachment }) => attachment) }),
         })),
         hasMore: messages.length === 100,

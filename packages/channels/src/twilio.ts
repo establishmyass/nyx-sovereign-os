@@ -1,6 +1,9 @@
 /**
  * Text messages through a number of the owner at Twilio. Each one costs money, so she writes only to people on the
  * owner's list. Codes come from numbers that nobody knows before, so what strangers send is kept for a week, unanswered.
+ *
+ * Anybody can send a text under any number, also under the owner's. So a text is never the owner's word: she answers
+ * their number like in a room with others, without their memory, files, accounts and tools.
  * @module @nyx-os/channels/twilio
  */
 
@@ -41,7 +44,7 @@ export function readTwilioMessage(fields: URLSearchParams, way: TwilioWay): Chat
   const count = Math.min(10, Number(fields.get('NumMedia') ?? 0) || 0)
   return {
     // A sender may be a name instead of a number. Nobody can answer one, and it is never on the list.
-    channel: 'sms', messageId, sessionId: sessionIn('sms', digitsOf(from), true), senderIds: [/[a-z]/i.test(from) ? from : digitsOf(from)], senderName: from, isPrivate: true,
+    channel: 'sms', messageId, sessionId: sessionIn('sms', digitsOf(from), false), senderIds: [/[a-z]/i.test(from) ? from : digitsOf(from)], senderName: from, isPrivate: false,
     text: (fields.get('Body') ?? '').trim(),
     files: Array.from({ length: count }, (_, at) => {
       const mimeType = fields.get(`MediaContentType${at}`) ?? 'application/octet-stream'

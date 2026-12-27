@@ -7,14 +7,13 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { brandString } from '@nyx-os/kernel'
 import { MemoryValidationError } from './errors.ts'
 import { newId, type MemoryFiles, type Standing, type Times } from './files.ts'
-import { firstWords, isTime, readTime, showTime, type Page } from './page.ts'
+import { firstWords, isTime, plain, readTime, showTime, type Page } from './page.ts'
 import { PlainShelf, type Check } from './shelf.ts'
 import type { CommitmentId, CommitmentInput, CommitmentRecord, CommitmentStatus } from './types.ts'
 
 export interface PromiseState { readonly title: string, readonly note: string, readonly dueAt?: number, readonly isKept: boolean }
 
 type Row = Readonly<Record<string, SQLOutputValue>>
-const plain = (text: unknown): string => String(text ?? '').replace(/\r\n?/g, '\n').trim()
 const toRecord = (row: Row): CommitmentRecord => ({
   id: brandString<CommitmentId>(String(row.id)), title: String(row.title), ...(typeof row.due_at === 'number' ? { dueAt: row.due_at } : {}),
   status: row.status === 'done' ? 'done' : 'open', note: String(row.note), createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),

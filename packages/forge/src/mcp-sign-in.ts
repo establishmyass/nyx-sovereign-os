@@ -139,9 +139,6 @@ export class PluginSignIns {
     return open.name
   }
 
-  /** Whether the owner began a sign-in that is still open, so that a page can wait for it. */
-  isOpen(state: string): boolean { return this.open.has(state) }
-
   /** Make sure that the token still works. One renewal at a time: many services take each renewal key only once. */
   async renew(name: string, isRefused: boolean): Promise<boolean> {
     const running = this.renewing.get(name)

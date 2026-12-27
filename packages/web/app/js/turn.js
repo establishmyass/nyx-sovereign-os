@@ -62,13 +62,13 @@ const STEPS = {
   computer: ['Use the apps on a computer', 'devices', 'reason'],
   // From here to `mission_answer` and the others with these beginnings stand only in chats from before.
   mesh_iot_control: ['Smart home', 'spark', 'entityId'],
+  email_inbox_triage: ['Read your mail', 'file'],
   mission_create: ['Start a project', 'activity', 'title'],
   mission_step_update: ['Update a project', 'activity', 'evidence'],
   mission_answer: ['Go on with a project', 'activity', 'answer'],
   channel_send: ['Send a message', 'send', 'text'],
   pulse_notify: ['Send you an alert', 'activity', 'title'],
   connector_execute: ['Use one of your accounts', 'globe', 'connector'],
-  email_inbox_triage: ['Read your mail', 'file'],
   mail_search: ['Look for mail', 'mail', 'words'],
   mail_read: ['Read a mail', 'mail'],
   mail_draft: ['Write a mail', 'mail', 'subject'],
@@ -124,6 +124,9 @@ const STEPS = {
   skill_crystallize: ['Write down how you want something done', 'file'],
   skill_decide_diff: ['Change a skill', 'file'],
   teammate_manage: ['Change a helper', 'edit'],
+  // Two steps of the same tool, as `stepBehind` calls them.
+  teammate_make: ['Make a helper', 'helpers'],
+  teammate_look: ['Look at your helpers', 'list'],
   step_change: ['Look after a step that goes on', 'activity', 'words'],
 }
 
@@ -282,7 +285,7 @@ export function createTurn(options = {}) {
       const said = words ?? (key === undefined ? '' : String(args[key] ?? ''))
       const about = call.name === 'browser' && key === 'url' ? siteOf(said) || said : said
       const input = Object.entries(args).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}`).join('\n')
-      const step = h('details.step', { data: { state: 'running' } },
+      const step = h('details.step', { data: { state: 'running', call: call.id } },
         h('summary', {}, icon(image), h('span.what', {}, h('b', {}, title), about === '' ? '' : ` ${about}`), h('span.end', {}, '…')),
         input === '' ? '' : h('pre', {}, input))
       el.append(step)
@@ -341,6 +344,7 @@ export function createTurn(options = {}) {
     fail(message) {
       endWords()
       el.append(h('div.problem', { role: 'alert' }, h('span', {}, message),
+        message.includes('under AI model') ? h('a.button.small', { href: '/settings?page=model', data: { nav: '1' } }, 'AI model') : '',
         options.onRetry === undefined ? '' : h('button.small', { type: 'button', onclick: options.onRetry }, 'Try again')))
     },
 

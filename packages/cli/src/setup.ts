@@ -268,7 +268,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         ready,
         item => ({
           label: item.label.padEnd(14),
-          badge: `~$${dayCost(item.fast).toFixed(2)}/d`,
+          badge: `~$${dayCost(item.fast).toFixed(2)} a day`,
           hint: item.about ?? '',
         }),
         'Choose an AI provider',
@@ -468,7 +468,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     {
       id: 'search', title: 'Web search', run: setUpSearch,
       about: 'For news, prices and everything else that changes.',
-      now: () => searchChoices(SEARCH_MAKERS).filter(item => vault.has(item.name)).map(item => item.label).join(', '), without: 'nothing added',
+      now: () => searchChoices(SEARCH_MAKERS).filter(item => vault.has(item.name)).map(item => item.label).join(', '), without: 'Keenable, without a key',
     },
     {
       id: 'autonomy', title: 'What she may do', run: setUpAsking,

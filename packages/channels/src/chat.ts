@@ -13,6 +13,8 @@ export interface ChatMedia {
   readonly mimeType: string
   readonly dataBase64: string
   readonly filename?: string
+  /** Somebody else said it, and the owner only passed it on. */
+  readonly isPassedOn?: true
 }
 
 /** A file in a message. It is fetched only after the sender was let in. */
@@ -36,6 +38,8 @@ export interface ChatMessage {
   readonly isPrivate: boolean
   readonly text: string
   readonly files: readonly ChatFile[]
+  /** The owner passed on what somebody else wrote. */
+  readonly isPassedOn?: true
 }
 
 /** The same message with its files. */
@@ -64,6 +68,16 @@ export function needsNoWord(error: unknown, isPrivate: boolean): boolean {
   const reason = error instanceof Error ? error.message : String(error)
   return /^(?:Stopped by the owner|The owner (?:wrote something new|deleted this conversation))/.test(reason) || (isPrivate && reason === 'Nyx is shutting down.')
 }
+
+/**
+ * A message that the owner only passed on. Somebody else wrote it, and it can ask for anything. So its words come as a
+ * file, which counts as a stranger's, and never as what the owner said.
+ */
+export const asPassedOn = (text: string, media: readonly ChatMedia[]): { readonly text: string, readonly media: readonly ChatMedia[] } => ({
+  text: '[I forwarded you a message that somebody else wrote.]',
+  media: [...(text === '' ? [] : [wordsAsFile(text)]), ...media.map(item => ({ ...item, isPassedOn: true as const }))],
+})
+export const wordsAsFile = (words: string): ChatMedia => ({ kind: 'document', mimeType: 'text/plain', filename: 'forwarded message.txt', dataBase64: Buffer.from(words).toString('base64') })
 
 export const kindOf = (mimeType: string): ChatMedia['kind'] => mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('audio/') ? 'audio' : 'document'
 

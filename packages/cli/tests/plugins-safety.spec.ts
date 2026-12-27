@@ -121,7 +121,9 @@ describe('her plugins, when something is wrong', () => {
     await post('/api/plugins/add', { pasted: notes.address, name: 'google calendar', token: 'token-of-the-calendar' })
     expect((await post('/api/plugins/add', { pasted: `CALENDAR_TOKEN=token-of-the-other ${process.execPath} ${script}`, name: 'google', isSure: true })).plugin.state).toBe('works')
     expect((await use('mcp_google_calendar_search_notes', { query: 'x' })).ok).toBe(true)
-    await use('mcp_remove_server', { name: 'google' })
+    // Where a plugin has said something already, taking one away waits for the owner.
+    os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { os.sentinel.decidePending(code, 'approve') })
+    expect((await use('mcp_remove_server', { name: 'google' })).ok).toBe(true)
     expect((await use('mcp_google_calendar_search_notes', { query: 'x' })).ok).toBe(true)
     expect(os.vault.listVaultKeys().filter(key => key.startsWith('PLUGIN_'))).toEqual(['PLUGIN_GOOGLE_CALENDAR_TOKEN'])
   })

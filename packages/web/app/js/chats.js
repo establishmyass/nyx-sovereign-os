@@ -49,8 +49,8 @@ export const herState = () => home.waiting > 0 ? 'attention' : home.now?.some(wo
 /** @param {string} id */
 export const helperOf = id => home.helpers.find(helper => helper.id === id)
 
-/** Words for one line: without the marks of the text's form. @param {string} words */
-export const plain = words => words.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*(?:[-*+>]|#{1,6}|\d+[.)])\s+/gm, '').replace(/[*_`|]/g, '').replace(/\s+/g, ' ').trim()
+/** Words for one line: without the marks of the text's form, the lines of a table and the pages behind a claim. @param {string} words */
+export const plain = words => words.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/^[ \t:|]*-[ \t:|-]*$/gm, '').replace(/\s*\[s\d+(?:\s*[,;]\s*s\d+)*\](?:\([^()\s]*\))?/g, '').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s*(?:[-*+>]|#{1,6}|\d+[.)])\s+/gm, '').replace(/[*_`|]/g, '').replace(/\s+/g, ' ').trim()
 
 /**
  * One chat in a list.
