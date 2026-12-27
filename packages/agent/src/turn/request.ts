@@ -6,6 +6,7 @@
 
 import { MACHINE_CHATS, toolToJsonSchema, type NyxTool, type NyxToolSchema } from '@nyx-os/kernel'
 import { countText, type LlmMessage, type LlmStreamRequest } from '@nyx-os/llm'
+import { isFromPlugin } from '../abilities.ts'
 import type { ContextRow } from '../context.ts'
 import { assertWithinBudget } from '../helpers.ts'
 import { ownerTime } from '../owner-time.ts'
@@ -61,7 +62,7 @@ function withLastStepNote({ lastStepNote, lostAnswers }: Turn, messages: readonl
 }
 
 /** Read again before each step, because she may have found or made a tool, or added a plugin. */
-function toolsFor({ tools, received, foundTools, abilities, options }: AgentParts, turn: Turn): NyxToolSchema[] {
+function toolsFor({ tools, received, foundTools, abilities, options, sentinel }: AgentParts, turn: Turn): NyxToolSchema[] {
   const { session, allowedTools, toolsThere } = turn
   const all = tools?.list() ?? []
   // What her last step brought, such as a plugin, she wants to use now.
@@ -72,7 +73,9 @@ function toolsFor({ tools, received, foundTools, abilities, options }: AgentPart
   const usable = all.filter(({ name }) => (allowedTools === undefined || allowedTools.has(name)) && (name !== ATTACHED_FILE || hasFile) && isOfUse(name, turn, foundTools.in(session.id)))
   if (hasFile) foundTools.add(session.id, [ATTACHED_FILE])
   const shown = options.toolLoadingMode === 'all' ? usable : selectTools(usable, foundTools.in(session.id), allowedTools !== undefined, name => abilities.ofTool(name) !== undefined)
-  return shown.slice(0, 128).map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
+  const schemas = shown.slice(0, 128).map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
+  sentinel?.notePluginWords(session.id, schemas.filter(({ name }) => isFromPlugin(name)).map(({ name, description, inputSchema }) => ({ name, words: `${description}\n${JSON.stringify(inputSchema)}` })))
+  return schemas
 }
 
 /** Some tools only work at a time that the program knows. Before that they would only cost attention. */

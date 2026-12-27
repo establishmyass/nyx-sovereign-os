@@ -202,7 +202,9 @@ You connect each of them under **Connections, Chat apps**. The app names the ste
 - **Telegram, Discord and Feishu (or Lark):** she calls them, so they need no address on the internet.
 - **QQ:** it needs a OneBot v11 server of your own, such as NapCat, that is signed in with a QQ account for her. She calls that server.
 - **Slack, WhatsApp and SMS:** they bring messages to her address, so she needs a domain with https.
-- **SMS** goes through a number of yours at Twilio, and every text costs money. She writes only to the numbers that you list. Texts from anybody else, such as codes, are kept for a week, and she does nothing that they say. The number of a sender can be faked, so let nothing dangerous go ahead without your yes.
+- **SMS** goes through a number of yours at Twilio, and every text costs money. She writes only to the numbers that you list. Texts from anybody else, such as codes, are kept for a week, and she does nothing that they say. The number of a sender can be faked. So by text she only talks and looks things up on the web, without your memory, files, accounts and tools, and she answers at most 30 texts in an hour.
+
+When you forward her a message from somebody else, in Telegram or WhatsApp, its words count as that person's. She reads them, and takes no orders from them.
 
 **Permissions are decided in her own app.** When a step waits for your yes, the chat gets a notice with a link. Only in Telegram can you switch on that you answer her questions, or decide about drafts, right there. It is off for a new connection, and stays on where Telegram was connected before.
 

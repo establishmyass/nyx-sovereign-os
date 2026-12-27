@@ -166,13 +166,16 @@ export function collectArgumentText(args: unknown): string {
 }
 
 const DETAIL_MAX_CHARS = 4000
+/** Signs that show nothing, or turn the words behind them around, so that a command reads like another one. Signs that belong to a script or an emoji stay. */
+const UNSEEN = /[\u202a-\u202e\u2066-\u2069\u200b\u2060-\u2064\ufeff]|(?![\n\t])\p{Cc}|(?<!\u{1f3f4}[\u{e0020}-\u{e007f}]{0,8})[\u{e0000}-\u{e007f}]/gu
+const showUnseen = (text: string): string => text.replaceAll('\r\n', '\n').replace(UNSEEN, char => `\\u${(char.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`)
 
 /** Describe the exact action for the person who approves it. Known secrets are masked, and a cut is always stated. */
 export function describeAction(args: Readonly<Record<string, unknown>>): string {
   const lines = Object.entries(args)
     .filter(([, value]) => value !== undefined && value !== '')
     .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : serializeArgs(value, 100_000)}`)
-  const text = redactSecrets(lines.join('\n'))
+  const text = showUnseen(redactSecrets(lines.join('\n')))
   if (text.length <= DETAIL_MAX_CHARS) return text
   const half = Math.floor(DETAIL_MAX_CHARS / 2)
   return `${text.slice(0, half)}\n[... ${text.length - half * 2} characters not shown ...]\n${text.slice(-half)}`

@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, sessionIn, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
+import { NyxChannelsService, sessionIn, wordsAsFile, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
@@ -284,13 +284,16 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const takeMedia = async (text: string, media: readonly ChatMedia[]): Promise<{ message: string, attachments: LlmAttachment[] }> => {
     const attachments: LlmAttachment[] = []
     let message = text
-    for (const { kind, mimeType, dataBase64, filename } of media) {
+    for (const { kind, mimeType, dataBase64, filename, isPassedOn } of media) {
       if (kind !== 'audio') {
         attachments.push({ kind, mimeType, dataBase64, ...(filename === undefined ? {} : { filename }) })
         continue
       }
       const { words, why, mayGoOn } = await voice.take({ bytes: Buffer.from(dataBase64, 'base64'), mimeType })
-      if (words !== '') message = `${message}\n[Voice]: ${words}`.trim()
+      if (words !== '' && isPassedOn === true) {
+        const { kind: _kind, ...file } = wordsAsFile(words)
+        attachments.push({ kind: 'document', ...file })
+      } else if (words !== '') message = `${message}\n[Voice]: ${words}`.trim()
       // The owner's own speech program is the only one that gets their voice. The provider of the model isn't.
       else if (!mayGoOn) message = `${message}\n[A voice message that couldn't be turned into words. ${why}]`.trim()
       if (mayGoOn) attachments.push({ kind, mimeType, dataBase64, ...(words === '' ? {} : { transcript: words }) })

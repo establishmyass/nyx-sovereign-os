@@ -44,7 +44,19 @@ describe('text messages', () => {
     await twilio.text(base, '+15550100199', 'Is the shop open?', { id: 'SM1' })
     await her.channels.whenIdle()
     expect(twilio.sent).toEqual([{ To: '+15550100199', From: '+15550100100', Body: 'I heard: Is the shop open?' }])
-    expect(her.heard[0]).toMatchObject({ sessionId: 'sms:15550100199', isPrivate: true, media: [{ kind: 'image', dataBase64: Buffer.from('a receipt').toString('base64') }] })
+    // Anybody can write under this number, so it is no private chat.
+    expect(her.heard[0]).toMatchObject({ sessionId: 'room:sms:15550100199', isPrivate: false, media: [{ kind: 'image', dataBase64: Buffer.from('a receipt').toString('base64') }] })
+  })
+
+  it('are answered only so often, because each one costs money and anybody can write under the owner\'s number', async () => {
+    const twilio = twilioStandin()
+    her = await bootChannels({ fetchFn: twilio.fetchFn, env: { ...TWILIO, SMS_ALLOWED_PHONES: '15550100199' } })
+    for (let i = 0; i < 35; i += 1) await twilio.text(her.http.baseUrl, '+15550100199', `Hello ${i}`)
+    await her.channels.whenIdle()
+    expect(twilio.sent).toHaveLength(30)
+    expect(her.channels.listInbox(100)).toHaveLength(35)
+    // Whoever was taken off the list gets no late answer either.
+    expect(await her.channels.sayIn('room:sms:15550100777', 'Finished')).toBe(false)
   })
 
   it('from strangers are kept for her to look up, such as codes, and never answered', async () => {
