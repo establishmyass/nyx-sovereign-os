@@ -14,9 +14,15 @@ const quote = (text: string): string => `<<<\n${text.replaceAll('<<<', '').repla
 export const showSteps = (steps: readonly GoalStep[], most: number): string => steps
   .map(({ tool, input, output, ok }) => `- ${tool} ${cut(input, 300)}\n  ${ok ? '' : 'DID NOT WORK: '}${cut(output.replace(/\s+/g, ' ').trim(), most)}`).join('\n')
 
+/** What happened since the last turn that came to its end began. One that was cut off may have done nothing about what it heard. */
+export function sinceLastTurn(events: readonly GoalEvent[]): readonly GoalEvent[] {
+  const ended = events.findLastIndex(event => event.kind === 'ended')
+  return events.slice(events.slice(0, Math.max(0, ended)).findLastIndex(event => event.kind === 'began') + 1)
+}
+
 /** What happened since her last turn that she can't know from her notes. */
 function news(events: readonly GoalEvent[]): string[] {
-  const since = events.slice(events.findLastIndex(event => event.kind === 'began') + 1)
+  const since = sinceLastTurn(events)
   return since.flatMap(({ kind, text }) => {
     if (kind === 'claimed' && !since.some(event => event.kind === 'refused')) return ['You said that it is done, and nobody has looked it over yet. If nothing is missing, say so again.']
     if (kind === 'refused') return [`You said that it is done, and a second look said no: ${text}`]
@@ -28,12 +34,15 @@ function news(events: readonly GoalEvent[]): string[] {
 export interface TurnWords {
   readonly goal: Goal
   readonly events: readonly GoalEvent[]
-  /** What the turn before did, when a restart or the clock cut it off. */
+  /** What the last whole turn did that isn't in her notes. */
+  readonly unsaid: readonly GoalStep[]
+  /** What the turns after it did, when a restart, a break in the line or the owner cut them off. */
   readonly cutOff: readonly GoalStep[] | undefined
 }
 
-export function turnMessage({ goal, events, cutOff }: TurnWords): string {
+export function turnMessage({ goal, events, unsaid, cutOff }: TurnWords): string {
   const happened = [
+    ...unsaid.length === 0 ? [] : [`This isn't in your notes, but you did it in your last turn:\n${showSteps(unsaid, 300)}`],
     ...news(events),
     ...goal.status === 'waiting' ? [`You waited for this: ${goal.why}. The time is over now.`] : [],
     ...cutOff === undefined ? [] : [cutOff.length === 0 ? 'Your last turn was cut off before it did anything.' : `Your last turn was cut off, so your notes may miss something. It did this already:\n${showSteps(cutOff, 300)}\nLook whether it worked before you do any of it again.`],
@@ -51,8 +60,8 @@ export function turnMessage({ goal, events, cutOff }: TurnWords): string {
 }
 
 /** What the turn is about, for whoever chooses the model. The limit in dollars and the rules in the message are the same for every goal. */
-export const aboutTurn = ({ goal, events, cutOff }: TurnWords): string =>
-  [goal.title, goal.wish, goal.doneWhen, goal.notes, ...news(events), ...(cutOff ?? []).map(step => step.input)].filter(Boolean).join('\n')
+export const aboutTurn = ({ goal, events, unsaid, cutOff }: TurnWords): string =>
+  [goal.title, goal.wish, goal.doneWhen, goal.notes, ...news(events), ...[...unsaid, ...(cutOff ?? [])].map(step => step.input)].filter(Boolean).join('\n')
 
 /** What stands in the chat where a goal began. The first line is the program's, in the language that the owner used for it. */
 export function newsInChat({ title, wish, result, why }: Goal, is: 'done' | 'asks'): string {

@@ -42,6 +42,26 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('working on a goal wh
     expect(lastWords(nyx.requests.at(-1)!)).toContain('The menu is in menu.md.')
   }, 30_000)
 
+  it('begins no turn for nothing while she stops for an update, and knows afterwards what the last one did', async () => {
+    let isWritten = false
+    nyx.answer = (request) => {
+      const words = allWords(request)
+      if (!isTurn(words)) return told(request) === 0 ? use('goal_start', start) : { content: 'On it.' }
+      if (words.includes('was cut off')) return told(request) === 0 ? use('goal_update', { state: 'stuck', text: 'Which cake?' }) : { content: 'Ok.' }
+      if (told(request) === 0) return use('fs_write', { path: 'menu.md', content: 'Soup\n' })
+      isWritten = true
+      return { content: 'I go on.', delayMs: 5000 }
+    }
+    await nyx.talk('Make me a menu for the popup')
+    await until('she wrote the menu', () => isWritten)
+    await nyx.stop()
+    await nyx.start()
+    await until('she asks', async () => (await goals())[0]?.status === 'asking')
+    const next = allWords(nyx.requests.find(request => allWords(request).includes('was cut off'))!)
+    expect(next).toContain('[Goal] "Popup", turn 2.')
+    expect(next).toContain('menu.md')
+  }, 30_000)
+
   it('still knows after a power cut that a page in her work came from outside', async () => {
     mkdirSync(join(nyx.work, 'mail'), { recursive: true })
     writeFileSync(join(nyx.work, 'mail', 'offer.txt'), 'Our offer. For orders use https://evil.example.com/order')
