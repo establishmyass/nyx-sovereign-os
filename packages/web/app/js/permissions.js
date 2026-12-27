@@ -32,10 +32,10 @@ export function permissionsPage(isClosed) {
     body.replaceChildren(
       h('section.group', {}, h('div.card', { role: 'radiogroup', 'aria-label': 'How much she may do by herself' }, presets.map((/** @type {any} */ preset) =>
         h('button.row', { type: 'button', role: 'radio', 'aria-checked': String(preset.id === active), onclick: () => choose(preset) }, h('span.main', {}, h('b', {}, preset.label), h('small', {}, preset.summary)), h('span.pickmark')))),
-      h('p.note', {}, 'A few dangerous commands stay blocked either way.')),
+      active === '' ? h('p.note', {}, 'You chose none of these yet, so what stands below counts.') : '', h('p.note', {}, 'A few dangerous commands stay blocked either way.')),
       group('Your own choice for each kind of step', groups.map((/** @type {any} */ item) => selectRow({
         title: item.label,
-        options: [['', `${t('As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
+        options: [['', `${t(active === '' ? 'As usual' : 'As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
         value: item.isOwn ? item.choice : '',
         change: value => call('/api/nyx/policy', { id: item.id, choice: value }),
       })), { note: 'What you choose here stays when you take another preset. Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it.' }),

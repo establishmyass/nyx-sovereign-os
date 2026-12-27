@@ -21,8 +21,11 @@ const outcome = (/** @type {string} */ id) => {
   const [words, mark] = OUTCOMES[id] ?? [id, '']
   return mark === '' ? words : [h(`span.dotted${mark}`), t(words)]
 }
+/** The name of a goal, whose chat begins with her own words about it. @param {string} title */
+const goalIn = title => /^\[Goal(?: check)?\] "([^"]+)/.exec(title)?.[1]
+
 /** Where something took place. Work of helpers and projects has no chat that the owner can open. @param {{ chat: string, chatId: string }} item */
-const place = item => item.chat !== '' ? h('span', { dir: 'auto' }, item.chat) : t(/^(?:tm|grp):|:sub:/.test(item.chatId) ? 'A helper' : /^(?:goal|mission):/.test(item.chatId) ? 'A goal' : item.chatId.startsWith('event:') ? 'A call from outside' : 'A chat that is gone')
+const place = item => item.chat !== '' ? h('span', { dir: 'auto' }, goalIn(item.chat) ?? item.chat) : t(/^(?:tm|grp):|:sub:/.test(item.chatId) ? 'A helper' : /^(?:goal|mission):/.test(item.chatId) ? 'A goal' : item.chatId.startsWith('event:') ? 'A call from outside' : 'A chat that is gone')
 
 /** @param {() => boolean} isClosed */
 export function logPage(isClosed) {

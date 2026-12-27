@@ -67,10 +67,20 @@ function start(program, args, env = {}) {
 }
 const PROGRAM = join(import.meta.dirname, '../../packages/cli/dist/bin.js')
 const { secret, usedStep } = await makeOwner(process.execPath, [PROGRAM, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'home') })
-const server = start(process.execPath, [PROGRAM, 'up', '--port', String(PORT)], {
+const startServer = () => start(process.execPath, [PROGRAM, 'up', '--port', String(PORT)], {
   NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_WALLS: 'off', DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
   NYX_BROWSER_DOOR: join(folder, 'browser'), NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
 })
+let server = startServer()
+const isUp = () => until('The start of the server', async () => (await fetch(`${HOME}/api/health`)).ok, 30)
+/** Stop her, do something without her, and start her again with the same home. */
+async function restart(meanwhile = async () => undefined) {
+  const ended = new Promise((done) => { server.once('exit', done) })
+  server.kill()
+  await ended
+  try { await meanwhile() } finally { server = startServer() }
+  await isUp()
+}
 const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=9334', `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
 
 /** One tab, driven the way a person uses it: by what stands on the screen. */
@@ -189,7 +199,7 @@ const api = async (path, body) => {
 let failed = 0
 let page
 try {
-  await until('The start of the server', async () => (await fetch(`${HOME}/api/health`)).ok, 30)
+  await isUp()
   // The code of the next half minute counts already, and the one of the setup is used up.
   await api('/api/auth/sign-in', { password: PASSWORD, code: totpCode(secret, usedStep + 1), deviceName: 'The check' })
   page = await openTab()
@@ -202,7 +212,7 @@ try {
     const { default: scenario, title } = await import(`./scenarios/${file}`)
     page.problems.length = 0
     try {
-      await scenario({ page, api, answer, model, telegram, until, wait, folder, home: HOME })
+      await scenario({ page, api, answer, model, telegram, until, wait, restart, folder, home: HOME })
       if (page.problems.length > 0) throw new Error(`The page reported: ${page.problems.join('\n')}`)
       console.log(`ok      ${title}`)
     } catch (error) {

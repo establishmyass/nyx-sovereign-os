@@ -144,7 +144,7 @@ export function browserScreen() {
   /** @param {unknown} error */
   function showNone(error) {
     words.textContent = t(error instanceof OfflineError ? 'This needs a connection.'
-      : error instanceof Error && error.message.startsWith('Her browser isn\'t there') ? 'Her browser isn\'t running. It needs a server with at least 4 GB of memory.'
+      : error instanceof Error && error.message.startsWith('Her browser isn\'t there') ? error.message.includes('--remote-debugging-port') ? 'Her browser isn\'t running. On a computer of your own it is a Chrome that you start for her, with --remote-debugging-port=9222 and a --user-data-dir of its own.' : 'Her browser isn\'t running. It needs a server with at least 4 GB of memory.'
         : 'Her page doesn\'t answer right now.')
     where.textContent = ''
     setThere(false)

@@ -266,7 +266,7 @@ button.row:active:not(:disabled) { transform: none; }
 .row > .main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: .1rem; }
 /* What stands beside the words never squeezes them into a column of letters. */
 .row:has(> .value) > .main { min-width: 45%; }
-html[data-size=huge] .row .value { white-space: normal; }
+html[data-size=huge] .row .value, .row.pick .value { white-space: normal; }
 .row .main b { font-weight: 400; overflow-wrap: anywhere; line-height: 1.4; }
 .row .main small { color: var(--soft); overflow-wrap: anywhere; line-height: 1.4; }
 .value .dotted { display: inline-block; margin-right: .5rem; vertical-align: .08em; }
