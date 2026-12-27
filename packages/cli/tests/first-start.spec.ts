@@ -50,7 +50,8 @@ describe('the first start of her program', () => {
       await isAsked
       child.kill('SIGINT')
       expect(await new Promise(done => child.once('close', done))).toBe(130)
-      expect(said).toContain('Go on at any time with: nyx setup')
+      // Nobody has the command `nyx` in this folder.
+      expect(said).toContain('Go on at any time with: node packages/cli/dist/bin.js setup')
     } finally {
       child.kill('SIGKILL')
       model.closeAllConnections()
