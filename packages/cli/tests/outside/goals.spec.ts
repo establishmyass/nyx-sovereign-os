@@ -62,6 +62,37 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('working on a goal wh
     expect(next).toContain('menu.md')
   }, 30_000)
 
+  it('brings a result into the chat also when a restart comes while a step there is still open', async () => {
+    await nyx.allowCommands()
+    // The goal gets to its end only when the step in the chat is open.
+    let mayEnd = (): void => undefined
+    const isOpen = new Promise<void>((resolve) => { mayEnd = resolve })
+    nyx.answer = async (request) => {
+      const words = allWords(request)
+      if (isCheck(words)) return { content: 'MET: it lists three dishes' }
+      if (isTurn(words)) await isOpen
+      if (isTurn(words)) return told(request) === 0 ? use('goal_update', { state: 'done', text: 'The menu is in menu.md.' }) : { content: 'Done.' }
+      if (words.includes('Clean the attic')) return lastWords(request).includes('Clean the attic') ? command('echo started >> attic.txt; sleep 5') : { content: 'I look at it.' }
+      return told(request) === 0 ? use('goal_start', start) : { content: 'On it.' }
+    }
+    const news = async (): Promise<string[]> => (await nyx.messages()).map(message => message.content).filter(content => content.includes('Done: Popup'))
+    await nyx.talk('Make me a menu for the popup')
+    const { runId } = await nyx.send('Clean the attic')
+    await until('the command runs', () => nyx.linesIn('attic.txt') === 1)
+    mayEnd()
+    await until('the goal is done', async () => (await goals()).length === 0)
+    expect(await news()).toEqual([])
+    await nyx.stop('SIGKILL')
+    await nyx.start()
+    await nyx.over(runId)
+    expect(await news()).toHaveLength(1)
+    expect((await nyx.messages()).at(-1)?.content).toBe('I look at it.')
+    await nyx.askAboutCommands()
+    await nyx.stop()
+    await nyx.start()
+    expect(await news()).toHaveLength(1)
+  }, 30_000)
+
   it('still knows after a power cut that a page in her work came from outside', async () => {
     mkdirSync(join(nyx.work, 'mail'), { recursive: true })
     writeFileSync(join(nyx.work, 'mail', 'offer.txt'), 'Our offer. For orders use https://evil.example.com/order')
