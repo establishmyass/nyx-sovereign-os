@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { createServer as listenPlain, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -111,6 +111,11 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
       expect(await says(`curl -gs -m 3 ${through} 'http://${host}/'`), host).toContain('can\'t be reached')
       expect(await says(`curl -gs -m 3 -p -o /dev/null -w '%{http_connect}' ${through} 'http://${host}/'`), host).toBe('403')
     }
+    // An answer that is none ends only itself, and not the app in which the proxy runs.
+    const odd = listenPlain((line) => { line.on('error', () => undefined).once('data', () => { line.end('HTTP/1.1 000 Odd\r\ncontent-length: 1\r\n\r\nx') }) })
+    await new Promise<void>((done) => { odd.listen(0, '127.0.0.9', done) })
+    expect(await says(`curl -s -m 5 -o /dev/null -w '%{http_code}' ${through} http://127.0.0.9:${(odd.address() as AddressInfo).port}/`)).toBe('502')
+    odd.close()
     // Programs on the inner computer still reach each other.
     await workspace?.run('process_manage', { op: 'start', command: `"${process.execPath}" -e "require('http').createServer((q,s)=>s.end('mine')).listen(8123)"` })
     await vi.waitFor(async () => { expect(await says('curl -s http://localhost:8123/')).toBe('mine') }, 5000)
@@ -164,6 +169,38 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
     inside?.close()
     expect((await run(`curl -s -m 2 ${inside?.address}/`)).ok).toBe(false)
   }, 30_000)
+
+  it('bring along what a plugin kept before there were walls, and let Git take a commit', async () => {
+    const before = join(home, 'state', 'plugins', 'notes')
+    mkdirSync(before, { recursive: true })
+    writeFileSync(join(before, 'memory.json'), 'kept for years')
+    await open()
+    const program = await workspace!.startProgram({ name: 'notes', command: 'cat', args: ['memory.json'], env: {}, folder: before })
+    let said = ''
+    program.stdout.on('data', (chunk: Buffer) => { said += chunk.toString() })
+    await program.ended
+    expect(said).toBe('kept for years')
+    expect(readFileSync(join(before, 'memory.json'), 'utf8')).toBe('kept for years')
+    await run('git init -q site && echo one > site/index.js')
+    expect(await workspace?.run('git_ops', { op: 'commit', cwd: 'site', message: 'First', files: ['index.js'] })).toMatchObject({ ok: true })
+    expect(await says('git -C site log --format=%an')).toBe('Nyx')
+  })
+
+  it('say it when her folder is gone, and the app goes on', async () => {
+    await open()
+    renameSync(work, `${work}-away`)
+    await workspace?.look()
+    expect(workspace?.isSeparate()).toBe(false)
+    expect(workspace?.describe().problem).toContain('Her folder isn\'t where it was')
+    // Another one in its place isn't the one behind the walls.
+    mkdirSync(work)
+    await workspace?.look()
+    expect(workspace?.isSeparate()).toBe(false)
+    rmSync(work, { recursive: true })
+    renameSync(`${work}-away`, work)
+    await workspace?.look()
+    expect(workspace?.isSeparate()).toBe(true)
+  })
 
   it('stand again when what works behind them ended', async () => {
     await open()

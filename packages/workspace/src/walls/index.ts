@@ -6,7 +6,7 @@
 
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { connect, createServer as listenPlain, type AddressInfo, type Server as PlainServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -58,6 +58,8 @@ export class WalledWorkspace extends DoorWorkspace {
   private worker: ChildProcess | undefined
   private boot = ''
   private problem = 'They are being built.'
+  /** Which folder is hers. Another one in its place isn't behind the walls, and what she writes would be nowhere. */
+  private rootId: number | undefined
   private ends = 0
   private isOver = false
 
@@ -87,7 +89,13 @@ export class WalledWorkspace extends DoorWorkspace {
     this.sockets = sockets
   }
 
-  override describe(): WorkspaceView { return { kind: 'walls', problem: this.problem } }
+  override describe(): WorkspaceView { return { kind: 'walls', problem: this.trouble() } }
+
+  private trouble(): string {
+    if (this.problem !== '') return this.problem
+    try { if (statSync(this.root).ino === this.rootId) return '' } catch { /* It is gone, or its disk is. */ }
+    return 'Her folder isn\'t where it was. Put it back, and start Nyx again.'
+  }
 
   /** A folder of hers beside her memory: what her programs or one plugin installed and keep. */
   private placeFor(...name: string[]): string {
@@ -102,6 +110,8 @@ export class WalledWorkspace extends DoorWorkspace {
     writeFileSync(join(this.sockets, 'etc', 'passwd'), `nyx:x:${uid}:${gid}::${this.placeFor('hers')}:/bin/bash\n`)
     writeFileSync(join(this.sockets, 'etc', 'group'), `nyx:x:${gid}:\n`)
     writeFileSync(join(this.sockets, 'etc', 'hosts'), '127.0.0.1 localhost nyx\n::1 localhost\n')
+    // The owner's own name isn't there, and without any Git takes no commit. A project's own settings count more.
+    writeFileSync(join(this.sockets, 'etc', 'gitconfig'), '[user]\n\tname = Nyx\n\temail = nyx@localhost\n')
 
     const inward = new Inward()
     await this.listen(openNet({ ...this.options, inward: join(this.sockets, 'inward.sock') }), 'net.sock')
@@ -111,7 +121,9 @@ export class WalledWorkspace extends DoorWorkspace {
       if (req.method === 'GET' && req.url?.startsWith('/status') === true) { res.end(JSON.stringify(this.now())); return }
       if (req.method === 'POST' && req.url?.startsWith('/forget') === true) {
         const name = new URL(req.url, 'http://keeper').searchParams.get('name') ?? ''
-        if (/^[a-z0-9_]{1,32}$/.test(name)) rmSync(join(this.options.homeDir, 'programs', 'plugins', name), { recursive: true, force: true })
+        try {
+          if (/^[a-z0-9_]{1,32}$/.test(name)) rmSync(join(this.options.homeDir, 'programs', 'plugins', name), { recursive: true, force: true })
+        } catch { res.writeHead(500) }
         res.end('{}')
         return
       }
@@ -144,8 +156,10 @@ export class WalledWorkspace extends DoorWorkspace {
   }
 
   private now(): DoorStatus {
-    const { bavail, bsize } = statfsSync(this.root)
-    return { isSeparate: this.problem === '' && this.worker !== undefined, problem: this.problem, boot: this.boot, freeBytes: bavail * bsize, packages: [], inward: INWARD_PORT }
+    const problem = this.trouble()
+    let freeBytes = 0
+    try { const { bavail, bsize } = statfsSync(this.root); freeBytes = bavail * bsize } catch { /* The folder is gone. */ }
+    return { isSeparate: problem === '' && this.worker !== undefined, problem, boot: this.boot, freeBytes, packages: [], inward: INWARD_PORT }
   }
 
   /** What her own programs see: their workspace, their home, and the folders that the owner allowed. */
@@ -200,6 +214,7 @@ export class WalledWorkspace extends DoorWorkspace {
     const socket = join(this.sockets, 'worker', 'work.sock')
     rmSync(socket, { force: true })
     this.boot = randomBytes(12).toString('hex')
+    this.rootId = statSync(this.root).ino
     const env = { ...envFor(this.placeFor('hers')), NYX_WORKER_SOCKET: `${SOCKETS}/worker/work.sock`, NYX_WORKER_BOOT: this.boot, NYX_WORKER_ROOT: this.root }
     const child = startBuiltIn(wallsAround(this.bwrap, { ...this.sight(), hasWorker: true }, { command: process.execPath, args: [fileOf('../door/worker')], env }))
     this.worker = child
@@ -214,7 +229,7 @@ export class WalledWorkspace extends DoorWorkspace {
       this.worker = undefined
       this.ends += 1
       if (this.ends >= MOST_ENDS) { this.problem = `Her workspace ends again and again: ${said.trim().split('\n').at(-1) ?? ''}`; return }
-      setTimeout(() => { if (!this.isOver && this.worker === undefined) void this.startWorker().catch((error: unknown) => { this.problem = String(error) }) }, 1000).unref()
+      setTimeout(() => { if (!this.isOver && this.worker === undefined) void this.startWorker().catch((error: unknown) => { this.problem = error instanceof Error ? error.message : String(error) }) }, 1000).unref()
     })
     const isThere = (): boolean => lstatSync(socket, { throwIfNoEntry: false })?.isSocket() === true
     for (let i = 0; i < 400 && !isThere() && this.worker === child; i += 1) await new Promise((again) => { setTimeout(again, 25) })
