@@ -218,6 +218,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     enableDiscordGateway: options.enableDiscordGateway ?? options.enableTelegramPolling ?? true,
     enableFeishuWs: options.enableFeishuWs ?? options.enableTelegramPolling ?? true,
     enableQq: options.enableQq ?? options.enableTelegramPolling ?? true,
+    opensLater: true,
     ...(discordCh === undefined ? {} : { discordDefaultChannelId: discordCh }),
     ...(slackCh === undefined ? {} : { slackDefaultChannel: slackCh }),
     ...(emailFrom === undefined ? {} : { emailFromAddress: emailFrom }),
@@ -285,6 +286,18 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     return { message, attachments }
   }
 
+  /**
+   * Whether she had this message before a restart. In the owner's own chat its run goes on, and the answer comes by itself.
+   * In a room nothing goes on, so whoever wrote there hears that.
+   */
+  const hadBefore = (key: string, isPrivate: boolean): boolean => {
+    // It may have taken a while to get the words out of a voice.
+    if (agent.isStopping) throw new Error('Nyx is shutting down.')
+    if (!agent.hasMessage(key)) return false
+    if (!isPrivate) throw new Error('Nyx restarted before this was finished.')
+    return true
+  }
+
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
   channels.setTelegramHooks({
     onApprovalDecision: (code, action, actor) => sentinel.decidePending(code, action, actor),
@@ -310,8 +323,9 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       }
       return `Commands: /status, /fleet, /new, /stop${channels.telegramDecides.questions ? ', /approve <code>, /trust <code>, /deny <code>' : ''}`
     },
-    onMessage: async ({ chatId, userId, isPrivate, text, media, onProgressDelta }) => {
+    onMessage: async ({ chatId, userId, isPrivate, text, media, key, onProgressDelta }) => {
       const { message, attachments } = await takeMedia(text, media)
+      if (hadBefore(key, isPrivate)) return ''
       let streamed = ''
       const res = await agent.chat({
         sessionId: telegramSessionId(chatId),
@@ -320,6 +334,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         message,
         ...(attachments.length > 0 ? { attachments } : {}),
         actor: `telegram:${userId}`,
+        clientKey: key,
         onEvent: (ev) => {
           if (ev.type === 'text-delta' && onProgressDelta !== undefined) {
             streamed += ev.delta
@@ -332,12 +347,15 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })
 
   // Every other chat app: Discord, Slack, WhatsApp, Feishu, QQ and SMS.
-  channels.setChatHook(async ({ channel, sessionId, senderIds, isPrivate, text, media }) => {
+  channels.setChatHook(async ({ channel, messageId, sessionId, senderIds, isPrivate, text, media }) => {
     const { message, attachments } = await takeMedia(text, media)
+    const key = `${channel}:${messageId}`
+    if (messageId !== '' && hadBefore(key, isPrivate)) return ''
     const res = await agent.chat({
       sessionId, audience: isPrivate ? 'private' : 'shared', durable: isPrivate, message,
       ...(attachments.length > 0 ? { attachments } : {}),
       actor: `${channel}:${senderIds[0] ?? ''}`,
+      ...(messageId === '' ? {} : { clientKey: key }),
     })
     return res.leftToTell ?? res.text
   })
@@ -422,6 +440,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       backups.tidy()
       // Only the program that serves the owner goes on with their turns, not `nyx ask` beside it.
       agent.resumeInterruptedRuns()
+      // What waited at the chat apps meanwhile comes after that.
+      channels.open()
     },
     shutdown: async () => {
       sentinel.prepareShutdown()
