@@ -45,6 +45,15 @@ describe('QQ', () => {
     expect(her.channels.listBlockedSenders().map(item => item.senderId)).toEqual(['666666'])
   })
 
+  it('lives on after an event that makes no sense', async () => {
+    qq = await startOneBotStandin()
+    her = await bootChannels()
+    await her.channels.connectApp('qq', { server: qq.url, token: ONEBOT_TOKEN, accounts: '10001' })
+    qq.write(666_666, [null] as never)
+    qq.write(10_001, text('hello'))
+    await until(() => sent().length === 1)
+  })
+
   it('reads in the answer whether a message went out', async () => {
     qq = await startOneBotStandin()
     her = await bootChannels()
