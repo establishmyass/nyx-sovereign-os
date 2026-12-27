@@ -18,7 +18,7 @@ import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, 
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, tiersOf, type ModelChoiceId } from './model-choice.ts'
-import { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
+import { STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
 type StepState = CheckResult['state'] | 'untried' | 'missing'
@@ -30,12 +30,6 @@ interface StepView {
   readonly at?: number
   /** What came back in the real call, to show that it is real. */
   readonly said?: string
-}
-
-/** The address of the server, as the setup on the server saw it. Only one that the internet can reach helps the owner. */
-export function readServerAddress(saved: string | undefined): string {
-  if (saved === undefined || !/^[\d.]{7,15}$|^[\da-f:]{3,39}$/i.test(saved)) return ''
-  return /^(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fe80:|f[cd]|::1$)/i.test(saved) ? '' : saved
 }
 
 /** The first words in Telegram. They show the owner that the way back works too. */
@@ -109,8 +103,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         ? { state: 'works', words: `Your phone reaches her at ${domain}.` }
         : { state: 'broken', words: trial.reason ?? 'It didn\'t work.' }, domain)
     },
-    async more() { return view('more') },
-    async asks() { return view('asks') },
     async you() { return view('you') },
     async first() { return view('first') },
   }
@@ -157,15 +149,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         const url = address()
         return url.startsWith('https:') ? { id, state: 'works', words: `Your phone reaches her at ${url.replace(/^https:\/\//, '')}.` } : { id, state: 'missing', words: 'Without an address of her own you reach her only from this computer.' }
       }
-      case 'more': {
-        const [plugins, skills] = [kernel.get<NyxForgeService>('forge')?.listMcpServers().length ?? 0, agent().listSkills().length]
-        const have = [plugins === 0 ? '' : plugins === 1 ? '1 plugin' : `${plugins} plugins`, skills === 0 ? '' : skills === 1 ? '1 skill' : `${skills} skills`].filter(Boolean)
-        return have.length === 0 ? { id, state: 'missing', words: 'Tools of other services that you use, and ready ways to do a job.' } : { id, state: 'works', words: `She has ${have.join(' and ')}.` }
-      }
-      case 'asks': {
-        const chosen = OUTSIDE_CHOICES.find(item => item.id === settings().get(OUTSIDE_SETTING))
-        return chosen === undefined ? { id, state: 'untried', words: 'Whether she asks you before she writes to others.' } : { id, state: 'works', words: chosen.words }
-      }
       case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'She calls you by no name yet.' : `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
       case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'She does something for you by herself.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
     }
@@ -175,7 +158,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     const saved = record.read()
     const persona = memory().getPersona()
     const active = activePair(router(), llm())
-    const url = address()
     return {
       steps: await Promise.all(STEP_IDS.map(view)),
       passed: saved.passed ?? [],
@@ -191,9 +173,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       },
       search: searchChoices(searchSlot().makers).map(({ name, label, about = '', page = '' }) => ({ key: name, label, about, page, configured: vault().has(name) })),
       accounts: ownersAccounts(accounts()),
-      asks: { choice: settings().get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask', choices: OUTSIDE_CHOICES.map(({ id, label, about }) => ({ id, label, about })) },
-      telegram: { hasToken: vault().has('TELEGRAM_BOT_TOKEN'), accounts: telegramUsers().length },
-      phone: { canChange: vault().resolve('NYX_DOMAIN_IN_APP') === 'true', domain: chosenDomain(settings()) ?? '', url, serverAddress: readServerAddress(vault().resolve('NYX_SERVER_ADDRESS')), qr: url.startsWith('https:') ? qrSvg(`${url}/`, 'QR code with her address') : '' },
     }
   }
 

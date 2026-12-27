@@ -166,7 +166,7 @@ export class NyxRouterService extends BaseNyxService {
     super('router')
     this.opts = {
       dbPath: options.dbPath ?? ':memory:',
-      dailyBudgetUsd: options.dailyBudgetUsd ?? 10,
+      dailyBudgetUsd: options.dailyBudgetUsd ?? 0,
       warnPercent: options.warnPercent ?? 80,
       hardStopOverBudget: options.hardStopOverBudget ?? true,
       customPricing: options.customPricing ?? [],
