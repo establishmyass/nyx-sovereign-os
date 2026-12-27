@@ -1,11 +1,12 @@
 /** The first screen: her, what waits for the owner, and the chats. */
 
 import { call, newKey } from './api.js'
-import { chatRow, helperRow, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
+import { chatRow, helperRow, herState, home, isLoaded, loadHome, onHome, searchChats } from './chats.js'
 import { ask, chooseFrom, go, h, icon, iconButton } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
+import { nowStrip } from './now.js'
 import { bar } from './parts.js'
 
 /** @type {Record<string, string>} */
@@ -61,8 +62,10 @@ function changeCard({ kind, words, tools = [] }, refresh) {
 export function homeScreen() {
   const herFace = face(132)
   const name = h('b')
-  const state = h('small', { role: 'status' })
-  const hero = h('a.hero', { href: '/nyx', data: { nav: '1' } }, herFace, name, state)
+  // Her face is there to be touched. The name leads to her page.
+  const hero = h('div.hero', {}, herFace, h('a', { href: '/nyx', data: { nav: '1' }, title: 'Her page' }, name))
+  const offline = h('div.waits-card')
+  const now = nowStrip()
   const waiting = h('div.waits-card')
   const notice = h('div.waits-card')
   const list = h('nav.chats', { 'aria-label': 'Chats' })
@@ -76,18 +79,19 @@ export function homeScreen() {
   const start = h('div.start', {}, h('div.composer', {}, h('div.box', {}, words, iconButton('send', 'Send', begin, '.send'))),
     h('div.starters', {}, STARTERS.map(starter => h('button', { type: 'button', onclick: () => { words.value = t(starter); words.focus() } }, starter))))
   const el = h('div.home', {},
-    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, waiting, notice, start, list),
+    h('div.scroll', {}, bar({ right: iconButton('plus', 'New', createSomething, '.round') }), hero, offline, now.el, waiting, notice, start, list),
     h('div.dock', {}, h('label.search', {}, icon('search'), search), iconButton('compose', 'New chat', () => startChat(), '.round.strong')))
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
 
   async function show() {
     const query = search.value.trim()
-    const busy = home.chats.some(chat => chat.isBusy)
     el.classList.toggle('searching', query !== '')
     name.textContent = herName()
-    state.textContent = t(!live.isOnline ? 'Offline. You can read, and write for later.' : home.waiting > 0 ? 'Waiting for your answer' : busy ? 'Working on it' : 'Here for you')
-    setMood(herFace, home.waiting > 0 ? 'attention' : busy ? 'thinking' : 'idle')
+    setMood(herFace, herState())
+    now.show()
+    if (live.isOnline) offline.replaceChildren()
+    else if (offline.childElementCount === 0) offline.append(h('div.card.row', { role: 'status' }, h('span.dotted.bad'), h('span.main', {}, h('b', {}, 'No connection'), h('small', {}, 'You can read, and write for later.'))))
     waiting.replaceChildren(...home.waiting === 0 ? [] : [h('a.card.row', { href: '/activity', data: { nav: '1' } }, h('span.badge', {}, String(home.waiting)), h('span.main', {}, h('b', {}, home.waiting === 1 ? 'Something waits for your answer' : `${home.waiting} things wait for your answer`)), icon('arrow'))])
     if (query !== '') {
       const found = await searchChats(query)
@@ -123,5 +127,5 @@ export function homeScreen() {
   void show()
   void loadHome()
   if (matchMedia('(pointer: fine) and (min-width: 960px)').matches) queueMicrotask(() => words.focus({ preventScroll: true }))
-  return { el, close() { for (const off of offs) off() } }
+  return { el, close() { now.close(); for (const off of offs) off() } }
 }

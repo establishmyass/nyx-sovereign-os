@@ -33,6 +33,6 @@ export default async function ({ page, api, folder }) {
   const words = await page.run('document.querySelector(".composer textarea").value')
   if (!words.startsWith('Write a skill for each of these') || !words.includes('- Disk space: How full the disk is\n  df -h')) throw new Error(`The message says: ${words}`)
   await page.open('/')
-  await page.sees('Here for you')
+  await page.sees('Nyx')
   if ((await api('/api/setup/notice')).notice?.kind === 'stopped-tools') throw new Error('It is told again.')
 }

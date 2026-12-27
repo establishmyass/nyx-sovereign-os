@@ -15,6 +15,8 @@ export default async function ({ page, answer }) {
     await page.open('/?new=1&call=1')
     await page.sees('Hang up')
     await page.sees('Listening')
+    // It is there for screen readers. Nobody sees a word that describes her.
+    if (await page.run('document.querySelector(".call-status").getBoundingClientRect().width') > 1) throw new Error('A line says what she does.')
     if (!await isCalling()) throw new Error('She doesn\'t listen.')
     const address = await page.run('location.search')
     if (!/^\?chat=app-[\w-]+$/.test(address)) throw new Error(`The address is still ${address}`)

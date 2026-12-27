@@ -60,7 +60,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.sees('She does something by herself already')
     await page.shot('03-first')
     await page.press('Finish')
-    await page.sees('Here for you')
+    await until('The first screen', () => page.run('document.querySelector(".home .hero .face") !== null'))
     await lost('Finish setting her up')
 
     // Telegram has its page under Connections, and her address one in the settings.

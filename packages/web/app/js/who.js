@@ -24,7 +24,7 @@ export function whoPage({ persona, avatar }) {
     save({ customCharter: wish.value }).then(() => toast('Saved'), say)
   }
   return [
-    h('div.center', {}, h('a.look', { href: '/settings?page=look', data: { nav: '1' }, 'aria-label': 'Change her look', title: 'Change her look' }, face(104)), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
+    h('div.center', {}, face(104), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
     group('', [
       textRow({ title: 'Her name', id: 'her-name', value: persona.agentName, change: value => save({ agentName: value }) }),
       textRow({ title: 'She calls you', id: 'your-name', value: persona.ownerTitle, placeholder: 'No name yet', change: value => save({ ownerTitle: value }) }),

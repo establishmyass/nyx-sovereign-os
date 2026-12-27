@@ -1,8 +1,8 @@
 /** The menu: her, the 5 streamlined views, and the last chats. Stands at the side of a wide screen, slides in on a phone. */
 
-import { chatRow, home, onHome, searchChats } from './chats.js'
+import { chatRow, herState, home, onHome, searchChats } from './chats.js'
 import { go, h, icon, iconButton } from './dom.js'
-import { face, herName } from './face.js'
+import { face, herName, setMood } from './face.js'
 import { t } from './i18n.js'
 
 /** Streamlined 4 primary navigation entries + Settings icon in the dock = 5 clean views. @type {[string, any, string][]} */
@@ -20,8 +20,8 @@ export function createMenu(main) {
   const badge = h('span.badge', { hidden: true })
   const links = PLACES.map(([path, image, name]) => h('a.place', { href: path, data: { nav: '1' } }, icon(image), h('span', {}, name), path === '/' ? badge : ''))
   const name = h('b')
-  const state = h('small')
-  const her = h('a.her', { href: '/nyx', data: { nav: '1' }, 'aria-label': 'Her page' }, face(44), h('span.main', {}, name, state))
+  const herFace = face(44)
+  const her = h('a.her', { href: '/nyx', data: { nav: '1' }, title: 'Her page' }, herFace, name)
   const list = h('nav.chat-list', { 'aria-label': 'Chats' })
   const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search your chats', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 180) } })
   const el = h('aside.menu', { id: 'menu' },
@@ -43,9 +43,7 @@ export function createMenu(main) {
     list.replaceChildren(...chats.slice(0, query === '' ? 30 : 60).map(chat => chatRow(chat, { small: true, current: chat.id === current })))
     if (chats.length === 0) list.append(h('p.none', {}, query === '' ? 'Your chats show up here.' : 'Nothing found.'))
     name.textContent = herName()
-    const busy = home.chats.filter(chat => chat.isBusy).length
-    state.textContent = t(home.waiting > 0 ? `${home.waiting} waiting for you` : busy > 0 ? 'Working on it' : 'Here for you')
-    state.classList.toggle('waits', home.waiting > 0)
+    setMood(herFace, herState())
     badge.textContent = String(home.waiting)
     badge.hidden = home.waiting === 0
     badge.setAttribute('aria-label', t(`${home.waiting} waiting for you`))

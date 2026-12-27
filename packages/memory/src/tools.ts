@@ -9,7 +9,7 @@
 import { defineTool, type NyxKernel, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { NyxMemoryService } from './index.ts'
 import { MemoryValidationError } from './errors.ts'
-import { AVATAR_ACCESSORIES, AVATAR_COLORS, AVATAR_EXPRESSIONS, AVATAR_SHAPES } from './persona.ts'
+import { AVATAR_ACCESSORIES, AVATAR_COLORS, AVATAR_SHAPES } from './persona.ts'
 import { MAIN_BOT, toScope, type MemoryScope } from './scopes.ts'
 import type { BotAvatarPatch, CommitmentStatus, MemoryCategory, MemoryRecord, MemoryTrustTier, MemoryUpsertInput } from './types.ts'
 
@@ -217,12 +217,11 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         ownerTitle: { type: 'string', description: 'What you call the owner.' },
         avatarShape: { type: 'string', enum: AVATAR_SHAPES },
         avatarColor: { type: 'string', enum: AVATAR_COLORS },
-        avatarExpression: { type: 'string', enum: AVATAR_EXPRESSIONS },
         avatarAccessory: { type: 'string', enum: AVATAR_ACCESSORIES },
       },
       execute: (args, ctx) => {
         const bot = botOf(ctx)
-        const look = Object.fromEntries((['Shape', 'Color', 'Expression', 'Accessory'] as const).flatMap(part => typeof args[`avatar${part}`] === 'string' ? [[part.toLowerCase(), args[`avatar${part}`]]] : [])) as BotAvatarPatch
+        const look = Object.fromEntries((['Shape', 'Color', 'Accessory'] as const).flatMap(part => typeof args[`avatar${part}`] === 'string' ? [[part.toLowerCase(), args[`avatar${part}`]]] : [])) as BotAvatarPatch
         const avatar = Object.keys(look).length === 0 ? {} : { avatar: memory.upsertBotAvatar({ ...look, botId: bot }) }
         if (bot === MAIN_BOT) {
           return {

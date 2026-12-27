@@ -23,7 +23,7 @@ const TYPES: Readonly<Record<string, string>> = {
 }
 
 // Her face for the icon. The drawing is the app's own file, so that both look the same.
-const { renderBotFaceSvg } = await import(new URL('../app/js/face-drawing.js', import.meta.url).href) as { renderBotFaceSvg: (look: object, size: number) => string }
+const { drawFace } = await import(new URL('../app/js/face-drawing.js', import.meta.url).href) as { drawFace: (look: object, size: number) => string }
 
 const APP_CSP = [
   'default-src \'none\'',
@@ -86,7 +86,7 @@ export function registerAppFiles(http: NyxHttpServer): Disposer[] {
       method: 'GET',
       path: '/icon.svg',
       auth: 'anonymous',
-      handler: (_req, res) => { writeText(res, 200, 'image/svg+xml; charset=utf-8', renderBotFaceSvg({}, 48)) },
+      handler: (_req, res) => { writeText(res, 200, 'image/svg+xml; charset=utf-8', drawFace({}, 48)) },
     }),
     ...APP_SCREENS.map(path => http.register({
       kind: 'exact',
