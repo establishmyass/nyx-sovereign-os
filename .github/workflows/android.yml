@@ -4,6 +4,10 @@ name: Android app
 # It also runs when her pages or her sign-in change, because the app shows them, and for a release, from release.yml.
 on:
   workflow_call:
+    inputs:
+      publish:
+        type: boolean
+        default: false
     secrets:
       NYX_ANDROID_KEY:
         required: false
@@ -44,21 +48,29 @@ jobs:
       # The owner's key signs only what is in main, and release.yml releases nothing else. Everything else gets a test
       # key that is thrown away.
       - name: Take the owner's key
-        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || (inputs.publish && startsWith(github.ref, 'refs/heads/publish/v'))
         env:
           KEY: ${{ secrets.NYX_ANDROID_KEY }}
           PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
         run: |
-          [ -n "$KEY" ] || { echo 'There is none, so this is a test build.'; exit 0; }
+          if [ -z "$KEY" ] || [ -z "$PASSWORD" ]; then
+            if [ "${{ inputs.publish }}" = true ]; then
+              echo '::error::Add NYX_ANDROID_KEY and NYX_ANDROID_KEY_PASSWORD to the repository before publishing.'
+              exit 1
+            fi
+            echo 'There is no signing key, so this is a test build.'
+            exit 0
+          fi
           (umask 077 && base64 -d <<< "$KEY" > "$RUNNER_TEMP/nyx.p12")
           echo "NYX_ANDROID_KEY_FILE=$RUNNER_TEMP/nyx.p12" >> "$GITHUB_ENV"
-          echo "NYX_ANDROID_KEY_PASSWORD=$PASSWORD" >> "$GITHUB_ENV"
       - uses: actions/cache@v4
         with:
           path: ~/.gradle/caches/modules-2
           key: android-${{ hashFiles('apps/android/build.gradle') }}
       - name: Build it
         working-directory: apps/android
+        env:
+          NYX_ANDROID_KEY_PASSWORD: ${{ env.NYX_ANDROID_KEY_FILE != '' && secrets.NYX_ANDROID_KEY_PASSWORD || '' }}
         run: |
           set -o pipefail
           export JAVA_HOME=$JAVA_HOME_21_X64
@@ -89,7 +101,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.android == 16
         with:
-          name: ${{ startsWith(github.ref, 'refs/tags/v') && (env.NYX_ANDROID_KEY_FILE != '' && 'nyx-android-release' || 'nyx-android-test-key') || github.ref == 'refs/heads/main' && 'nyx-android' || 'nyx-android-from-a-branch' }}
+          name: ${{ inputs.publish && (env.NYX_ANDROID_KEY_FILE != '' && 'nyx-android-release' || 'nyx-android-test-key') || github.ref == 'refs/heads/main' && 'nyx-android' || 'nyx-android-from-a-branch' }}
           path: apps/android/nyx-android.apk
           compression-level: 0
           retention-days: 30

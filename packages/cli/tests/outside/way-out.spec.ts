@@ -38,7 +38,6 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined || (!hasGo && process.
   const nyx = new Outside()
   const folder = join(nyx.folder, 'router')
   const socket = join(folder, 'door', 'router.sock')
-  const [strict, owner] = [20_000 + process.pid % 10_000, 30_001 + process.pid % 10_000]
   let router: ChildProcess | undefined
   let proxy: ReturnType<typeof startProxy>
   let proxyPort = 0
@@ -52,9 +51,16 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined || (!hasGo && process.
     proxy = startProxy()
     await until('the proxy listens', () => proxy.server.listening)
     proxyPort = (proxy.server.address() as AddressInfo).port
-    router = spawn(join(folder, 'nyx-egress'), { env: { NYX_EGRESS_SOCKET: socket, NYX_EGRESS_SETTINGS: join(folder, 'settings', 'settings.json'), NYX_EGRESS_DOORS: `app=127.0.0.1:${strict},owner=127.0.0.1:${owner},workspace=127.0.0.1:0,browser=127.0.0.1:0` }, stdio: ['ignore', 'pipe', 'pipe'] })
+    router = spawn(join(folder, 'nyx-egress'), { env: { NYX_EGRESS_SOCKET: socket, NYX_EGRESS_SETTINGS: join(folder, 'settings', 'settings.json'), NYX_EGRESS_DOORS: 'app=127.0.0.1:0,owner=127.0.0.1:0,workspace=127.0.0.1:0,browser=127.0.0.1:0' }, stdio: ['ignore', 'pipe', 'pipe'] })
     for (const stream of [router.stdout, router.stderr]) stream?.on('data', (piece: Buffer) => { said += piece.toString() })
-    await until('the router opens its doors', () => said.includes('"browser"'))
+    // Let the OS allocate the ports. A PID-derived port can already belong to a parallel test.
+    await until('the router opens its doors', () => {
+      if (router?.exitCode != null) throw new Error('The router exited during startup: ' + said)
+      return said.includes('"browser" is open at')
+    })
+    const strict = /"app" is open at 127\.0\.0\.1:(\d+)/.exec(said)?.[1]
+    const owner = /"owner" is open at 127\.0\.0\.1:(\d+)/.exec(said)?.[1]
+    if (!strict || !owner) throw new Error('Missing router addresses: ' + said)
     // The stand-in for the AI listens here, and only the proxy knows this name.
     nyx.env = {
       NYX_EGRESS: `http://127.0.0.1:${strict}`, NYX_EGRESS_OWNER: `http://127.0.0.1:${owner}`, NYX_EGRESS_SOCKET: socket, NYX_EGRESS_LOOK_MS: '200',

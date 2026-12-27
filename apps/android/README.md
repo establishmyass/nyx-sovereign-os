@@ -58,7 +58,7 @@ gradle assembleRelease testReleaseUnitTest lintRelease
 
 Android knows an app by the key that signed it, and lets a newer file replace it only when the key is the same.
 
-**Without a key of yours, the files from GitHub are signed with a test key.** Each build makes a new one and throws it away, and a release leaves the Android app out. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
+**Without a key of yours, the files from GitHub are signed with a test key.** Each test build makes a new one and throws it away. Publication requires the permanent signing key and stops if it is missing. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
 
 With a key of your own, updates install over the old app. Make it once, on your own computer:
 
@@ -92,4 +92,6 @@ Raise `version` in the `package.json` of the repository, and `versionCode` in `b
 git tag v4.2.0 && git push origin v4.2.0
 ```
 
-`.github/workflows/release.yml` then builds the apps for Linux, Windows, macOS and Android, tries them, and puts them into a release. When one of them fails, there is no release.
+`.github/workflows/release.yml` checks the main commit and its CI results, then builds and tests the clients for Linux, Windows, macOS and Android. Publication requires all of them and the repository signing key.
+
+Alternatively, after the checks on main pass, start **Release** on main from GitHub Actions or explicitly create a branch named `publish/v4.2.0` at that exact main commit. Either action requests publication of the matching version. The workflow creates the tag after the clients pass. Normal pushes to main do not publish releases.
