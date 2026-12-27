@@ -51,10 +51,13 @@ export function questionCard(question) {
     // The pressed button goes away. Whoever uses the keyboard goes on in the field below, and not at the top of the page.
     const goesOn = card.querySelector(':focus-visible') !== null
     for (const button of card.querySelectorAll('button')) button.disabled = true
+    // From here on no fresh page takes the card away before the owner has read how it ended.
+    card.dataset.at = String(Date.now())
     try {
       close(await decide(question, decision))
       if (goesOn) (card.closest('.talk')?.querySelector('.composer textarea') ?? card).focus()
     } catch (error) {
+      delete card.dataset.at
       for (const button of card.querySelectorAll('button')) button.disabled = false
       toast(error instanceof Error ? error.message : String(error))
     }
