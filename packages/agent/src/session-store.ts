@@ -29,6 +29,17 @@ export interface SessionRecord {
   readonly updatedAt: number
 }
 
+/** What came of other work for a chat in which she was in the middle of a step. It stands here until that step is over. */
+export interface OpenNews {
+  readonly id: number
+  readonly sessionId: string
+  readonly text: string
+  readonly fromWork: string
+  readonly helperId: string
+  /** Where the shield's marks for it come from. */
+  readonly marks: string
+}
+
 export interface StoredMessageRecord {
   readonly id: number
   readonly sessionId: string
@@ -242,6 +253,15 @@ export class AgentSessionStore {
         message_id UNINDEXED
       );
 
+      CREATE TABLE IF NOT EXISTS open_news (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        from_work TEXT NOT NULL,
+        helper_id TEXT NOT NULL,
+        marks TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS scheduled_tasks (
         id TEXT PRIMARY KEY,
         session_id TEXT NOT NULL,
@@ -397,6 +417,7 @@ export class AgentSessionStore {
       const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
+      this.db.prepare('DELETE FROM open_news WHERE session_id = ?').run(id)
       this.notes.forget(id)
       return Number(info.changes) > 0
     })
@@ -472,6 +493,18 @@ export class AgentSessionStore {
       ...(msg.fromWork ? { fromWork: msg.fromWork } : {}),
       createdAt: now,
     }
+  }
+
+  keepNews({ sessionId, text, fromWork, helperId, marks }: Omit<OpenNews, 'id'>): OpenNews {
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO open_news (session_id, text, from_work, helper_id, marks) VALUES (?, ?, ?, ?, ?)').run(sessionId, text, fromWork, helperId, marks)
+    return { id: Number(lastInsertRowid), sessionId, text, fromWork, helperId, marks }
+  }
+
+  dropNews(id: number): void { this.db.prepare('DELETE FROM open_news WHERE id = ?').run(id) }
+
+  /** What a restart left, the oldest first. */
+  listOpenNews(): OpenNews[] {
+    return this.db.prepare('SELECT id, session_id AS sessionId, text, from_work AS fromWork, helper_id AS helperId, marks FROM open_news ORDER BY id').all() as unknown as OpenNews[]
   }
 
   /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */
