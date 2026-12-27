@@ -311,7 +311,11 @@ export class LiveRuns implements TurnContext {
       // Who waits for the answer, like a chat app, gets the plain words too.
       throw problem === undefined ? error : new Error(message, { cause: error })
     }).finally(() => {
-      for (const other of run.heard) other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
+      for (const other of run.heard) {
+        // It goes on with this run after the start, and whoever waits for its answer has to know that.
+        if (this.parts.isStopping && run.durable) other.answer.reject(new Error('Nyx is shutting down.'))
+        else other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
+      }
       this.runs.delete(run.id)
       this.hub.end(run.id)
       if (run.isForgotten !== true && !this.parts.isStopping) this.writeNews(run)
