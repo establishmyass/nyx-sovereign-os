@@ -65,13 +65,13 @@ export class NyxAgentService extends BaseNyxService {
     super.start(kernel)
     const dbPath = this.opts.dbPath ?? ':memory:'
     const root = this.opts.workspaceRoot ?? this.opts.workspace?.root ?? process.cwd()
-    const parts = new AgentParts({
+    const parts: AgentParts = new AgentParts({
       kernel,
       options: this.opts,
       workspace: this.opts.workspace ?? new LocalWorkspace({ root }),
       store: new AgentSessionStore(dbPath),
       runs: new RunStore(dbPath),
-      teammates: new TeammateStore(dbPath),
+      teammates: new TeammateStore(dbPath, () => parts.ownerTimeZone()),
       skills: new SkillStore({ skillsDir: this.opts.skillsDir ?? join(root, '.nyx-skills'), dbPath }),
       library: new LibraryStore({ artifactsDir: this.opts.artifactsDir ?? join(root, '.nyx-artifacts'), dbPath }),
       sources: new SourceBook(dbPath),
