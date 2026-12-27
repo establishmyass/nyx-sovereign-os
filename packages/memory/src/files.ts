@@ -329,6 +329,7 @@ export class MemoryFiles {
 
   /** Why something can't stand in a file. One that she couldn't read again would be worth nothing. */
   private whyNot(shelf: Shelf, full: string, folder: string, hash: string): string {
+    if (Buffer.byteLength(full) > LONGEST) return 'It is too long for a file.'
     const secret = detectEmbeddedSecret(full)
     if (secret !== undefined) return `${HOLDS} ${secret}, so it stands in no file. Take that out, and it gets one.`
     try {

@@ -65,7 +65,7 @@ const HERS: Change = { by: 'nyx' }
 const THEIR_WORD = new Set<LearnedFrom>(['said', 'corrected', 'written'])
 const COLUMNS = 'id, kind, rule, learned_from AS "from", quote, fits, session_id AS sessionId, scope, is_on AS isOn, uses, last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt'
 
-const tidy = (text: string, longest: number): string => text.replace(/\s+/g, ' ').trim().slice(0, longest)
+const tidy = (text: string, longest: number): string => text.replaceAll('\0', '').replace(/\s+/g, ' ').trim().slice(0, longest)
 
 export class LearnedStore implements Shelf<LearnedState> {
   readonly prefix = 'lrn_'
