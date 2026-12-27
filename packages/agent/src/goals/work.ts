@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { GoalChange, GoalStore } from './store.ts'
 import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
-import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, turnMessage, type Verdict } from './words.ts'
+import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, sinceLastTurn, turnMessage, type Verdict } from './words.ts'
 
 /** So many turns in a row may bring nothing new, claims be refused, or tries break off, before the owner is asked. */
 const MOST_IN_A_ROW = 3
@@ -81,11 +81,17 @@ export class GoalWork {
     const before = store.need(goalId)
     if (isOver(before)) return this.ask(goalId, 'limit', overWords(before), now)
 
-    const events = store.events(goalId, 30)
-    const lastBegan = events.findLast(event => event.kind === 'began')
-    const isCutOff = lastBegan !== undefined && !events.some(event => event.kind === 'ended' && event.n > lastBegan.n)
-    const isRepair = before.idle > 0 || events.some(event => event.kind === 'refused' && event.n > (lastBegan?.n ?? 0))
-    const known = { goal: before, events, cutOff: isCutOff ? worker.takeUp(goalId, lastBegan.text) : undefined }
+    const events = store.events(goalId, 60)
+    const since = sinceLastTurn(events)
+    const isRepair = before.idle > 0 || since.some(event => event.kind === 'refused')
+    // Several in a row can be cut off, and the last of them may not have got to anything.
+    const cutOff = since.filter(event => event.kind === 'began')
+    const whole = events.slice(0, events.length - since.length).findLast(event => event.kind === 'began')
+    const known = {
+      goal: before, events,
+      unsaid: whole === undefined ? [] : afterNotes(worker.takeUp(goalId, whole.text)),
+      cutOff: cutOff.length === 0 ? undefined : cutOff.flatMap(({ text }) => worker.takeUp(goalId, text)),
+    }
     const message = turnMessage(known)
     const about = aboutTurn(known)
     const open: OpenTurn = { goalId, sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
@@ -205,7 +211,6 @@ export class GoalWork {
     if (goal.status !== 'active' || (isOurs && !isOver(goal))) return 'let-go'
     if (isOurs) return this.ask(goalId, 'limit', overWords(goal), Date.now())
     if (error.message.startsWith('Stopped by the owner')) {
-      store.note(goalId, 'ended', '')
       store.change(goalId, { status: 'paused', why: '' })
       store.note(goalId, 'status', 'paused: the owner stopped the turn')
       return 'let-go'
@@ -316,6 +321,10 @@ function overWords(goal: Goal): string {
   const more = moreFor(goal)
   return `I have used ${money ? `$${goal.usedUsd.toFixed(2)}` : `${goal.turns} turns`} for this, which is all that it may take. If I go on, it may take up to ${money ? `$${more.limitUsd.toFixed(2)}` : `${more.limitTurns} turns`} in all. This is how far it is: ${goal.notes === '' ? 'I have no notes yet.' : goal.notes.slice(0, 600)}`
 }
+
+/** What she did after she wrote her notes, or without writing any. Nothing else would tell the next turn. */
+const afterNotes = (steps: readonly GoalStep[]): readonly GoalStep[] =>
+  steps.slice(steps.findLastIndex(({ tool, input, ok }) => ok && tool === 'goal_update' && input.includes('"notes":')) + 1).filter(({ tool }) => !NO_PROGRESS.test(tool))
 
 function fingerprint({ tool, output }: GoalStep): string {
   // Clocks and durations change in every answer and are nothing new.
