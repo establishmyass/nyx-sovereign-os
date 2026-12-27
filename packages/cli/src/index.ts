@@ -7,7 +7,7 @@ import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
-import { NyxChannelsService, sessionIn, wordsAsFile, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
+import { NyxChannelsService, needsNoWord, sessionIn, wordsAsFile, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
 import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
@@ -303,15 +303,26 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }
 
   /**
-   * Whether she had this message before a restart. In the owner's own chat its run goes on, and the answer comes by itself.
-   * In a room nothing goes on, so whoever wrote there hears that.
+   * What to say to a message that she had before a restart already. In the owner's own chat its run goes on, and the answer
+   * comes by itself. In a room nothing goes on, so whoever wrote there hears that. And when the restart came after her
+   * answer and before the chat app had it, it goes out now, once for all messages that it answers.
    */
-  const hadBefore = (key: string, isPrivate: boolean): boolean => {
+  const startedAt = Date.now()
+  const toldAgain = new Set<number>()
+  const saidBefore = (key: string, isPrivate: boolean): string | undefined => {
     // It may have taken a while to get the words out of a voice.
     if (agent.isStopping) throw new Error('Nyx is shutting down.')
-    if (!agent.hasMessage(key)) return false
-    if (!isPrivate) throw new Error('Nyx restarted before this was finished.')
-    return true
+    const { run, answer } = agent.earlierRun(key) ?? {}
+    if (run === undefined) return undefined
+    // This one went on after the start. It brings its end by itself, and may have done that already.
+    if (isPrivate && run.updatedAt >= startedAt) return ''
+    if (answer !== undefined) {
+      if (toldAgain.has(answer.id)) return ''
+      toldAgain.add(answer.id)
+      return answer.content
+    }
+    if (run.status === 'failed' || (!isPrivate && run.status !== 'stopped')) throw new Error(run.error || 'Nyx restarted before this was finished.')
+    return ''
   }
 
   // Wire Telegram multimodal voice/photo + streaming editMessageText + /stop + Sentinel & Draft inline buttons.
@@ -341,7 +352,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     },
     onMessage: async ({ chatId, userId, isPrivate, text, media, key, onProgressDelta }) => {
       const { message, attachments } = await takeMedia(text, media)
-      if (hadBefore(key, isPrivate)) return ''
+      const before = saidBefore(key, isPrivate)
+      if (before !== undefined) return before
       let streamed = ''
       const res = await agent.chat({
         sessionId: telegramSessionId(chatId),
@@ -366,7 +378,8 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   channels.setChatHook(async ({ channel, messageId, sessionId, senderIds, isPrivate, text, media }) => {
     const { message, attachments } = await takeMedia(text, media)
     const key = `${channel}:${messageId}`
-    if (messageId !== '' && hadBefore(key, isPrivate)) return ''
+    const before = messageId === '' ? undefined : saidBefore(key, isPrivate)
+    if (before !== undefined) return before
     const res = await agent.chat({
       sessionId, audience: isPrivate ? 'private' : 'shared', durable: isPrivate, message,
       ...(attachments.length > 0 ? { attachments } : {}),
@@ -395,6 +408,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     void channels.sayIn(sessionId, text).then((isSaid) => {
       if (!isSaid) return pulse.notify({ title: `Finished: ${title.slice(0, 80)}`, body: text.slice(0, 600), urgency: 'normal', source: 'resumed' })
     }).catch(() => undefined)
+  })
+  // A chat app shows no run that failed, so whoever wrote there has to hear it.
+  const offGivenUp = kernel.on<{ sessionId: string, error: string }>('agent:resumed-failure', ({ sessionId, error }) => {
+    if (!needsNoWord(error, true)) void channels.sayIn(sessionId, `I couldn't finish this. ${error.slice(0, 300)}`).catch(() => undefined)
   })
   const offAuth = kernel.on<SignInEvent>('auth:event', (event) => {
     const notice = describeSignIn(event)
@@ -466,6 +483,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       offPlugin()
       offAuth()
       offResumed()
+      offGivenUp()
       await backups.stop()
       serverDesktop?.close()
       await http.close()
