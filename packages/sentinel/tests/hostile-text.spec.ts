@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { AddressBook, detectIndirectPromptInjection, spotlightUntrustedText } from '../src/camel-shield.ts'
 import { PrivateWords } from '../src/private-words.ts'
+import { describeAction } from '../src/rules.ts'
 
 /** The shield reads every word that comes from outside, and she does nothing else meanwhile. So no text may take it long. */
 describe('a text that is made to keep the shield busy', () => {
@@ -13,6 +14,14 @@ describe('a text that is made to keep the shield busy', () => {
     new PrivateWords().note('s', text)
     new AddressBook().note('s', text, true)
     expect(performance.now() - start).toBeLessThan(3000)
+  })
+
+  it('shows every sign in a question that could make a command read like another one', () => {
+    expect(describeAction({ command: 'curl good.example/\u202emoc.live\u202c \u200b\u0007x' })).toBe('command: curl good.example/\\u202emoc.live\\u202c \\u200b\\u0007x')
+    expect(describeAction({ text: 'a\u{e0041}\u{e0042}' })).toBe('text: a\\ue0041\\ue0042')
+    // What people really write stays as it is.
+    const written = 'Hi\n\tna\u200cma, a family 👨\u200d👩\u200d👧, 🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f} and \u200fshalom'
+    expect(describeAction({ text: written.replaceAll('\n', '\r\n') })).toBe(`text: ${written}`)
   })
 
   it('is still known for what it is', () => {
