@@ -1,5 +1,5 @@
 /**
- * Everything the sign-in keeps: one owner, recovery codes, device keys, setup links and failed tries.
+ * Everything the sign-in keeps: one owner, recovery codes, device keys and failed tries.
  * Passwords, codes and keys are stored only as hashes. The authenticator key is stored encrypted.
  * @module @nyx-os/auth/store
  */
@@ -53,7 +53,6 @@ export class AuthStore {
         last_seen_at INTEGER NOT NULL,
         last_ip TEXT NOT NULL
       ) WITHOUT ROWID;
-      CREATE TABLE IF NOT EXISTS setup_links (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL) WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS failed_tries (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, resets_at INTEGER NOT NULL) WITHOUT ROWID;
     `)
   }
@@ -89,7 +88,7 @@ export class AuthStore {
       const made = this.db.prepare('INSERT OR IGNORE INTO owner VALUES (1, ?, ?, ?, ?)')
         .run(input.passwordHash, input.sealedTotpSecret, input.totpStep, input.now)
       if (Number(made.changes) === 0) return false
-      this.db.exec('DELETE FROM setup_links; DELETE FROM devices; DELETE FROM failed_tries;')
+      this.db.exec('DELETE FROM devices; DELETE FROM failed_tries;')
       this.replaceRecoveryRows(input.recoveryHashes)
       return true
     })
@@ -98,7 +97,7 @@ export class AuthStore {
   /** Forget the owner and every device. Only the server's own command line does this. */
   reset(): void {
     this.transaction(() => {
-      this.db.exec('DELETE FROM owner; DELETE FROM recovery_codes; DELETE FROM devices; DELETE FROM setup_links; DELETE FROM failed_tries;')
+      this.db.exec('DELETE FROM owner; DELETE FROM recovery_codes; DELETE FROM devices; DELETE FROM failed_tries;')
     })
   }
 
@@ -161,17 +160,6 @@ export class AuthStore {
 
   removeDevice(id: string): boolean {
     return Number(this.db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) > 0
-  }
-
-  addSetupLink(hash: string, expiresAt: number): void {
-    this.transaction(() => {
-      this.db.exec('DELETE FROM setup_links')
-      this.db.prepare('INSERT INTO setup_links VALUES (?, ?)').run(hash, expiresAt)
-    })
-  }
-
-  hasSetupLink(hash: string, now: number): boolean {
-    return this.db.prepare('SELECT 1 FROM setup_links WHERE hash = ? AND expires_at > ?').get(hash, now) !== undefined
   }
 
   /** Milliseconds until another try is allowed, or 0. */

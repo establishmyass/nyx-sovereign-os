@@ -1,8 +1,6 @@
 /**
- * Zero-dependency ANSI interactive TUI primitives for `nyx setup`.
- * Hermes-inspired modern terminal wizard: progress track, rounded cards,
- * arrow-key selectors, masked secret inputs, inline spinners, and status summaries,
- * with deterministic fallback when stdin/stdout is not a TTY or `NO_COLOR` is set.
+ * What `nyx setup` draws in a terminal, with nothing but Node: cards, lists for the arrow keys, hidden lines and a small
+ * spinner. Everything fits the width of the window, so that a list can be drawn again in its old place.
  * @module @nyx-os/cli/setup-tui
  */
 
@@ -18,9 +16,12 @@ export interface TuiSelectOption<T extends string = string> {
 }
 
 export interface TuiSelectOptions {
+  /** The line that is marked first. The one after the last option is the line for leaving out. */
   readonly initialIndex?: number
   readonly allowSkip?: boolean
   readonly skipLabel?: string
+  /** Whether the left arrow leads to the part before. */
+  readonly canGoBack?: boolean
 }
 
 export interface SummaryRow {
@@ -29,121 +30,140 @@ export interface SummaryRow {
   readonly configured: boolean
 }
 
-/** 24-bit ANSI palette (cool cyan / mint / crimson / amber / slate). */
-export const TUI_COLORS = {
-  reset: '\u001B[0m',
-  bold: '\u001B[1m',
-  dim: '\u001B[2m',
-  cyan: '\u001B[38;2;34;211;238m',      // #22D3EE primary accent
-  mint: '\u001B[38;2;52;211;153m',      // #34D399 active / ok
-  amber: '\u001B[38;2;242;153;74m',     // #F2994A warm highlight
-  crimson: '\u001B[38;2;244;63;94m',    // #F43F5E danger / stop
-  violet: '\u001B[38;2;167;139;250m',   // #A78BFA reasoning / accent
-  fg: '\u001B[38;2;226;232;240m',       // #E2E8F0 primary text
-  muted: '\u001B[38;2;139;155;180m',    // #8B9BB4 secondary text
-  border: '\u001B[38;2;51;65;85m',      // #334155 subtle frame
+/** The owner wants to go back instead of answering. */
+export const GO_BACK = Symbol('back')
+
+/** Colors out of the 256 that nearly every terminal knows, readable on a dark and on a light background. */
+const TUI_COLORS = {
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  cyan: '\x1b[38;5;38m',
+  mint: '\x1b[38;5;35m',
+  amber: '\x1b[38;5;172m',
+  crimson: '\x1b[38;5;203m',
+  fg: '\x1b[39m',
+  muted: '\x1b[38;5;245m',
+  border: '\x1b[38;5;240m',
 } as const
 
+export type TuiColor = Exclude<keyof typeof TUI_COLORS, 'reset'>
 export type TuiTone = 'cyan' | 'mint' | 'amber' | 'crimson' | 'border'
 
-const visibleLen = (text: string): number => stripVTControlCharacters(text).length
+// ── Widths ───────────────────────────────────────────────────────────────────
+
+/** How many columns and rows fit. A pipe has no edge, and some terminals don't say how wide they are. */
+export function sizeOf(output: NodeJS.WritableStream): { readonly columns: number, readonly rows: number } {
+  const { isTTY, columns, rows } = output as NodeJS.WriteStream
+  return isTTY === true ? { columns: columns || 80, rows: rows || 24 } : { columns: Infinity, rows: Infinity }
+}
+
+const WIDE = /[\u{1100}-\u{115F}\u{2E80}-\u{303E}\u{3041}-\u{A4CF}\u{AC00}-\u{D7A3}\u{F900}-\u{FAFF}\u{FE30}-\u{FE6F}\u{FF00}-\u{FF60}\u{FFE0}-\u{FFE6}\u{1F300}-\u{1FAFF}\u{20000}-\u{3FFFD}]/u
+const widthOfChar = (char: string): number => /[\p{Mn}\p{Cf}]/u.test(char) ? 0 : WIDE.test(char) ? 2 : 1
+export const widthOf = (text: string): number => [...stripVTControlCharacters(text)].reduce((sum, char) => sum + widthOfChar(char), 0)
+
+/** Shorten a line, with its colors, so that it stays one row. */
+export function cut(text: string, width: number): string {
+  if (widthOf(text) <= width) return text
+  let out = ''
+  let used = 0
+  for (const part of text.split(/(\p{Cc}\[[0-9;]*m)/u)) {
+    if (part.startsWith('\x1b')) { out += part; continue }
+    for (const char of part) {
+      if (used + widthOfChar(char) > width - 1) return `${out}…${text.includes('\x1b') ? TUI_COLORS.reset : ''}`
+      out += char
+      used += widthOfChar(char)
+    }
+  }
+  return out
+}
+
+/** Break a text without colors into rows. What follows the first row stands under its words, also after "1. ". */
+export function wrap(text: string, width: number): string[] {
+  if (widthOf(text) <= width) return [text]
+  const lead = /^\s*(?:\d+\. )?/.exec(text)?.[0] ?? ''
+  const rows: string[] = []
+  let row = lead
+  let isEmpty = true
+  const next = (): void => { rows.push(row); row = ' '.repeat(lead.length); isEmpty = true }
+  for (const word of text.slice(lead.length).split(/ +/)) {
+    if (!isEmpty && widthOf(row) + 1 + widthOf(word) > width) next()
+    if (!isEmpty) row += ' '
+    for (const char of word) {
+      // Only a word that is longer than a whole row, such as an address, comes here.
+      if (widthOf(row) + widthOfChar(char) > width) next()
+      row += char
+      isEmpty = false
+    }
+  }
+  return [...rows, row]
+}
 
 export function useAnsiColor(stream: NodeJS.WritableStream): boolean {
   return (stream as NodeJS.WriteStream).isTTY === true && process.env.NO_COLOR === undefined
 }
 
-export function style(text: string, color: keyof typeof TUI_COLORS, enabled: boolean): string {
+export function style(text: string, color: TuiColor, enabled: boolean): string {
   return enabled ? `${TUI_COLORS[color]}${text}${TUI_COLORS.reset}` : text
 }
 
-/** Render a sleek rounded HUD banner. */
-export function renderBanner(title: string, subtitle: string, enabled: boolean): string {
-  const width = Math.max(visibleLen(title), visibleLen(subtitle), 52) + 4
-  const top = `╭${'─'.repeat(width)}╮`
-  const bot = `╰${'─'.repeat(width)}╯`
-  const row = (raw: string, styled: string): string => {
-    const pad = ' '.repeat(Math.max(0, width - 2 - visibleLen(raw)))
-    return `${style('│', 'border', enabled)} ${styled}${pad} ${style('│', 'border', enabled)}`
+// ── Pictures ─────────────────────────────────────────────────────────────────
+
+/** The name on top. */
+export function renderBanner(title: string, subtitle: string, enabled: boolean, columns = Infinity): string {
+  const width = Math.min(Math.max(widthOf(title), widthOf(subtitle), 52) + 4, columns - 3)
+  const edge = style('│', 'border', enabled)
+  const row = (words: string): string => {
+    const shown = cut(words, width - 2)
+    return `${edge} ${shown}${' '.repeat(width - 2 - widthOf(shown))} ${edge}`
   }
   return [
     '',
-    style(top, 'border', enabled),
-    row(`◆ ${title}`, `${style('◆', 'cyan', enabled)} ${style(title, 'bold', enabled)}`),
-    row(`  ${subtitle}`, `  ${style(subtitle, 'muted', enabled)}`),
-    style(bot, 'border', enabled),
+    style(`╭${'─'.repeat(width)}╮`, 'border', enabled),
+    row(`${style('◆', 'cyan', enabled)} ${style(title, 'bold', enabled)}`),
+    row(`  ${style(subtitle, 'muted', enabled)}`),
+    style(`╰${'─'.repeat(width)}╯`, 'border', enabled),
     '',
   ].join('\n')
 }
 
-/** Render a Hermes-style visual progress bar + step badge (`━━●○○○○  [02/07] OWNER SECURITY`). */
-export function renderStepHeader(step: number, total: number, title: string, enabled: boolean): string {
-  const safeTotal = Math.max(1, total)
-  const safeStep = Math.max(1, Math.min(step, safeTotal))
-  const trackParts: string[] = []
-  for (let i = 1; i <= safeTotal; i += 1) {
-    if (i < safeStep) trackParts.push(style('━━', 'mint', enabled))
-    else if (i === safeStep) trackParts.push(style('●', 'cyan', enabled))
-    else trackParts.push(style('○', 'border', enabled))
-  }
-  const track = trackParts.join(style('─', 'border', enabled))
-  const badge = `[${String(safeStep).padStart(2, '0')}/${String(safeTotal).padStart(2, '0')}]`
-  return `\n${track}  ${style(badge, 'cyan', enabled)} ${style(title, 'bold', enabled)}`
+/** Where the owner is on the way: `━━─●─○─○  [02/07] Password`. */
+export function renderStepHeader(step: number, total: number, title: string, enabled: boolean, columns = Infinity): string {
+  const track = Array.from({ length: total }, (_, at) => at + 1 < step ? style('━━', 'mint', enabled) : at + 1 === step ? style('●', 'cyan', enabled) : style('○', 'border', enabled)).join(style('─', 'border', enabled))
+  const badge = `[${String(step).padStart(2, '0')}/${String(total).padStart(2, '0')}]`
+  return `\n${cut(`${track}  ${style(badge, 'cyan', enabled)} ${style(title, 'bold', enabled)}`, columns - 1)}`
 }
 
-/** Render a rounded callout card for instructions, DNS records, or recovery codes. */
-export function renderCard(
-  title: string,
-  lines: readonly string[],
-  tone: TuiTone = 'border',
-  enabled = true,
-): string {
-  const innerWidth = Math.max(
-    visibleLen(title) + 4,
-    ...lines.map(line => visibleLen(line)),
-    48,
-  )
-  const titleLabel = ` ${title} `
-  const topFill = Math.max(2, innerWidth + 2 - visibleLen(titleLabel) - 1)
-  const top = `╭─${style(titleLabel, tone === 'border' ? 'cyan' : tone, enabled)}${style('─'.repeat(topFill), tone, enabled)}╮`
-  const bot = style(`╰${'─'.repeat(innerWidth + 2)}╯`, tone, enabled)
-  const body = lines.map((line) => {
-    const pad = ' '.repeat(Math.max(0, innerWidth - visibleLen(line)))
-    return `${style('│', tone, enabled)} ${line}${pad} ${style('│', tone, enabled)}`
-  })
-  return ['', style(top, tone, enabled), ...body, bot, ''].join('\n')
+/** A frame around steps to follow, a DNS record or recovery codes. A line with colors is cut, any other goes on in the next row. */
+export function renderCard(title: string, lines: readonly string[], tone: TuiTone = 'border', enabled = true, columns = Infinity): string {
+  const inner = Math.min(Math.max(widthOf(title) + 4, ...lines.map(widthOf), 48), columns - 5)
+  const label = cut(` ${title} `, inner - 1)
+  const edge = style('│', tone, enabled)
+  const top = `${style('╭─', tone, enabled)}${style(label, tone === 'border' ? 'cyan' : tone, enabled)}${style(`${'─'.repeat(inner + 1 - widthOf(label))}╮`, tone, enabled)}`
+  const rows = lines.flatMap(line => line.includes('\x1b') ? [cut(line, inner)] : wrap(line, inner))
+  return ['', top, ...rows.map(row => `${edge} ${row}${' '.repeat(inner - widthOf(row))} ${edge}`), style(`╰${'─'.repeat(inner + 2)}╯`, tone, enabled), ''].join('\n')
 }
 
-/** Render a compact status summary card across all setup sections. */
-export function renderSummaryBox(rows: readonly SummaryRow[], enabled: boolean): string {
-  const labelWidth = Math.max(...rows.map(r => r.label.length), 18) + 2
-  const lines = rows.map((row) => {
-    const dot = row.configured ? style('●', 'mint', enabled) : style('○', 'muted', enabled)
-    const label = style(row.label.padEnd(labelWidth), row.configured ? 'fg' : 'muted', enabled)
-    const value = row.configured
-      ? style(row.value, 'mint', enabled)
-      : style(row.value || 'not set up', 'muted', enabled)
-    return `${dot} ${label}${value}`
-  })
-  return renderCard('Configuration Summary', lines, 'border', enabled)
+/** Every part, and what stands there now. */
+export function renderSummaryBox(rows: readonly SummaryRow[], enabled: boolean, columns = Infinity): string {
+  const labelWidth = Math.max(...rows.map(row => row.label.length)) + 3
+  return renderCard('Where things stand', rows.map(({ label, value, configured }) => cut(
+    `${configured ? style('●', 'mint', enabled) : style('○', 'muted', enabled)} ${style(label.padEnd(labelWidth), configured ? 'fg' : 'muted', enabled)}${style(value, configured ? 'mint' : 'muted', enabled)}`,
+    columns - 5,
+  )), 'border', enabled, columns)
 }
 
-/** Run an async check with a smooth Braille spinner on TTY terminals. */
-export async function withSpinner<T>(
-  output: NodeJS.WritableStream,
-  label: string,
-  work: () => Promise<T>,
-): Promise<T> {
-  const isTty = (output as NodeJS.WriteStream).isTTY === true
-  const color = useAnsiColor(output)
-  if (!isTty) {
+/** Something moves while she waits for an answer from elsewhere. */
+export async function withSpinner<T>(output: NodeJS.WritableStream, label: string, work: () => Promise<T>): Promise<T> {
+  if ((output as NodeJS.WriteStream).isTTY !== true) {
     output.write(`${label}\n`)
     return await work()
   }
+  const color = useAnsiColor(output)
   const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
   let index = 0
   const draw = (): void => {
-    const frame = style(frames[index % frames.length]!, 'cyan', color)
-    output.write(`\r\u001B[2K  ${frame} ${style(label, 'muted', color)}`)
+    const line = `  ${style(frames[index % frames.length] ?? '', 'cyan', color)} ${style(label, 'muted', color)}`
+    output.write(`\r\x1b[2K${cut(line, sizeOf(output).columns - 1)}`)
     index += 1
   }
   draw()
@@ -152,226 +172,152 @@ export async function withSpinner<T>(
     return await work()
   } finally {
     clearInterval(timer)
-    output.write('\r\u001B[2K')
+    output.write('\r\x1b[2K')
   }
 }
 
-/**
- * Interactive arrow-key selector for TTY terminals (`↑/↓` move, `Enter` confirm, `Esc` skip),
- * with deterministic numbered selection when piped or non-interactive.
- */
+// ── Keys ─────────────────────────────────────────────────────────────────────
+
+/** Draw lines again and again in the same place, also after the window got another width. */
+function painter(output: NodeJS.WritableStream): (lines: readonly string[]) => void {
+  let before: readonly string[] = []
+  return (lines) => {
+    const { columns } = sizeOf(output)
+    const rows = before.reduce((sum, line) => sum + Math.max(1, Math.ceil(widthOf(line) / columns)), 0)
+    const back = rows === 0 ? '' : `\r${rows > 1 ? `\x1b[${rows - 1}A` : ''}\x1b[0J`
+    output.write(`${back}${lines.join('\n')}`)
+    before = lines
+  }
+}
+
+/** Hand every key to `onKey` until it is done. Then let go of the keyboard, because Node goes on as long as somebody reads it. */
+async function readKeys<T>(input: NodeJS.ReadableStream, output: NodeJS.WritableStream, onKey: (typed: string, key: Key, done: (value: T) => void) => void): Promise<T> {
+  const keyboard = input as NodeJS.ReadStream
+  emitKeypressEvents(keyboard)
+  const wasRaw = keyboard.isRaw
+  return await new Promise<T>((resolve, reject) => {
+    const leave = (): void => {
+      keyboard.off('keypress', hear)
+      keyboard.off('end', stop)
+      keyboard.setRawMode(Boolean(wasRaw))
+      keyboard.pause()
+      output.write('\n')
+    }
+    const stop = (): void => { leave(); reject(new Error('Setup cancelled by user.')) }
+    const hear = (typed: string | undefined, key: Key): void => {
+      if (key.ctrl === true && (key.name === 'c' || key.name === 'd')) stop()
+      else onKey(typed ?? '', key, (value) => { leave(); resolve(value) })
+    }
+    keyboard.on('keypress', hear)
+    keyboard.on('end', stop)
+    keyboard.setRawMode(true)
+    keyboard.resume()
+  })
+}
+
+const isEnter = (key: Key): boolean => key.name === 'return' || key.name === 'enter'
+
+/** A list for the arrow keys. `undefined` leaves it out. */
 export async function interactiveSelect<T extends string>(
   input: NodeJS.ReadableStream,
   output: NodeJS.WritableStream,
   prompt: string,
   options: readonly TuiSelectOption<T>[],
-  opts: TuiSelectOptions = {},
-  fallbackAsk?: (question: string, usual?: string) => Promise<string>,
-): Promise<T | undefined> {
-  if (options.length === 0) throw new Error('interactiveSelect requires at least one option.')
-  const initialIndex = opts.initialIndex ?? 0
-  const allowSkip = opts.allowSkip ?? false
-  const isTty = (input as NodeJS.ReadStream).isTTY === true && (output as NodeJS.WriteStream).isTTY === true
+  { initialIndex = 0, allowSkip = false, skipLabel = 'Leave this out', canGoBack = false }: TuiSelectOptions = {},
+): Promise<T | undefined | typeof GO_BACK> {
   const color = useAnsiColor(output)
+  const lines: readonly Partial<TuiSelectOption<T>>[] = allowSkip ? [...options, { label: skipLabel }] : options
+  let selected = Math.max(0, Math.min(initialIndex, lines.length - 1))
+  const paint = painter(output)
+  const mark = style('▸', 'cyan', color)
+  const keys = `  ↑/↓ move · Enter choose${allowSkip ? ' · Esc skip' : ''}${canGoBack ? ' · ← back' : ''}`
 
-  if (!isTty) {
-    output.write(`\n${prompt}\n`)
-    options.forEach((opt, idx) => {
-      const hint = opt.hint ? ` — ${opt.hint}` : ''
-      output.write(`  ${idx + 1}. ${opt.label}${hint}\n`)
-    })
-    if (fallbackAsk) {
-      const raw = await fallbackAsk(allowSkip ? 'Number (Enter to skip)' : 'Choose a number', allowSkip ? '' : String(initialIndex + 1))
-      if (raw === '' && allowSkip) return undefined
-      const n = Number.parseInt(raw, 10)
-      if (Number.isInteger(n) && n >= 1 && n <= options.length) {
-        return options[n - 1]!.value
-      }
-    }
-    return allowSkip ? undefined : options[Math.max(0, Math.min(initialIndex, options.length - 1))]!.value
-  }
-
-  const allOptions: readonly (TuiSelectOption<T> & { readonly isSkip?: boolean })[] = allowSkip
-    ? [...options, { value: '__skip__' as T, label: opts.skipLabel ?? 'Skip for now', hint: 'Press Esc or Enter here', isSkip: true }]
-    : options
-
-  let selected = Math.max(0, Math.min(initialIndex, allOptions.length - 1))
-  const readStream = input as NodeJS.ReadStream
-  emitKeypressEvents(readStream)
-  const wasRaw = readStream.isRaw
-  readStream.setRawMode(true)
-  readStream.resume()
-
-  let renderedLines = 0
   const draw = (): void => {
-    if (renderedLines > 0) {
-      output.write(`\u001B[${renderedLines}A\u001B[0J`)
-    }
-    const keysHint = allowSkip ? '(↑/↓ move · Enter select · Esc skip)' : '(↑/↓ move · Enter select)'
-    const lines: string[] = [
-      `${style('▸', 'cyan', color)} ${style(prompt, 'fg', color)} ${style(keysHint, 'muted', color)}`,
-    ]
-    allOptions.forEach((opt, i) => {
-      const active = i === selected
-      const cursor = active ? style('❯', opt.isSkip ? 'muted' : 'cyan', color) : ' '
-      const labelColor = opt.isSkip ? (active ? 'fg' : 'muted') : (active ? 'cyan' : 'fg')
-      const badge = opt.badge ? ` ${style(`[${opt.badge}]`, 'mint', color)}` : ''
-      const hint = opt.hint ? ` ${style(`— ${opt.hint}`, 'muted', color)}` : ''
-      lines.push(`  ${cursor} ${style(opt.label, labelColor, color)}${badge}${hint}`)
-      if (active && opt.warning) {
-        lines.push(`      ${style(`! ${opt.warning}`, 'crimson', color)}`)
-      }
-    })
-    renderedLines = lines.length
-    output.write(`${lines.join('\n')}\n`)
+    const { columns, rows } = sizeOf(output)
+    const width = columns - 1
+    // In a very low window only the lines around the marked one are there.
+    const room = Math.max(3, rows - 8)
+    const from = Math.max(0, Math.min(selected - Math.floor(room / 2), lines.length - room))
+    paint([
+      ...wrap(prompt, width - 2).map((row, at) => `${at === 0 ? mark : ' '} ${style(row, 'fg', color)}`),
+      cut(style(keys, 'muted', color), width),
+      ...lines.slice(from, from + room).flatMap(({ label = '', hint, badge, warning, value }, at) => {
+        const isNow = from + at === selected
+        const text = `  ${isNow ? style('❯', 'cyan', color) : ' '} ${style(label, isNow ? 'cyan' : value === undefined ? 'muted' : 'fg', color)}${badge === undefined ? '' : ` ${style(`[${badge}]`, 'mint', color)}`}`
+        const whole = hint ? `${text} ${style(`— ${hint}`, 'muted', color)}` : text
+        // What doesn't fit beside the marked line stands below it.
+        const isLong = isNow && hint !== undefined && widthOf(whole) > width
+        return [
+          cut(isLong ? text : whole, width),
+          ...(isLong ? wrap(`      ${hint}`, width).map(row => style(row, 'muted', color)) : []),
+          ...(isNow && warning !== undefined ? wrap(`      ! ${warning}`, width).map(row => style(row, 'crimson', color)) : []),
+        ]
+      }),
+    ])
   }
-
   draw()
 
-  return await new Promise<T | undefined>((resolve, reject) => {
-    const cleanup = (): void => {
-      readStream.off('keypress', onKey)
-      readStream.setRawMode(Boolean(wasRaw))
-      readStream.pause()
+  return await readKeys<T | undefined | typeof GO_BACK>(input, output, (_typed, key, done) => {
+    const leavesOut = key.name === 'escape' && allowSkip
+    if (key.name === 'left' && canGoBack) done(GO_BACK)
+    else if (isEnter(key) || leavesOut) {
+      const { label = '', value } = lines[leavesOut ? lines.length - 1 : selected] ?? {}
+      // The answer stays on the screen, and the list makes room.
+      paint([cut(`${mark} ${prompt}: ${style(label.trim(), 'cyan', color)}`, sizeOf(output).columns - 1)])
+      done(value)
+    } else if (key.name === 'up' || key.name === 'k' || key.name === 'down' || key.name === 'j') {
+      selected = (selected + (key.name === 'up' || key.name === 'k' ? -1 : 1) + lines.length) % lines.length
+      draw()
     }
-    const onKey = (_str: string, key: Key): void => {
-      if (key.ctrl && key.name === 'c') {
-        cleanup()
-        reject(new Error('Setup cancelled by user.'))
-        return
-      }
-      if (key.name === 'escape' && allowSkip) {
-        cleanup()
-        resolve(undefined)
-        return
-      }
-      if (key.name === 'up' || key.name === 'k') {
-        selected = (selected - 1 + allOptions.length) % allOptions.length
-        draw()
-      } else if (key.name === 'down' || key.name === 'j') {
-        selected = (selected + 1) % allOptions.length
-        draw()
-      } else if (key.name === 'return' || key.name === 'enter') {
-        cleanup()
-        const picked = allOptions[selected]!
-        resolve(picked.isSkip ? undefined : picked.value)
-      }
-    }
-    readStream.on('keypress', onKey)
   })
 }
 
-/** Interactive Yes/No toggle pills on TTY (`←/→` / `y` / `n` / `Enter`). */
-export async function interactiveConfirm(
-  input: NodeJS.ReadableStream,
-  output: NodeJS.WritableStream,
-  question: string,
-  defaultYes = true,
-): Promise<boolean> {
+/** The rows of a question, and how much room there is for the answer. After a long question the answer gets a row of its own. */
+function questionRows(output: NodeJS.WritableStream, question: string, needs: number, color: boolean): { readonly rows: readonly string[], readonly last: string, readonly room: number } {
+  const width = sizeOf(output).columns - 1
+  const rows = wrap(question, width - 2).map((row, at) => `${at === 0 ? style('▸', 'cyan', color) : ' '} ${style(row, 'fg', color)}`)
+  const last = rows.at(-1) ?? ''
+  const room = width - widthOf(last) - 1
+  return room >= needs ? { rows: rows.slice(0, -1), last: `${last} `, room } : { rows, last: '  ', room: width - 2 }
+}
+
+/** Yes or no, with the arrow keys, y or n. Esc means no. */
+export async function interactiveConfirm(input: NodeJS.ReadableStream, output: NodeJS.WritableStream, question: string, defaultYes = true): Promise<boolean> {
   const color = useAnsiColor(output)
+  const paint = painter(output)
   let choice = defaultYes
-  const readStream = input as NodeJS.ReadStream
-  emitKeypressEvents(readStream)
-  const wasRaw = readStream.isRaw
-  readStream.setRawMode(true)
-  readStream.resume()
-
   const draw = (): void => {
-    const yesPill = choice ? style('[ Yes ]', 'mint', color) : style('  Yes  ', 'muted', color)
-    const noPill = !choice ? style('[ No ]', 'amber', color) : style('  No  ', 'muted', color)
-    output.write(`\r\u001B[2K${style('▸', 'cyan', color)} ${style(question, 'fg', color)}  ${yesPill} ${noPill}`)
+    const { rows, last } = questionRows(output, question, 14, color)
+    paint([...rows, `${last}${choice ? style('[ Yes ]', 'mint', color) : style('  Yes  ', 'muted', color)} ${choice ? style('  No  ', 'muted', color) : style('[ No ]', 'amber', color)}`])
   }
-
   draw()
-
-  return await new Promise<boolean>((resolve, reject) => {
-    const cleanup = (): void => {
-      readStream.off('keypress', onKey)
-      readStream.setRawMode(Boolean(wasRaw))
-      readStream.pause()
-      output.write('\n')
-    }
-    const onKey = (str: string, key: Key): void => {
-      if (key.ctrl && key.name === 'c') {
-        cleanup()
-        reject(new Error('Setup cancelled by user.'))
-        return
-      }
-      if (key.name === 'left' || key.name === 'right' || key.name === 'tab') {
-        choice = !choice
-        draw()
-      } else if (str?.toLowerCase() === 'y') {
-        choice = true
-        cleanup()
-        resolve(true)
-      } else if (str?.toLowerCase() === 'n') {
-        choice = false
-        cleanup()
-        resolve(false)
-      } else if (key.name === 'return' || key.name === 'enter') {
-        cleanup()
-        resolve(choice)
-      }
-    }
-    readStream.on('keypress', onKey)
+  return await readKeys<boolean>(input, output, (typed, key, done) => {
+    const word = typed.toLowerCase()
+    const answer = word === 'y' ? true : word === 'n' || key.name === 'escape' ? false : isEnter(key) ? choice : undefined
+    if (answer === undefined && key.name !== 'left' && key.name !== 'right' && key.name !== 'tab') return
+    choice = answer ?? !choice
+    draw()
+    if (answer !== undefined) done(answer)
   })
 }
 
-/** Masked secret reader on TTY showing `•` feedback while keeping the secret off-screen. */
-export async function readMaskedLine(
-  input: NodeJS.ReadableStream,
-  output: NodeJS.WritableStream,
-  prompt: string,
-): Promise<string> {
+/** A line that shows only dots. It comes back exactly as it was typed, and Esc goes back. */
+export async function readMaskedLine(input: NodeJS.ReadableStream, output: NodeJS.WritableStream, prompt: string): Promise<string | typeof GO_BACK> {
   const color = useAnsiColor(output)
-  const readStream = input as NodeJS.ReadStream
-  emitKeypressEvents(readStream)
-  const wasRaw = readStream.isRaw
-  readStream.setRawMode(true)
-  readStream.resume()
-
-  let value = ''
+  const paint = painter(output)
+  let value: readonly string[] = []
   const draw = (): void => {
-    const dots = value.length > 0 ? style('•'.repeat(Math.min(value.length, 40)), 'cyan', color) : ''
-    output.write(`\r\u001B[2K${style('▸', 'cyan', color)} ${style(prompt, 'fg', color)}: ${dots}`)
+    const { rows, last, room } = questionRows(output, `${prompt}:`, 16, color)
+    paint([...rows, `${last}${style('•'.repeat(Math.min(value.length, room, 40)), 'cyan', color)}`])
   }
   draw()
-
-  return await new Promise<string>((resolve, reject) => {
-    const cleanup = (): void => {
-      readStream.off('keypress', onKey)
-      readStream.setRawMode(Boolean(wasRaw))
-      readStream.pause()
-      output.write('\n')
-    }
-    const onKey = (str: string, key: Key): void => {
-      if (key.ctrl && key.name === 'c') {
-        cleanup()
-        reject(new Error('Setup cancelled by user.'))
-        return
-      }
-      if (key.name === 'return' || key.name === 'enter') {
-        cleanup()
-        resolve(value.trim())
-        return
-      }
-      if (key.name === 'backspace') {
-        if (value.length > 0) {
-          value = value.slice(0, -1)
-          draw()
-        }
-        return
-      }
-      if (key.name === 'escape') {
-        cleanup()
-        resolve('')
-        return
-      }
-      if (str && !key.ctrl && !key.meta) {
-        value += str
-        draw()
-      }
-    }
-    readStream.on('keypress', onKey)
+  return await readKeys<string | typeof GO_BACK>(input, output, (typed, key, done) => {
+    if (isEnter(key)) { done(value.join('')); return }
+    if (key.name === 'escape') { done(GO_BACK); return }
+    if (key.name === 'backspace') value = value.slice(0, -1)
+    else if (key.ctrl === true && key.name === 'u') value = []
+    else if (typed !== '' && key.ctrl !== true && key.meta !== true && !/\p{Cc}/u.test(typed)) value = [...value, ...typed]
+    else return
+    draw()
   })
 }

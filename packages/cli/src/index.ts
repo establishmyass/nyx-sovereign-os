@@ -36,6 +36,7 @@ import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/
 import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
+import { readDailyLimit } from './daily-limit.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
 
@@ -49,6 +50,7 @@ export interface NyxOsBootOptions {
   readonly workspace?: Workspace
   readonly host?: string
   readonly port?: number
+  /** Opens the API until there is an owner, for a program that starts her inside of itself, such as a test. */
   readonly authToken?: string
   readonly env?: NodeJS.ProcessEnv
   readonly enableTelegramPolling?: boolean
@@ -109,7 +111,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const dbDir = join(homeDir, 'state')
   const host = options.host ?? env.NYX_HOST ?? '127.0.0.1'
   const port = options.port ?? Number(env.NYX_PORT ?? env.SOVEREIGN_PORT ?? '3080')
-  const authToken = options.authToken ?? env.NYX_AUTH_TOKEN ?? env.SOVEREIGN_AUTH_TOKEN
 
   // Her workspace is where she may change files without asking, so it should never hold her own program.
   const workspaceRoot = resolvePath(options.workspaceRoot ?? env.NYX_WORKSPACE ?? process.cwd())
@@ -121,13 +122,12 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
   const vault = new CredentialsVault({ homeDir, env })
-  const resolvedAuthToken = authToken ?? vault.resolve('NYX_AUTH_TOKEN') ?? vault.resolve('SOVEREIGN_AUTH_TOKEN')
   const prompts = new SystemPromptRegistry()
   const tools = new ToolRegistry(kernel)
   const http = new NyxHttpServer({
     host,
     port,
-    ...(resolvedAuthToken === undefined ? {} : { authToken: resolvedAuthToken }),
+    ...(options.authToken === undefined ? {} : { authToken: options.authToken }),
     trustProxy: /^(?:1|true|yes|on)$/i.test(vault.resolve('NYX_TRUST_PROXY')?.trim() ?? ''),
   })
 
@@ -145,9 +145,6 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 
-  // Daily budget cap is strictly opt-in (0 / unset means unlimited).
-  const rawBudget = settings.get('dailyLimitUsd') ?? vault.resolve('SOVEREIGN_DAILY_BUDGET_USD')
-  const dailyBudgetUsd = rawBudget !== undefined && rawBudget !== '' ? Number(rawBudget) : Number.POSITIVE_INFINITY
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
 
@@ -185,7 +182,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   }))
   const router = await kernel.mount(new NyxRouterService({
     dbPath: join(dbDir, 'router.sqlite'),
-    dailyBudgetUsd: Number.isFinite(dailyBudgetUsd) ? dailyBudgetUsd : 10,
+    dailyBudgetUsd: readDailyLimit(settings, vault),
     modelsEveryMs: options.modelsEveryMs ?? 0,
   }))
   const goals = await kernel.mount(new NyxGoalsService({
@@ -313,7 +310,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       if (command === 'status') {
         const h = pulse.health()
         const d = router.dailySummary()
-        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)} / $${d.dailyBudgetUsd.toFixed(2)}\nTools: ${tools.list().length}`
+        return `Nyx OS v${NYX_OS_VERSION}\nRAM: ${h.memoryUsedPercent}% | Load/core: ${h.loadPerCore}\nSpend: $${d.totalCostUsd.toFixed(4)}${d.dailyBudgetUsd > 0 ? ` / $${d.dailyBudgetUsd.toFixed(2)}` : ''}\nTools: ${tools.list().length}`
       }
       if (command === 'fleet') {
         const f = router.fleetStatus()

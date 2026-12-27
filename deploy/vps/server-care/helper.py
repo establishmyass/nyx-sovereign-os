@@ -484,7 +484,7 @@ def look_logs(request):
 
 
 def look_firewall(_):
-    code, out = outside([os.path.join(home(), 'deploy/vps/sovereignctl'), 'firewall'], 60)
+    code, out = outside(['bash', os.path.join(home(), 'deploy/vps/sovereignctl'), 'firewall'], 60)
     return {'isGuarded': code == 0, 'says': clean_lines(out, 8000)}
 
 
@@ -981,7 +981,7 @@ def do_nyx(facts):
     folder = home()
     write_json('update.json', {'to': facts['to']})
     try:
-        out = must([os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
+        out = must(['bash', os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
                    NYX_DIR=folder, NYX_BRANCH=config().get('branch', 'main'), NYX_COMMIT=facts['to'], NYX_KEEP_FIREWALL='1')
     finally:
         wake_her()
@@ -991,7 +991,7 @@ def do_nyx(facts):
 
 def do_backup(_):
     try:
-        return must([os.path.join(home(), 'deploy/vps/sovereignctl'), 'backup'], 1800)
+        return must(['bash', os.path.join(home(), 'deploy/vps/sovereignctl'), 'backup'], 1800)
     finally:
         wake_her()
 

@@ -12,6 +12,7 @@ import { editKey } from './models.js'
 import { group, nothing, page, row } from './parts.js'
 import { pluginScreen, pluginsPart } from './plugins.js'
 import { skillsPart } from './skills.js'
+import { telegramScreen } from './telegram.js'
 
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 
@@ -27,6 +28,7 @@ export function connectionsScreen() {
   const id = params.get('id')
   if (id !== null) return pluginScreen(id)
   const chosen = params.get('part') ?? 'apps'
+  if (chosen === 'telegram') return telegramScreen()
   const [, , about, open] = PARTS[Object.hasOwn(PARTS, chosen) ? chosen : 'apps'] ?? []
   const part = /** @type {() => { el: HTMLElement, close: () => void }} */ (open)()
   const { el } = page({ title: 'Connections', back: '/', ...(about === undefined ? {} : { about }) },

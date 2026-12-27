@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { totpCode, totpStep } from '../packages/auth/src/totp.ts'
 import { startDeepSeekStandin } from '../packages/llm/tests/support/deepseek-standin.ts'
+import { makeOwner } from './make-owner.mjs'
 
 export const HOME = 'https://localhost'
 export const PASSWORD = 'quiet moon over water'
@@ -55,13 +56,17 @@ export async function freshCode(secret) {
   usedStep = totpStep()
   return totpCode(secret, usedStep)
 }
-/** Choose a password with the link from the server. Gives back the secret of the authenticator app and what the server answered. */
+/** Choose a password on the server. She rests meanwhile, and is back afterwards. Gives back the secret of the authenticator app and what stood on the screen. */
 export async function setUp() {
-  const link = /https?:\S+/.exec(sovereignctl('setup-link'))?.[0] ?? ''
-  const token = decodeURIComponent(new URL(link).hash.slice('#token='.length))
-  const { data: draft } = await call('/api/auth/setup/start', { token })
-  const finished = await call('/api/auth/setup/finish', { token, draftId: draft.draftId, password: PASSWORD, code: await freshCode(draft.secret), deviceName: 'First device' })
-  return { link, secret: draft.secret, finished }
+  const { secret, usedStep: step, said } = await makeOwner(join(VPS, 'sovereignctl'), ['setup', 'password'], PASSWORD)
+  usedStep = step
+  return { secret, said }
+}
+/** Sign this device in. */
+export async function signIn(secret) {
+  const answer = await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) })
+  device.cookie = sessionOf(answer)
+  return answer
 }
 
 const replies = []

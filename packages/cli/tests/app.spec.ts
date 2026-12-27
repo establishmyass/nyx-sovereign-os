@@ -310,7 +310,8 @@ describe('the app', { timeout: 15_000 }, () => {
 
   it('changes the daily limit from the next answer on, and keeps it', async () => {
     await boot([{ content: 'Hello.' }, { content: 'Hello again.' }])
-    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(10)
+    // Nobody asked for a limit, so there is none.
+    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(0)
     for (const usd of ['', 'a lot', -1, 1e9]) expect((await post('/api/nyx/daily-limit', { usd })).ok).toBe(false)
     expect((await post('/api/nyx/daily-limit', { usd: '0.0000001' })).ok).toBe(true)
     await post('/api/messages', { text: 'Hi', sessionId: 's' })
