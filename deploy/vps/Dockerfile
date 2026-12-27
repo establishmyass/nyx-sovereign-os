@@ -49,6 +49,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && chown 10003:10003 /workspace \
   # A login shell starts with a path of its own, which knows nothing of what she installed for herself.
   && echo 'export PATH="$HOME/.local/bin:$PATH"' > /etc/profile.d/nyx.sh \
+  # Without a name Git takes no commit. What a project itself names counts more.
+  && git config --system user.name Nyx && git config --system user.email nyx@localhost \
   # Old chats and plans name her files by the place where they were before.
   && ln -s /workspace /data/sovereign/workspace
 
