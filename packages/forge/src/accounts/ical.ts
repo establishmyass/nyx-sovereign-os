@@ -175,9 +175,12 @@ function readDuration(value: string): number {
 }
 
 const WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
+/** Anybody can send an invitation. So a file gets less than a second of her time, and shows no more events than this. */
+const MOST_DAYS = 1_000_000
+const MOST_EVENTS = 20_000
 
-/** The days of a repeating event, as times on the wall, up to `until`. Days long before `from` are left out where that saves work. `budget` is how many days, weeks, months or years a file may have her look at. */
-export function* repeat(rule: string, start: number, until: number, from: number = start, budget: { left: number } = { left: 100_000 }): Generator<number> {
+/** The days of a repeating event, as times on the wall, up to `until`. Days long before `from` are left out where that saves work. `budget` is how many days a file may have her look at. */
+export function* repeat(rule: string, start: number, until: number, from: number = start, budget: { left: number } = { left: MOST_DAYS }): Generator<number> {
   const parts = new Map(rule.toUpperCase().split(';').map(item => item.split('=') as [string, string]))
   const every = Math.max(1, Number(parts.get('INTERVAL') ?? 1) || 1)
   const count = Number(parts.get('COUNT') ?? Number.NaN) || Number.POSITIVE_INFINITY
@@ -220,8 +223,10 @@ export function* repeat(rule: string, start: number, until: number, from: number
   const longest = { DAILY: 1, WEEKLY: 7, MONTHLY: 31, YEARLY: 366 }[frequency] ?? 1
   const skip = Number.isFinite(count) ? 0 : Math.max(0, Math.floor((from - start) / (longest * every * DAY)) - 1)
   let given = 0
+  // A year of a yearly rule is looked through day by day.
+  const cost = frequency === 'MONTHLY' ? 31 : frequency !== 'YEARLY' ? 1 : months.length === 0 && days.some(item => item.nth !== 0) ? 366 : 31 * Math.max(1, months.length)
   for (let step = skip; budget.left > 0; step += 1) {
-    budget.left -= 1
+    budget.left -= cost
     const jump = step * every
     let candidates: number[]
     let base: number
@@ -278,7 +283,7 @@ function describe(event: Component, start: number, end: number, isAllDay: boolea
 export function readEvents(source: string, from: number, to: number, zone: string): CalendarEvent[] {
   const calendars = parse(source).children
   const own = new Map(calendars.flatMap(readZones))
-  const budget = { left: 300_000 }
+  const budget = { left: MOST_DAYS }
   const events = calendars.flatMap(calendar => calendar.name === 'VCALENDAR' ? calendar.children : [calendar]).filter(item => item.name === 'VEVENT')
   const changed = new Map<string, Set<number>>()
   for (const event of events) {
@@ -290,6 +295,7 @@ export function readEvents(source: string, from: number, to: number, zone: strin
   }
   const found: CalendarEvent[] = []
   for (const event of events) {
+    if (found.length >= MOST_EVENTS) break
     const startProperty = find(event, 'DTSTART')
     const first = readMoment(startProperty, startProperty?.value, zone, own)
     if (first === undefined) continue
