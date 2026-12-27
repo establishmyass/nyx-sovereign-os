@@ -18,6 +18,7 @@ import type { AgentParts, Route } from '../parts.ts'
 import type { AgentSessionStore, SessionRecord, StoredMessageRecord } from '../session-store.ts'
 import type { TeammateRecord } from '../teammates.ts'
 import type { AgentChatEvent, AgentChatRequest, AgentChatResult } from '../types.ts'
+import type { Reading } from './conversation.ts'
 import type { RepeatedCalls } from './guards.ts'
 
 /** What a turn needs from around it. */
@@ -55,6 +56,11 @@ export interface Turn {
   readonly maxSteps: number
   readonly signal: AbortSignal
   readonly repeated: RepeatedCalls
+  /** The tool with which she opens a message by its number. None where others can read along. */
+  readonly opener: string | undefined
+  /** She can put a part of the conversation aside. */
+  readonly canFold: boolean
+  readonly reading: Reading
 
   /** The tools that she sees in the step in progress. */
   shownTools: ReadonlySet<string> | undefined

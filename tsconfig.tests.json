@@ -4,7 +4,7 @@
     "composite": false,
     "noEmit": true,
     "allowJs": true,
-    "lib": ["ES2023", "DOM"]
+    "lib": ["ES2024", "DOM"]
   },
   "include": ["packages/*/src/**/*.ts", "packages/*/tests/**/*.ts"]
 }

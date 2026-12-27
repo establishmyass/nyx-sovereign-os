@@ -953,12 +953,12 @@ export class NyxSentinelService extends BaseNyxService {
     if (this.readsPrivateData(toolName) && !(this.isWorkspaceSeparate() && toolName.startsWith('fs_'))) this.privateWords.note(sessionId, output)
   }
 
-  /** Whether the answer of a tool holds text that anyone may have written. What the owner typed in an unmarked chat is theirs. */
+  /** Whether the answer of a tool holds text that anyone may have written. What the owner typed in an unmarked chat is theirs, and what she opens again from the same unmarked work (`here`) was in front of her already. */
   private isFromOthers(toolName: string, args: Readonly<Record<string, unknown>> | undefined, output: string): boolean {
     if (toolName !== 'session_recall') return isUntrustedSourceTool(toolName, args, output) || this.touches(toolName, 'outside-text')
     try {
       const { hits } = JSON.parse(output) as { readonly hits: readonly { readonly sessionId: string, readonly from?: string }[] }
-      return hits.some(hit => hit.from !== 'owner' || this.taintTracker.inspectSession(hit.sessionId) !== undefined) || detectIndirectPromptInjection(output) !== undefined
+      return hits.some(hit => (hit.from !== 'owner' && hit.from !== 'here') || this.taintTracker.inspectSession(hit.sessionId) !== undefined) || detectIndirectPromptInjection(output) !== undefined
     } catch {
       return true
     }
