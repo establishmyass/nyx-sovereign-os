@@ -20,7 +20,7 @@ export { extractCompanionSignals, type ExtractedMemorySignal } from './companion
 export { computeNextCronRunMs, parseCronExpression, type ParsedCron } from './cron.ts'
 export { NyxGoalsService, isOpen, type GoalStep, type GoalWorker } from './goals/index.ts'
 export { LibraryStore, LostCellsError, signShareToken, verifyShareToken, type ArtifactKind, type ArtifactRecord, type CellValue, type SavedRow, type TrackerColumn, type TrackerRecord } from './library.ts'
-export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, zoneOfClock } from './owner-time.ts'
+export { isBareZone, isTimeZone, ownerTime, readOwnerTime, zoneName } from './owner-time.ts'
 export { ReceivedFiles } from './received-files.ts'
 export { AgentSessionStore, repairToolTranscript, type PlanTrigger, type ScheduleKind, type ScheduledTaskRecord, type SessionRecord, type StoredMessageRecord } from './session-store.ts'
 export { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry, type SkillInput } from './skills.ts'

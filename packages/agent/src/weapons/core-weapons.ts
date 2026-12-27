@@ -6,7 +6,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import { MACHINE_CHATS, defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, type NyxTool } from '@nyx-os/kernel'
 import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
@@ -271,8 +271,4 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
   ]
 
   return tools
-}
-
-export function vaultSecretHelper(vault: CredentialsVault | undefined, name: string): string | undefined {
-  return vault !== undefined ? vault.resolve(name) : process.env[name]
 }

@@ -368,21 +368,6 @@ export class AgentSessionStore {
     })
   }
 
-  updateSession(id: string, patch: { readonly title?: string; readonly role?: ModelRoleId; readonly routeOverride?: string | null }): SessionRecord | undefined {
-    const current = this.getSession(id)
-    if (current === undefined) return undefined
-    const nextTitle = patch.title !== undefined ? patch.title.trim() || current.title : current.title
-    const nextRole = patch.role ?? current.role
-    const nextRoute = patch.routeOverride === null
-      ? null
-      : (patch.routeOverride !== undefined ? patch.routeOverride : (current.routeOverride ?? null))
-    const now = Date.now()
-    this.db.prepare(`
-      UPDATE sessions SET title = ?, role = ?, route_override = ?, updated_at = ? WHERE id = ?
-    `).run(nextTitle, nextRole, nextRoute, now, id)
-    return this.getSession(id)
-  }
-
   private inTransaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE')
     try {
