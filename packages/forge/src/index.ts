@@ -61,7 +61,6 @@ export { AccountBook, PROVIDERS, type AccountView, type FoundMail, type NewAccou
 export type * from './drafts.ts'
 export {
   STAGED_WRITE_OPS,
-  clearGoogleTokenCache,
   decodeGmailMessage,
   runProductivityConnector,
   type ConnectorExecContext,
@@ -124,6 +123,8 @@ function mergeEdits(original: string, edited: string | undefined): Record<string
   return payload
 }
 
+/** These are carried out here, and not by a service with a key. */
+const OWN_KIND = /^(?:mail|calendar):/
 /** How the owner sees these. */
 const X_TITLES: Readonly<Record<string, string>> = { 'x:post_tweet': 'Post on X', 'x:send_message': 'Message on X' }
 
@@ -423,7 +424,10 @@ export class NyxForgeService extends BaseNyxService {
             },
             describe: (args) => {
               const draft = this.getDraft(String(args.id ?? ''))
-              return draft === undefined ? undefined : `${String(args.decision)}: ${draft.kind}\n${draft.title}\nTo: ${draft.target}\n\n${typeof args.editedPayloadJson === 'string' && args.editedPayloadJson !== '' ? args.editedPayloadJson : draft.editedPayloadJson || draft.payloadJson}`
+              if (draft === undefined) return undefined
+              // All of what would go out, also the parts that she doesn't change. An edit alone could hide the rest.
+              const payload = this.payloadOf(draft, typeof args.editedPayloadJson === 'string' ? args.editedPayloadJson : undefined)
+              return `${String(args.decision)}: ${draft.kind}\n${draft.title}\nTo: ${draft.target}\n\n${payload}`
             },
             execute: async args => this.decideDraft({
               id: String(args.id ?? ''),
@@ -737,11 +741,8 @@ export class NyxForgeService extends BaseNyxService {
       if (rejected === undefined) throw new ForgeValidationError(`Draft "${input.id}" update failed.`)
       return rejected
     }
-    // What the owner didn't see in a form, such as the calendar's address, stays as it was.
-    const isOwnKind = /^(?:mail|calendar):/.test(existing.kind)
-    const effectiveJson = isOwnKind ? JSON.stringify(mergeEdits(existing.editedPayloadJson || existing.payloadJson, input.editedPayloadJson)) : input.editedPayloadJson !== undefined && input.editedPayloadJson.trim().length > 0
-      ? input.editedPayloadJson
-      : existing.payloadJson
+    const isOwnKind = OWN_KIND.test(existing.kind)
+    const effectiveJson = this.payloadOf(existing, input.editedPayloadJson)
     const parts = existing.kind.split(':')
     if (parts.length === 2 && parts[0] && parts[1]) {
       try {
@@ -781,6 +782,12 @@ export class NyxForgeService extends BaseNyxService {
     })
     if (approved === undefined) throw new ForgeValidationError('Draft update failed.')
     return approved
+  }
+
+  /** What a yes to a draft carries out. What the owner didn't see in a form, such as the calendar's address, stays as it was. */
+  private payloadOf({ kind, payloadJson, editedPayloadJson }: ActionDraftRecord, edited: string | undefined): string {
+    if (OWN_KIND.test(kind)) return JSON.stringify(mergeEdits(editedPayloadJson || payloadJson, edited))
+    return edited !== undefined && edited.trim().length > 0 ? edited : payloadJson
   }
 
   /** Why a draft can't be carried out, when the ability behind it is switched off. */

@@ -33,6 +33,8 @@ function choices(label, options, chosen, choose) {
   const buttons = options.map(option => h('button.row', { type: 'button', role: 'radio', 'aria-checked': String(option.id === chosen), onclick: () => {
     for (const [at, button] of buttons.entries()) button.setAttribute('aria-checked', String(options[at]?.id === option.id))
     choose(option.id)
+    // What to do next comes below the list. On a phone nobody would see that it is there.
+    buttons[0]?.closest('.page')?.querySelector('.key-form')?.scrollIntoView({ block: 'center' })
   } }, h('span.main', {}, h('b', {}, option.title), h('small', {}, option.about)), h('span.value', {}, option.value ?? ''), h('span.pickmark')))
   return h('div.card', { role: 'radiogroup', 'aria-label': label }, buttons)
 }

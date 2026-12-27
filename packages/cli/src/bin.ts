@@ -11,7 +11,7 @@ import type { ModelRoleId } from '@nyx-os/router'
 import { giveReadySkills } from '@nyx-os/web'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { holdHome } from './backup.ts'
 import {
   NYX_OS_VERSION,
@@ -36,6 +36,15 @@ function readFlag(args: readonly string[], flag: string): string | undefined {
 
 function resolveHome(argv: readonly string[]): string {
   return readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+}
+
+/** How the owner calls her here: `nyx` where that command is, and otherwise the way that works in this folder. */
+function howToCall(argv: readonly string[]): string {
+  const program = process.argv[1] ?? ''
+  // The server's own `nyx` runs this program in her container and asks for no hint.
+  if (argv.includes('--no-hint') || basename(program) !== 'bin.js') return 'nyx'
+  const near = relative(process.cwd(), program)
+  return `node ${near.startsWith('..') ? program : near}`
 }
 
 /** Where a browser reaches this server. */
@@ -140,7 +149,7 @@ async function main(): Promise<void> {
       '  nyx setup [part]                              Set her up: domain, password, model, search, autonomy, mail, plugins',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
-      '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
+      '  nyx doctor                                    Check Node, her keys, the chat apps and what keeps her programs apart',
       '  nyx address                                   Print where a browser reaches her',
       '  nyx auth status | devices | remove-device <id> | reset --yes',
       '                                                Your sign-in, and the way back in if you lose your phone',
@@ -187,17 +196,20 @@ async function main(): Promise<void> {
       return
     }
     // While she waits for somebody else, no question is there that could hear Ctrl-C.
+    const nyx = howToCall(argv)
+    const home = readFlag(argv, '--home') === undefined ? '' : ` --home ${readFlag(argv, '--home')}`
+    const wayOn = (words: string): string => words.replace('nyx setup', `${nyx} setup${home}`)
     process.once('SIGINT', () => {
-      console.error(`\n\n${new SetupStopped().message}`)
+      console.error(`\n\n${wayOn(new SetupStopped().message)}`)
       process.exit(130)
     })
     const [part, value] = argv.slice(1).filter((word, index, all) => !word.startsWith('--') && all[index - 1] !== '--home')
     try {
       await runSetup({ homeDir, ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
-      if (!argv.includes('--no-hint')) console.log('Start her with: nyx up')
+      if (!argv.includes('--no-hint')) console.log(`Start her with: ${nyx} up${home}\nThen open the address that she shows, and sign in.`)
     } catch (error) {
       if (!(error instanceof SetupStopped || error instanceof SetupProblem)) throw error
-      console.error(`\n${error.message}`)
+      console.error(`\n${wayOn(error.message)}`)
       process.exitCode = error instanceof SetupStopped ? 130 : 1
     } finally {
       release()
@@ -303,7 +315,7 @@ async function main(): Promise<void> {
       console.log(`Home:       ${os.homeDir}`)
       console.log(`Vault Keys: ${os.vault.listVaultKeys().length}`)
       console.log(`Services:   ${os.kernel.listServices().length}`)
-      console.log(`Weapons:    ${os.tools.list().length}`)
+      console.log(`Tools:      ${os.tools.list().length}`)
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }
@@ -381,7 +393,7 @@ async function main(): Promise<void> {
       ? '127.0.0.1'
       : (host ?? process.env.NYX_HOST ?? '127.0.0.1')
     const actualPort = os.http.port ?? 3080
-    console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} native weapons mounted across ${os.kernel.listServices().length} services.`)
+    console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} tools in ${os.kernel.listServices().length} services.`)
     const url = publicUrl(os.homeDir, displayHost, actualPort)
     console.log(os.auth.isSetUp
       ? `Open Nyx: ${url}/`

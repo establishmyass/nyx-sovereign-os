@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'n
 import { dirname, join, resolve } from 'node:path'
 import { editAnswer, hitsIn, readAnswer, writeAnswer, type Hit } from './answers.ts'
 import { Output, endGroup, runCommand } from './commands.ts'
-import { queryData } from './data-query.ts'
+import { askData, assertReadOnlySql } from './data-query.ts'
 import { extractDocumentText, isBinaryDocument } from './doc-extract.ts'
 import { doGit } from './git-ops.ts'
 import { assertSafeFilePath, buildLoginShellArgs, buildSanitizedChildEnv } from './sandbox.ts'
@@ -90,7 +90,11 @@ export class WorkspaceJobs {
   private get env(): NodeJS.ProcessEnv { return this.options.env ?? buildSanitizedChildEnv(process.env) }
 
   private place(value: unknown, otherwise = '.'): string {
-    return this.safe(resolve(this.options.root, text(value) || otherwise))
+    const path = this.safe(resolve(this.options.root, text(value) || otherwise))
+    const about = statSync(path, { throwIfNoEntry: false })
+    // A pipe or a device has no end, so whoever reads one waits for ever.
+    if (about !== undefined && !about.isFile() && !about.isDirectory()) throw new Error('This is a pipe or a device, and no file.')
+    return path
   }
   private safe(path: string): string {
     const { root, hidden } = this.options
@@ -114,7 +118,10 @@ export class WorkspaceJobs {
         }
       }
       case 'git_ops': return doGit(this.place(args.cwd), args, this.env, signal)
-      case 'data_query': return queryData(args, path => this.place(path))
+      case 'data_query': {
+        assertReadOnlySql(String(args.sql ?? ''))
+        return askData({ ...args, ...(text(args.filePath) === '' ? {} : { filePath: this.place(args.filePath) }) }, signal)
+      }
       default: throw new Error(`Nobody knows how to do "${String(job)}".`)
     }
   }

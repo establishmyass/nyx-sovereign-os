@@ -6,7 +6,7 @@
 
 import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { VersionLog, helperOfChat, leaveNothing, type Change, type Version } from '@nyx-os/kernel'
+import { VersionLog, atOnce, helperOfChat, leaveNothing, type Change, type Version } from '@nyx-os/kernel'
 import type { MemoryFiles, Shelf, Standing, Times } from './files.ts'
 import { firstWords, type Page } from './page.ts'
 import { MAIN_BOT, canSee, folderOfScope, readFolder, toScope, type MemoryScope } from './scopes.ts'
@@ -65,7 +65,7 @@ const HERS: Change = { by: 'nyx' }
 const THEIR_WORD = new Set<LearnedFrom>(['said', 'corrected', 'written'])
 const COLUMNS = 'id, kind, rule, learned_from AS "from", quote, fits, session_id AS sessionId, scope, is_on AS isOn, uses, last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt'
 
-const tidy = (text: string, longest: number): string => text.replace(/\s+/g, ' ').trim().slice(0, longest)
+const tidy = (text: string, longest: number): string => text.replaceAll('\0', '').replace(/\s+/g, ' ').trim().slice(0, longest)
 
 export class LearnedStore implements Shelf<LearnedState> {
   readonly prefix = 'lrn_'
@@ -94,7 +94,7 @@ export class LearnedStore implements Shelf<LearnedState> {
         updated_at INTEGER NOT NULL
       ) STRICT
     `)
-    if (!(db.prepare('PRAGMA table_info(learned)').all() as { name: string }[]).some(({ name }) => name === 'scope')) {
+    if (!(db.prepare('PRAGMA table_info(learned)').all() as { name: string }[]).some(({ name }) => name === 'scope')) atOnce(db, () => {
       db.exec("ALTER TABLE learned ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'")
       // What the owner told a helper before counts for that helper too. The chat where they said it names it.
       const move = db.prepare('UPDATE learned SET scope = ? WHERE id = ?')
@@ -102,7 +102,7 @@ export class LearnedStore implements Shelf<LearnedState> {
         const helper = helperOfChat(chat)
         if (helper !== undefined) move.run(`private:${helper}`, id)
       }
-    }
+    })
     this.versions = new VersionLog(db, 'rule')
     this.versions.catchUp(() => new Map(this.list(-1).map(record => [record.id, stateOf(record)])))
     files.add(this)

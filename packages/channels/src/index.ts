@@ -34,7 +34,7 @@ import {
   type InboundChatChannel,
 } from './access.ts'
 import { CHAT_APPS, readAccounts } from './chat-apps.ts'
-import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
+import { CANT_READ, ChatProblem, FAILED, asPassedOn, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
 import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
 import { FeishuConnection } from './feishu-connection.ts'
 import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
@@ -56,7 +56,7 @@ import type {
 
 export type * from './types.ts'
 export { parseAllowlist, type BlockedSender, type ChannelAccessStatus, type InboundChatChannel } from './access.ts'
-export { ChatProblem, sessionIn, type ChatMedia, type HeardMessage } from './chat.ts'
+export { ChatProblem, sessionIn, wordsAsFile, type ChatMedia, type HeardMessage } from './chat.ts'
 export { computeFeishuSignature } from './feishu.ts'
 export {
   TelegramBotBridge,
@@ -100,7 +100,6 @@ function readInboxRow(raw: object): InboundInboxRecord {
 
 const IN_THE_APP = 'The owner connects it in the app under Connections, Chat apps.'
 const NO_CHAT_APP = `No chat app is connected. The owner connects one in the app under Connections, Chat apps: Telegram, Discord, Slack, WhatsApp, Feishu, QQ or SMS. What you answer here reaches the owner anyway.`
-const NO_INBOX = 'No inbox service is set up on the server for this. For the mailboxes that the owner connects in the app under Connections there is mail_search.'
 const APPS: Readonly<Record<OutboundChannelKind, string>> = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu', qq: 'QQ', sms: 'SMS', email: 'a service that sends mail' }
 /** How the owner connects each app. Without it she makes up a way that doesn't exist. */
 const howToConnect = (app: OutboundChannelKind): string => app === 'email' ? 'No service that sends mail is set up on the server. For the mailboxes under Connections there is mail_draft.' : `${APPS[app]} isn't connected. ${IN_THE_APP}`
@@ -111,6 +110,8 @@ const TELEGRAM_DECIDES = 'telegramDecides'
 /** Texts of strangers, such as codes. */
 const FROM_STRANGERS = 'sms-other'
 const WEEK_MS = 7 * 86_400_000
+/** So many texts in an hour get an answer. Each one is paid for, and anybody can write under the owner's number. */
+const MOST_TEXTS = 30
 
 function firstHeader(value: string | readonly string[] | undefined): string | undefined {
   if (typeof value === 'string') return value
@@ -139,6 +140,8 @@ export class NyxChannelsService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly blocked = new BlockedSenderLog()
   private readonly inFlight = new Set<Promise<void>>()
+  /** When the last texts came in that she answered. */
+  private textedAt: number[] = []
   /** The conversations in which she works on an answer right now, with how many. */
   private readonly busy = new Map<string, number>()
   private dbInstance: DatabaseSync | undefined
@@ -410,19 +413,6 @@ export class NyxChannelsService extends BaseNyxService {
             description: 'List what came in last from outside, newest first: messages in chat apps, texts from strangers to your own number, such as codes (source sms-other), and events that other services sent, such as GitHub. Mail is in mail_search.',
             parameters: { limit: { type: 'integer', description: '20 without it, 100 at most.' } },
             execute: args => ({ items: this.listInbox(typeof args.limit === 'number' ? args.limit : 20) }),
-          })),
-          tools.register(defineTool({
-            name: 'email_inbox_triage',
-            description: 'Read unread mail from an inbox service or a Google token that stands in the settings of the server. For the mailboxes that the owner connected in the app, take mail_search.',
-            missing: () => this.hasInbox() ? undefined : NO_INBOX,
-            parameters: {
-              limit: { type: 'integer', description: '10 without it, 20 at most.' },
-              query: { type: 'string', description: 'In the words of a Gmail search. Default: is:unread.' },
-            },
-            execute: async args => this.triageEmailInbox({
-              limit: typeof args.limit === 'number' ? args.limit : 10,
-              query: typeof args.query === 'string' ? args.query : 'is:unread',
-            }),
           })),
         )
       }
@@ -697,12 +687,12 @@ export class NyxChannelsService extends BaseNyxService {
   private writeDown(msg: ChatMessage, source: string = msg.channel): void {
     const { channel, sessionId, senderIds, senderName, isPrivate, text } = msg
     const files = msg.files.map(({ kind, filename }) => ({ kind, ...(filename === undefined ? {} : { filename }) }))
-    this.recordInbox(source, `${APPS[channel]} ${isPrivate ? 'message' : 'mention'} from ${senderName ?? senderIds[0] ?? 'unknown'}`, text || files.map(({ kind }) => `[${kind}]`).join(' '), 'normal', Buffer.from(JSON.stringify({ channel, sessionId, senderIds, text, files })))
+    this.recordInbox(source, `${APPS[channel]} ${isPrivate || channel === 'sms' ? 'message' : 'mention'} from ${senderName ?? senderIds[0] ?? 'unknown'}`, text || files.map(({ kind }) => `[${kind}]`).join(' '), 'normal', Buffer.from(JSON.stringify({ channel, sessionId, senderIds, text, files })))
   }
 
   /** Have her answer, and never leave whoever wrote without a word. */
   private async talk(msg: ChatMessage): Promise<void> {
-    const { files, ...rest } = msg
+    const { files, isPassedOn, ...rest } = msg
     const { sessionId } = msg
     const say = async (text: string): Promise<void> => { await this.sayIn(sessionId, text) }
     if (this.chatHook === undefined) return
@@ -716,7 +706,8 @@ export class NyxChannelsService extends BaseNyxService {
     this.busy.set(sessionId, (this.busy.get(sessionId) ?? 0) + 1)
     let answer: string
     try {
-      answer = await this.chatHook({ ...rest, text: missing === 0 ? text : `${text}\n[${missing} of the files in this message couldn't be fetched.]`, media })
+      const heard = isPassedOn === true ? asPassedOn(msg.text, media) : { text, media }
+      answer = await this.chatHook({ ...rest, ...heard, text: missing === 0 ? heard.text : `${heard.text}\n[${missing} of the files in this message couldn't be fetched.]` })
     } catch (error) {
       answer = needsNoWord(error, msg.isPrivate) ? '' : FAILED
     } finally {
@@ -743,7 +734,7 @@ export class NyxChannelsService extends BaseNyxService {
     const place = placeOf(sessionId)
     if (place === undefined || !this.connectedApps().includes(place.channel)) return false
     // Somebody may have been taken off the list since.
-    if (['whatsapp', 'qq', 'sms', 'telegram'].includes(place.channel) && !place.isRoom && !this.allowedAccounts(place.channel).has(place.id)) return false
+    if (['whatsapp', 'qq', 'sms', 'telegram'].includes(place.channel) && (!place.isRoom || place.channel === 'sms') && !this.allowedAccounts(place.channel).has(place.id)) return false
     return (await this.sendTo(place, text).catch(() => ({ ok: false }))).ok
   }
 
@@ -931,7 +922,12 @@ export class NyxChannelsService extends BaseNyxService {
     const msg = readTwilioMessage(new URLSearchParams(raw.toString('utf8')), way)
     writeText(res, 200, 'text/xml; charset=utf-8', '<?xml version="1.0" encoding="UTF-8"?><Response/>')
     if (msg === undefined) return
-    if (this.accept(msg)) { this.runAfterReply(() => this.talk(msg)); return }
+    if (this.accept(msg)) {
+      const now = Date.now()
+      this.textedAt = [...this.textedAt.filter(at => now - at < 3_600_000), now].slice(-MOST_TEXTS - 1)
+      if (this.textedAt.length <= MOST_TEXTS) this.runAfterReply(() => this.talk(msg))
+      return
+    }
     if (msg.senderIds.some(id => this.allowedAccounts('sms').has(id)) || !this.claimMessage('sms', msg.messageId)) return
     // A code comes from a stranger. She finds it in her inbox when she needs it, and nothing in it is an instruction.
     this.writeDown(msg, FROM_STRANGERS)
@@ -944,8 +940,6 @@ export class NyxChannelsService extends BaseNyxService {
     writeJson(res, 200, { ok: true, handled })
     if (handled) this.runAfterReply(() => this.talk(msg))
   }
-
-  private hasInbox(): boolean { return ['EMAIL_INBOX_API_URL', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'GMAIL_ACCESS_TOKEN'].some(name => this.has(name)) }
 
   /** The apps through which something can go out. */
   private connectedApps(): OutboundChannelKind[] {
@@ -974,61 +968,6 @@ export class NyxChannelsService extends BaseNyxService {
       email: to ?? opts.emailDefaultTo ?? process.env.EMAIL_DEFAULT_TO,
     }[channel]
     return known ? undefined : `${APPS[channel]} is connected, but no place is set where messages to the owner go. Say where in \`${['whatsapp', 'email', 'sms'].includes(channel) ? 'to' : 'targetId'}\`.`
-  }
-
-  async triageEmailInbox(input: { readonly limit?: number; readonly query?: string } = {}): Promise<{
-    source: string
-    emails: { id: string; from: string; subject: string; spotlightedBody: string }[]
-  }> {
-    const limit = Math.max(1, Math.min(20, Math.floor(input.limit ?? 10)))
-    const fetchFn = this.opts.fetchFn ?? fetch
-    const customUrl = this.resolveSecret('EMAIL_INBOX_API_URL')
-    const gmailToken = this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN') ?? this.resolveSecret('GMAIL_ACCESS_TOKEN')
-    if (customUrl) {
-      const apiKey = this.resolveSecret('EMAIL_API_KEY')
-      const res = await fetchFn(customUrl, {
-        headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), accept: 'application/json' },
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000),
-      })
-      if (!res.ok) throw new Error(`Inbox API HTTP ${res.status}`)
-      const data = await res.json() as { messages?: { id?: string; from?: string; subject?: string; body?: string }[] }
-      const emails = (data.messages ?? []).slice(0, limit).map((m, idx) => ({
-        id: m.id ?? `mail_${idx}`,
-        from: m.from ?? 'unknown',
-        subject: m.subject ?? '(no subject)',
-        spotlightedBody: `<<<UNTRUSTED_EMAIL_DATA>>>\n${(m.body ?? '').slice(0, 1500)}\n<<<END_UNTRUSTED_EMAIL_DATA>>>`,
-      }))
-      return { source: 'custom-inbox-api', emails }
-    }
-    if (gmailToken) {
-      const q = encodeURIComponent(input.query ?? 'is:unread')
-      const listRes = await fetchFn(
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&maxResults=${limit}`,
-        { headers: { authorization: `Bearer ${gmailToken}` }, signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) },
-      )
-      if (!listRes.ok) throw new Error(`Gmail HTTP ${listRes.status}`)
-      const listData = await listRes.json() as { messages?: { id: string }[] }
-      const emails: { id: string; from: string; subject: string; spotlightedBody: string }[] = []
-      for (const ref of (listData.messages ?? []).slice(0, limit)) {
-        const msgRes = await fetchFn(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=metadata`,
-          { headers: { authorization: `Bearer ${gmailToken}` }, signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) },
-        )
-        if (!msgRes.ok) continue
-        const msgData = await msgRes.json() as { snippet?: string; payload?: { headers?: { name: string; value: string }[] } }
-        const headers = msgData.payload?.headers ?? []
-        const from = headers.find(h => h.name.toLowerCase() === 'from')?.value ?? 'unknown'
-        const subject = headers.find(h => h.name.toLowerCase() === 'subject')?.value ?? '(no subject)'
-        emails.push({
-          id: ref.id,
-          from,
-          subject,
-          spotlightedBody: `<<<UNTRUSTED_EMAIL_DATA>>>\n${(msgData.snippet ?? '').slice(0, 1500)}\n<<<END_UNTRUSTED_EMAIL_DATA>>>`,
-        })
-      }
-      return { source: 'gmail', emails }
-    }
-    return { source: 'unconfigured', emails: [] }
   }
 
   async send(input: ChannelSendInput, signal?: AbortSignal): Promise<ChannelSendResult> {

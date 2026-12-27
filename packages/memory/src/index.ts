@@ -401,6 +401,18 @@ export class NyxMemoryService extends BaseNyxService {
     return claimed === 'owner-verified' && isDoubtful ? 'agent-inferred' : claimed
   }
 
+  /**
+   * Why the owner has to say yes before something that they told her goes, or gets other words. In a chat with text from
+   * outside, a page or a mail could want exactly that. What the owner says themselves needs no question.
+   */
+  whyAskToLose(idOrKey: string, instead: string | undefined, sessionId: string, bot?: string): string | undefined {
+    const sentinel = this.kernelRef?.get<NyxService & { hasOutsideText?(id: string): boolean, isOwnersOwn?(id: string, text: string): boolean }>('sentinel')
+    const memory = idOrKey === '' || sentinel?.hasOutsideText?.(sessionId) !== true ? undefined : this.store.find(idOrKey, bot)
+    if (memory === undefined || memory.supersededBy !== undefined || (memory.trustTier !== 'owner-verified' && !memory.pinned) || memory.content === instead) return undefined
+    if (instead !== undefined && sentinel?.isOwnersOwn?.(sessionId, instead) === true) return undefined
+    return `She read outside content in this chat, and now wants to ${instead === undefined ? 'forget' : 'replace'} something that you told her: "${firstWords(memory.content, 300)}"`
+  }
+
   /** What she may take back of one memory or rule: what it was before her own changes, and nothing from before the owner's last one. */
   wayBack(id: string, bot?: string): { readonly id: string, readonly n: number, readonly at: number, readonly text: string }[] {
     // What was deleted is only for the owner to see.
@@ -446,7 +458,6 @@ export class NyxMemoryService extends BaseNyxService {
   /** What she learned about working with the owner. */
   get learned(): LearnedStore { return this.store.learned }
   getBotAvatar(botId: string = 'primary'): BotAvatarProfile { return this.store.getBotAvatar(botId) }
-  listBotAvatars(): BotAvatarProfile[] { return this.store.listBotAvatars() }
   upsertBotAvatar(patch: BotAvatarPatch): BotAvatarProfile { return this.store.upsertBotAvatar(patch) }
   deleteBotAvatar(botId: string): boolean { return this.store.deleteBotAvatar(botId) }
 

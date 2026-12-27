@@ -16,7 +16,7 @@ const ONLY_LOOKS = [
 ]
 /** What they change is hers or the owner's own, and stays here. What a helper, a plan or a goal does then has the rules of each step. */
 const STAYS_HERE = [
-  'context_fold', 'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'memory_forget', 'memory_learn', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'skill_history', 'step_change', 'subagent_delegate', 'teammate_handoff', 'tracker_make',
+  'context_fold', 'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'skill_history', 'step_change', 'subagent_delegate', 'teammate_handoff', 'tracker_make',
 ]
 
 describe('what she knows about her own tools', () => {
@@ -99,7 +99,7 @@ describe('what she knows about her own tools', () => {
     }
     expect(asked).toEqual([])
     expect([...missing.keys()].sort()).toEqual([
-      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'computer', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
+      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'computer', 'connector_execute', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
     expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toBe('Keenable, then DuckDuckGo')

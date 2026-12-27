@@ -7,7 +7,7 @@ import type { Ability, Slot } from '@nyx-os/kernel'
 import type { MailWay } from '@nyx-os/slots'
 
 export const forgeAbilities = ({ ways, pluginNames }: { readonly ways: Slot<MailWay>, readonly pluginNames: () => string }): readonly Ability[] => [
-  { id: 'mail', order: 40, name: 'Mail and calendar', about: 'Reads and sorts your mail, writes answers, and looks after your calendar.', tools: /^(?:mail_|calendar_|email_)/, slots: [ways], words: /\b(?:e-?mails?|mails?|mailbox|inbox|newsletters?|unread|calendars?|appointments?|meetings?|events?|invit\w+|my (?:day|week)|free on|busy)\b|邮件|邮箱|收件|来信|日历|日程|行程|会议|约会|活动/ },
+  { id: 'mail', order: 40, name: 'Mail and calendar', about: 'Reads and sorts your mail, writes answers, and looks after your calendar.', tools: /^(?:mail_|calendar_)/, slots: [ways], words: /\b(?:e-?mails?|mails?|mailbox|inbox|newsletters?|unread|calendars?|appointments?|meetings?|events?|invit\w+|my (?:day|week)|free on|busy)\b|邮件|邮箱|收件|来信|日历|日程|行程|会议|约会|活动/ },
   {
     id: 'services', order: 55, name: 'Services with a key', about: 'Uses Google Drive, GitHub, Notion, Linear and X with a key of yours.', tools: /^connector_/, words: /\b(?:github|notion|linear|google drive|tweets?|pull requests?|issues?)\b/,
     keys: [

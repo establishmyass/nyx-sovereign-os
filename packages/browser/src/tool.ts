@@ -14,8 +14,6 @@ export interface BrowserToolHooks {
 }
 
 const OPS = ['open', 'look', 'read', 'click', 'type', 'key', 'scroll', 'choose', 'hover', 'drag', 'upload', 'tabs', 'back', 'forward', 'reload', 'wait', 'answer', 'sign_in', 'new_login', 'hand_over'] as const
-/** Steps that change nothing for anybody. */
-export const LOOKING_OPS: ReadonlySet<string> = new Set(['look', 'read', 'scroll', 'hover', 'tabs', 'back', 'forward', 'reload', 'wait'])
 const EFFECTS: Readonly<Record<string, Effect | undefined>> = { sends: 'messages', account: 'accounts', pays: 'money' }
 
 type Args = Readonly<Record<string, unknown>>

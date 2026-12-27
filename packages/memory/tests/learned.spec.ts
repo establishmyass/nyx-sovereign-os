@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PersonalMemoryStore, renderPersonaCharter } from '../src/index.ts'
 
 describe('what she learned, and who she is', () => {
@@ -35,6 +35,14 @@ describe('what she learned, and who she is', () => {
     const db = new DatabaseSync(join(folder, 'memory.sqlite'))
     db.exec('ALTER TABLE learned DROP COLUMN scope')
     db.close()
+    // Also when the first start was cut off in the middle of it.
+    const prepare = DatabaseSync.prototype.prepare
+    const cut = vi.spyOn(DatabaseSync.prototype, 'prepare').mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (sql.startsWith('UPDATE learned SET scope')) throw new Error('The power went.')
+      return prepare.call(this, sql)
+    })
+    expect(() => new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192)).toThrow('The power went.')
+    cut.mockRestore()
     store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192)
     expect([store.learned.get(told.id)?.scope, store.learned.get(hers.id)?.scope]).toEqual(['private:editor', 'shared'])
   })

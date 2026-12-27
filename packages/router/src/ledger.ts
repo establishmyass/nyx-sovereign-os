@@ -6,7 +6,7 @@
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { NyxError } from '@nyx-os/kernel'
+import { NyxError, atOnce } from '@nyx-os/kernel'
 import type { CustomProviderRecord, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
@@ -221,10 +221,12 @@ export class ModelUsageLedger {
     const columns = new Set((this.db.prepare('PRAGMA table_info(role_routes)').all() as SqlRow[]).map(column => asString(column.name)))
     if (!columns.has('effort')) this.db.exec("ALTER TABLE role_routes ADD COLUMN effort TEXT NOT NULL DEFAULT ''")
     if (columns.has('by_hand')) return
-    this.db.exec('ALTER TABLE role_routes ADD COLUMN by_hand INTEGER')
-    const set = this.db.prepare('UPDATE role_routes SET by_hand = 0 WHERE role = ? AND primary_route = ? AND fallback_route = ?')
-    for (const { role, primaryRoute, fallbackRoute } of DEFAULT_ROLE_ROUTES) set.run(role, primaryRoute, fallbackRoute)
-    for (const row of EARLIER_ROLE_ROUTES) set.run(...row)
+    atOnce(this.db, () => {
+      this.db.exec('ALTER TABLE role_routes ADD COLUMN by_hand INTEGER')
+      const set = this.db.prepare('UPDATE role_routes SET by_hand = 0 WHERE role = ? AND primary_route = ? AND fallback_route = ?')
+      for (const { role, primaryRoute, fallbackRoute } of DEFAULT_ROLE_ROUTES) set.run(role, primaryRoute, fallbackRoute)
+      for (const row of EARLIER_ROLE_ROUTES) set.run(...row)
+    })
   }
 
   /** Routes from before, of which nobody knows yet whether the owner chose them one by one. */
@@ -306,28 +308,6 @@ export class ModelUsageLedger {
       totalCacheReadTokens,
       models,
     }
-  }
-
-  /**
-   * Return aggregate spend totals for recent UTC days.
-   * @param limit - max days returned (1-90).
-   * @returns daily totals sorted newest first.
-   */
-  recentDays(limit: number = 14): { day: string; calls: number; costUsd: number }[] {
-    this.ensureOpen()
-    const clamped = Math.max(1, Math.min(90, Math.trunc(limit)))
-    const rows = this.db.prepare(`
-      SELECT day, SUM(calls) AS calls, SUM(cost_usd) AS cost_usd
-      FROM usage_ledger
-      GROUP BY day
-      ORDER BY day DESC
-      LIMIT ?
-    `).all(clamped) as SqlRow[]
-    return rows.map(row => ({
-      day: asString(row.day),
-      calls: asNumber(row.calls),
-      costUsd: Number(asNumber(row.cost_usd).toFixed(6)),
-    }))
   }
 
   /** List all persisted Declarative Model Role Matrix entries in canonical order. */

@@ -37,10 +37,6 @@ export interface UpsertTeammateInput {
   readonly handoffTargets?: readonly string[]
 }
 
-function todayKey(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
 function asStr(v: SQLOutputValue | undefined): string {
   return typeof v === 'string' ? v : ''
 }
@@ -87,8 +83,11 @@ export class TeammateStore {
   /** The names of the helpers that thought on the owner's computer until this start. The owner hears about it, because their words go to the usual AI model now. */
   readonly movedFromHome: readonly string[]
 
-  /** Nobody reads `browser_profile_dir`. Older versions of Nyx want it to be there. */
-  constructor(dbPath: string = ':memory:') {
+  /**
+   * Nobody reads `browser_profile_dir`. Older versions of Nyx want it to be there.
+   * @param today the owner's day, with which the limit of a helper starts again, like the one for all of them
+   */
+  constructor(dbPath: string, private readonly today: () => string) {
     if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL')
@@ -109,11 +108,13 @@ export class TeammateStore {
       );
     `)
     this.movedFromHome = (this.db.prepare("SELECT name FROM teammates WHERE role = 'private-local' ORDER BY created_at ASC").all() as SqlRow[]).map(row => asStr(row.name))
-    this.db.exec("UPDATE teammates SET role = 'companion' WHERE role = 'private-local'")
   }
 
+  /** Let them go on with the usual AI model. Call it when it is noted who they are, so that the owner surely hears about it. */
+  leaveHome(): void { this.db.exec("UPDATE teammates SET role = 'companion' WHERE role = 'private-local'") }
+
   private rowToRecord(row: SqlRow): TeammateRecord {
-    const day = todayKey()
+    const day = this.today()
     const rowDay = asStr(row.spent_day_key)
     return {
       id: asStr(row.id),
@@ -136,7 +137,7 @@ export class TeammateStore {
     for (let i = 2; !input.id && (this.get(id)?.name ?? input.name).trim().toLowerCase() !== input.name.trim().toLowerCase(); i += 1) id = `${sanitizeSlug(input.name).slice(0, 32)}-${i}`
     const existing = this.get(id)
     const now = Date.now()
-    const day = todayKey()
+    const day = this.today()
     const ws = input.workspaceSubdir ?? existing?.workspaceSubdir ?? `teammates/${id}`
     const allowedTools = input.allowedTools ?? existing?.allowedTools ?? []
     const handoffTargets = input.handoffTargets ?? existing?.handoffTargets ?? []
@@ -186,7 +187,7 @@ export class TeammateStore {
     const existing = this.get(id)
     if (existing === undefined) return
     const next = existing.spentTodayUsd + Math.max(0, amountUsd)
-    this.db.prepare('UPDATE teammates SET spent_today_usd = ?, spent_day_key = ? WHERE id = ?').run(next, todayKey(), id)
+    this.db.prepare('UPDATE teammates SET spent_today_usd = ?, spent_day_key = ? WHERE id = ?').run(next, this.today(), id)
   }
 
   delete(id: string): boolean {

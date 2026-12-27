@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/pulse",
   "version": "4.1.0",
-  "description": "Proactive Pulse notifications, quiet-hours digest buffering, HMAC webhooks, and VPS resource watchdog.",
+  "description": "Alerts, quiet hours and a look at the server's own health.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

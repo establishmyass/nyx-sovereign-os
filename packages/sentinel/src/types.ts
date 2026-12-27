@@ -73,14 +73,6 @@ export interface PolicyChoice {
   readonly mayAlways: boolean
 }
 
-/** Target IM chat receiving Sentinel approval cards when no session-bound chat resolves. */
-export interface SentinelOwnerChat {
-  /** Satori bot id (for example `telegram:123456789`). */
-  bot: string
-  /** Platform chat id owned by the operator. */
-  chatId: string
-}
-
 /** Time-bounded trust lease permitting one tool inside one session without repeated approval prompts. */
 export interface TrustLease {
   readonly sessionId: string
@@ -126,36 +118,4 @@ export interface PendingImApproval {
   readonly canTrust?: boolean
   /** Only a device that the owner connected with the server can say yes, by signing `detail` as it stands. */
   readonly needsDevice?: boolean
-}
-
-/** Plugin configuration for {@link SentinelService}. */
-export interface SentinelConfig {
-  /** SQLite file path for the audit ledger, or `:memory:` for ephemeral testing. */
-  auditDbPath: string
-  /** Maximum tool invocations permitted per rolling window before the circuit breaker trips. */
-  maxCallsPerWindow: number
-  /** Rolling window duration in milliseconds for the circuit breaker. */
-  windowMs: number
-  /** Ordered declarative policy rules evaluated on `tools/pre-execute`. */
-  rules: SentinelRule[]
-  /** Optional fallback IM chat where approval cards are delivered. */
-  ownerChat?: SentinelOwnerChat | undefined
-  /** Sender platform user ids permitted to decide approval cards. Empty permits any user in an admitted chat. */
-  allowedApproverUsers: string[]
-  /** Milliseconds an approval prompt waits before failing closed to `unavailable`. */
-  approvalTimeoutMs: number
-  /** Duration of a granted trust lease in milliseconds (default 15 minutes). */
-  trustLeaseDurationMs?: number | undefined
-  /** Enable Google DeepMind CaMeL taint tracking and Microsoft Spotlighting framing (default true). */
-  enableCamelShield?: boolean | undefined
-  /** Escalate privileged sinks on ANY unexpired untrusted read even when no injection heuristic fired (default false). */
-  strictCamelTaint?: boolean | undefined
-  /** Gate external egress sinks when private data access and untrusted input co-occur (default true). */
-  enableLethalTrifecta?: boolean | undefined
-  /** Wrap untrusted external text outputs in Spotlighting boundary markers (default true). */
-  spotlightUntrustedOutputs?: boolean | undefined
-  /** Lifetime in milliseconds of a per-session CaMeL taint window (default 10 minutes). */
-  taintWindowMs?: number | undefined
-  /** Register the read-only `sentinel_status` tool when `ctx.tools` is mounted. */
-  registerTools: boolean
 }
