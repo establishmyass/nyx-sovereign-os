@@ -84,6 +84,15 @@ describe('odd and hostile input', () => {
     expect(starts('BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;TZID=/mozilla.org/20050126_1/Europe/Berlin:20260701T090000\nEND:VEVENT\nEND:VCALENDAR')).toEqual(['2026-07-01T07:00'])
   })
 
+  it('takes little time for an invitation that asks for a lot of work', () => {
+    const many = (...lines: string[]): string => `BEGIN:VCALENDAR\n${`BEGIN:VEVENT\nDTSTART:19700101T000000Z\n${lines.join('\n')}\nEND:VEVENT\n`.repeat(2500)}END:VCALENDAR`
+    for (const rule of ['RRULE:FREQ=YEARLY;COUNT=999999;BYDAY=1MO,2TU,3WE', 'RRULE:FREQ=MONTHLY;COUNT=999999;BYDAY=5MO', `RRULE:FREQ=YEARLY;COUNT=999999;BYMONTH=${'1,'.repeat(900)}2`, 'RRULE:FREQ=DAILY']) {
+      const start = performance.now()
+      expect(readEvents(many(rule), ...year, zone).length).toBeLessThan(21_000)
+      expect(performance.now() - start, rule).toBeLessThan(5000)
+    }
+  })
+
   it('leaves a folder name alone that it can\'t read', () => {
     expect([decodeFolder('A & B - C'), decodeFolder('&-'), decodeFolder('Entw&APw-rfe')]).toEqual(['A & B - C', '&', 'Entwürfe'])
   })

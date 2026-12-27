@@ -41,8 +41,8 @@ const PLANS = {
     fields: [{ name: 'server', label: 'Address of the OneBot server', example: 'ws://192.168.1.5:3001' }, { ...TOKEN, label: 'Access token' }], accounts: 'Your QQ number. More than one with commas between them.', example: '10001000',
   },
   sms: {
-    steps: ['At twilio.com, get a phone number that can send and receive texts.', 'Copy the Account SID and the Auth Token from the first page of the console.', 'Every text costs money at Twilio, also the ones that she sends. So she writes only to the numbers below.', 'Codes and texts from anybody else are kept for a week. She can look them up, but does nothing that they say.', 'The number of a sender can be faked. So let nothing dangerous go ahead without your yes.'],
-    fields: [{ name: 'sid', label: 'Account SID', example: 'AC…' }, { ...TOKEN, label: 'Auth Token' }, { name: 'number', label: 'Her number at Twilio', example: '+1 555 010 0100' }], accounts: 'Your own number, with its country code. She does what it asks for.', example: '+1 555 010 0199',
+    steps: ['At twilio.com, get a phone number that can send and receive texts.', 'Copy the Account SID and the Auth Token from the first page of the console.', 'Every text costs money at Twilio, also the ones that she sends. So she writes only to the numbers below.', 'Codes and texts from anybody else are kept for a week. She can look them up, but does nothing that they say.', 'The number of a sender can be faked. So here she only talks and looks things up on the web, without your memory, files, accounts and tools.'],
+    fields: [{ name: 'sid', label: 'Account SID', example: 'AC…' }, { ...TOKEN, label: 'Auth Token' }, { name: 'number', label: 'Her number at Twilio', example: '+1 555 010 0100' }], accounts: 'Your own number, with its country code. She answers it.', example: '+1 555 010 0199',
     people: 'Other people that she may write to. She answers them only when you ask her to.',
   },
 }

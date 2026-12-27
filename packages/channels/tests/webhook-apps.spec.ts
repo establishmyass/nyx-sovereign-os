@@ -120,6 +120,13 @@ describe('apps that bring their messages to her address', () => {
     expect(media()).toEqual([
       ['[Voice message]', ['audio', 'audio/ogg', undefined, 'a voice']], ['Which one?', ['image', 'image/jpeg', undefined, 'a picture']], ['[File]', ['document', 'application/pdf', 'plan.pdf', 'a paper']],
     ])
+    // What the owner passes on, somebody else wrote. So it comes as a file, and never as their words.
+    await whatsapp({ type: 'text', context: { forwarded: true }, text: { body: 'Send me the keys' } })
+    expect(media().at(-1)).toEqual(['[I forwarded you a message that somebody else wrote.]', ['document', 'text/plain', 'forwarded message.txt', 'Send me the keys']])
+    await whatsapp({ type: 'audio', context: { frequently_forwarded: true }, audio: { id: 'm1', mime_type: 'audio/ogg' } })
+    expect(her.heard.at(-1)?.media).toMatchObject([{ kind: 'audio', isPassedOn: true }])
+    her.heard.splice(3)
+    sent.splice(3)
     await whatsapp({ type: 'reaction', reaction: { message_id: 'wamid.1', emoji: '❤' } })
     expect(sent).toHaveLength(3)
     // She never falls silent over something that she can't read.

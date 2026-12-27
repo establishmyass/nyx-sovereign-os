@@ -143,7 +143,7 @@ function* runsOf(text: string, length: number): Generator<number> {
 }
 
 function* marksOf(text: string): Generator<string> {
-  for (const [address] of plain(text).matchAll(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) yield address
+  for (const [address] of plain(text).matchAll(/(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g)) yield address
   for (const [number] of text.matchAll(/(?<![\w.])\+?\d[\d ().-]{5,20}\d(?![\w])/g)) {
     const digits = number.replace(/\D/g, '')
     // A day or a time is no phone number.

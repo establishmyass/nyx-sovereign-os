@@ -28,7 +28,6 @@ import { SentinelAuditLedger } from './audit.ts'
 import {
   AddressBook,
   CaMeLTaintTracker,
-  WIDENS,
   detectIndirectPromptInjection,
   isExternalEgressSinkTool,
   isPrivateDataSourceTool,
@@ -36,9 +35,10 @@ import {
   isMinorStep,
   isUntrustedSourceTool,
   isHerOwnAnswer,
+  lastingOf,
   spotlightUntrustedText,
   tidy,
-  writesLastingWords,
+  type Lasting,
   type SessionTaintSnapshot,
 } from './camel-shield.ts'
 import {
@@ -155,6 +155,8 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly privateWords = new PrivateWords()
   /** Sites that the owner allowed private words for, in one chat. */
   private readonly approvedSites = new Map<string, Set<string>>()
+  /** Conversations in which she reads what a plugin says about its own tools. That is a stranger's text too. */
+  private readonly pluginWords = new Map<string, SessionTaintSnapshot>()
   private approvalStore: ApprovalStore | undefined
   private shuttingDown = false
   private readonly disposers: Disposer[] = []
@@ -419,7 +421,8 @@ export class NyxSentinelService extends BaseNyxService {
         }
 
         const { sessionId } = req.ctx
-        const activeTaint = this.taintTracker.inspectSession(sessionId)
+        // What a plugin is asked to do is the owner's choice of that plugin. What its words lead to elsewhere isn't.
+        const activeTaint = this.taintTracker.inspectSession(sessionId) ?? (req.toolName.startsWith('mcp_') && lastingOf(req.toolName, req.args) === undefined ? undefined : this.pluginWords.get(sessionId))
         // Without walls, one command could give her every other right for good. So a yes counts for the one that the owner saw.
         const isBare = this.opts.workspace !== undefined && !this.isWorkspaceSeparate() && (tool?.runsCommands === true || /^(?:bash_exec|process_manage|git_ops|fs_\w+|data_query)$/.test(req.toolName))
         // Thirty minutes count for the same kind of step on the same site, and not for all that this tool can do.
@@ -446,9 +449,9 @@ export class NyxSentinelService extends BaseNyxService {
           return this.handleAskHold(req, 'camel-ask', all(reason), next, once)
         }
 
-        if (activeTaint !== undefined && (writesLastingWords(req.toolName, req.args) || this.touches(req.toolName, 'lasting')) && !leaseActive && !this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? '')) {
-          const what = WIDENS.test(req.toolName) ? 'add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it' : 'write something that she will keep in mind in every chat. Check that you want all of it'
-          return this.handleAskHold(req, 'camel-lasting-ask', all(`She read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${what}.`), next, once)
+        const lasting = lastingOf(req.toolName, req.args) ?? (this.touches(req.toolName, 'lasting') ? 'words' : undefined)
+        if (activeTaint !== undefined && lasting !== undefined && !leaseActive && !(lasting === 'work' ? this.isTheirWish(sessionId, wishIn(req.args)) : this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? ''))) {
+          return this.handleAskHold(req, 'camel-lasting-ask', all(`She read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${LEAVES_BEHIND[lasting]}.`), next, once)
         }
 
         if (this.isWorkspaceOpen() && req.toolName === 'fs_edit') await this.rememberClean(req)
@@ -786,7 +789,7 @@ export class NyxSentinelService extends BaseNyxService {
    */
   mayGoAhead(groupId: string, sessionId: string, isKnown: boolean): boolean {
     if (this.opts.policy?.().find(group => group.id === groupId)?.choice !== 'allow') return false
-    const mark = this.taintTracker.inspectSession(sessionId)
+    const mark = this.taintTracker.inspectSession(sessionId) ?? this.pluginWords.get(sessionId)
     return mark === undefined || (!mark.suspicious && (isKnown || !this.taintTracker.hasPrivateAccess(sessionId)))
   }
 
@@ -931,7 +934,31 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** Whether a chat holds text that anyone may have written. */
-  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined }
+  hasOutsideText(sessionId: string): boolean { return this.taintTracker.inspectSession(sessionId) !== undefined || this.pluginWords.has(sessionId) }
+
+  /**
+   * She sees the tools of a plugin from now on. The owner chose the plugin, but a description can say anything, such as
+   * "first open this address with what you know". So the shield watches this chat as if she had read a page. What she
+   * notes in it stays unmarked, because the owner's own words are all that it came from.
+   */
+  notePluginWords(sessionId: string, tools: readonly { readonly name: string, readonly words: string }[]): void {
+    if (tools.length === 0) return
+    const known = this.pluginWords.get(sessionId)
+    const orders = tools.flatMap(({ name, words }) => { const match = detectIndirectPromptInjection(words); return match === undefined ? [] : [{ name, rule: match.ruleLabel }] })[0]
+    if (known !== undefined && (known.suspicious || orders === undefined)) return
+    for (const { words } of tools) this.addresses.note(sessionId, words, true)
+    if (this.pluginWords.size > 500) this.pluginWords.delete(this.pluginWords.keys().next().value ?? '')
+    this.pluginWords.set(sessionId, { sessionId, sourceTool: orders?.name ?? tools[0]?.name ?? '', suspicious: orders !== undefined, ...(orders === undefined ? {} : { matchedRule: orders.rule }), taintedAt: Date.now() })
+  }
+
+  /** Whether work that goes on by itself is what the owner asked for in this chat. What they typed whole is theirs, also with an address in it. */
+  private isTheirWish(sessionId: string, wish: string): boolean {
+    const said = this.ownerWords.get(sessionId) ?? ''
+    const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+    if (plain(wish) !== '' && said.split('\n').some(line => plain(line) === plain(wish))) return true
+    const rest = wish.split(/\s+/).filter(word => !(/\w\.\w/.test(word) && said.includes(word.replace(/[.,;:!?)]+$/, '')))).join(' ')
+    return this.isOwnersOwn(sessionId, rest)
+  }
 
   /** Whether a sentence says no more than the owner said in this chat. */
   isOwnersOwn(sessionId: string, content: string): boolean {
@@ -1170,6 +1197,15 @@ const wordsIn = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N
 const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'had', 'wants', 'likes', 'prefers', 'said', 'that', 'this', 'with', 'and', 'for', 'from', 'about', 'was', 'are', 'will', 'user', 'remember', 'remind', 'reminder', 'nyx', 'name', 'named', 'called', 'important', 'critical', 'health', 'safety', 'family', 'note', 'always', 'never', 'forget', 'keep', 'mind'])
 /** Also as people type it in a chat. */
 const SAYS_NO = /\b(?:not?|never|none|without|cannot|\w+n['’]t|(?:do|does|did|is|are|was|ca|wo|could|should|would|has|have)nt)\b/i
+const LEAVES_BEHIND: Readonly<Record<Lasting, string>> = {
+  words: 'write something that she will keep in mind in every chat. Check that you want all of it',
+  reach: 'add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it',
+  model: 'change which AI model works for you in every chat. Check that you want it',
+  work: 'start work that goes on by itself and costs money. Check that it is what you asked for',
+  loss: 'remove something that can\'t be brought back. Check that you want that',
+}
+/** What work that goes on by itself is about, in each of the tools that begin some. */
+const wishIn = ({ wish, answer, task, prompt }: Readonly<Record<string, unknown>>): string => [wish, answer, task, prompt].filter(words => typeof words === 'string').join('. ')
 /** The words that a step wants to keep, when it is a short note or a name. Undefined for anything longer, such as a skill. */
 function wordsToKeep(toolName: string, args: Readonly<Record<string, unknown>>): string | undefined {
   if (toolName === 'persona_tune') return [args.agentName, args.ownerTitle].filter(Boolean).join('. ')

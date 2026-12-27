@@ -34,7 +34,7 @@ import {
   type InboundChatChannel,
 } from './access.ts'
 import { CHAT_APPS, readAccounts } from './chat-apps.ts'
-import { CANT_READ, ChatProblem, FAILED, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
+import { CANT_READ, ChatProblem, FAILED, asPassedOn, needsNoWord, placeOf, sourcesBelow, type ChatMedia, type ChatMessage, type ChatPlace, type HeardMessage } from './chat.ts'
 import { DISCORD_API, DiscordGateway, whoOnDiscord } from './discord-gateway.ts'
 import { FeishuConnection } from './feishu-connection.ts'
 import { FEISHU_API, feishuToken, handleFeishuWebhookPayload, sendFeishu, type FeishuWay } from './feishu.ts'
@@ -56,7 +56,7 @@ import type {
 
 export type * from './types.ts'
 export { parseAllowlist, type BlockedSender, type ChannelAccessStatus, type InboundChatChannel } from './access.ts'
-export { ChatProblem, sessionIn, type ChatMedia, type HeardMessage } from './chat.ts'
+export { ChatProblem, sessionIn, wordsAsFile, type ChatMedia, type HeardMessage } from './chat.ts'
 export { computeFeishuSignature } from './feishu.ts'
 export {
   TelegramBotBridge,
@@ -111,6 +111,8 @@ const TELEGRAM_DECIDES = 'telegramDecides'
 /** Texts of strangers, such as codes. */
 const FROM_STRANGERS = 'sms-other'
 const WEEK_MS = 7 * 86_400_000
+/** So many texts in an hour get an answer. Each one is paid for, and anybody can write under the owner's number. */
+const MOST_TEXTS = 30
 
 function firstHeader(value: string | readonly string[] | undefined): string | undefined {
   if (typeof value === 'string') return value
@@ -139,6 +141,8 @@ export class NyxChannelsService extends BaseNyxService {
   private readonly disposers: Disposer[] = []
   private readonly blocked = new BlockedSenderLog()
   private readonly inFlight = new Set<Promise<void>>()
+  /** When the last texts came in that she answered. */
+  private textedAt: number[] = []
   /** The conversations in which she works on an answer right now, with how many. */
   private readonly busy = new Map<string, number>()
   private dbInstance: DatabaseSync | undefined
@@ -697,12 +701,12 @@ export class NyxChannelsService extends BaseNyxService {
   private writeDown(msg: ChatMessage, source: string = msg.channel): void {
     const { channel, sessionId, senderIds, senderName, isPrivate, text } = msg
     const files = msg.files.map(({ kind, filename }) => ({ kind, ...(filename === undefined ? {} : { filename }) }))
-    this.recordInbox(source, `${APPS[channel]} ${isPrivate ? 'message' : 'mention'} from ${senderName ?? senderIds[0] ?? 'unknown'}`, text || files.map(({ kind }) => `[${kind}]`).join(' '), 'normal', Buffer.from(JSON.stringify({ channel, sessionId, senderIds, text, files })))
+    this.recordInbox(source, `${APPS[channel]} ${isPrivate || channel === 'sms' ? 'message' : 'mention'} from ${senderName ?? senderIds[0] ?? 'unknown'}`, text || files.map(({ kind }) => `[${kind}]`).join(' '), 'normal', Buffer.from(JSON.stringify({ channel, sessionId, senderIds, text, files })))
   }
 
   /** Have her answer, and never leave whoever wrote without a word. */
   private async talk(msg: ChatMessage): Promise<void> {
-    const { files, ...rest } = msg
+    const { files, isPassedOn, ...rest } = msg
     const { sessionId } = msg
     const say = async (text: string): Promise<void> => { await this.sayIn(sessionId, text) }
     if (this.chatHook === undefined) return
@@ -716,7 +720,8 @@ export class NyxChannelsService extends BaseNyxService {
     this.busy.set(sessionId, (this.busy.get(sessionId) ?? 0) + 1)
     let answer: string
     try {
-      answer = await this.chatHook({ ...rest, text: missing === 0 ? text : `${text}\n[${missing} of the files in this message couldn't be fetched.]`, media })
+      const heard = isPassedOn === true ? asPassedOn(msg.text, media) : { text, media }
+      answer = await this.chatHook({ ...rest, ...heard, text: missing === 0 ? heard.text : `${heard.text}\n[${missing} of the files in this message couldn't be fetched.]` })
     } catch (error) {
       answer = needsNoWord(error, msg.isPrivate) ? '' : FAILED
     } finally {
@@ -743,7 +748,7 @@ export class NyxChannelsService extends BaseNyxService {
     const place = placeOf(sessionId)
     if (place === undefined || !this.connectedApps().includes(place.channel)) return false
     // Somebody may have been taken off the list since.
-    if (['whatsapp', 'qq', 'sms', 'telegram'].includes(place.channel) && !place.isRoom && !this.allowedAccounts(place.channel).has(place.id)) return false
+    if (['whatsapp', 'qq', 'sms', 'telegram'].includes(place.channel) && (!place.isRoom || place.channel === 'sms') && !this.allowedAccounts(place.channel).has(place.id)) return false
     return (await this.sendTo(place, text).catch(() => ({ ok: false }))).ok
   }
 
@@ -931,7 +936,12 @@ export class NyxChannelsService extends BaseNyxService {
     const msg = readTwilioMessage(new URLSearchParams(raw.toString('utf8')), way)
     writeText(res, 200, 'text/xml; charset=utf-8', '<?xml version="1.0" encoding="UTF-8"?><Response/>')
     if (msg === undefined) return
-    if (this.accept(msg)) { this.runAfterReply(() => this.talk(msg)); return }
+    if (this.accept(msg)) {
+      const now = Date.now()
+      this.textedAt = [...this.textedAt.filter(at => now - at < 3_600_000), now].slice(-MOST_TEXTS - 1)
+      if (this.textedAt.length <= MOST_TEXTS) this.runAfterReply(() => this.talk(msg))
+      return
+    }
     if (msg.senderIds.some(id => this.allowedAccounts('sms').has(id)) || !this.claimMessage('sms', msg.messageId)) return
     // A code comes from a stranger. She finds it in her inbox when she needs it, and nothing in it is an instruction.
     this.writeDown(msg, FROM_STRANGERS)
