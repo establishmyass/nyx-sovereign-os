@@ -320,6 +320,43 @@ describe('goals', () => {
     expect(statusOf(old)).toBe('done')
   })
 
+  it('asks again how it stands when the owner added something after she had said so', async () => {
+    const id = begin()
+    const update = (sessionId: string, args: object): Promise<unknown> => tools.invoke('goal_update', args as Record<string, unknown>, { sessionId, actor: 'goal' })
+    goals.setWorker({
+      turn: async (turn) => {
+        turns.push(turn)
+        if (turns.length === 1) {
+          await update(turn.sessionId, { state: 'stuck', text: 'Red or blue?' })
+          goals.answer(id, 'Blue')
+          return 'I go on with blue.'
+        }
+        await update(turn.sessionId, { state: 'waiting', text: 'the shop', waitMinutes: 60 })
+        return ''
+      },
+      takeUp: () => [],
+      say: ({ read }) => { read(); return true },
+    })
+    // What she said before she read that is no question any more.
+    expect((await goals.workOnce()).outcome).toBe('waits')
+    expect(turns).toHaveLength(2)
+  })
+
+  it('never takes a limit without a single tool for no limit', () => {
+    expect(goals.need(goals.begin({ title: 'x', wish: 'x', tools: new Set() }).id).tools).not.toBe('')
+  })
+
+  it('lets a limited helper tell no goal what to do that may use more than itself', async () => {
+    const id = begin()
+    const say = (allowedTools?: ReadonlySet<string>): Promise<{ ok: boolean, output: string }> => tools.invoke('goal_answer', { id, decision: 'go_on', answer: 'Send it' }, { sessionId: 'talk', actor: 'owner', ...(allowedTools === undefined ? {} : { allowedTools }) })
+    expect(await say(new Set(['goal_answer', 'web_search']))).toMatchObject({ ok: false, output: expect.stringContaining('may use more') })
+    expect(goals.need(id).wish).not.toContain('Send it')
+    expect(await say()).toMatchObject({ ok: true })
+    // Its own, it may.
+    const { id: own } = goals.begin({ title: 'x', wish: 'x', tools: new Set(['web_search']) })
+    expect(await tools.invoke('goal_answer', { id: own, decision: 'go_on', answer: 'Send it' }, { sessionId: 'talk', actor: 'owner', allowedTools: new Set(['goal_answer', 'web_search']) })).toMatchObject({ ok: true })
+  })
+
   it('shows what a turn does right now', async () => {
     const id = begin()
     let end = (): void => undefined
