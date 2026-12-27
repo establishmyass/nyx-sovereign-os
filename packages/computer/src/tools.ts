@@ -112,7 +112,8 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         if (op === 'open') return { group: 'devices', site: words(args.computer), isOnce: true }
         if (!isAct(op)) return undefined
         const guard = computer.peek(sessionId)
-        const site = guard?.about.target.id ?? ''
+        // A yes for half an hour counts for the app that it was given in. Enter in a terminal is something else than Enter in a letter.
+        const site = guard === undefined ? '' : `${guard.about.target.id}/${(guard.screen?.app ?? '').replace(/\s+/g, '_')}`
         const { effect, isBlind } = judge(args, sessionId)
         if (effect !== undefined) return { group: effect, site, isOnce: true }
         // Half an hour of trust counts where nothing much can happen. With "Pay" on the screen, a press somewhere may be on that.
