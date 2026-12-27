@@ -7,13 +7,14 @@ A driver is the part that touches one system. Each one is a file of its own here
 | File | What it does |
 | --- | --- |
 | `messages.js` | The protocol. It is written down in `packages/slots/computer-protocol.json`. |
-| `link.js` | The WebSocket to the server: dials out, signs in, dials again |
+| `link.js` | The WebSocket to the server: dials out, signs in, dials again. `openTalk()` is what is said over it, whoever opened the line. |
 | `desk.js` | One session: the owner's hands, Escape twice, the time, the apps, the state of the screen, what came of a step |
 | `picture.js`, `keys.js` | PNG, cutting and comparing. Reading keys. |
 | `mac.js`, `windows.js` | The drivers for macOS and Windows. What they share is in `helper/`. |
 | `computer.js` | All of that put together, without Electron: `pair()` and `connectComputer()` |
 | `app.js`, `overlay.*` | The part in the desktop app: the switch, the key, the menu, the frame around the screen |
 | `linux.js`, `linux/` | The driver for Linux, on X11 and in GNOME on Wayland |
+| `door.js`, `frames.js`, `linux/owner.js` | For the desktop in a container on the server: Nyx comes in through a socket, and the owner sees and uses the screen from the app |
 
 ## Rules
 
@@ -80,4 +81,4 @@ console.log((await desk.answer({ id: 2, do: 'look', session: 's', picture: true,
 
 `tests/installed.mjs` tries the installed app on GitHub's computers, on every system. A driver belongs into it too: connect with six digits, answer the app's own question with a real key press, open a program that the system brings, and press something in it. For Linux, `tests/support/use-this-computer.mjs` does it.
 
-A desktop without the app, such as one in a container, uses `pair()` and `connectComputer()` from `computer.js` in the same way.
+A desktop without the app uses `pair()` and `connectComputer()` from `computer.js` in the same way. The one in a container on the server is started by `deploy/vps/desktop/keeper.js`.

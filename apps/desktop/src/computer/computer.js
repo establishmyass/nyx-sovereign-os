@@ -1,6 +1,6 @@
 /**
  * A computer that Nyx can use, put together: the driver, what keeps the owner safe, and the line to the server. It needs
- * no Electron, so it also serves a desktop that nobody sits at.
+ * no Electron.
  */
 
 import { hostname } from 'node:os'

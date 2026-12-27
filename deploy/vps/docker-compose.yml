@@ -15,6 +15,8 @@ services:
       TZ: ${TZ:-UTC}
       # Her browser too is behind a door: a socket that only this container has.
       NYX_BROWSER_DOOR: /run/nyx-browser
+      # And so is the desktop on this server, when the owner turned it on.
+      NYX_DESKTOP_DOOR: /run/nyx-desktop
       # Her files and programs are in the container "workspace". She reaches it through this door, and it can't reach her.
       NYX_WORKSPACE: /workspace
       NYX_WORKSPACE_DOOR: /run/nyx-door
@@ -33,6 +35,7 @@ services:
       - ${NYX_SERVER_CARE_DOOR:-./server-care/closed}:/run/nyx-server-care:ro
       - workspace_door:/run/nyx-door:ro
       - browser_door:/run/nyx-browser:ro
+      - desktop_door:/run/nyx-desktop:ro
     networks:
       - sovereign_internal
       - sovereign_edge
@@ -142,6 +145,47 @@ services:
       retries: 3
       start_period: 30s
 
+  # A screen of her own with an editor, an office and her files. Without "desktop" in COMPOSE_PROFILES it isn't there, and
+  # "nyx desktop on" puts it in. It has no network at all, and nobody but Nyx reaches it, through a socket.
+  desktop:
+    profiles:
+      - desktop
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+      target: desktop
+    container_name: sovereign-desktop
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    environment:
+      TZ: ${TZ:-UTC}
+      NYX_DESKTOP_SIZE: ${NYX_DESKTOP_SIZE:-1280x800}
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    volumes:
+      # The same files as in her workspace, and the same user.
+      - workspace:/workspace
+      - desktop_settings:/data/desktop
+      - desktop_door:/run/nyx-desktop
+    cap_drop:
+      - ALL
+    cap_add:
+      # Only until everything runs as her user. KILL is for the container's own first program, which tells the others to end.
+      - CHOWN
+      - KILL
+      - SETGID
+      - SETPCAP
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    # When a document needs too much, the desktop starts again, and nothing else of hers is touched.
+    mem_limit: ${NYX_DESKTOP_MEMORY:-1500m}
+    pids_limit: 512
+    cpu_shares: 512
+    oom_score_adj: 500
+
   caddy:
     image: caddy:2-alpine
     container_name: sovereign-caddy
@@ -208,6 +252,8 @@ volumes:
   workspace_door:
   browser_door:
   browser_profile:
+  desktop_door:
+  desktop_settings:
   caddy_data:
   caddy_config:
   tailscale_state:

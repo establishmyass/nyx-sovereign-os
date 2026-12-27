@@ -11,6 +11,13 @@ const without = ({ x, y, width, height }, [left = 0, right = 0, top = 0, bottom 
 /** @param {Area} outer @param {Area} inner */
 const holds = (outer, inner) => overlap(outer, inner)?.width === inner.width && overlap(outer, inner)?.height === inner.height
 
+/** The screen has blue first, and a picture red. It changes these very bytes. @param {Buffer} pixels */
+export function redFirst(pixels) {
+  const colors = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.length / 4)
+  for (let i = 0; i < colors.length; i += 1) { const color = colors[i]; colors[i] = 0xff000000 | ((color & 0xff) << 16) | (color & 0xff00) | ((color >>> 16) & 0xff) }
+  return pixels
+}
+
 /** @param {import('./x11.js').X} x @param {import('./apps.js').Apps} apps */
 export function openWindows(x, apps) {
   /** The window of the program itself. A window manager puts it into one of its own. @param {number} window @param {number} deep @returns {Promise<number | undefined>} */
@@ -22,6 +29,14 @@ export function openWindows(x, apps) {
   }
   const screen = async () => (await x.size(x.root))?.area ?? { x: 0, y: 0, width: 1, height: 1 }
 
+  /** A dialog often doesn't say by itself which program it is, such as in an office where one process is several programs. The window that it belongs to does. @param {number} client @param {number} pid @returns {Promise<string[]>} */
+  async function classOf(client, pid) {
+    const [parent = 0] = await x.numbers(client, 'WM_TRANSIENT_FOR')
+    // Only in the same process, so that no program can pass for another one.
+    const from = parent !== 0 && parent !== x.root && parent !== client && await x.process(parent) === pid ? parent : client
+    return (await x.property(from, 'WM_CLASS')).toString().split('\0').filter(Boolean)
+  }
+
   /** @param {number} frame @param {Area} all @returns {Promise<Window | undefined>} */
   async function read(frame, all) {
     const [isShown, size] = await Promise.all([x.isShown(frame), x.size(frame)])
@@ -30,11 +45,12 @@ export function openWindows(x, apps) {
     if (overlap(whole, all) === undefined || (whole.width <= 1 && whole.height <= 1)) return undefined
     const managed = await clientOf(frame)
     const client = managed ?? frame
-    const [pid, classes, named, old, shadow, inner, corner] = await Promise.all([x.process(client), x.property(client, 'WM_CLASS'), x.property(client, '_NET_WM_NAME'), x.property(client, 'WM_NAME'), x.numbers(client, '_GTK_FRAME_EXTENTS'), x.size(client), x.corner(client)])
+    const pid = await x.process(client)
+    const [windowClass, named, old, shadow, inner, corner] = await Promise.all([classOf(client, pid), x.property(client, '_NET_WM_NAME'), x.property(client, 'WM_NAME'), x.numbers(client, '_GTK_FRAME_EXTENTS'), x.size(client), x.corner(client)])
     const title = (named.length > 0 ? named : old).toString()
     return {
       frame, client, pid, title, whole, isManaged: managed !== undefined, area: without(whole, shadow),
-      app: await apps.nameOf({ pid, windowClass: classes.toString().split('\0').filter(Boolean) }),
+      app: await apps.nameOf({ pid, windowClass }),
       isOverlay: title === OVERLAY_TITLE && pid === process.pid,
       inner: { ...(corner ?? { x: whole.x, y: whole.y }), width: inner?.area.width ?? whole.width, height: inner?.area.height ?? whole.height },
     }
@@ -82,10 +98,7 @@ export function openWindows(x, apps) {
           for (let y = 0; own !== undefined && y < part.height; y += 1) own.copy(pixels, ((part.y + y) * width + part.x) * 4, y * part.width * 4, (y + 1) * part.width * 4)
         }
       }
-      // The screen has blue first.
-      const colors = new Uint32Array(pixels.buffer, pixels.byteOffset, width * height)
-      for (let i = 0; i < colors.length; i += 1) { const color = colors[i]; colors[i] = 0xff000000 | ((color & 0xff) << 16) | (color & 0xff00) | ((color >>> 16) & 0xff) }
-      return { area, width, height, pixels }
+      return { area, width, height, pixels: redFirst(pixels) }
     },
   }
 }
