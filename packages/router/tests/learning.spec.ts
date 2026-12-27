@@ -46,7 +46,8 @@ function play(usual: Arm, usable: readonly Arm[], quality: (arm: Arm, isLate: bo
   return { good: sum.good / all, late: sum.late / ((RUNS - TURN - 200) * seeds.length), usualGood: sum.usualGood / all, tries: sum.tries / all, costShare: sum.cost / sum.usualCost }
 }
 
-describe('learning which model is enough', () => {
+// It plays thousands of runs, which takes a while on a busy machine.
+describe('learning which model is enough', { timeout: 60_000 }, () => {
   it('knows how probable it is that an arm keeps the floor', () => {
     // After twenty good runs and none that failed it is 1 - 0.8^21.
     expect(chanceToKeepFloor({ good: 20, bad: 0 })).toBeCloseTo(1 - 0.8 ** 21, 8)

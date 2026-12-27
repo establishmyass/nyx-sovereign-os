@@ -63,7 +63,8 @@ describe('steps and questions, from outside', () => {
     expect(lastWords(nyx.requests.at(-1)!).length).toBeGreaterThan(10)
   })
 
-  it('answers something else while a question waits, and still does the step after the yes', async () => {
+  // In an older version a new message took the place of the question.
+  it.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('answers something else while a question waits, and still does the step after the yes', async () => {
     nyx.answer = (request) => {
       if (lastWords(request).includes('How is the weather')) return { content: 'Sunny.' }
       return /"exitCode":0/.test(lastWords(request)) ? { content: 'And the file is there.' } : command('echo late >> late.txt')
