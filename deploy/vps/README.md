@@ -88,7 +88,7 @@ GitHub pastes this line into a new Ubuntu 26.04 and 24.04 and a new Debian 13 an
 
 **What she can't do:** run commands on the server. SSH, the firewall, users and keys she can never change, and services that decide who gets in, such as `ssh`, `ufw`, `tailscaled` or `docker`, she can't restart either.
 
-**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app, the lock screen or the advanced view can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
+**How a yes works:** a small program on the server (`server-care/helper.py`) does these steps, and nothing else. It writes the text of the question itself. Your device signs exactly this text with a key that can't be copied out of the browser, and the program checks that before it starts. A yes counts for one step, once, for five minutes. A chat app or the lock screen can only say no. `nyx server-care device` shows a code for another device, `nyx server-care devices` lists them, and `nyx server-care remove-device <id>` takes one away. Signing out in the app forgets the key too.
 
 **What the risk is:**
 
@@ -145,7 +145,13 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 - **Its language and time zone:** `NYX_BROWSER_LOCALE=de_DE` and `NYX_BROWSER_TIMEZONE=Europe/Berlin` in `.env`. Without them it speaks English, and has the time zone in `TZ`.
 - **Through a proxy:** `NYX_BROWSER_PROXY=socks5://host:port` in `.env`, for one without a password. Pages don't learn the server's address past it. When a proxy needs a password, or nothing may go out without it, use `nyx egress on` instead (section 1b).
 
-**Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files, without asking.
+**Her desktop** is the container `sovereign-desktop`: a screen of her own with a text editor, LibreOffice Writer and Calc, and her files. It is off. `nyx desktop on` builds and starts it, `nyx desktop off` takes it away again, and `nyx desktop` says how it stands.
+
+- **How she uses it:** in the app, open **Connections, Her desktop** and press **Let her use it**. She asks you each time which programs she may use there and for how long, as on a computer of yours. You watch her in the app, and a press on the picture gives you mouse and keyboard.
+- **What keeps it apart:** it has no network at all, not even to the internet. Only the app gets to it, through a socket. Its programs run without any rights, and can write only into her workspace and into their own settings. They do reach everything in her workspace.
+- **What it needs:** about 500 MB of memory while she works in it, 1.5 GB at most, and 1.2 GB of disk. `NYX_DESKTOP_MEMORY=2g` in `.env` allows more, and `NYX_DESKTOP_SIZE=1600x900` makes the screen larger.
+
+**Her workspace** is the container `sovereign-workspace`. She runs programs there and keeps files. Unless you chose "Ask me first", she does it without asking.
 
 - **What keeps it apart:** it holds none of her memory, keys or sign-ins, and has a network of its own. The programs of plugins run there too, each as a user of its own, with only the key that you gave it. From there she reaches the internet, but not the server, the other containers, your home network or the keys that a hosting company keeps for a server. It tries this itself at every start. If something gets through, `./sovereignctl logs workspace` says what, and she asks before each command again.
 - **What she installs** stays through updates and restarts: Debian packages with `apt-get install`, and programs for Python and Node.
@@ -156,7 +162,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, her worksp
 
 **Tailscale**, as another way to reach the server: set `TAILSCALE_AUTHKEY` and `COMPOSE_PROFILES=browser,tailnet` in `.env`, then `./sovereignctl start`.
 
-## 3. Lightweight Bare-Metal Mode (`systemd`)
+## 3. Without Docker (`systemd`)
 
 ```sh
 sudo ./install.sh --mode systemd
@@ -165,9 +171,9 @@ sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/d
 sudo systemctl start sovereign
 ```
 
-It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the build. Nyx then answers on `127.0.0.1:3080`. Put a web server with https in front of it for your phone, and set `NYX_PUBLIC_URL=https://<your-domain>` in `/etc/sovereign/sovereign.env`. The browser container isn't part of this way. Run the same command again to update.
+It needs Node 24 or newer in `/usr/local/bin` or `/usr/bin`, and pnpm for the build. Nyx then answers on `127.0.0.1:3080`. Put a web server with https in front of it for your phone, and set `NYX_PUBLIC_URL=https://<your-domain>` in `/etc/sovereign/sovereign.env`. Her browser, her desktop and the router for her way out aren't part of this way. Run the same command again to update.
 
-The hardened unit invokes `node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080` as unprivileged user `sovereign` with `ProtectSystem=strict`, `ProtectHome=true`, `NoNewPrivileges=true`, and `PrivateTmp=true`.
+Install the package `bubblewrap` too. With it she builds walls around her programs, as the [guide](../../docs/guide.md#what-she-asks-before-doing) says. Without it, she asks before each command. The service itself runs as the user `sovereign`, who has no rights, and can write only into `/var/lib/sovereign`.
 
 ## 4. The app
 
@@ -190,7 +196,7 @@ Open `https://<your-domain>/` and sign in (see section 4a). The app has four scr
 
 ## 5. Models: API keys
 
-Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: every role then runs on DeepSeek Flash, with DeepSeek V4 Pro as the backup. If you set a daily limit in the app or the setup, every call counts against it, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
+Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough: she then runs on DeepSeek Flash, and takes DeepSeek V4 Pro for hard work and when Flash doesn't answer. If you set a daily limit in the app or the setup, every call counts against it, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
 
 A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
 
@@ -198,7 +204,7 @@ A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The compa
 
 The server itself runs no models. One on a computer of yours, for example with Ollama or LM Studio, works as soon as the server reaches that computer, for example over Tailscale. In the app, open **Settings, AI model, All providers and models**, and add its address there.
 
-## 7. Omnichannel & Native Web Push
+## 7. Chat apps and alerts
 
 **Nyx answers only you.** Every chat app has a list of your own account ids, and an empty list lets nobody in:
 `TELEGRAM_ALLOWED_USER_IDS`, `DISCORD_ALLOWED_USER_IDS`, `SLACK_ALLOWED_USER_IDS`, `FEISHU_ALLOWED_USER_IDS`, `WHATSAPP_ALLOWED_PHONES`, `QQ_ALLOWED_USER_IDS`, `SMS_ALLOWED_PHONES`.
@@ -207,18 +213,19 @@ If you don't know your id, write to her once and open **Connections** in the app
 What a stranger writes is not saved, apart from texts to her phone number, which are kept for a week because codes come that way.
 
 **Rooms are different from private chats.** In a group, channel or thread that other people can read, Nyx has none of your
-memory, files or accounts, saves nothing, and can only search and read the web. Approvals are never sent to a group.
+memory, files or accounts, remembers nothing from there, and can only search and read the web. Approvals are never sent to a group.
 
-- **Telegram**: Set `TELEGRAM_BOT_TOKEN` & `TELEGRAM_ALLOWED_USER_IDS` for multimodal long-polling. Approval buttons there are a switch under Connections, off for new connections.
+- **Telegram**: Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS`. She asks Telegram for what is new, so she needs no public address. Whether you can answer her questions there is a switch under Connections, off for new connections.
 - **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu`, or the long connection, which needs no public address: choose "receive events through persistent connection" in the developer console). For Lark, set `FEISHU_API_URL=https://open.larksuite.com`.
   - `/webhooks/feishu` is reachable from the internet and its messages reach the agent, so it **requires** `FEISHU_VERIFICATION_TOKEN`. Without it, every request gets HTTP 401. Copy the Verification Token from your app's event subscription settings in the Feishu developer console, restart Nyx OS, and then save the request URL in the console, because its challenge is checked with the same token.
   - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
-- **Discord Gateway**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS` for zero-public-IP WebSocket DM/`@mention` replies, or `DISCORD_WEBHOOK_URL` for outbound alerts.
-- **Slack Events & WhatsApp Cloud**: `/webhooks/slack` (`v0=` HMAC) and `/webhooks/whatsapp` (challenge + HMAC).
+- **Discord**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS`. She answers direct messages, and in a channel when somebody on the list mentions her. It needs no public address. `DISCORD_WEBHOOK_URL` alone is enough for alerts.
+- **Slack**: Set `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_ALLOWED_USER_IDS`. Slack calls `/webhooks/slack`, and she checks its signature.
+- **WhatsApp**: Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_ALLOWED_PHONES`. Meta's Cloud API calls `/webhooks/whatsapp`, and she checks its signature.
 - **QQ**: Set `ONEBOT_URL` (such as `ws://napcat:3001`), `ONEBOT_ACCESS_TOKEN` and `QQ_ALLOWED_USER_IDS`. She opens the WebSocket of your OneBot v11 server.
 - **SMS (Twilio)**: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER` and `SMS_ALLOWED_PHONES`, and in `SMS_PEOPLE` others that she may text. `/webhooks/sms` checks Twilio's signature against `NYX_PUBLIC_URL` or your domain. The form in the app also tells Twilio the address; here you do that yourself.
-- **Web Push**: Switch on **Alerts on this device** in the settings (pure `node:crypto` VAPID ES256 + `aes128gcm`, zero third-party push SaaS).
-- **GitHub / Inbound Webhooks**: `/webhooks/github` (`X-Hub-Signature-256`) and HMAC-signed `POST /nyx/webhooks/inbound`.
+- **Alerts in the browser**: Switch on **Alerts on this device** in the settings. They go through the push service of the browser's maker, encrypted so that only your device can read them.
+- **GitHub and other services**: `/webhooks/github` with `GITHUB_WEBHOOK_SECRET`, and `POST /nyx/webhooks/inbound` with `SOVEREIGN_INBOUND_SECRET`. She checks the signature of each call.
 
 ## 8. Operations
 
@@ -227,7 +234,8 @@ memory, files or accounts, saves nothing, and can only search and read the web. 
 ./sovereignctl restore <file.tar.gz>   # put them back
 ./sovereignctl logs workspace          # what happened in her workspace
 ./sovereignctl logs browser-vault      # why her browser is off, or when it started again
-./sovereignctl logs sovereign          # tail live logs
+./sovereignctl logs desktop            # the same for her desktop
+./sovereignctl logs sovereign          # what she writes down herself
 ./sovereignctl setup                   # her domain, your password, and what she can use
 ./sovereignctl auth status             # devices and recovery codes
 curl -fsS http://127.0.0.1:3080/api/health

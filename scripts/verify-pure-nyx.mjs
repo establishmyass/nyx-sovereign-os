@@ -74,6 +74,22 @@ for (const name of SCAN_TARGETS) {
   scanPath(join(ROOT, name))
 }
 
+// What she runs on is Node alone. A package from npm would stand in one of these lists, or be named by an import.
+for (const name of readdirSync(join(ROOT, 'packages'))) {
+  const list = join(ROOT, 'packages', name, 'package.json')
+  if (!existsSync(list)) continue
+  const { dependencies, optionalDependencies, peerDependencies } = JSON.parse(readFileSync(list, 'utf8'))
+  for (const needed of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) if (!needed.startsWith('@nyx-os/')) violations.push(`packages/${name} needs ${needed} when she runs, and she uses nothing but Node`)
+  for (const folder of ['src', 'app']) for (const file of codeIn(join(ROOT, 'packages', name, folder))) {
+    for (const [, from] of readFileSync(file, 'utf8').matchAll(/^\s*(?:(?:import|export)\b[^'"`;]*?\bfrom\s*|import\s*)['"]([^'"]+)['"]/gm)) if (!/^(?:node:|\.{0,2}\/|@nyx-os\/)/.test(from)) violations.push(`${relative(ROOT, file)} imports ${from}, and she uses nothing but Node`)
+  }
+}
+
+function codeIn(folder) {
+  if (!existsSync(folder)) return []
+  return readdirSync(folder, { recursive: true }).filter(name => /\.(?:ts|js)$/.test(name)).map(name => join(folder, name))
+}
+
 for (const named of notice.matchAll(/^ +(packages\/\S+)/gm)) if (!existsSync(join(ROOT, named[1]))) violations.push(`NOTICE names ${named[1]}, which isn't there`)
 
 // Verify git commit history contains zero legacy author emails when a committed repo exists.
@@ -105,4 +121,4 @@ if (violations.length > 0) {
   console.error('verify:pure FAILED:\n' + violations.join('\n'))
   process.exit(1)
 }
-console.log('verify:pure PASSED — 0 legacy upstream references across files and git history.')
+console.log('verify:pure PASSED: nothing from npm where she runs, no trace of the older upstream, and NOTICE is right.')
