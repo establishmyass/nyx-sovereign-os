@@ -127,10 +127,6 @@ export class NyxLlmService extends BaseNyxService {
     this.customDrivers.set(provider.trim().toLowerCase(), driver)
   }
 
-  hasCustomDriver(provider: string): boolean {
-    return this.customDrivers.has(provider.trim().toLowerCase())
-  }
-
   upsertCustomProvider(record: CustomProviderRecord): void {
     const id = record.id.trim().toLowerCase()
     // Another address has other models.

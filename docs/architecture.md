@@ -2,7 +2,7 @@
 
 Nyx is one Node.js program in TypeScript, made of 21 packages. Beside her there can be sidecars, small programs with one job, such as the router in `sidecars/egress`. When she runs she uses nothing but Node itself: no package from npm, no database server and no build step for the app in the browser. `pnpm run verify:pure` checks that in every pull request. The five tools in `devDependencies` (TypeScript, Vitest, tsx, oxlint and Node's types) are for building and testing only.
 
-Data lives in SQLite files in her home folder, through `node:sqlite`, and what she remembers in files that people can read. She has 85 tools, of which 8 are off until the owner wants them. Fourteen are always in front of her, and she gets the others when she needs them. A plain message sends the model 21 KB that way, and it was 35 KB with the 39 tools from before.
+Data lives in SQLite files in her home folder, through `node:sqlite`, and what she remembers in files that people can read. She has 84 tools, of which 8 are off until the owner wants them. Fourteen are always in front of her, and she gets the others when she needs them. A plain message sends the model 21 KB that way, and it was 35 KB with the 39 tools from before.
 
 ## The packages
 
@@ -48,7 +48,7 @@ Every package that brings an ability, such as mail, the browser or plans, says s
 
 Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
 
-**Which tools she sees** (`tool-router.ts`): thirteen that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
+**Which tools she sees** (`tool-router.ts`): fourteen that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
 
 **One tool in front of several steps:** `memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each stand for several steps that were tools of their own. `stepOf` says which step a call means, and from there on everything goes by the name of that step: the shield, the log, the rules of the owner and the short list of a helper. So the four are only a shorter way to say the same, and the names from before still work.
 
@@ -209,7 +209,7 @@ On a Linux computer without that container, `packages/workspace/src/walls` build
 
 ## Her way out
 
-`sidecars/egress` is a router in Go, about 2,100 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
+`sidecars/egress` is a router in Go, about 2,200 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
 
 - **Doors:** the router has an address of its own in the network of each container, so it knows who asks without believing anybody. The app has two: one for what the owner set up, which may be a model at home, and a strict one for every address that a model, a page or a mail named.
 - **Rules** (`rules.go`): the first that fits counts, and what none names stays closed. A name for a proxy goes to that proxy as a name, so nobody here asks where it is. Settings that can't be read close everything.

@@ -27,7 +27,7 @@ export async function editKey(key, refresh) {
 async function editLimit(current, refresh) {
   const done = await ask({
     title: 'Daily limit',
-    about: 'In US dollars, by the prices of the providers. When it is used up, she waits until the next day (UTC). 0 means no limit.',
+    about: 'In US dollars, by the prices of the providers. When it is used up, she waits until the next day. 0 means no limit.',
     fields: [h('input', { type: 'text', name: 'usd', inputmode: 'decimal', required: true, value: String(current), 'aria-label': 'Dollars per day' })],
     action: 'Save',
     submit: form => call('/api/nyx/daily-limit', { usd: String(form.get('usd')).trim().replace(',', '.') }),

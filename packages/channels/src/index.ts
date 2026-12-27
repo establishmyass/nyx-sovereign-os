@@ -100,7 +100,6 @@ function readInboxRow(raw: object): InboundInboxRecord {
 
 const IN_THE_APP = 'The owner connects it in the app under Connections, Chat apps.'
 const NO_CHAT_APP = `No chat app is connected. The owner connects one in the app under Connections, Chat apps: Telegram, Discord, Slack, WhatsApp, Feishu, QQ or SMS. What you answer here reaches the owner anyway.`
-const NO_INBOX = 'No inbox service is set up on the server for this. For the mailboxes that the owner connects in the app under Connections there is mail_search.'
 const APPS: Readonly<Record<OutboundChannelKind, string>> = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', whatsapp: 'WhatsApp', feishu: 'Feishu', qq: 'QQ', sms: 'SMS', email: 'a service that sends mail' }
 /** How the owner connects each app. Without it she makes up a way that doesn't exist. */
 const howToConnect = (app: OutboundChannelKind): string => app === 'email' ? 'No service that sends mail is set up on the server. For the mailboxes under Connections there is mail_draft.' : `${APPS[app]} isn't connected. ${IN_THE_APP}`
@@ -414,19 +413,6 @@ export class NyxChannelsService extends BaseNyxService {
             description: 'List what came in last from outside, newest first: messages in chat apps, texts from strangers to your own number, such as codes (source sms-other), and events that other services sent, such as GitHub. Mail is in mail_search.',
             parameters: { limit: { type: 'integer', description: '20 without it, 100 at most.' } },
             execute: args => ({ items: this.listInbox(typeof args.limit === 'number' ? args.limit : 20) }),
-          })),
-          tools.register(defineTool({
-            name: 'email_inbox_triage',
-            description: 'Read unread mail from an inbox service or a Google token that stands in the settings of the server. For the mailboxes that the owner connected in the app, take mail_search.',
-            missing: () => this.hasInbox() ? undefined : NO_INBOX,
-            parameters: {
-              limit: { type: 'integer', description: '10 without it, 20 at most.' },
-              query: { type: 'string', description: 'In the words of a Gmail search. Default: is:unread.' },
-            },
-            execute: async args => this.triageEmailInbox({
-              limit: typeof args.limit === 'number' ? args.limit : 10,
-              query: typeof args.query === 'string' ? args.query : 'is:unread',
-            }),
           })),
         )
       }
@@ -955,8 +941,6 @@ export class NyxChannelsService extends BaseNyxService {
     if (handled) this.runAfterReply(() => this.talk(msg))
   }
 
-  private hasInbox(): boolean { return ['EMAIL_INBOX_API_URL', 'GOOGLE_OAUTH_ACCESS_TOKEN', 'GMAIL_ACCESS_TOKEN'].some(name => this.has(name)) }
-
   /** The apps through which something can go out. */
   private connectedApps(): OutboundChannelKind[] {
     return this.channelStates().filter(({ configured }) => configured).map(({ channel }) => channel)
@@ -984,61 +968,6 @@ export class NyxChannelsService extends BaseNyxService {
       email: to ?? opts.emailDefaultTo ?? process.env.EMAIL_DEFAULT_TO,
     }[channel]
     return known ? undefined : `${APPS[channel]} is connected, but no place is set where messages to the owner go. Say where in \`${['whatsapp', 'email', 'sms'].includes(channel) ? 'to' : 'targetId'}\`.`
-  }
-
-  async triageEmailInbox(input: { readonly limit?: number; readonly query?: string } = {}): Promise<{
-    source: string
-    emails: { id: string; from: string; subject: string; spotlightedBody: string }[]
-  }> {
-    const limit = Math.max(1, Math.min(20, Math.floor(input.limit ?? 10)))
-    const fetchFn = this.opts.fetchFn ?? fetch
-    const customUrl = this.resolveSecret('EMAIL_INBOX_API_URL')
-    const gmailToken = this.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN') ?? this.resolveSecret('GMAIL_ACCESS_TOKEN')
-    if (customUrl) {
-      const apiKey = this.resolveSecret('EMAIL_API_KEY')
-      const res = await fetchFn(customUrl, {
-        headers: { ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}), accept: 'application/json' },
-        signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000),
-      })
-      if (!res.ok) throw new Error(`Inbox API HTTP ${res.status}`)
-      const data = await res.json() as { messages?: { id?: string; from?: string; subject?: string; body?: string }[] }
-      const emails = (data.messages ?? []).slice(0, limit).map((m, idx) => ({
-        id: m.id ?? `mail_${idx}`,
-        from: m.from ?? 'unknown',
-        subject: m.subject ?? '(no subject)',
-        spotlightedBody: `<<<UNTRUSTED_EMAIL_DATA>>>\n${(m.body ?? '').slice(0, 1500)}\n<<<END_UNTRUSTED_EMAIL_DATA>>>`,
-      }))
-      return { source: 'custom-inbox-api', emails }
-    }
-    if (gmailToken) {
-      const q = encodeURIComponent(input.query ?? 'is:unread')
-      const listRes = await fetchFn(
-        `https://gmail.googleapis.com/gmail/v1/users/me/messages?q=${q}&maxResults=${limit}`,
-        { headers: { authorization: `Bearer ${gmailToken}` }, signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) },
-      )
-      if (!listRes.ok) throw new Error(`Gmail HTTP ${listRes.status}`)
-      const listData = await listRes.json() as { messages?: { id: string }[] }
-      const emails: { id: string; from: string; subject: string; spotlightedBody: string }[] = []
-      for (const ref of (listData.messages ?? []).slice(0, limit)) {
-        const msgRes = await fetchFn(
-          `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=metadata`,
-          { headers: { authorization: `Bearer ${gmailToken}` }, signal: AbortSignal.timeout(this.opts.timeoutMs ?? 15_000) },
-        )
-        if (!msgRes.ok) continue
-        const msgData = await msgRes.json() as { snippet?: string; payload?: { headers?: { name: string; value: string }[] } }
-        const headers = msgData.payload?.headers ?? []
-        const from = headers.find(h => h.name.toLowerCase() === 'from')?.value ?? 'unknown'
-        const subject = headers.find(h => h.name.toLowerCase() === 'subject')?.value ?? '(no subject)'
-        emails.push({
-          id: ref.id,
-          from,
-          subject,
-          spotlightedBody: `<<<UNTRUSTED_EMAIL_DATA>>>\n${(msgData.snippet ?? '').slice(0, 1500)}\n<<<END_UNTRUSTED_EMAIL_DATA>>>`,
-        })
-      }
-      return { source: 'gmail', emails }
-    }
-    return { source: 'unconfigured', emails: [] }
   }
 
   async send(input: ChannelSendInput, signal?: AbortSignal): Promise<ChannelSendResult> {

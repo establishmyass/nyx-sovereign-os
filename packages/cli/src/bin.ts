@@ -140,7 +140,7 @@ async function main(): Promise<void> {
       '  nyx setup [part]                              Set her up: domain, password, model, search, autonomy, mail, plugins',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
-      '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
+      '  nyx doctor                                    Check Node, her keys, the chat apps and what keeps her programs apart',
       '  nyx address                                   Print where a browser reaches her',
       '  nyx auth status | devices | remove-device <id> | reset --yes',
       '                                                Your sign-in, and the way back in if you lose your phone',
@@ -303,7 +303,7 @@ async function main(): Promise<void> {
       console.log(`Home:       ${os.homeDir}`)
       console.log(`Vault Keys: ${os.vault.listVaultKeys().length}`)
       console.log(`Services:   ${os.kernel.listServices().length}`)
-      console.log(`Weapons:    ${os.tools.list().length}`)
+      console.log(`Tools:      ${os.tools.list().length}`)
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }
@@ -381,7 +381,7 @@ async function main(): Promise<void> {
       ? '127.0.0.1'
       : (host ?? process.env.NYX_HOST ?? '127.0.0.1')
     const actualPort = os.http.port ?? 3080
-    console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} native weapons mounted across ${os.kernel.listServices().length} services.`)
+    console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} tools in ${os.kernel.listServices().length} services.`)
     const url = publicUrl(os.homeDir, displayHost, actualPort)
     console.log(os.auth.isSetUp
       ? `Open Nyx: ${url}/`

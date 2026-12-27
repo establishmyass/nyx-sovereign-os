@@ -61,7 +61,6 @@ export { AccountBook, PROVIDERS, type AccountView, type FoundMail, type NewAccou
 export type * from './drafts.ts'
 export {
   STAGED_WRITE_OPS,
-  clearGoogleTokenCache,
   decodeGmailMessage,
   runProductivityConnector,
   type ConnectorExecContext,

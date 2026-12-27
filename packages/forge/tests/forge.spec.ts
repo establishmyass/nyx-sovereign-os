@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { CredentialsVault, NyxKernel, ToolRegistry } from '@nyx-os/kernel'
 import { NyxForgeService } from '../src/index.ts'
 
@@ -125,8 +128,7 @@ describe('@nyx-os/forge', () => {
   })
 
   it('supports github connector staging, Gmail MIME decoding + Spotlighting, and Google OAuth refresh', async () => {
-    const { clearGoogleTokenCache, decodeGmailMessage } = await import('../src/index.ts')
-    clearGoogleTokenCache()
+    const { decodeGmailMessage } = await import('../src/index.ts')
 
     const decoded = decodeGmailMessage({
       id: 'm_9',
@@ -148,8 +150,10 @@ describe('@nyx-os/forge', () => {
     expect(String(decoded.bodySpotlighted)).toContain('spotlighted!')
 
     kernel = new NyxKernel()
+    const homeDir = mkdtempSync(join(tmpdir(), 'nyx-forge-'))
+    onTestFinished(() => { rmSync(homeDir, { recursive: true, force: true }) })
     const vault = new CredentialsVault({
-      homeDir: '/tmp/nyx-forge-v4-none',
+      homeDir,
       env: {
         GITHUB_TOKEN: 'ghp_mock',
         GOOGLE_OAUTH_REFRESH_TOKEN: 'ref-tok',
@@ -159,14 +163,14 @@ describe('@nyx-os/forge', () => {
     })
     kernel.provide('vault', vault)
 
-    let oauthRefreshed = false
+    const renewed: string[] = []
     let issuePosted = false
     const forge = await kernel.mount(new NyxForgeService({
       dbPath: ':memory:',
-      fetchFn: async (input) => {
+      fetchFn: async (input, init) => {
         const url = String(input)
         if (url === 'https://oauth2.googleapis.com/token') {
-          oauthRefreshed = true
+          renewed.push(new URLSearchParams(String(init?.body)).get('refresh_token') ?? '')
           return new Response(JSON.stringify({ access_token: 'fresh-access', expires_in: 3600 }), { status: 200 })
         }
         if (url.includes('gmail.googleapis.com') && url.includes('/messages?')) {
@@ -181,8 +185,12 @@ describe('@nyx-os/forge', () => {
     }))
 
     const unread = await forge.executeConnector('gmail', 'list_unread', { limit: 1 }) as { messages: { id: string }[] }
-    expect(oauthRefreshed).toBe(true)
     expect(unread.messages[0]?.id).toBe('m_9')
+    // The token serves for its hour, but not for another account that the owner connects meanwhile.
+    await forge.executeConnector('gmail', 'list_unread', {})
+    vault.setSecret('GOOGLE_OAUTH_REFRESH_TOKEN', 'other-account')
+    await forge.executeConnector('gmail', 'list_unread', {})
+    expect(renewed).toEqual(['ref-tok', 'other-account'])
 
     const stagedIssue = await forge.executeConnector('github', 'create_issue', {
       repo: 'establishmyass/nyx-sovereign-os',

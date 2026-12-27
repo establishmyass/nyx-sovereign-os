@@ -16,29 +16,6 @@ export interface QuietHoursWindow {
   readonly timeZone: string
 }
 
-/** Input accepted when emitting a proactive briefing, reminder, or alert. */
-export interface PulseNotificationInput {
-  readonly title: string
-  readonly body: string
-  readonly urgency?: PulseUrgency
-  readonly source?: string
-  readonly tags?: readonly string[]
-}
-
-/** Delivery outcome for one outbound channel. */
-export interface PulseChannelOutcome {
-  readonly channel: 'im' | 'webhook'
-  readonly ok: boolean
-  readonly error?: string
-}
-
-/** Result returned by `notify()` or `flushDigest()`. */
-export interface PulseDeliveryResult {
-  readonly buffered: boolean
-  readonly queueSize: number
-  readonly outcomes: readonly PulseChannelOutcome[]
-}
-
 /** Thresholds governing VPS health status evaluation. */
 export interface HealthThresholds {
   readonly diskWarnPercent: number
@@ -64,16 +41,8 @@ export interface VpsHealthSnapshot {
   readonly sampledAt: number
 }
 
-/** IM destination receiving proactive notifications and digests. */
-export interface PulseImTarget {
-  readonly bot: string
-  readonly chatId: string
-}
-
 /** Plugin configuration for {@link ProactivePulseService}. */
 export interface ProactivePulseConfig {
-  /** Optional IM destination for proactive pushes. */
-  readonly imTarget?: PulseImTarget
   /** Optional outbound HTTP webhook endpoint (ntfy, Bark, Slack webhook, custom relay). */
   readonly webhookUrl?: string
   /** Optional HMAC-SHA256 signing secret sent via `X-Sovereign-Signature`. */

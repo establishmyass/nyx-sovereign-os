@@ -1,7 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SettingsStore } from '@nyx-os/kernel'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -37,6 +38,7 @@ describe('playbooks and helpers', () => {
     await os.listen()
   })
   afterEach(async () => {
+    vi.useRealTimers()
     await os.shutdown()
     await standin.close()
     rmSync(folder, { recursive: true, force: true })
@@ -180,6 +182,19 @@ describe('playbooks and helpers', () => {
     await talk('app-with-coach--1', 'Everything, please')
     expect(standin.requests).toHaveLength(3)
     expect(os.agent.listTeammates()[0]?.spentTodayUsd).toBeCloseTo(all, 8)
+  })
+
+  it('starts the limit of a helper again at midnight where the owner lives, like her own', async () => {
+    os.kernel.require<SettingsStore>('settings').set('timeZone', 'America/Los_Angeles')
+    os.agent.upsertTeammate({ id: 'coach', name: 'Coach', role: 'companion', personaPrompt: 'You plan my runs.' })
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 24, 23, 30) })
+    await talk('app-with-coach--1', 'Hello')
+    const spent = (): number => os.agent.listTeammates()[0]?.spentTodayUsd ?? 0
+    expect(spent()).toBeGreaterThan(0)
+    vi.setSystemTime(Date.UTC(2026, 11, 25, 1, 0))
+    expect(spent()).toBeGreaterThan(0)
+    vi.setSystemTime(Date.UTC(2026, 11, 25, 8, 30))
+    expect(spent()).toBe(0)
   })
 
   it('lets a helper of an older version use the browser in the background too', async () => {

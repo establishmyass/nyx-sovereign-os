@@ -1,7 +1,7 @@
 {
   "name": "@nyx-os/web",
   "version": "4.1.0",
-  "description": "The Nyx app, its API, and the advanced view.",
+  "description": "The Nyx app and its API.",
   "type": "module",
   "license": "MIT",
   "main": "./dist/index.js",

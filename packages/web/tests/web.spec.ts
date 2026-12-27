@@ -77,8 +77,9 @@ describe('@nyx-os/web', () => {
   })
 
   it('shows a shared page in a frame of its own, away from the app', async () => {
-    const page = kernel.require<NyxAgentService>('agent').publishArtifact({ title: 'HTML Test', kind: 'html-dashboard', content: '<h1>Hello</h1>' })
-    const shared = await fetch(http.baseUrl + page.sharePath)
+    const agent = kernel.require<NyxAgentService>('agent')
+    const { id } = agent.library.addPage({ title: 'HTML Test', kind: 'html-dashboard', content: '<h1>Hello</h1>' })
+    const shared = await fetch(http.baseUrl + agent.shareItem(id, 1).path)
     expect(shared.status).toBe(200)
     const rules = shared.headers.get('content-security-policy') ?? ''
     expect(rules).toContain('sandbox allow-scripts')
