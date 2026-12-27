@@ -134,6 +134,28 @@ describe('every provider, with tools, in the whole program', () => {
     expect(JSON.stringify(standin.asked.findLast(({ body }) => !isForNotes(body))?.body)).toMatch(/sealed-\d|"signature":"|c2VhbGVk\d/)
   })
 
+  it.each([
+    ['OpenAI', 'openai/gpt-6.3-astra', startOpenAi, (url: string) => ({ OPENAI_API_KEY: 'k', OPENAI_BASE_URL: `${url}/v1` })],
+    ['Claude', 'anthropic/claude-opus-5-6', startClaude, (url: string) => ({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_BASE_URL: url })],
+    ['Gemini', 'google/gemini-4-neon', startGemini, (url: string) => ({ GEMINI_API_KEY: 'k', GEMINI_BASE_URL: url })],
+  ] as const)('%s: takes what the owner adds and what other work brings in the middle of a turn', async (_name, route, start, envFor) => {
+    let added: Promise<unknown> | undefined
+    standin = await start((body, index) => {
+      if (index === 1) {
+        added = os.agent.chat({ sessionId: route, message: 'Also the third one', actor: 'web-app:me' })
+        os.agent.tellInChat(route, 'The flight is booked.', { fromWork: 'goal_1', marks: 'project:goal_1' })
+      }
+      return threeSteps(body, index)
+    })
+    await boot(envFor(standin.url))
+    await os.agent.chat({ sessionId: route, message: 'What do the files say?', actor: 'web-app:me', routeOverride: route })
+    await added
+    expect(standin.refusals).toEqual([])
+    const last = JSON.stringify(standin.asked.at(-1)?.body)
+    expect(last).toContain('Also the third one')
+    expect(last).toMatch(/not from the owner[^"]*The flight is booked/)
+  })
+
   it('keeps what was sealed out of the app, the search and other providers, and forgets it with the turn', async () => {
     standin = await startOpenAi((body, index) => index < 1 ? threeSteps(body, 0) : { status: 500, message: 'The server had an error' })
     const second = await startGemini(() => ({ text: 'Then I do it.' }))

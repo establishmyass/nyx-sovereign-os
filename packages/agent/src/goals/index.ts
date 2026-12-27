@@ -5,10 +5,12 @@
 
 import { BaseNyxService, offerAbility, type AbilityRegistry, type Disposer, type NyxKernel, type NyxService, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
+import { withoutSources } from '../sources.ts'
 import { noteEnd, oldLessons, takeOver, type OldLesson } from './old-projects.ts'
 import { GoalStore, isOpen } from './store.ts'
 import { createGoalTools } from './tools.ts'
 import type { Goal, GoalEvent, GoalReport, GoalWorker, NewGoal } from './types.ts'
+import { newsInChat } from './words.ts'
 import { GoalWork, USUAL_LIMITS, goalOf, type GoalNews, type GoalOutcome } from './work.ts'
 
 export type * from './types.ts'
@@ -16,6 +18,8 @@ export type { GoalOutcome } from './work.ts'
 export { isOpen } from './store.ts'
 
 const MOST_OPEN = 20
+/** What ended stays in mind for so long. */
+const JUST_NOW_MS = 24 * 3_600_000
 
 export interface NyxGoalsOptions {
   readonly dbPath?: string
@@ -65,12 +69,13 @@ export class NyxGoalsService extends BaseNyxService {
       kernel.on<{ code: string }>('sentinel:approval-resolved', ({ code }) => { work.noteAnswer(code) }),
     )
     const prompts = kernel.get<SystemPromptRegistry>('prompts')
-    if (prompts !== undefined) this.disposers.push(prompts.registerContext({ name: 'nyx:goals', order: 140, render: () => this.renderOpen() }))
+    // A helper has its own work in mind, and not all of hers.
+    if (prompts !== undefined) this.disposers.push(prompts.registerContext({ name: 'nyx:goals', order: 140, render: reader => reader === undefined ? this.renderGoals() : '' }))
     const tools = kernel.get<ToolRegistry>('tools')
     if (tools !== undefined) this.disposers.push(...createGoalTools(this).map(tool => tools.register(tool)))
 
     if ((this.options.everyMs ?? 0) > 0) {
-      this.timer = setInterval(() => { void this.workOn() }, this.options.everyMs)
+      this.timer = setInterval(() => { this.workOn() }, this.options.everyMs)
       this.timer.unref()
     }
   }
@@ -100,17 +105,21 @@ export class NyxGoalsService extends BaseNyxService {
     return { outcome, ...(this.kept === undefined ? {} : { goal: store.need(goal.id) }) }
   }
 
-  /** Go on, turn after turn, until nothing can go on right now. */
-  private async workOn(): Promise<void> {
-    try {
-      while (this.timer !== undefined && (await this.workOnce()).goal !== undefined) { /* The next one. */ }
-    } catch { /* The next look tries again. */ }
+  /** Begin a turn for every goal that can go on now, side by side. Whenever one ends, the next look begins. */
+  private workOn(): void {
+    if (this.timer === undefined || this.kept === undefined) return
+    const { work } = this.kept
+    // A turn takes its place before the first thing that it waits for, so the next look already sees it.
+    for (let goal = work.next(Date.now()); goal !== undefined; goal = work.next(Date.now())) {
+      void this.workOnce(goal.id).then(({ goal: worked }) => { if (worked !== undefined) this.workOn() }, () => { /* The next look tries again. */ })
+      if (!work.isWorkingOn(goal.id)) return
+    }
   }
 
   /** Something new begins now, and not at the next look. */
-  private soon(): void { if (this.timer !== undefined) setTimeout(() => { void this.workOn() }, 50).unref() }
+  private soon(): void { if (this.timer !== undefined) setTimeout(() => { this.workOn() }, 50).unref() }
 
-  begin({ title, wish, doneWhen = '', notes = '', priority = 3, limitUsd = USUAL_LIMITS.limitUsd }: NewGoal): Goal {
+  begin({ title, wish, doneWhen = '', notes = '', priority = 3, limitUsd = USUAL_LIMITS.limitUsd, chat = '', helper = '', tools }: NewGoal): Goal {
     const { store } = this.on
     if (title.trim() === '' || wish.trim() === '') throw new Error('A goal needs a title and what the owner wants.')
     if (store.list().filter(isOpen).length >= MOST_OPEN) throw new Error(`There are ${MOST_OPEN} open goals already. Ask the owner which one can go.`)
@@ -118,14 +127,16 @@ export class NyxGoalsService extends BaseNyxService {
       title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
       priority: Math.max(1, Math.min(5, Math.round(priority))),
       limitUsd: Math.min(USUAL_LIMITS.limitUsd, Math.max(0.05, limitUsd)), limitTurns: USUAL_LIMITS.limitTurns,
+      chat, helper, ...(tools === undefined ? {} : { tools }),
     }, Date.now())
     this.kernelRef?.emit('goals:changed', { id: goal.id })
     this.soon()
     return goal
   }
 
-  answer(id: string, words: string = ''): Goal {
-    const goal = this.on.work.answer(id, words)
+  /** `from` is the chat in which the owner said it, when it wasn't in the app under Activity. */
+  answer(id: string, words: string = '', from?: string): Goal {
+    const goal = this.on.work.answer(id, words, from)
     this.soon()
     return goal
   }
@@ -145,6 +156,8 @@ export class NyxGoalsService extends BaseNyxService {
   list(): Goal[] { return this.on.store.list() }
   events(id: string, limit?: number): GoalEvent[] { return this.on.store.events(id, limit) }
   isWorkingOn(id: string): boolean { return this.on.work.isWorkingOn(id) }
+  /** What she did last for a goal, while she is at it. */
+  doing(id: string): readonly string[] { return this.on.work.doing(id) }
   oldLessons(): OldLesson[] { return oldLessons(this.options.oldProjectsPath) }
 
   private noteCost(sessionId: string | undefined, usd: number): void {
@@ -152,21 +165,32 @@ export class NyxGoalsService extends BaseNyxService {
     if (id !== undefined && this.kept?.store.get(id) !== undefined) this.kept.work.noteCost(id, usd, sessionId?.includes(':sub:') === true)
   }
 
+  /** The news stands in the chat where the goal began, as a message of hers, and the alert leads there. */
   private async tell({ goal, is }: GoalNews): Promise<void> {
     const pulse = this.kernelRef?.get<NyxPulseService>('pulse')
+    const stands = goal.chat !== '' && this.on.work.worker?.tell?.(goal, newsInChat(goal, is)) === true
+    const place = stands ? [`chat:${goal.chat}`] : []
     await pulse?.notify(is === 'done'
-      ? { title: `Done: ${goal.title}`, body: goal.result, urgency: 'normal', source: 'goals', tags: ['goal', 'done'] }
-      : { title: `Needs you: ${goal.title}`, body: goal.why, urgency: 'high', source: 'goals', tags: ['goal', 'asks'] })
+      ? { title: `Done: ${goal.title}`, body: withoutSources(goal.result), urgency: 'normal', source: 'goals', tags: ['goal', 'done', ...place] }
+      : { title: `Needs you: ${goal.title}`, body: withoutSources(goal.why), urgency: 'high', source: 'goals', tags: ['goal', 'asks', ...place] })
   }
 
-  /** What stands in every chat with the owner. */
-  private renderOpen(): string {
-    const open = this.on.store.list().filter(isOpen).slice(0, 8)
-    if (open.length === 0) return ''
+  /** What stands in every chat with the owner: what she works on, and what ended in the last day. */
+  private renderGoals(now: number = Date.now()): string {
+    const all = this.on.store.list()
+    const open = all.filter(isOpen).slice(0, 8)
+    const over = all.filter(({ status, updatedAt }) => status === 'done' && now - updatedAt < JUST_NOW_MS).slice(0, 5)
+    if (open.length + over.length === 0) return ''
     const sentinel = this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')
     const lines = open.map(({ id, title, status, why }) => sentinel?.isFromOutside?.(id) === true
       ? `- [${id}] ${status}: see goal_list for what it is about`
       : `- [${id}] "${title}": ${status === 'asking' ? `needs the owner: ${why.replace(/\s+/g, ' ').slice(0, 300)}` : status === 'waiting' ? `waits for ${why.replace(/\s+/g, ' ').slice(0, 200)}` : status === 'paused' ? 'put aside' : 'under way'}`)
-    return `## Goals that you work on in the background\nWhat the owner says about one goes there with goal_answer.\n${lines.join('\n')}`
+    const ended = over.map(({ id, title, result }) => sentinel?.isFromOutside?.(id) === true
+      ? `- [${id}] done: see goal_list for what came out`
+      : `- [${id}] "${title}": done. ${result.replace(/\s+/g, ' ').slice(0, 400)}`)
+    return [
+      ...(open.length === 0 ? [] : ['## Goals that you work on in the background\nWhat the owner says about one goes there with goal_answer, also in the middle of its work. How far one is, says goal_list.', ...lines]),
+      ...(ended.length === 0 ? [] : [`${open.length === 0 ? '' : '\n'}## Goals that ended in the last day\nWhen the owner speaks of a result, they may mean one of these.`, ...ended]),
+    ].join('\n')
   }
 }

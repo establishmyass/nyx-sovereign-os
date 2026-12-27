@@ -14,7 +14,7 @@ describe('who of the family knows what', () => {
   let crew: { id: string, name: string }[]
   /** One step of hers, or of a helper. */
   const use = async (helper: string | undefined, name: string, args: Record<string, unknown> = {}): Promise<any> => {
-    const { ok, output } = await tools.invoke(name, args, { sessionId: 'c1', actor: 'owner', ...(helper === undefined ? {} : { helper }) })
+    const { ok, output } = await tools.invoke(name, args, { sessionId: 'c1', actor: 'owner', ...(helper === undefined ? {} : { helperId: helper }) })
     return ok ? JSON.parse(output) : output
   }
 
@@ -45,7 +45,7 @@ describe('who of the family knows what', () => {
     expect(existsSync(join(folder, 'memory', 'teams', 'editor+primary', 'episodic'))).toBe(true)
 
     // Not in a prompt, not by its address, and nobody else changes or deletes it.
-    expect(prompts.assemble({ helper: 'scout' }).runtimeContext).toContain('secret spring')
+    expect(prompts.assemble({ id: 'scout', name: 'Scout', job: 'Finds things' }).runtimeContext).toContain('secret spring')
     expect(prompts.assemble().runtimeContext).not.toContain('secret spring')
     expect(memory.whatMatters('When is the surprise party on Friday?', 'scout')).toEqual([])
     expect(memory.whatMatters('When is the surprise party on Friday?')).toHaveLength(1)
@@ -80,8 +80,8 @@ describe('who of the family knows what', () => {
     expect(crew).toMatchObject([{ id: 'scout', name: 'Scout' }, { id: 'editor', name: 'Max' }])
     expect(memory.getPersona()).toMatchObject({ agentName: 'Nyx', ownerTitle: '' })
     expect([memory.getBotAvatar('primary').shape, memory.getBotAvatar('editor').shape]).toEqual(['circle', 'cloud'])
-    expect(prompts.assemble({ helper: 'editor' }).runtimeContext).toContain('Call the owner Boss.')
-    for (const reader of [{}, { helper: 'scout' }]) expect(prompts.assemble(reader).runtimeContext).not.toContain('Boss')
+    expect(prompts.assemble({ id: 'editor', name: 'Editor', job: 'Edits texts' }).runtimeContext).toContain('Call the owner Boss.')
+    for (const reader of [undefined, { id: 'scout', name: 'Scout', job: 'Finds things' }]) expect(prompts.assemble(reader).runtimeContext).not.toContain('Boss')
     await use(undefined, 'persona_tune', { agentName: 'Luna' })
     expect(memory.getPersona().agentName).toBe('Luna')
   })

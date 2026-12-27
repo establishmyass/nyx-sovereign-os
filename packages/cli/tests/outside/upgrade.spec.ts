@@ -121,7 +121,7 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
 
   it('brings back what was changed on either side', async () => {
     const memories = async (): Promise<Json[]> => (await nyx.get('/api/memories')).memories as Json[]
-    const skills = async (): Promise<Json[]> => (await nyx.get('/api/crew')).playbooks as Json[]
+    const skills = async (): Promise<Json[]> => ((await nyx.get('/api/crew')).playbooks as Json[]).filter(({ id }) => id === 'baking')
     await startAs(OLD)
     await nyx.post('/api/memories/save', { content: 'Bread is in the left drawer.', category: 'knowledge' })
     await nyx.post('/api/memories/save', { content: 'Salt is in the right drawer.', category: 'knowledge' })

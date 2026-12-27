@@ -23,6 +23,7 @@ export const ALWAYS_THERE: readonly string[] = [
   'memory_learn',
   'context_fold',
   'schedule_manage',
+  'goal_start',
 ]
 /** A helper or a plan with so few tools of its own sees all of them. */
 const FEW = 18

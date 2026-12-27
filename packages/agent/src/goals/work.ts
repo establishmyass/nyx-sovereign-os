@@ -12,6 +12,7 @@ import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, turnMessag
 /** So many turns in a row may bring nothing new, claims be refused, or tries break off, before the owner is asked. */
 const MOST_IN_A_ROW = 3
 const RETRY_MS = [60_000, 300_000] as const
+/** So many goals are worked on side by side. One that waits for a yes doesn't count. */
 const MOST_AT_ONCE = 3
 const TURN_STEPS = 30
 const CHECK_STEPS = 8
@@ -37,6 +38,8 @@ interface OpenTurn {
   readonly controller: AbortController
   /** What she asked the owner in this turn. While that is open, another goal may go on. */
   readonly questions: Set<string>
+  /** How often the owner added something that she read in this very turn. */
+  heard: number
   report: GoalReport | undefined
 }
 
@@ -64,7 +67,7 @@ export class GoalWork {
 
   /** The most important goal that can go on now. Among equals, the one that waited longest. */
   next(now: number): Goal | undefined {
-    const mayStart = this.open.size < MOST_AT_ONCE && [...this.open.values()].every(turn => turn.questions.size > 0)
+    const mayStart = [...this.open.values()].filter(turn => turn.questions.size === 0).length < MOST_AT_ONCE
     if (!mayStart || this.worker === undefined || this.isStopping || !this.isReady) return undefined
     return this.store.list()
       .filter(goal => (goal.status === 'active' || goal.status === 'waiting') && goal.waitUntil <= now && !this.open.has(goal.id))
@@ -85,7 +88,7 @@ export class GoalWork {
     const known = { goal: before, events, cutOff: isCutOff ? worker.takeUp(goalId, lastBegan.text) : undefined }
     const message = turnMessage(known)
     const about = aboutTurn(known)
-    const open: OpenTurn = { goalId, sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), report: undefined }
+    const open: OpenTurn = { goalId, sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
     this.open.set(goalId, open)
     store.note(goalId, 'began', open.sessionId, now)
     store.change(goalId, { status: 'active', why: '', waitUntil: 0, turns: before.turns + 1, workedAt: now }, now)
@@ -97,7 +100,7 @@ export class GoalWork {
       if (step.ok && !NO_PROGRESS.test(step.tool) && store.isNew(goalId, fingerprint(step))) hasNew = true
       if (open.report === undefined) this.stopWhenOver(goalId)
     }
-    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, about, maxSteps, onlyReads: false, isRepair, signal: open.controller.signal, onStep })
+    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, about, maxSteps, onlyReads: false, isRepair, ...(before.helper === '' ? {} : { helper: before.helper }), ...limitOf(before), signal: open.controller.signal, onStep })
     try {
       let said = await ask(message, TURN_STEPS)
       if (open.report === undefined) said = await ask(NO_REPORT, 6) || said
@@ -109,7 +112,7 @@ export class GoalWork {
       if (goal.status !== 'active') return 'let-go'
       const report: GoalReport = open.report ?? { state: 'working', text: said.slice(0, 600) }
       store.note(goalId, 'turn', report.text === '' ? said.slice(0, 600) : report.text, now2)
-      // They wrote something while she worked, so the next turn begins with that, whatever this one says.
+      // They added something that this turn didn't get to read, so the next one begins with that, whatever this one says.
       if (this.hasAnswer(goalId)) return 'went-on'
       return await this.settle(goal, report, { steps, hasNew }, now2)
     } catch (error) {
@@ -145,7 +148,7 @@ export class GoalWork {
 
   private hasAnswer(goalId: string): boolean {
     const events = this.store.events(goalId, 100)
-    return events.slice(events.findLastIndex(event => event.kind === 'began') + 1).some(event => event.kind === 'answer')
+    return events.slice(events.findLastIndex(event => event.kind === 'began') + 1).filter(event => event.kind === 'answer').length > (this.open.get(goalId)?.heard ?? 0)
   }
 
   /** Somebody who didn't do the work looks whether it is done. */
@@ -156,7 +159,7 @@ export class GoalWork {
     store.note(goal.id, 'claimed', claim)
     const words = checkMessage(goal, claim, steps.slice(-KEPT_STEPS))
     const look = (message: string, maxSteps: number): Promise<string> => this.worker?.turn({
-      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, about: goal.wish, maxSteps, onlyReads: true, isRepair: false, signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
+      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, about: goal.wish, maxSteps, onlyReads: true, isRepair: false, ...limitOf(goal), signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
     }) ?? Promise.resolve('')
     let verdict: Verdict | undefined
     try {
@@ -231,8 +234,9 @@ export class GoalWork {
   report(sessionId: string, report: GoalReport, notes: string | undefined): Goal {
     const open = [...this.open.values()].find(turn => turn.sessionId === sessionId)
     if (open === undefined) throw new Error('This works only while you work on a goal in the background. In a chat, tell the owner how it stands, or use goal_answer for what they decide.')
-    open.report = report
-    return this.store.change(open.goalId, notes === undefined ? {} : { notes })
+    const link = (text: string): string => this.worker?.link?.(sessionId, text) ?? text
+    open.report = { ...report, text: link(report.text) }
+    return this.store.change(open.goalId, notes === undefined ? {} : { notes: link(notes) })
   }
 
   noteQuestion(sessionId: string, code: string): boolean {
@@ -245,12 +249,26 @@ export class GoalWork {
 
   // What the owner decides.
 
-  /** Go on. After a limit it may take as much again, because the owner said so. */
-  answer(goalId: string, words: string): Goal {
+  /** What the turn at work did last. Nothing while none is. */
+  doing(goalId: string): readonly string[] {
+    const open = this.open.get(goalId)
+    return open === undefined ? [] : this.worker?.doing?.(goalId, open.sessionId) ?? []
+  }
+
+  /** Go on. After a limit it may take as much again, because the owner said so. A turn at work hears it before its next step. */
+  answer(goalId: string, words: string, from?: string): Goal {
     const goal = this.store.need(goalId)
     if (goal.status === 'done') throw new Error('This goal is done. For more, start a new one.')
     const more: GoalChange = goal.question === 'limit' ? moreFor(goal) : {}
     this.store.note(goalId, 'answer', words)
+    const open = this.open.get(goalId)
+    if (open !== undefined && goal.status === 'active' && words !== '' && !open.controller.signal.aborted) {
+      this.worker?.say?.({ sessionId: open.sessionId, text: words, ...(from === undefined ? {} : { from }), read: () => {
+        open.heard += 1
+        // What she said about the end before she read this counts no more.
+        open.report = undefined
+      } })
+    }
     return this.store.change(goalId, {
       ...more, status: 'active', question: '', why: '', waitUntil: 0, idle: 0, refused: 0, failures: 0,
       ...(words === '' ? {} : { wish: `${goal.wish}\nThe owner added: ${words}` }),
@@ -281,6 +299,9 @@ export class GoalWork {
     return goal
   }
 }
+
+/** Whoever started it was limited to these tools, so the work is too. */
+const limitOf = ({ tools }: Goal): { readonly tools?: ReadonlySet<string> } => tools === '' ? {} : { tools: new Set(tools.split(',')) }
 
 /** Which goal a conversation belongs to: a turn, a second look, or a helper of one. */
 export const goalOf = (sessionId: string): string | undefined => /^goal:([^:]+):/.exec(sessionId)?.[1]

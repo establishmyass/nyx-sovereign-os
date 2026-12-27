@@ -11,7 +11,7 @@ import type { Goal, GoalReport } from './types.ts'
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 
 /** A page or a mail that she reads in the background must not start work, answer for the owner or lift a limit. */
-function needOwner({ sessionId, actor }: NyxToolCallContext): void {
+export function needOwner({ sessionId, actor }: NyxToolCallContext): void {
   if (MACHINE_CHATS.test(sessionId) || !isOwnerActor(actor)) throw new Error('Only when the owner writes to you in a chat. While you work on a goal, put it into your notes, or end with goal_update "stuck" and say what you need from them. In a plan, tell them in your answer.')
 }
 
@@ -26,7 +26,7 @@ const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, tu
 export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
   defineTool({
     name: 'goal_start',
-    description: 'Start something bigger that you work on in the background, also after this conversation, until it is done. You go about it there as you see fit, so don\'t begin with it here. The owner is told by itself when it ends or needs them, so plan nothing for that. For something that you can finish now, just do it. For a set time there is schedule_manage.',
+    description: 'Start something bigger that you work on in the background until it is done, so that this chat stays free. Use it for everything that takes more than a few minutes, also when the owner doesn\'t say "goal". Don\'t begin with it here. What comes out, or what you need from the owner, comes into this chat by itself, so plan nothing for that. What you can finish now, just do. For a set time there is schedule_manage.',
     parameters: {
       title: { type: 'string', required: true, description: 'A few words.' },
       wish: { type: 'string', required: true, description: 'What the owner wants, in their own words, with everything that they said about it. You don\'t see this chat there.' },
@@ -41,8 +41,9 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
         title: words(args.title), wish: words(args.wish), doneWhen: words(args.doneWhen), notes: words(args.notes),
         ...(typeof args.priority === 'number' ? { priority: args.priority } : {}),
         ...(typeof args.limitUsd === 'number' ? { limitUsd: args.limitUsd } : {}),
+        chat: ctx.sessionId, ...(ctx.helperId === undefined ? {} : { helper: ctx.helperId }), ...(ctx.allowedTools === undefined ? {} : { tools: ctx.allowedTools }),
       })
-      return { ...show(goal), note: 'It starts by itself in a moment.' }
+      return { ...show(goal), note: 'It starts by itself in a moment. Say so in a short sentence, and the chat is free.' }
     },
   }),
   defineTool({
@@ -65,7 +66,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
   }),
   defineTool({
     name: 'goal_answer',
-    description: 'Do with a goal what the owner just decided: go on with what they said, put it aside, give it up, or take it as done.',
+    description: 'Do with a goal what the owner just decided: go on with what they said, put it aside, give it up, or take it as done. What they add reaches you there also in the middle of a turn.',
     parameters: {
       id: { type: 'string', required: true, description: 'From goal_list.' },
       decision: { type: 'string', required: true, enum: ['go_on', 'pause', 'drop', 'done'] },
@@ -78,8 +79,14 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
         case 'pause': return show(goals.pause(id))
         case 'drop': return show(goals.drop(id))
         case 'done': return show(goals.finish(id))
-        default: return show(goals.answer(id, words(args.answer).slice(0, 4000)))
       }
+      const answer = words(args.answer).slice(0, 4000)
+      const { tools } = goals.need(id)
+      // Through its words, a helper with few tools would get at all of hers.
+      if (answer !== '' && ctx.allowedTools !== undefined && (tools === '' || tools.split(',').some(tool => ctx.allowedTools?.has(tool) !== true))) {
+        throw new Error('This goal may use more tools than you, so you can\'t say what it does. Ask the owner to tell Nyx in a chat with her, or to write it under Activity.')
+      }
+      return show(goals.answer(id, answer, ctx.sessionId))
     },
   }),
   defineTool({
@@ -89,7 +96,8 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
     execute: (args) => {
       if (words(args.id) !== '') {
         const goal = goals.need(words(args.id))
-        return { ...show(goal), wish: goal.wish, ...(goal.doneWhen === '' ? {} : { doneWhen: goal.doneWhen }), notes: goal.notes, happened: goals.events(goal.id).filter(event => event.kind !== 'began' && event.kind !== 'ended').map(({ at, kind, text }) => `${new Date(at).toISOString()} ${kind}: ${text.slice(0, 300)}`) }
+        const doing = goals.doing(goal.id)
+        return { ...show(goal), ...(doing.length === 0 ? {} : { atWorkNow: doing }), wish: goal.wish, ...(goal.doneWhen === '' ? {} : { doneWhen: goal.doneWhen }), notes: goal.notes, happened: goals.events(goal.id).filter(event => event.kind !== 'began' && event.kind !== 'ended').map(({ at, kind, text }) => `${new Date(at).toISOString()} ${kind}: ${text.slice(0, 300)}`) }
       }
       const all = goals.list()
       return { goals: [...all.filter(isOpen), ...all.filter(goal => !isOpen(goal)).slice(0, 10)].map(show) }

@@ -64,6 +64,9 @@ describe('finding what was said', () => {
     const bring = (content: object): void => { store.appendMessage(`goal:${goal}:turn:1`, { role: 'tool', toolCallId: 'c', toolName: 'schedule_manage', content: JSON.stringify(content) }) }
     bring({ id: mine.id, title: '', prompt: 'Look at the orchids' })
     bring({ plans: [{ id: mine.id }, { id: other.id }] })
+    // Work that she gave to a helper in the background is a goal of this work too.
+    store.appendMessage(`goal:${goal}:turn:1`, { role: 'tool', toolCallId: 'd', toolName: 'teammate_handoff', content: JSON.stringify({ started: true, id: 'goal_0a1b2c3d-0000-4000-8000-000000000002', note: 'It goes on.' }) })
+    expect(reaches(store.reachOf(`goal:${goal}:check:1`, true), 'goal:goal_0a1b2c3d-0000-4000-8000-000000000002:turn:1')).toBe(true)
     const reach = store.reachOf(`goal:${goal}:check:1`, true)
     expect(['job:0a1b2c3d', `job:${mine.id}`, 'job:ffffffff', `job:${other.id}`].map(id => reaches(reach, id))).toEqual([true, true, false, false])
   })

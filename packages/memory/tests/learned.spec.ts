@@ -28,6 +28,17 @@ describe('what she learned, and who she is', () => {
     expect(learned.keep({ rule: 'Write mail to my boss in German.', from: 'said', quote: 'in German please', fits: 'mail, boss' }).outcome).toBe('new')
   })
 
+  it('takes a rule from before that a helper was told in its chat for that helper alone', () => {
+    const told = store.learned.keep({ rule: 'Write very formally.', from: 'said', quote: 'very formally', sessionId: 'app-with-editor--1' }).record
+    const hers = store.learned.keep({ rule: 'Short answers.', from: 'said', quote: 'short answers', sessionId: 'app-1' }).record
+    store.close()
+    const db = new DatabaseSync(join(folder, 'memory.sqlite'))
+    db.exec('ALTER TABLE learned DROP COLUMN scope')
+    db.close()
+    store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192)
+    expect([store.learned.get(told.id)?.scope, store.learned.get(hers.id)?.scope]).toEqual(['private:editor', 'shared'])
+  })
+
   it('brings a rule for one kind of job only with a message about it', () => {
     const { learned } = store
     learned.keep({ rule: 'Put the total first.', from: 'corrected', quote: 'total first', fits: 'bills, invoices' })

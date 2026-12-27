@@ -29,10 +29,12 @@ export interface NyxToolCallContext {
   readonly callId?: string
   /** The run goes on after a restart, so a question to the owner may wait for a long time. */
   readonly durable?: boolean
-  /** The id of the helper whose step this is. Without one it is hers. */
-  readonly helper?: string
   /** When set, only these tools may run in this call, whatever the model asks for. */
   readonly allowedTools?: ReadonlySet<string>
+  /** The lasting helper that works here, itself or through one that it sent. The program says so, and no model. */
+  readonly helperId?: string
+  /** An answer that goes on after a restart waits for this step, so a question may stay open as long as one of its own. */
+  readonly mayWait?: boolean
   readonly kernel: NyxKernel
 }
 

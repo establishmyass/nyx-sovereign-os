@@ -24,7 +24,7 @@ describe('her memory, from the app and from her tools', () => {
   }
   const call = async (path: string, body?: object): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { method: body === undefined ? 'GET' : 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })).json()
   const use = async (name: string, args: object, helper?: string, sessionId: string = 'c1'): Promise<any> => {
-    const { ok, output } = await os.tools.invoke(name, { ...args }, { sessionId, actor: 'owner', ...(helper === undefined ? {} : { helper }) })
+    const { ok, output } = await os.tools.invoke(name, { ...args }, { sessionId, actor: 'owner', ...(helper === undefined ? {} : { helperId: helper }) })
     return ok ? JSON.parse(output) : output
   }
 
@@ -117,7 +117,7 @@ describe('her memory, from the app and from her tools', () => {
     os.memory.learned.keep({ rule: 'Write very formally.', from: 'said', quote: 'very formally', scope: `private:${id}` })
     await call('/api/learned/correct', { sessionId: `app-with-${id}--abc`, rule: 'Sign with my full name.', always: true })
     await call('/api/learned/correct', { sessionId: 'app-1', rule: 'Short answers.', always: true })
-    const prompt = (helper?: string): string => os.prompts.assemble(helper === undefined ? {} : { helper }).runtimeContext
+    const prompt = (helper?: string): string => os.prompts.assemble(helper === undefined ? undefined : { id: helper, name: 'Editor', job: 'Write letters.' }).runtimeContext
     expect(prompt()).toContain('Short answers.')
     expect(prompt()).not.toMatch(/formally|full name/)
     expect(prompt(id)).toMatch(/full name[\s\S]*formally[\s\S]*Short answers|Short answers[\s\S]*full name[\s\S]*formally/)

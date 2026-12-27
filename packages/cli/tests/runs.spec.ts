@@ -126,16 +126,113 @@ describe('runs', () => {
     expect(os.agent.listMessages('long', 10, newest[0]?.id).at(-1)?.content).toBe('m50')
   })
 
-  it('lets a new message take the place of a question that waits', async () => {
-    await script([command('echo a >> ran.txt'), { content: 'All right, I left it.' }])
+  /** What the model reads last, and what the steps of a request brought. */
+  const lastWords = (index: number = -1): string => String(standin.requests.at(index)?.messages.at(-1)?.content)
+  const results = (index: number = -1): string[] => (standin.requests.at(index)?.messages ?? []).filter(({ role }) => role === 'tool').map(({ content }) => String(content))
+
+  it('reads what the owner adds before her next step, and answers all of it in one go', async () => {
+    let add = async (): Promise<unknown> => undefined
+    standin = await startDeepSeekStandin({ replies: async (_request, index) => {
+      if (index > 0) return { content: 'Two files, and it is sunny.' }
+      await add()
+      return { toolCalls: [{ name: 'fs_read', arguments: { list: true } }] }
+    } })
     const os = await boot()
-    await post(os, '/api/messages', { text: 'Do it', sessionId: 's' })
+    let second: Record<string, unknown> = {}
+    add = async () => { second = await post(os, '/api/messages', { text: 'And how is the weather?', sessionId: 's', clientKey: 'k2' }) }
+    const first = await post(os, '/api/messages', { text: 'Which files are there?', sessionId: 's' })
+    await until('all is answered', () => os.agent.openRuns('s').length === 0 && standin.requests.length === 2)
+    expect(lastWords()).toContain('And how is the weather?')
+    expect(results()).toHaveLength(1)
+    expect(os.agent.listMessages('s').map(({ role, content }) => role === 'tool' ? role : content)).toEqual(['Which files are there?', '', 'tool', 'And how is the weather?', 'Two files, and it is sunny.'])
+    expect([first, second].map(({ runId }) => os.agent.getRun(String(runId))?.status)).toEqual(['done', 'done'])
+    // Sent again after a lost connection, it is still the same message.
+    expect(await post(os, '/api/messages', { text: 'And how is the weather?', sessionId: 's', clientKey: 'k2' })).toEqual(second)
+    // The screen of the first message shows where the second one was read, and whoever follows the second is led there.
+    const stream = async (runId: unknown, after = 0): Promise<ReturnType<typeof parse>> => parse(await (await fetch(`${os.http.baseUrl}/api/runs/stream?id=${String(runId)}&after=${after}`, { headers })).text())
+    const whole = await stream(first.runId)
+    expect(whole.map(({ type }) => type).filter(type => ['tool-end', 'owner-wrote', 'done'].includes(type))).toEqual(['tool-end', 'owner-wrote', 'done'])
+    const taken = (await stream(second.runId)).find(({ type }) => type === 'taken-up')?.data as unknown as { runId: string, after: number }
+    expect(taken.runId).toBe(first.runId)
+    expect((await stream(taken.runId, taken.after)).filter(({ type }) => type === 'text-delta').map(({ data }) => data.delta).join('')).toBe('Two files, and it is sunny.')
+  })
+
+  it('talks about something else while a question waits, and does the step once after the yes', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'Sunny.' }, { content: 'Now it is done.' }])
+    const os = await boot()
+    const told: string[] = []
+    os.kernel.on<{ text: string }>('agent:answer', ({ text }) => { told.push(text) })
+    const first = os.agent.startRun({ sessionId: 's', message: 'Do it', durable: true })
     await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
-    const second = os.agent.startRun({ sessionId: 's', message: 'Wait, don\'t' })
-    expect((await second.result)?.text).toBe('All right, I left it.')
-    expect(os.sentinel.pendingApprovals()).toEqual([])
-    expect(os.agent.listRuns({ sessionId: 's' }).map(run => run.status)).toEqual(['done', 'stopped'])
+    const second = os.agent.startRun({ sessionId: 's', message: 'How is the weather?', durable: true })
+    expect((await second.result)?.text).toBe('Sunny.')
+    expect(results()[0]).toMatch(/^\[#\d+\]\n\[Not done yet\] This step waits for the owner's yes/)
+    expect(os.sentinel.pendingApprovals()).toHaveLength(1)
+    expect(os.agent.openRuns('s').map(({ status }) => status)).toEqual(['waiting'])
     expect(lines('ran.txt')).toBe(0)
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    // Whoever sent the first message gets the end of it, and not the weather.
+    expect((await first.result)?.text).toBe('Now it is done.')
+    expect(lines('ran.txt')).toBe(1)
+    expect(results()).toHaveLength(2)
+    expect(results()[1]).toContain('"exitCode":0')
+    expect(told).toEqual(['Sunny.', 'Now it is done.'])
+    expect(os.agent.listRuns({ sessionId: 's' }).map(({ status }) => status)).toEqual(['done', 'done'])
+  })
+
+  it('says later why the rest failed, though what was asked meanwhile got its answer', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'Sunny.' }, { status: 402, errorMessage: 'Insufficient Balance' }, { status: 402, errorMessage: 'Insufficient Balance' }])
+    const os = await boot()
+    const { runId } = await post(os, '/api/messages', { text: 'Do it', sessionId: 's' })
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    const next = await post(os, '/api/messages', { text: 'How is the weather?', sessionId: 's' })
+    await until('she answers', () => os.agent.getRun(String(next.runId))?.status === 'done')
+    // A run of the same millisecond has no order.
+    await new Promise(resolve => setTimeout(resolve, 5))
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    await until('it fails', () => os.agent.getRun(String(runId))?.status === 'failed')
+    expect(await read(os, '/api/conversation?sessionId=s')).toMatchObject({ openRuns: [], problem: expect.stringContaining('no money left') })
+  })
+
+  it('takes a step back that the owner doesn\'t want any more, and stops all of it when they press Stop', async () => {
+    standin = await startDeepSeekStandin({ replies: (request) => {
+      const said = JSON.stringify(request.messages.findLast(({ role }) => role === 'user')?.content)
+      const [id] = /step_\d+_\d+/.exec(JSON.stringify(request.messages.at(-2)?.content ?? '')) ?? []
+      return said.includes('Forget it') ? id === undefined ? { content: 'All right.' } : { toolCalls: [{ name: 'step_change', arguments: { id, do: 'stop' } }] } : said.includes('Hello') ? { content: 'Hello.' } : command('echo a >> ran.txt')
+    } })
+    const os = await boot()
+    const first = os.agent.startRun({ sessionId: 's', message: 'Do it' })
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    const [question] = os.sentinel.pendingApprovals()
+    expect((await os.agent.chat({ sessionId: 's', message: 'Forget it' })).text).toBe('All right.')
+    expect((await first.result)?.leftToTell).toBe('')
+    expect(os.sentinel.pendingApprovals()).toEqual([])
+    expect(os.sentinel.decidePending(question?.code ?? '', 'approve')).toBe(false)
+
+    const again = os.agent.startRun({ sessionId: 's', message: 'Do it' })
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    expect((await os.agent.chat({ sessionId: 's', message: 'Hello' })).text).toBe('Hello.')
+    os.agent.stopRun(again.runId)
+    await expect(again.result).rejects.toThrow('Stopped by the owner')
+    expect(os.sentinel.pendingApprovals()).toEqual([])
+    expect(lines('ran.txt')).toBe(0)
+    // The conversation says how it ended, so that she doesn't wait for it later.
+    expect(os.agent.listMessages('s').at(-1)).toMatchObject({ role: 'tool', content: expect.not.stringContaining('[Not done yet]') as string })
+  })
+
+  it('keeps the owner\'s message in line while a plan is at work, and answers it there with her own tools', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'Sunny.' }, { content: 'The rent is paid.' }])
+    const os = await boot()
+    const plan = os.agent.scheduleTask({ sessionId: 's', title: 'Rent', prompt: 'Pay the rent', scheduleKind: 'once', delayMs: 1000 })
+    const work = os.agent.runDueScheduledTasks(Date.now() + 5000)
+    await until('she asks', () => os.sentinel.pendingApprovals().length === 1)
+    expect((await os.agent.chat({ sessionId: 's', message: 'How is the weather?' })).text).toBe('Sunny.')
+    expect(lastWords(1)).toContain('busy with a plan')
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    await work
+    // Talking about something else was no reason to give the plan up.
+    expect(os.agent.listScheduledTasks().find(({ id }) => id === plan.id)).toMatchObject({ lastStatus: 'ok' })
+    expect(lines('ran.txt')).toBe(1)
   })
 
   it('runs an approved step once when two devices answer at the same time', async () => {
@@ -187,19 +284,45 @@ describe('runs', () => {
     expect(after.agent.listMessages('s').at(-1)?.content).toBe('It is done.')
   })
 
-  it('lets a new message take the place of a question from before a restart', async () => {
-    await script([command('echo a >> ran.txt'), { content: 'Something else, then.' }])
+  it.each(['before the owner writes something else', 'after it'])('keeps a question over a restart, %s', async (when) => {
+    await script([command('echo a >> ran.txt'), { content: 'Sunny.' }, { content: 'It is done.' }])
     const before = await boot()
     const { runId } = await post(before, '/api/messages', { text: 'Do it', sessionId: 's' })
     await until('she asks', () => before.sentinel.pendingApprovals().length === 1)
+    const talk = async (os: NyxOsInstance): Promise<void> => {
+      const next = await post(os, '/api/messages', { text: 'How is the weather?', sessionId: 's' })
+      await until('she answers', () => os.agent.getRun(String(next.runId))?.status === 'done')
+    }
+    if (when === 'after it') await talk(before)
     await before.shutdown()
     const after = await boot()
     await until('she waits again', () => after.agent.getRun(String(runId))?.status === 'waiting')
-    const next = await post(after, '/api/messages', { text: 'Leave it', sessionId: 's' })
-    await until('she answers', () => after.agent.getRun(String(next.runId))?.status === 'done')
-    expect(after.agent.getRun(String(runId))?.status).toBe('stopped')
-    expect(after.sentinel.pendingApprovals()).toEqual([])
+    if (when !== 'after it') await talk(after)
     expect(lines('ran.txt')).toBe(0)
+    expect(after.sentinel.pendingApprovals()).toHaveLength(1)
+    after.sentinel.decidePending(after.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    await until('the run ends', () => after.agent.getRun(String(runId))?.status === 'done')
+    expect(lines('ran.txt')).toBe(1)
+    expect(after.agent.listMessages('s').filter(({ role }) => role !== 'tool').map(({ content }) => content)).toEqual(['Do it', '', 'How is the weather?', 'Sunny.', '', 'It is done.'])
+    expect(standin.requests).toHaveLength(3)
+  })
+
+  it('answers a message once that a restart found taken up', async () => {
+    await script([command('echo a >> ran.txt'), { content: 'A long answer about the weather.', chunkSize: 2, chunkDelayMs: 60 }, { content: 'Sunny.' }, { content: 'It is done.' }])
+    const before = await boot()
+    const { runId } = await post(before, '/api/messages', { text: 'Do it', sessionId: 's' })
+    await until('she asks', () => before.sentinel.pendingApprovals().length === 1)
+    const next = await post(before, '/api/messages', { text: 'How is the weather?', sessionId: 's' })
+    await until('she writes', () => standin.requests.length === 2)
+    await before.shutdown()
+    const after = await boot()
+    await until('she answers', () => after.agent.listMessages('s').at(-1)?.content === 'Sunny.')
+    expect(after.agent.getRun(String(next.runId))?.status).toBe('done')
+    after.sentinel.decidePending(after.sentinel.pendingApprovals()[0]?.code ?? '', 'approve')
+    await until('the run ends', () => after.agent.getRun(String(runId))?.status === 'done')
+    expect(lines('ran.txt')).toBe(1)
+    expect(after.agent.listMessages('s').filter(({ content }) => content === 'How is the weather?')).toHaveLength(1)
+    expect(standin.requests).toHaveLength(4)
   })
 
   it('never starts a step again that a crash cut off', async () => {

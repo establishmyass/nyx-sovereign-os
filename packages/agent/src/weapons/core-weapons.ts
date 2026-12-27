@@ -199,7 +199,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         const store = ctx.getSessionStore()
         const op = String(args.op ?? 'list')
         const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
-        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, trigger, ...task }: ScheduledTaskRecord): object => ({
+        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, trigger, allowedTools: _allowedTools, ...task }: ScheduledTaskRecord): object => ({
           ...task,
           timezone,
           ...(task.scheduleKind === 'mail' ? { mailFrom: trigger?.from ?? '', mailSubject: trigger?.subject ?? '' } : task.scheduleKind === 'hook' ? {} : { next: ownerTime(nextRunAt, ctx.ownerTimeZone()) }),
@@ -209,10 +209,13 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         const old = op === 'create' || op === 'list' ? undefined : store.listScheduledTasks().find(task => task.id === args.id)
         if (op !== 'create' && op !== 'list' && old === undefined) throw new Error('There is no such plan. `list` shows them with their ids.')
         const changesTime = [args.at, args.cronExpr, args.intervalMinutes, args.delayMinutes, args.scheduleKind, args.mailFrom, args.mailSubject].some(value => value !== undefined)
+        // It runs with no more than its maker may use, and for a limited helper that also counts for a plan of somebody else that it changes.
+        const { helperId = old?.helperId, allowedTools: limit = old?.allowedTools } = callCtx.allowedTools === undefined ? { helperId: callCtx.helperId } : callCtx
+        const maker = { ...(helperId === undefined ? {} : { helperId }), ...(limit === undefined ? {} : { allowedTools: [...limit] }) }
         if (old !== undefined && op === 'update' && !changesTime) {
           const { sessionId, intervalMs, scheduleKind, cronExpr, timezone, trigger, nextRunAt } = old
           const saved = store.updateTask(old.id, {
-            sessionId, intervalMs, scheduleKind, timezone, runAt: nextRunAt, prompt: words(args.prompt) || old.prompt, title: words(args.title) || old.title,
+            sessionId, intervalMs, scheduleKind, timezone, runAt: nextRunAt, prompt: words(args.prompt) || old.prompt, title: words(args.title) || old.title, ...maker,
             ...(cronExpr === undefined ? {} : { cronExpr }), ...(trigger === undefined ? {} : { trigger }),
           })
           return saved === undefined ? {} : show(saved)
@@ -245,6 +248,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
             sessionId: chatForPlan(callCtx.sessionId),
             title: words(args.title) || (old?.title ?? ''),
             prompt,
+            ...maker,
             scheduleKind: kind,
             timezone,
             ...(kind === 'interval' ? { intervalMs: minutes * 60_000 } : {}),
