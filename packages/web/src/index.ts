@@ -59,7 +59,6 @@ const EVENTS = [
   'sentinel:approval-resolved',
   'forge:draft-staged',
   'forge:draft-decided',
-  'browser:takeover-requested',
   'pulse:notify',
   'agent:run',
   'agent:answer',

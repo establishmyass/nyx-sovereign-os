@@ -99,7 +99,7 @@ describe('what she knows about her own tools', () => {
     }
     expect(asked).toEqual([])
     expect([...missing.keys()].sort()).toEqual([
-      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
+      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
     expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toBe('Keenable, then DuckDuckGo')
