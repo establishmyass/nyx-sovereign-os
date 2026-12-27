@@ -1,4 +1,4 @@
-/** A voice call: she listens, answers aloud, and stops talking when you do. */
+/** A voice call: she listens, answers aloud, and stops talking when you do. What she is doing goes on, and she hears what you add. */
 
 import { OfflineError, call, newKey, timeZone } from './api.js'
 import { h, iconButton, toast } from './dom.js'
@@ -26,6 +26,8 @@ export async function startCall(sessionId) {
   /** @type {EventSource | undefined} */
   let stream
   let runId = ''
+  /** The last thing that was heard of that run, so that nothing is said twice. */
+  let heardUpTo = 0
   let isWorking = false
   /** The owner began to speak, so she stays silent until it is clear whether it was speech. */
   let isSilenced = false
@@ -65,25 +67,30 @@ export async function startCall(sessionId) {
   speaker.onIdle = show
   speaker.onProblem = (message) => { toast(message) }
 
-  /** Stop what she says and does, because the owner said something new. */
+  /** Stop what she says, because the owner says something new. What she does goes on, and a question on the screen stays there. */
   function interrupt() {
     speaker.stop()
     stream?.close()
     stream = undefined
-    // A question on the screen stays there. Speaking about it doesn't answer it.
-    if (isWorking && runId !== '' && questions.querySelector('.question:not(.answered)') === null) {
-      void call('/api/runs/stop', { runId }).catch(() => undefined)
-    }
+  }
+
+  /** It was nothing that she could understand, so she goes on where she was. @param {number} mine */
+  function goOn(mine) {
+    isWorking = runId !== ''
+    if (isWorking) follow(mine)
+    show()
   }
 
   /** @param {string} text @param {number} mine */
   async function sendHeardText(text, mine) {
-    if (!/[\p{L}\p{N}]/u.test(text)) { isWorking = false; show(); return }
+    if (!/[\p{L}\p{N}]/u.test(text)) { goOn(mine); return }
     heard.textContent = text
     said.textContent = ''
     const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone() })
-    if (mine !== turn || isOver) { void call('/api/runs/stop', { runId: run.runId }).catch(() => undefined); return }
+    // Something newer was said already. She reads both, and the newer one is followed.
+    if (mine !== turn || isOver) return
     runId = run.runId
+    heardUpTo = 0
     follow(mine)
   }
 
@@ -100,9 +107,8 @@ export async function startCall(sessionId) {
       await sendHeardText(text, mine)
     } catch (error) {
       if (mine !== turn) return
-      isWorking = false
       toast(error instanceof OfflineError ? 'Nyx can\'t be reached right now.' : error instanceof Error ? error.message : String(error))
-      show()
+      goOn(mine)
     }
   }
 
@@ -113,9 +119,9 @@ export async function startCall(sessionId) {
       if (!isSilenced) speaker.say(unsaid.slice(0, end))
       unsaid = unsaid.slice(end)
     }
-    const events = stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(runId)}`)
+    const events = stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(runId)}&after=${heardUpTo}`)
     const on = (/** @type {string} */ name, /** @type {(data: any) => void} */ handle) => {
-      events.addEventListener(name, (/** @type {any} */ event) => { if (mine === turn && !isOver) { handle(JSON.parse(event.data)); show() } })
+      events.addEventListener(name, (/** @type {any} */ event) => { if (mine === turn && !isOver) { heardUpTo = Number(event.lastEventId) || heardUpTo; handle(JSON.parse(event.data)); show() } })
     }
     on('text-delta', ({ delta }) => {
       said.textContent += delta
@@ -124,7 +130,15 @@ export async function startCall(sessionId) {
       const end = /^[\s\S]{12,}?[.!?](?=\s)|^[\s\S]{4,}?[。！？\n]/.exec(unsaid)?.[0].length
       if (end !== undefined) sayUpTo(end)
     })
-    on('tool-start', () => { sayUpTo(unsaid.length) })
+    on('tool-start', () => { sayUpTo(unsaid.length); isWorking = true })
+    // She was at work already and took this up there, so the answer comes from that run.
+    on('taken-up', (event) => {
+      events.close()
+      runId = event.runId
+      heardUpTo = event.after
+      follow(mine)
+    })
+    on('answered', () => { sayUpTo(unsaid.length); isWorking = false })
     on('approval', ({ approval }) => {
       sayUpTo(unsaid.length)
       questions.replaceChildren(questionCard(approval))
@@ -198,9 +212,8 @@ export async function startCall(sessionId) {
           show()
           void sendHeardText(finalText.trim(), mine).catch((error) => {
             if (mine !== turn) return
-            isWorking = false
             toast(error instanceof OfflineError ? 'Nyx can\'t be reached right now.' : error instanceof Error ? error.message : String(error))
-            show()
+            goOn(mine)
           })
         }
       }

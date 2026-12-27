@@ -3,7 +3,7 @@
  * @module @nyx-os/web
  */
 
-import type { FinishedAnswer, NyxAgentService } from '@nyx-os/agent'
+import type { FinishedAnswer, NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import {
   BaseNyxService,
   openSseStream,
@@ -62,6 +62,7 @@ const EVENTS = [
   'pulse:notify',
   'agent:run',
   'agent:answer',
+  'agent:news',
   'agent:library',
   'agent:learned',
   'goals:changed',
@@ -110,12 +111,14 @@ export class NyxWebService extends BaseNyxService {
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
         const step = `${question.reason}\n${question.detail}`
         const isHandOver = question.toolName === 'browser:hand_over'
+        // A goal asks in the chat where it began.
+        const chat = kernel.get<NyxGoalsService>('goals')?.get(/^goal:([^:]+):/.exec(question.sessionId)?.[1] ?? '')?.chat ?? ''
         const fits = !isHandOver && question.detail !== '' && step.length <= 220 && question.needsDevice !== true
         push({
           title: isHandOver ? 'Nyx needs you in her browser' : 'Nyx needs your answer',
           body: isHandOver ? question.reason.slice(0, 220) : fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
           tag: `approval-${question.code}`,
-          url: isHandOver ? '/settings?page=browser' : `/activity?question=${question.code}`,
+          url: isHandOver ? '/settings?page=browser' : chat === '' ? `/activity?question=${question.code}` : `/?chat=${encodeURIComponent(chat)}`,
           ...(fits ? { approvalCode: question.code } : {}),
           ttlSec: Math.max(60, Math.round((question.expiresAt - Date.now()) / 1000)),
           urgent: true,

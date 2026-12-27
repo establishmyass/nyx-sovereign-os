@@ -6,7 +6,7 @@
 
 import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { VersionLog, leaveNothing, type Change, type Version } from '@nyx-os/kernel'
+import { VersionLog, helperOfChat, leaveNothing, type Change, type Version } from '@nyx-os/kernel'
 import type { MemoryFiles, Shelf, Standing, Times } from './files.ts'
 import { firstWords, type Page } from './page.ts'
 import { MAIN_BOT, canSee, folderOfScope, readFolder, toScope, type MemoryScope } from './scopes.ts'
@@ -94,7 +94,15 @@ export class LearnedStore implements Shelf<LearnedState> {
         updated_at INTEGER NOT NULL
       ) STRICT
     `)
-    if (!(db.prepare('PRAGMA table_info(learned)').all() as { name: string }[]).some(({ name }) => name === 'scope')) db.exec("ALTER TABLE learned ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'")
+    if (!(db.prepare('PRAGMA table_info(learned)').all() as { name: string }[]).some(({ name }) => name === 'scope')) {
+      db.exec("ALTER TABLE learned ADD COLUMN scope TEXT NOT NULL DEFAULT 'shared'")
+      // What the owner told a helper before counts for that helper too. The chat where they said it names it.
+      const move = db.prepare('UPDATE learned SET scope = ? WHERE id = ?')
+      for (const { id, chat } of db.prepare('SELECT id, session_id AS chat FROM learned').all() as { id: string, chat: string }[]) {
+        const helper = helperOfChat(chat)
+        if (helper !== undefined) move.run(`private:${helper}`, id)
+      }
+    }
     this.versions = new VersionLog(db, 'rule')
     this.versions.catchUp(() => new Map(this.list(-1).map(record => [record.id, stateOf(record)])))
     files.add(this)

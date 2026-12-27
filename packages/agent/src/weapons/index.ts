@@ -7,6 +7,7 @@ import { createBrowserTool, type HerBrowser } from '@nyx-os/browser'
 import { MACHINE_CHATS, type Disposer, type NyxTool, type ToolRegistry } from '@nyx-os/kernel'
 import type { AbsentTool } from '../abilities.ts'
 import type { Helpers } from '../helpers.ts'
+import type { LiveRuns } from '../live-runs.ts'
 import { createLearningTool, ownWords } from '../learning.ts'
 import type { WebSlots } from '../own-abilities.ts'
 import { ownerTime } from '../owner-time.ts'
@@ -24,6 +25,7 @@ import { createSkillTools } from './skill-tools.ts'
 
 export interface OwnToolsContext {
   readonly helpers: Helpers
+  readonly live: LiveRuns
   readonly browser: HerBrowser
   readonly startPlan: (id: string) => boolean
   readonly saveHelper: (input: UpsertTeammateInput) => TeammateRecord
@@ -62,7 +64,7 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
         return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000, ...(runId === undefined || callId === undefined ? {} : { runId, callId, durable: durable === true }) }, signal) === 'approved'
       },
     }),
-    ...createHelperTools(parts, ctx.helpers, ctx.saveHelper),
+    ...createHelperTools(parts, ctx.helpers, (...about) => ctx.live.steer(...about), ctx.saveHelper),
     ...createSkillTools(parts.skills),
     ...createFindTools(parts, registry, absent),
     createContextTool(parts),

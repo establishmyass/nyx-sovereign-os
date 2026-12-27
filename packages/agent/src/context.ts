@@ -172,7 +172,7 @@ export function chooseShort(rows: readonly ContextRow[], goal: number, profile: 
  */
 export function chooseParts(rows: readonly ContextRow[], goal: number, profile: ModelProfile): ContextRow[][] {
   const current = lastQuestion(rows)
-  const steps = rows.flatMap((row, index) => index > current && row.role === 'assistant' ? [index] : [])
+  const steps = rows.flatMap((row, index) => index > current && row.role === 'assistant' && row.fromWork === undefined ? [index] : [])
   const ends = [...rows.flatMap((row, index) => index > 0 && isQuestion(row) ? [index] : []), ...steps.slice(1, Math.max(1, steps.length - WHOLE_STEPS + 1))]
   const counts = rows.map(row => countTokens(row, profile))
   const goes = (index: number): boolean => index !== current && rows[index]?.note === undefined
@@ -282,6 +282,7 @@ export const notesPrompt = (words: number, { isFromNotes = false, canOpen }: { r
 
 function renderRow(row: ContextRow, timeOf: (at: number) => string): string {
   if (row.role === 'user') return `#${row.id} OWNER (${timeOf(row.createdAt)}): ${cut(row.content, { head: 9000, tail: 2000 })}`
+  if (row.fromWork !== undefined) return `#${row.id} NEWS from your work in the background: ${cut(row.content, { head: 9000, tail: 2000 })}`
   if (row.role === 'tool') return `#${row.id} RESULT of ${row.toolName ?? 'a tool'}: ${cut(row.content, { head: 1500, tail: 300 })}`
   const calls = row.toolCalls.map(call => `#${row.id} YOU used ${call.name}: ${JSON.stringify(call.arguments).slice(0, 400).toWellFormed()}`)
   return [...(row.content.trim() === '' ? [] : [`#${row.id} YOU: ${cut(row.content, { head: 9000, tail: 2000 })}`]), ...calls].join('\n\n')

@@ -27,7 +27,7 @@ interface Crew {
 type Args = Readonly<Record<string, unknown>>
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 /** Whose tool call this is: hers, or the one of a helper. */
-const botOf = ({ helper }: Pick<NyxToolCallContext, 'helper'>): string => helper ?? MAIN_BOT
+const botOf = ({ helperId }: Pick<NyxToolCallContext, 'helperId'>): string => helperId ?? MAIN_BOT
 
 export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxTool[] {
   const crew = (): Crew | undefined => kernel.get<Crew>('agent')

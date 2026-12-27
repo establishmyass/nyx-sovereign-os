@@ -75,7 +75,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const isNewest = !agent().listMessages(sessionId, 50).some(({ id, role }) => role === 'user' && id > (Number(body.messageId) || Infinity))
       if (isNewest) kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
       // Under an answer of a helper it is about that helper.
-      const helper = helperOfChat(sessionId)
+      const helper = agent().listMessages(sessionId, 1, (Number(body.messageId) || 0) + 1)[0]?.helperId ?? helperOfChat(sessionId)
       return { item: show(memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId, scope: helper === undefined ? 'shared' : `private:${helper}` }, OWNER).record) }
     }),
     post('/api/learned/look-back', (body) => {

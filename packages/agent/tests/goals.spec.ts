@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { AbilityRegistry, NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
 import { NyxPulseService } from '@nyx-os/pulse'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NyxGoalsService, type GoalStep, type GoalTurn, type GoalWorker, type NyxGoalsOptions } from '../src/goals/index.ts'
 import { readVerdict } from '../src/goals/words.ts'
 
@@ -265,22 +265,137 @@ describe('goals', () => {
     expect(() => goals.answer(id)).toThrow('done')
   })
 
-  it('works on another goal while one waits for a yes, and on one at a time otherwise', async () => {
-    const [first, second, third] = [begin({ title: 'First', priority: 5 }), begin({ title: 'Second' }), begin({ title: 'Third' })]
+  it('works on three goals side by side, and on one more for each that waits for a yes', async () => {
+    const ids = [begin({ title: 'First', priority: 5 }), begin({ title: 'Second' }), begin({ title: 'Third' }), begin({ title: 'Fourth' }), begin({ title: 'Fifth' })]
     const open: (() => void)[] = []
     work = async (_turn, update) => { await new Promise<void>((resolve) => { open.push(resolve) }); await update({ state: 'stuck', text: '?' }); return '' }
-    const one = goals.workOnce()
-    await expect.poll(() => open.length).toBe(1)
+    const turnsNow = [goals.workOnce(), goals.workOnce(), goals.workOnce()]
+    await expect.poll(() => open.length).toBe(3)
     expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
-    kernel.emit('sentinel:approval-requested', { sessionId: `goal:${first}:turn:1:sub:ab`, code: 'A1' })
-    const two = goals.workOnce()
-    await expect.poll(() => open.length).toBe(2)
-    expect(goals.isWorkingOn(second)).toBe(true)
+    kernel.emit('sentinel:approval-requested', { sessionId: `goal:${ids[0]}:turn:1:sub:ab`, code: 'A1' })
+    turnsNow.push(goals.workOnce())
+    await expect.poll(() => open.length).toBe(4)
+    expect(ids.filter(id => goals.isWorkingOn(id))).toHaveLength(4)
     expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
     kernel.emit('sentinel:approval-resolved', { code: 'A1' })
     for (const end of open) end()
-    await Promise.all([one, two])
-    expect([first, second, third].map(statusOf)).toEqual(['asking', 'asking', 'active'])
+    await Promise.all(turnsNow)
+    expect(ids.map(statusOf).sort()).toEqual(['active', 'asking', 'asking', 'asking', 'asking'])
+  })
+
+  it('brings the news into the chat where it began, and keeps in mind for a day what ended', async () => {
+    const told: string[] = []
+    const tags: (readonly string[] | undefined)[] = []
+    kernel.on<{ tags?: readonly string[] }>('pulse:notify', (alert) => { tags.push(alert.tags) })
+    goals.setWorker({
+      turn: async turn => turn.onlyReads ? 'MET: yes' : (await tools.invoke('goal_update', turn.message.includes('flight') ? { state: 'done', text: 'The cheapest flight is 312 euros.' } : { state: 'stuck', text: '要红的吗？' }, { sessionId: turn.sessionId, actor: 'goal' })).output,
+      takeUp: () => [],
+      tell: ({ chat }, words) => { told.push(`${chat}: ${words}`); return chat === 'talk' },
+    })
+    const flight = goals.begin({ title: 'Flight', wish: 'Find a flight', chat: 'talk' }).id
+    goals.begin({ title: '花', wish: '买花', chat: 'gone' })
+    begin({ title: 'From the app' })
+    await goals.workOnce()
+    await goals.workOnce()
+    await goals.workOnce()
+    expect(told).toEqual(['talk: **Done: Flight**\n\nThe cheapest flight is 312 euros.', 'gone: **需要你：花**\n\n要红的吗？'])
+    expect(tags).toEqual([['goal', 'done', 'chat:talk'], ['goal', 'asks'], ['goal', 'asks']])
+    const prompt = (): string => kernel.require<SystemPromptRegistry>('prompts').assemble().runtimeContext
+    expect(prompt()).toContain(`[${flight}] "Flight": done. The cheapest flight is 312 euros.`)
+    // A helper has work of its own in mind.
+    expect(kernel.require<SystemPromptRegistry>('prompts').assemble({ id: 'scout', name: 'Scout', job: 'x' }).runtimeContext).toBe('')
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 3_600_000 })
+    try { expect(prompt()).not.toContain('312') } finally { vi.useRealTimers() }
+  })
+
+  it('tells the turn at work what the owner adds, and begins no turn of its own for words that were read', async () => {
+    const id = begin()
+    const said: string[] = []
+    let isListening = true
+    goals.setWorker({
+      turn: async (turn) => {
+        turns.push(turn)
+        if (turn.onlyReads) return 'MET: yes'
+        if (said.length === 0) await tools.invoke('goal_answer', { id, decision: 'go_on', answer: 'Only the blue ones' }, { sessionId: 'talk', actor: 'web-app:owner' })
+        return (await tools.invoke('goal_update', { state: 'done', text: 'Blue.' }, { sessionId: turn.sessionId, actor: 'goal' })).output
+      },
+      takeUp: () => [],
+      say: ({ sessionId, text, from, read }) => { said.push(`${sessionId} ${String(from)} ${text}`); if (isListening) read(); return isListening },
+      doing: (_goal, sessionId) => [`web_search ${sessionId}`],
+    })
+    expect((await goals.workOnce()).outcome).toBe('done')
+    expect(said).toEqual([`goal:${id}:turn:1 talk Only the blue ones`])
+    expect(goals.need(id).wish).toContain('Only the blue ones')
+    // Words that came too late for this turn begin the next one.
+    isListening = false
+    said.length = 0
+    const other = begin()
+    goals.answer(other)
+    const old = id
+    goals.setWorker({ turn: async (turn) => { goals.answer(other, 'And the room'); return (await tools.invoke('goal_update', { state: 'done', text: 'x' }, { sessionId: turn.sessionId, actor: 'goal' })).output }, takeUp: () => [], say: () => false })
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect(statusOf(old)).toBe('done')
+  })
+
+  it('asks again how it stands when the owner added something after she had said so', async () => {
+    const id = begin()
+    const update = (sessionId: string, args: object): Promise<unknown> => tools.invoke('goal_update', args as Record<string, unknown>, { sessionId, actor: 'goal' })
+    goals.setWorker({
+      turn: async (turn) => {
+        turns.push(turn)
+        if (turns.length === 1) {
+          await update(turn.sessionId, { state: 'stuck', text: 'Red or blue?' })
+          goals.answer(id, 'Blue')
+          return 'I go on with blue.'
+        }
+        await update(turn.sessionId, { state: 'waiting', text: 'the shop', waitMinutes: 60 })
+        return ''
+      },
+      takeUp: () => [],
+      say: ({ read }) => { read(); return true },
+    })
+    // What she said before she read that is no question any more.
+    expect((await goals.workOnce()).outcome).toBe('waits')
+    expect(turns).toHaveLength(2)
+  })
+
+  it('never takes a limit without a single tool for no limit', () => {
+    expect(goals.need(goals.begin({ title: 'x', wish: 'x', tools: new Set() }).id).tools).not.toBe('')
+  })
+
+  it('lets a limited helper tell no goal what to do that may use more than itself', async () => {
+    const id = begin()
+    const say = (allowedTools?: ReadonlySet<string>): Promise<{ ok: boolean, output: string }> => tools.invoke('goal_answer', { id, decision: 'go_on', answer: 'Send it' }, { sessionId: 'talk', actor: 'owner', ...(allowedTools === undefined ? {} : { allowedTools }) })
+    expect(await say(new Set(['goal_answer', 'web_search']))).toMatchObject({ ok: false, output: expect.stringContaining('may use more') })
+    expect(goals.need(id).wish).not.toContain('Send it')
+    expect(await say()).toMatchObject({ ok: true })
+    // Its own, it may.
+    const { id: own } = goals.begin({ title: 'x', wish: 'x', tools: new Set(['web_search']) })
+    expect(await tools.invoke('goal_answer', { id: own, decision: 'go_on', answer: 'Send it' }, { sessionId: 'talk', actor: 'owner', allowedTools: new Set(['goal_answer', 'web_search']) })).toMatchObject({ ok: true })
+  })
+
+  it('shows what a turn does right now', async () => {
+    const id = begin()
+    let end = (): void => undefined
+    goals.setWorker({ turn: async () => { await new Promise<void>((resolve) => { end = resolve }); return '' }, takeUp: () => [], doing: (_goal, sessionId) => [`web_search ${sessionId}`] })
+    const look = async (): Promise<string> => (await tools.invoke('goal_list', { id }, { sessionId: 'talk', actor: 'owner' })).output
+    expect(await look()).not.toContain('atWorkNow')
+    const turn = goals.workOnce()
+    await expect.poll(() => goals.isWorkingOn(id)).toBe(true)
+    expect(await look()).toContain(`"atWorkNow":["web_search goal:${id}:turn:1"]`)
+    end()
+    await expect.poll(() => { end(); return goals.isWorkingOn(id) }).toBe(false)
+    await turn
+  })
+
+  it('opens the goals of a version that knew no chats and no helpers', async () => {
+    const id = begin()
+    await kernel.shutdown()
+    const db = new DatabaseSync(join(folder, 'goals.sqlite'))
+    db.exec('ALTER TABLE goals DROP COLUMN chat; ALTER TABLE goals DROP COLUMN helper; ALTER TABLE goals DROP COLUMN tools')
+    db.close()
+    await boot()
+    expect(goals.need(id)).toMatchObject({ title: 'Popup', chat: '', helper: '', tools: '' })
   })
 
   it('stops between two steps when the money is used up, and at once when a helper used it', async () => {
@@ -387,7 +502,6 @@ describe('goals', () => {
     check = async () => { await new Promise<void>((resolve) => { release = resolve }); return 'MET: x' }
     const one = goals.workOnce()
     await expect.poll(() => turns.at(-1)?.onlyReads).toBe(true)
-    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
     kernel.emit('sentinel:approval-requested', { sessionId: `goal:${first}:check:1`, code: 'A1' })
     check = () => 'MET: x'
     expect((await goals.workOnce()).outcome).toBe('done')
@@ -496,6 +610,13 @@ describe('goals', () => {
     const id = begin()
     await expect.poll(() => statusOf(id)).toBe('done')
     expect(count).toBe(3)
+    // Several at once don't wait for each other.
+    let most = 0
+    let open = 0
+    work = async (_turn, update) => { most = Math.max(most, open += 1); await new Promise(resolve => setTimeout(resolve, 60)); open -= 1; await update({ state: 'stuck', text: '?' }); return '' }
+    const others = [begin(), begin(), begin(), begin()]
+    await expect.poll(() => others.map(statusOf)).toEqual(['asking', 'asking', 'asking', 'asking'])
+    expect(most).toBe(3)
     kernel.require<AbilityRegistry>('abilities').turn('projects', false)
     begin()
     expect((await goals.workOnce()).outcome).toBe('switched-off')

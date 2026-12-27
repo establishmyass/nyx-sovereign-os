@@ -70,5 +70,6 @@ describe('i18n', () => {
     expect(t('Message Nyx', 'zh')).toBe('给 Nyx 发消息')
     expect(t('Asking Anthropic…', 'zh')).toBe('正在测试 Anthropic…')
     expect(t('3 waiting for you', 'zh')).toBe('3 项等待处理')
+    expect(t('Name: Scout\nJob: Look things up.\nMay use: everything that Nyx may use\nLimit for a day: none', 'zh')).toBe('名字：Scout\n职责：Look things up.\n可以使用：Nyx 能用的全部\n每日限额：无')
   })
 })

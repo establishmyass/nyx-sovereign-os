@@ -24,6 +24,7 @@ export { isBareZone, isTimeZone, ownerTime, readClock, readOwnerTime, zoneName, 
 export { ReceivedFiles } from './received-files.ts'
 export { AgentSessionStore, repairToolTranscript, type PlanTrigger, type ScheduleKind, type ScheduledTaskRecord, type SessionRecord, type StoredMessageRecord } from './session-store.ts'
 export { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry, type SkillInput } from './skills.ts'
+export { withoutSources } from './sources.ts'
 export { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 export { THINKS, readThinks, thinksOf, workFor, type Thinks } from './thinking.ts'
 export { ALWAYS_THERE, searchToolSchemas } from './tool-router.ts'
