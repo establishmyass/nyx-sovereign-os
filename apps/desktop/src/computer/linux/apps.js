@@ -19,7 +19,7 @@ export function readCommand(text) {
   const parts = []
   for (const [, quoted, plain] of text.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g)) {
     if (quoted !== undefined) parts.push(quoted.replace(/\\(.)/g, '$1'))
-    else if (plain !== undefined && !/^%[a-zA-Z]$/.test(plain)) parts.push(plain.replaceAll('%%', '%').replace(/%[a-zA-Z]/g, ''))
+    else if (plain !== undefined && !/^%[a-zA-Z]$/.test(plain)) parts.push(plain.replace(/%(.)/g, (_, sign) => sign === '%' ? '%' : ''))
   }
   return parts
 }
