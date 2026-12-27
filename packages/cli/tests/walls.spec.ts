@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineTool } from '@nyx-os/kernel'
 import { totpCode, totpStep } from '../../auth/src/totp.ts'
 import { createNyxOs, type NyxOsBootOptions, type NyxOsInstance } from '../src/index.ts'
 
@@ -142,17 +143,21 @@ describe('her programs on a computer without a container', () => {
     await boot()
     const home = join(folder, 'home')
     os.vault.setSecret('SOME_KEY', 'a-key-of-the-owner')
+    // Without a browser the step would end before anybody looks at where it leads.
+    os.tools.register(defineTool({ name: 'browser', description: 'x', parameters: { op: { type: 'string' }, url: { type: 'string' } }, execute: () => 'opened' }))
     const forbidden: [string, object][] = [
       ['bash_exec', { command: `cat ${home}/.master.key` }], ['bash_exec', { command: breakIn() }], ['bash_exec', { command: 'nyx auth add-device Mine' }], ['bash_exec', { command: `cd x; nyx --home y auth add-device Mine` }], ['bash_exec', { command: 'cat $NYX_HOME/settings.json' }],
       ['process_manage', { op: 'start', command: `sqlite3 ${home}/state/auth.sqlite .dump` }],
       ['fs_read', { path: join(home, 'settings.json') }], ['fs_write', { path: join(home, 'settings.json'), content: '{}' }], ['fs_list', { path: home }], ['fs_search', { path: folder, query: 'a-key' }], ['git_ops', { op: 'status', cwd: join(home, 'state') }],
-      ['browser', { op: 'open', url: `http://localhost:${os.http.port}/settings` }],
+      ...['localhost', '0.0.0.0', '127.0.0.2', 'x.localhost', '[::ffff:127.0.0.1]'].map((name): [string, object] => ['browser', { op: 'open', url: `http://${name}:${os.http.port}/settings` }]),
     ]
     for (const [tool, args] of forbidden) {
       const { ok, output } = await use(tool, args)
       if (tool === 'fs_search') expect(output).not.toContain('settings.json')
-      else expect({ ok, isRefused: /Only the owner|No tool opens that|not reachable|browser/.test(output) }, `${JSON.stringify(args)}: ${output}`).toEqual({ ok: false, isRefused: true })
+      else expect({ ok, isRefused: (tool === 'browser' ? /This is the app itself/ : /Only the owner|No tool opens that/).test(output) }, `${JSON.stringify(args)}: ${output}`).toEqual({ ok: false, isRefused: true })
     }
+    // Another program of this computer is no part of Nyx.
+    expect((await use('browser', { op: 'open', url: 'http://localhost:1/' })).output).toContain('opened')
     expect(os.auth.listDevices()).toEqual([])
     await vi.waitFor(() => { expect(os.sentinel.verifyAuditChain().ok).toBe(true) })
   })
