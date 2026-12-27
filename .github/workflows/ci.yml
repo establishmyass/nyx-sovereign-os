@@ -21,6 +21,11 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      # A lost right to run once kept everybody from installing her. These are called by their name, on servers and in here.
+      - name: Every script that others call can be run
+        run: |
+          lost="$(git ls-files -s | awk '$1 == "100644" { print $4 }' | grep -E '^(deploy|scripts|apps/android/tests)/' | xargs -d '\n' grep -lE -m1 '^#!.*(ba)?sh$' || true)"
+          if [ -n "$lost" ]; then echo "These lost the right to run. Give it back with git update-index --chmod=+x:"; echo "$lost"; exit 1; fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm run verify:pure
       - run: pnpm run lint
@@ -182,15 +187,12 @@ jobs:
       - run: pnpm run build
       - run: sudo ln -sf "$(which node)" /usr/local/bin/node
       - run: sudo ./deploy/vps/install.sh --mode systemd
-      - name: She answers, and the owner can set a password
-        run: |
-          for i in $(seq 20); do curl -fsS http://127.0.0.1:3080/api/health && break; sleep 1; done
-          sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js auth setup-link | grep -q '/setup#token='
-          sudo systemctl restart sovereign && sleep 3 && systemctl is-active sovereign
+      - name: The owner is set up in the terminal, and signs in
+        run: node scripts/check-service.mjs
       - if: failure()
         run: sudo journalctl -u sovereign --no-pager -n 100
 
-  # The one line setup, pasted into a new Ubuntu or Debian over SSH, with a restart, an update and a domain afterwards.
+  # The one line setup, pasted into a new Ubuntu or Debian over SSH, with a domain, a restart and an update.
   one-line:
     strategy:
       fail-fast: false

@@ -11,10 +11,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
+import { makeOwner } from '../../../scripts/make-owner.mjs'
 
 const [program = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
-const TOKEN = 'a-token-for-this-check-only'
 const PASSWORD = 'quiet moon over water'
 const folder = mkdtempSync(join(tmpdir(), 'nyx-installed-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -56,18 +56,16 @@ const talkTo = async (address) => {
     line.send(JSON.stringify({ id, method, params }))
   }) }
 }
-const post = async (path, body) => (await fetch(`http://127.0.0.1:${PORT}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()
 
-const server = start(process.execPath, [fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url)), 'up', '--port', String(PORT)], {
-  NYX_HOME: join(folder, 'server'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN,
+const nyx = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url))
+const { secret, usedStep } = await makeOwner(process.execPath, [nyx, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'server') })
+const server = start(process.execPath, [nyx, 'up', '--port', String(PORT)], {
+  NYX_HOME: join(folder, 'server'), NYX_WORKSPACE: join(folder, 'work'),
 })
 const appArgs = [`--user-data-dir=${join(folder, 'app')}`, '--remote-debugging-port=9333']
 let app
 try {
   await until('The start of the server', async () => (await fetch(`http://127.0.0.1:${PORT}/api/health`)).ok)
-  const draft = await post('/api/auth/setup/start', { token: TOKEN })
-  const usedStep = totpStep()
-  await post('/api/auth/setup/finish', { token: TOKEN, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, usedStep) })
   console.log(`ok  the server runs on ${process.platform}`)
 
   app = start(program, appArgs)
@@ -97,7 +95,7 @@ try {
 
   // A code works once, so wait for the next one.
   while (totpStep() <= usedStep) await wait(300)
-  await signIn.run(`document.querySelector('#password').value = ${JSON.stringify(PASSWORD)}; document.querySelector('#code').value = '${totpCode(draft.secret, totpStep())}'; document.querySelector('button[type=submit]').click()`)
+  await signIn.run(`document.querySelector('#password').value = ${JSON.stringify(PASSWORD)}; document.querySelector('#code').value = '${totpCode(secret, totpStep())}'; document.querySelector('button[type=submit]').click()`)
   const nyx = await open(`localhost:${PORT}/`)
   await until('The chat', () => nyx.run('document.querySelector(".composer textarea") !== null'))
   await wait(800)

@@ -94,9 +94,9 @@ describe('@nyx-os/cli', () => {
       const res = await fetch(`${os!.http.baseUrl}${path}`, { method: 'POST', body: JSON.stringify(body) })
       return { status: res.status, data: await res.json() as Record<string, string>, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
     }
-    const offer = await post('/api/auth/setup/start', { token: 'cli-test-tok' })
-    const code = totpCode(offer.data.secret ?? '', totpStep())
-    const done = await post('/api/auth/setup/finish', { token: 'cli-test-tok', draftId: offer.data.draftId, password: 'quiet moon over water', code })
+    const { draftId, secret } = os.auth.beginLocalSetup()
+    await os.auth.completeLocalSetup({ draftId, password: 'quiet moon over water', code: totpCode(secret, totpStep()) })
+    const done = await post('/api/auth/sign-in', { password: 'quiet moon over water', code: totpCode(secret, totpStep() + 1) })
     expect(done.status).toBe(200)
 
     const chats = (headers: Record<string, string>): Promise<number> => fetch(`${os!.http.baseUrl}/api/sessions`, { headers }).then(res => res.status)

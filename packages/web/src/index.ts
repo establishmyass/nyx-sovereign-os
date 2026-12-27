@@ -39,11 +39,11 @@ import { registerWayOutRoutes } from './way-out-routes.ts'
 import { registerSetupRoutes } from './setup-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
-export { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, tiersOf } from './model-choice.ts'
+export { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, thinksWith, tiersOf } from './model-choice.ts'
 export { PluginDesk, readPasted, wordsForTrouble, wordsOfCommand, type AddAnswer, type PluginView } from './plugin-desk.ts'
-export { PLUGIN_PICKS, SKILL_PICKS, type PluginPick, type SkillPick } from './ready-made.ts'
+export { PLUGIN_PICKS, SKILL_PICKS, giveReadySkills, type PluginPick, type SkillPick } from './ready-made.ts'
 export { helloOnTelegram } from './setup-routes.ts'
-export { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
+export { OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
 
 export interface NyxWebOptions {

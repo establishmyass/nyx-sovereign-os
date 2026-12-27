@@ -90,7 +90,7 @@ async function connect(app, refresh) {
 /** @param {any} app @param {() => unknown} refresh */
 function open(app, refresh) {
   const name = APPS[app.channel] ?? ''
-  if (app.channel === 'telegram' && (!app.connected || app.allowedCount === 0)) { go('/what-works?step=telegram'); return }
+  if (app.channel === 'telegram' && (!app.connected || app.allowedCount === 0)) { go('/connections?part=telegram'); return }
   if (!app.connected) { void connect(app, refresh); return }
   chooseFrom({ title: name, options: [
     ['edit', 'Change the keys or the accounts', () => connect(app, refresh)],

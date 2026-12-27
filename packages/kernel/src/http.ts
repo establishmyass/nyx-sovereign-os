@@ -186,10 +186,8 @@ export class NyxHttpServer {
     this.requestedPort = options.port ?? 3080
     this.maxFailedAuthPerMinute = Math.max(1, Math.floor(options.maxFailedAuthPerMinute ?? 25))
     this.trustProxy = options.trustProxy ?? false
-    const provided = options.authToken ?? process.env.NYX_AUTH_TOKEN ?? process.env.SOVEREIGN_AUTH_TOKEN
-    this.authTokenValue = provided !== undefined && provided.trim().length > 0
-      ? provided.trim()
-      : randomBytes(32).toString('base64url')
+    const provided = options.authToken?.trim() ?? ''
+    this.authTokenValue = provided !== '' ? provided : randomBytes(32).toString('base64url')
   }
 
   get authToken(): string {

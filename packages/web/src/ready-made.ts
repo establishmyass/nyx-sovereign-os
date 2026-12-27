@@ -1,8 +1,11 @@
 /**
- * What the owner can pick instead of writing it: plugins of services that many people use, and skills for jobs that
- * come up often. The setup on the server and the app offer the same ones. Nothing here is on before it is picked.
+ * What the owner needn't write: plugins of services that many people use, which are off until they are picked, and skills
+ * for jobs that come up often, which a new Nyx has from the start.
  * @module @nyx-os/web/ready-made
  */
+
+import type { NyxAgentService } from '@nyx-os/agent'
+import type { SettingsStore } from '@nyx-os/kernel'
 
 export interface PluginPick {
   readonly id: string
@@ -108,3 +111,16 @@ Don't order anything. Check prices again on the day of buying.`,
 4. Change something only after a yes, then look again and say whether it helped.`,
   },
 ]
+
+/** Put a ready skill into her folder, where the owner can change it like any other. */
+export const takeSkill = (agent: NyxAgentService, { name, about, when, steps }: SkillPick): string => agent.saveSkill(undefined, { name, description: `${about}. ${when}`, stepsMarkdown: steps }).slug
+
+/** The name of the setting that says that she had her chance to get them. */
+const GIVEN = 'readySkillsGiven'
+
+/** A new Nyx gets the ready skills once. What the owner deletes stays deleted, and a home that was in use is left as it is. */
+export function giveReadySkills(agent: NyxAgentService, settings: SettingsStore): void {
+  if (settings.get(GIVEN) === true) return
+  if (agent.listSkills().length === 0 && agent.listSessions(1).length === 0) for (const pick of SKILL_PICKS) takeSkill(agent, pick)
+  settings.set(GIVEN, true)
+}

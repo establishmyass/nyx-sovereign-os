@@ -16,8 +16,7 @@ function compare(before, after) {
   return h('div.compare', {}, gone.map(line => h('del', {}, line)), added.map(line => h('ins', {}, line)))
 }
 
-/** @param {(count: number) => void} [onCount] how many she has, each time that is known */
-export function skillsPart(onCount) {
+export function skillsPart() {
   let closed = false
   const list = h('div.card')
   const ready = h('div')
@@ -74,7 +73,6 @@ export function skillsPart(onCount) {
     try {
       await load('/api/crew', (data) => {
         if (closed) return
-        onCount?.(data.playbooks.length)
         list.replaceChildren(...data.changes.map(changeCard), ...data.playbooks.map((/** @type {any} */ item) => h('button.row', { type: 'button', onclick: guarded(() => editSkill(item)) },
           h('span.main', {}, h('b.short', { dir: 'auto' }, item.name), h('small.short', { dir: 'auto' }, item.description)), icon('arrow'))))
         const open = data.picks.filter((/** @type {any} */ pick) => !pick.isAdded)

@@ -201,9 +201,10 @@ describe('backups', () => {
       const res = await fetch(`${nyx.http.baseUrl}${path}`, { method: 'POST', headers: { cookie }, body: JSON.stringify(body) })
       return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
     }
-    const { data: offer } = await post('/api/auth/setup/start', { token: 'start-token-0123456789' })
     const password = 'quiet moon over water'
-    const { data: { recoveryCodes: [recovery] }, cookie } = await post('/api/auth/setup/finish', { token: 'start-token-0123456789', draftId: offer.draftId, password, code: totpCode(offer.secret, totpStep()) })
+    const { draftId, secret } = nyx.auth.beginLocalSetup()
+    const [recovery] = await nyx.auth.completeLocalSetup({ draftId, password, code: totpCode(secret, totpStep()) })
+    const { cookie } = await post('/api/auth/sign-in', { password, code: totpCode(secret, totpStep() + 1) })
     expect((await post('/api/backup/copy', { passphrase: PHRASE })).status).toBe(401)
     expect((await post('/api/backup/copy', { passphrase: 'short', password, code: recovery }, cookie)).data.error).toContain('12 characters')
     // 401 would tell the app that it is signed out.

@@ -235,6 +235,7 @@ function voicePage({ voice, persona }, refresh) {
 /** Where her server answers, for the phone. @param {() => boolean} isClosed */
 function addressPage(isClosed) {
   const card = h('div.card')
+  const phone = h('div')
   async function show() {
     const data = await call('/api/address').catch(() => undefined)
     if (isClosed()) return
@@ -266,7 +267,9 @@ function addressPage(isClosed) {
     card.replaceChildren(
       row({ title: data.domain === '' && (data.canChange || data.url === '') ? 'No domain yet' : data.url, sub: about, ...data.canChange ? { value: data.domain === '' ? 'Set' : 'Change', onclick: change } : {} }),
       data.domain === '' ? '' : row({ title: 'Test the address', sub: result, onclick: test }))
+    phone.replaceChildren(data.qr === '' ? '' : group('On your phone', h('div.scan', {}, h('img', { alt: 'QR code with her address', src: `data:image/svg+xml,${encodeURIComponent(data.qr)}` }), h('ol.steps', {},
+      h('li', {}, 'Scan this with the camera of your phone.'), h('li', {}, 'Sign in with your password and a code from your authenticator app.'), h('li', {}, 'There, open Settings and choose "Install the app". Then turn on the alerts.')))))
   }
   void show()
-  return [h('section.group', {}, card)]
+  return [h('section.group', {}, card), phone]
 }
