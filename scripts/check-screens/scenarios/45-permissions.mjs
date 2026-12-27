@@ -14,7 +14,10 @@ export default async function ({ page, api, until }) {
       await until('The own choice counts', async () => (await groupOf('messages')).choice === 'deny')
       await page.press('Turbo', 'main')
       await until('Turbo counts', async () => (await now()).active === 'turbo')
-      if ((await groupOf('messages')).choice !== 'deny' || (await groupOf('commands')).choice !== 'allow') throw new Error(`Turbo took the own choice away: ${JSON.stringify(await now())}`)
+      if ((await groupOf('messages')).choice !== 'deny' || (await groupOf('sharing')).choice !== 'allow') throw new Error(`Turbo took the own choice away: ${JSON.stringify(await now())}`)
+      // Nothing keeps her programs apart in this check, so no preset lets commands go without a question.
+      if ((await groupOf('commands')).choice !== 'ask') throw new Error('Commands go without a question where nothing keeps them apart.')
+      await page.sees('Nothing keeps them apart here')
       await page.press('Full access', 'main')
       await page.sees('Give her full access?')
       await page.shot('49-full-access')
