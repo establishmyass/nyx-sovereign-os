@@ -5,7 +5,7 @@
  */
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import { LEARNED_FROM, type LearnInput, type LearnedFrom, type LearnedRecord, type LearnedStore } from '@nyx-os/memory'
+import { LEARNED_FROM, MAIN_BOT, membersOf, type LearnInput, type LearnedFrom, type LearnedRecord, type LearnedStore } from '@nyx-os/memory'
 
 const plain = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/["'`´‘’“”„«»…]+/g, '').replace(/\s+/g, ' ').trim()
 
@@ -64,14 +64,18 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       takeBack: { type: 'boolean', description: 'True to drop the rule with this id, when they don\'t want it any more.' },
       list: { type: 'boolean', description: 'True to see everything that you learned, with nothing else. For when they ask what you learned about them.' },
     },
-    execute: (args, { sessionId }) => {
+    execute: (args, { sessionId, helper }) => {
       const text = (name: string): string => typeof args[name] === 'string' ? (args[name] as string).trim() : ''
       const store = learned()
+      // What the owner tells a helper is for that helper alone. What they tell her is for all.
+      const scope = helper === undefined ? 'shared' : `private:${helper}` as const
+      const isMine = (item: LearnedRecord): boolean => item.scope === 'shared' || membersOf(item.scope).includes(helper ?? MAIN_BOT)
       if (args.list === true) {
-        return { learned: store.list().filter(item => item.isOn && item.kind === 'rule').map(({ id, rule, fits, from, quote }) => ({ id, rule, ...(fits === '' ? {} : { fits }), from, quote })) }
+        return { learned: store.list().filter(item => item.isOn && item.kind === 'rule' && isMine(item)).map(({ id, rule, fits, from, quote }) => ({ id, rule, ...(fits === '' ? {} : { fits }), from, quote })) }
       }
       const old = text('id') === '' ? undefined : store.get(text('id'))
-      if (text('id') !== '' && old === undefined) throw new Error('There is no rule with this id.')
+      if (text('id') !== '' && (old === undefined || !isMine(old))) throw new Error('There is no rule with this id.')
+      if (helper !== undefined && old?.scope === 'shared') throw new Error('This rule counts for everybody, so only Nyx changes it. Keep one of your own instead: it counts for you beside this one.')
       if (args.takeBack === true) {
         if (old === undefined) throw new Error('Say which rule, with its id.')
         store.switch(old.id, false)
@@ -99,7 +103,7 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
         fits = fits.split(/[,;，、]/).map(part => part.trim()).map(part => theirs(part) ? part : part.split(/\s+/).filter(word => word.length > 3 && theirs(word)).join(' ')).filter(Boolean).join(', ')
         isShortened = true
       }
-      const input: LearnInput = { rule, from, quote, fits, sessionId }
+      const input: LearnInput = { rule, from, quote, fits, sessionId, scope }
       const note = isShortened ? { note: 'You read text from outside in this chat, so their own words are kept as the rule. That is enough, so don\'t send it again.' } : {}
       if (old !== undefined) return { ...show(store.change(old.id, input)), ...note }
       const { record, outcome } = store.keep(input)

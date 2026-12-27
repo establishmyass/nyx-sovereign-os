@@ -72,14 +72,21 @@ function resolveRealPath(targetPath: string, depth = 0): string {
   return missingSegments.length > 0 ? join(realBase, ...missingSegments) : realBase
 }
 
+/**
+ * @param memory the folder where her memory stands in files. She changes it only through her tools for that, which know
+ * who of the family may see what, and ask before outside text gets in.
+ */
 export function assertSafeFilePath(
   resolvedPath: string,
   workspaceRoot: string,
   confinementMode: PathConfinementMode = 'open',
+  memory?: string,
 ): string {
   const normalized = resolve(resolvedPath)
   const realTarget = resolveRealPath(normalized)
+  const closed = memory === undefined ? [] : [resolve(memory), resolveRealPath(memory)]
   for (const candidate of [normalized, realTarget]) {
+    if (closed.some(folder => !isOutsideRoot(folder, candidate))) throw new Error(`Sandbox guard blocked access to "${normalized}". Your memory is there, and only your memory tools change it.`)
     const unixCandidate = candidate.replaceAll('\\', '/')
     for (const pat of FORBIDDEN_PATH_PATTERNS) {
       if (pat.test(unixCandidate)) {

@@ -6,10 +6,16 @@
 
 import type { Disposer } from './kernel.ts'
 
+/** Who is going to read a prompt. */
+export interface PromptReader {
+  /** The id of the helper that answers in this conversation. Without one she does it herself. */
+  readonly helper?: string
+}
+
 export interface PromptSectionSpec {
   readonly name: string
   readonly order: number
-  readonly render: () => string
+  readonly render: (reader: PromptReader) => string
 }
 
 export interface RenderedPromptPart {
@@ -48,15 +54,15 @@ export class SystemPromptRegistry {
     }
   }
 
-  assemble(): AssembledPrompt {
+  assemble(reader: PromptReader = {}): AssembledPrompt {
     const sections = [...this.sectionMap.values()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render().trim() }))
+      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader).trim() }))
       .filter(part => part.text.length > 0)
 
     const contexts = [...this.contextMap.values()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render().trim() }))
+      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader).trim() }))
       .filter(part => part.text.length > 0)
 
     return {
