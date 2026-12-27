@@ -6,7 +6,7 @@ import { openBus, variant } from './dbus.js'
 /** @typedef {import('../driver.js').Area} Area */
 /** @typedef {{ bus: string, path: string }} Ref */
 /** @typedef {{ ref: Ref, pid: number, name: string }} Program */
-/** @typedef {{ ref: Ref, role: number, name: string, states: number[], faces: string[], area: Area, children: Node[] }} Node */
+/** @typedef {{ ref: Ref, role: number, name: string, states: number[], faces: string[], area: Area, words: string, children: Node[] }} Node `words` where the name is empty and only the text says it */
 /** @typedef {{ things: Thing[], takesSecret: boolean, focus: Ref | undefined }} Page `takesSecret` for what is typed now */
 
 const FACE = 'org.a11y.atspi'
@@ -33,6 +33,8 @@ const TO_PRESS = { 7: 'checkbox', 8: 'menu item', 11: 'list to choose from', 13:
 const TO_FILL = { 40: 'password field', 52: 'number field', 60: 'terminal', 61: 'text field', 77: 'text field', 79: 'text field' }
 /** @type {Record<number, string>} */
 const TO_READ = { 2: 'message', 27: 'image', 29: 'text', 42: 'progress', 54: 'text', 73: 'text', 81: 'text', 83: 'heading', 101: 'message', 102: 'message', 116: 'text' }
+/** Browsers give these no name, only a text. */
+const WORDY = new Set([29, 32, 56, 73, 81, 85, 105, 116, 122, 123])
 /** These hold others, and the keyboard on one of them is on no field. */
 const HOLDERS = new Set([ROLE.frame, 16, 31, 34, 38, 55, 63, 65, 66, ROLE.window, 82, 94, 95, 96, 98])
 /** A page or a letter that can be written in is a field as well. */
@@ -45,9 +47,11 @@ const CHOSEN = new Set([13, 26, 32, 56, 91])
 const BUTTONS = new Set([43, 62, 129])
 const PRESSES = ['click', 'press', 'push', 'jump', 'toggle', 'check', 'uncheck', 'switch', 'select', 'open', 'activate', 'dodefault', 'do default', 'invoke', 'showmenu', 'expand or contract', 'expand', 'collapse']
 /** The name of a field where a password or a code belongs. Better one too many. */
+const CODE = /^(?:(?:enter|type|your|the|login|sign-?in|sms|e-?mail|\d-digit) +)*code\W*$/i
 const SECRET = /passwor[dt]|pass ?(?:phrase|code)|\b(?:pin|otp|totp|2fa|mfa|cvc|cvv)\b|one.?time|(?:security|verification|confirmation|recovery) (?:code|key)|contrase(?:ñ|n)a|mot de passe|kennwort|senha|пароль|密[码碼]|口令|[验驗][证證][码碼]|パスワード|暗証番号|비밀번호/i
 /** What a program in a terminal asks when it wants one. */
 const ASKS_SECRET = /(?:passwor[dt]|pass ?(?:phrase|code)|\bpin\b|\botp\b|code|kennwort|密[码碼]|口令|パスワード)[^\n]{0,80}[:：?]\s*$/i
+const isSecretName = (/** @type {string} */ name) => SECRET.test(name) || CODE.test(name)
 const HIDDEN = /^[•●∙⬤⚫*]+$/
 /** Stands in a text for something that is no letter, such as a picture. */
 const NO_LETTER = String.fromCodePoint(0xfffc)
@@ -58,6 +62,8 @@ const has = (states, which) => ((states[which >> 5] >>> (which & 31)) & 1) === 1
 export const keyOf = ({ bus, path }) => `${bus}${path}`
 /** @param {string} key @returns {Ref} */
 export const refOf = (key) => { const at = key.indexOf('/'); return { bus: key.slice(0, at), path: key.slice(at) } }
+/** What it is when it can be written in, such as also a list to choose from that takes words. @param {{ role: number, states: number[], faces: string[] }} node */
+const fieldKind = ({ role, states, faces }) => TO_FILL[role] ?? (has(states, STATE.editable) && faces.includes('Text') && (PAPERS.has(role) || role === ROLE.list) ? 'text field' : undefined)
 const flat = (/** @type {string} */ text) => text.replaceAll(NO_LETTER, '').replace(/\s+/g, ' ').trim()
 
 /** Where the bus of the owner's desktop is. */
@@ -138,8 +144,9 @@ export async function openTree(session) {
         (has(states, STATE.manages) ? property(ref, 'Accessible', 'ChildCount').catch(() => Infinity) : Promise.resolve(0)).then(many => many > MOST_CHILDREN ? undefined : childrenOf(ref)).catch(() => undefined),
       ])
       if (refs === undefined) isWhole = false
-      const children = (await Promise.all((refs ?? []).slice(0, MOST_CHILDREN).map(child => node(child, false)))).filter(child => child !== undefined)
-      return { ref, role, name: String(name), states, faces: faces.map((/** @type {string} */ face) => face.slice(FACE.length + 1)), area, children }
+      const isWordy = name === '' && WORDY.has(role) && faces.includes(`${FACE}.Text`) && !has(states, STATE.editable)
+      const [words, children] = await Promise.all([isWordy ? textOf(ref).catch(() => '') : '', Promise.all((refs ?? []).slice(0, MOST_CHILDREN).map(child => node(child, false)))])
+      return { ref, role, name: String(name), states, faces: faces.map((/** @type {string} */ face) => face.slice(FACE.length + 1)), area, words: flat(words), children: children.filter(child => child !== undefined) }
     }
     return { node: await node(top, true), isWhole }
   }
@@ -183,9 +190,9 @@ export async function openTree(session) {
     /** @type {Thing[]} */
     const things = []
     /** The words inside of something that has no name of its own. @param {Node} node @returns {string[]} */
-    const inside = node => node.children.flatMap(child => [...(TO_READ[child.role] === undefined ? [] : [flat(child.name)]), ...inside(child)]).filter(Boolean)
+    const inside = node => node.children.flatMap(child => [...(TO_READ[child.role] === undefined ? [] : [flat(child.name) || child.words]), ...inside(child)]).filter(Boolean)
     /** @param {Node} node @returns {boolean} */
-    const hasField = node => TO_FILL[node.role] !== undefined || node.children.some(hasField)
+    const hasField = node => fieldKind(node) !== undefined || node.children.some(hasField)
     /** A button beside it that shows the password says what the field is for. @param {Node | undefined} row @param {number} deep @returns {boolean} */
     const hasReveal = (row, deep = 0) => row !== undefined && deep < 4 && row.children.some(child => ([43, 62, 27].includes(child.role) && SECRET.test(child.name)) || (!hasField(child) && hasReveal(child, deep + 1)))
     /** What a button, a switch or a tab says beside its name. @param {Node} node */
@@ -202,8 +209,8 @@ export async function openTree(session) {
     async function walk(node, above) {
       const { ref, role, states, faces } = node
       const isPaper = PAPERS.has(role) && has(states, STATE.editable)
-      const fills = TO_FILL[role] ?? (isPaper ? 'text field' : undefined)
-      const kind = fills ?? TO_PRESS[role] ?? TO_READ[role]
+      const fills = fieldKind(node)
+      const kind = fills ?? TO_PRESS[role] ?? TO_READ[role] ?? (node.words === '' ? undefined : 'text')
       let { said, isSecret, field } = above
       const at = things.length
       const area = hasPlaces && node.area.width > 0 && node.area.height > 0 ? node.area : undefined
@@ -211,7 +218,7 @@ export async function openTree(session) {
       if (fills !== undefined && field === undefined) {
         const name = flat(node.name) || await labelOf(ref)
         const label = name === '' && things.at(-1)?.kind === 'text' ? things.at(-1)?.name ?? '' : name
-        isSecret ||= role === ROLE.password || SECRET.test(label) || above.rows.some(row => hasReveal(row))
+        isSecret ||= role === ROLE.password || isSecretName(label) || above.rows.some(row => hasReveal(row))
         // GTK 4 gives away what an old kind of field hides, and doesn't say that it hides it. So without any name nobody can tell.
         isSecret ||= label === '' && role === ROLE.text && !has(states, STATE.manyLines) && await isNewGtk(ref)
         let value = !isSecret && faces.includes('Text') ? await textOf(ref).catch(() => '') : ''
@@ -222,7 +229,7 @@ export async function openTree(session) {
         said = name
       } else if (fills === undefined && kind !== undefined && !(BUTTONS.has(role) && flat(node.name) === above.button) && !(CHOSEN.has(role) && hasField(node))) {
         const isRead = TO_PRESS[role] === undefined
-        const name = flat(node.name) || (isRead ? '' : inside(node).slice(0, 4).join(', '))
+        const name = flat(node.name) || node.words || (isRead ? '' : inside(node).slice(0, 4).join(', ') || await labelOf(ref))
         const value = await stateOf(node)
         // What stands on a button is not said a second time.
         if (!isRead || (name !== '' && !said.includes(name) && things.at(-1)?.name !== name)) things.push({ key: keyOf(ref), kind, name, ...(value === '' ? {} : { value }), ...(area === undefined ? {} : { area }) })
