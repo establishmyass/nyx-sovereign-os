@@ -29,12 +29,6 @@ const isChat = (sessionId: string): boolean => !HERS.some(start => sessionId.sta
 export const reaches = ({ work, chats }: Pick<Reach, 'work' | 'chats'>, sessionId: string): boolean =>
   (chats && isChat(sessionId)) || work.some(root => sessionId === root || sessionId.startsWith(`${root}:`))
 
-/** The work that a conversation is a part of: all turns of a goal, or the chat that a helper works for. */
-export function workOf(sessionId: string): string {
-  const own = sessionId.replace(/:sub:.*$/s, '')
-  return /^goal:[^:]+/.exec(own)?.[0] ?? own
-}
-
 /** Words that stand in nearly every message, so they say nothing about what is looked for. */
 const FILLERS = new Set('a an the this that these those and or but of to in on at for from with by about as is are was were be been am do does did have has had can could will would shall should may might i me my you your we us our he him his she her it its they them their what which who when where why how there here then than so if not no yes just please tell say said'.split(' '))
 const MOST_WORDS = 16

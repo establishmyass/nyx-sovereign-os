@@ -274,13 +274,17 @@ export function evaluatePolicyRules(
   return found
 }
 
-/** Rolling-window call-rate circuit breaker preventing runaway tool loops. */
+/**
+ * Slows down a loop that makes one call after the other. Each piece of work is counted for itself, because several go on
+ * side by side, and one that runs away must not stop the others or the chat.
+ */
 export class RateCircuitBreaker {
-  private readonly timestamps: number[] = []
+  /** For each piece of work, when its last calls ran or will run. */
+  private readonly works = new Map<string, number[]>()
   private trips = 0
 
   /**
-   * @param maxCallsPerWindow - maximum allowed tool calls per rolling window.
+   * @param maxCallsPerWindow - so many calls of one piece of work run per rolling window.
    * @param windowMs - rolling window length in milliseconds.
    */
   constructor(
@@ -289,40 +293,38 @@ export class RateCircuitBreaker {
   ) {}
 
   /**
-   * Record one invocation attempt and decide whether the circuit breaker allows it.
-   * @param now - current epoch milliseconds.
-   * @returns `true` if allowed, `false` if tripped.
+   * Give a call its place.
+   * @returns how long it has to wait, or `undefined` when a whole window full of calls waits already.
    */
-  allow(now: number = Date.now()): boolean {
-    const cutoff = now - this.windowMs
-    while (this.timestamps.length > 0 && (this.timestamps[0] ?? 0) <= cutoff) {
-      this.timestamps.shift()
-    }
-    if (this.timestamps.length >= this.maxCallsPerWindow) {
-      this.trips += 1
-      return false
-    }
-    this.timestamps.push(now)
-    return true
+  place(work: string, now: number = Date.now()): number | undefined {
+    this.forgetOld(now)
+    const calls = this.works.get(work) ?? []
+    const before = calls.at(-this.maxCallsPerWindow)
+    const at = Math.max(now, before === undefined ? now : before + this.windowMs)
+    if (at > now) this.trips += 1
+    if (at - now > this.windowMs) return undefined
+    this.works.set(work, [...calls, at])
+    return at - now
   }
 
-  /**
-   * Read current rolling-window utilization and cumulative trip count.
-   * @param now - current epoch milliseconds.
-   * @returns health counters.
-   */
+  private forgetOld(now: number): void {
+    for (const [work, calls] of this.works) {
+      const recent = calls.filter(at => at > now - this.windowMs)
+      if (recent.length === 0) this.works.delete(work)
+      else if (recent.length < calls.length) this.works.set(work, recent)
+    }
+  }
+
+  /** How it stands for the piece of work with the most calls, and how often a call had to wait or was refused. */
   snapshot(now: number = Date.now()): {
     callsInWindow: number
     maxCallsPerWindow: number
     windowMs: number
     trips: number
   } {
-    const cutoff = now - this.windowMs
-    while (this.timestamps.length > 0 && (this.timestamps[0] ?? 0) <= cutoff) {
-      this.timestamps.shift()
-    }
+    this.forgetOld(now)
     return {
-      callsInWindow: this.timestamps.length,
+      callsInWindow: Math.max(0, ...[...this.works.values()].map(calls => calls.length)),
       maxCallsPerWindow: this.maxCallsPerWindow,
       windowMs: this.windowMs,
       trips: this.trips,
