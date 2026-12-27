@@ -221,7 +221,7 @@ export class LiveRuns implements TurnContext {
 
   /**
    * Start a turn without waiting for it. One conversation has one turn at a time. What the owner writes meanwhile is
-   * taken up by the turn at work, also while that one waits for a yes.
+   * taken up by the turn at work, also while that one waits for a yes. Only rooms have no such inbox.
    */
   start(req: AgentChatRequest): { readonly runId: string, readonly sessionId: string, readonly result: Promise<AgentChatResult> | undefined } {
     const { runs, store, teammates } = this.parts
@@ -236,11 +236,16 @@ export class LiveRuns implements TurnContext {
     const session = store.ensureSession({
       ...(req.sessionId === undefined ? {} : { id: req.sessionId }),
       title: req.message.slice(0, 60),
-      role: req.role ?? helper?.role ?? 'coordinator',
+      // A chat that begins with the name of a helper is still hers.
+      role: req.role ?? sentTo?.role ?? 'coordinator',
       ...(req.routeOverride === undefined ? {} : { routeOverride: req.routeOverride }),
       ...(req.audience === undefined ? {} : { audience: req.audience }),
     })
     const audience = resolveAudience(session.id, session.audience, req.audience ?? 'private')
+    // In a room nothing is taken up, so there a new message takes the place of one that waits for a yes.
+    if (audience !== 'private' && isOwnerActor(actor)) {
+      for (const run of this.of(session.id)) if (run.status === 'waiting') run.controller.abort(new Error('The owner wrote something new instead.'))
+    }
     const full = { ...req, sessionId: session.id, actor, audience, ...(helper === undefined ? {} : { teammateId: helper.id }) }
     const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', waitedForBy: req.forRunId ?? req.parentRunId ?? '', durable: req.durable === true, req: full })
     runs.add({
@@ -381,15 +386,18 @@ export class LiveRuns implements TurnContext {
     if (MACHINE_CHATS.test(sessionId) || store.getSession(sessionId)?.audience !== 'private' || text.trim() === '') return false
     const by = helperId === undefined || helperId === '' ? {} : { helperId }
     const run = this.of(sessionId).find(({ status }) => status !== 'queued')
+    const show = (): void => { if (run !== undefined) this.hub.publish(run.id, { type: 'news', text, fromWork, ...by }) }
     const write = (): void => {
       if (store.getSession(sessionId) === undefined) return
       sentinel?.startMarked(marks, sessionId, text)
       store.appendMessage(sessionId, { role: 'assistant', content: text, fromWork, ...by })
-      if (run !== undefined) this.hub.publish(run.id, { type: 'news', text, fromWork, ...by })
       kernel.emit('agent:news', { sessionId })
     }
+    // A step that waits for a yes may stand open for a day. The screen shows the news at once, and she reads them after the step.
+    const isHeldUp = run?.status === 'waiting' && run.beside.size === 0
+    if (run === undefined || run.isIdle || isHeldUp) show()
     if (run === undefined || run.isIdle) write()
-    else run.news.push(write)
+    else run.news.push(isHeldUp ? write : () => { write(); show() })
     return true
   }
 

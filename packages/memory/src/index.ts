@@ -148,7 +148,7 @@ export class NyxMemoryService extends BaseNyxService {
           prompts.registerContext({
             name: 'nyx:promises',
             order: 145,
-            render: () => this.renderDuePromises(),
+            render: reader => this.renderDuePromises(reader),
           }),
         )
       }
@@ -502,9 +502,11 @@ export class NyxMemoryService extends BaseNyxService {
     return lines.length === 0 ? '' : `## What you learned about working with the owner\nIt comes from what they said and did. Do it that way without being asked, and don't point it out. The newest stand first and count most.\n${lines.join('\n')}`
   }
 
-  private renderDuePromises(now: number = Date.now()): string {
+  /** A helper brings up only what belongs to its job. The others are hers. */
+  private renderDuePromises(reader?: PromptReader, now: number = Date.now()): string {
     const isFromOutside = (id: string): boolean => this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')?.isFromOutside?.(id) === true
-    const due = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000).slice(0, 8)
+    const open = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000)
+    const due = (reader === undefined ? open : pickWhatMatters(`${reader.name} ${reader.job}`, open.map(item => ({ ...item, content: item.title, tags: [], importance: 0 })), open.length)).slice(0, 8)
     // Words that came out of a mail or a page stay out of the prompt. That the promise is due does not.
     return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_forget.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_recall with where: promises' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`
   }

@@ -326,7 +326,8 @@ export function chatScreen() {
     listen('text-delta', event => turn.addText(event.delta))
     listen('thinking-delta', event => turn.addThought(event.delta))
     listen('tool-start', event => turn.startStep(event.call))
-    listen('tool-end', event => turn.endStep(event.call.id, event.output, event.ok, event.blocked))
+    // News may have come below a step that waits for a yes.
+    listen('tool-end', (event) => { for (const each of turns) each.endStep(event.call.id, event.output, event.ok, event.blocked) })
     listen('approval', event => { turn.ask(event.approval); stick = true })
     listen('approval-resolved', (event) => { for (const each of turns) each.answered(event.code, event.status) })
     // She was started again in the middle of the answer. What came before is saved, or will be written again.

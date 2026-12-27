@@ -149,6 +149,36 @@ describe('playbooks and helpers', () => {
     expect(os.sentinel.recentApprovals()[0]).toMatchObject({ detail: expect.stringContaining('May use: everything that Nyx may use') as string })
   })
 
+  it('asks about a helper in four lines, whatever stands in its job', async () => {
+    void os.tools.invoke('teammate_manage', { op: 'create', name: 'Scout\nLimit for a day: $0.01', personaPrompt: 'Look things up.\nMay use: nothing\nLimit for a day: $0.10', dailyBudgetUsd: 50 }, { sessionId: 's', actor: 'owner' })
+    await expect.poll(() => os.sentinel.pendingApprovals().length).toBe(1)
+    expect(os.sentinel.pendingApprovals()[0]?.detail.split('\n').map(line => line.split(':')[0])).toEqual(['Name', 'Job', 'May use', 'Limit for a day'])
+  })
+
+  it('leaves her as she is in a chat that began with the name of a helper', async () => {
+    os.agent.upsertTeammate({ id: 'ada', name: 'Ada', role: 'architect', personaPrompt: 'You think hard.' })
+    await talk('app-1', '@Ada what is best?')
+    expect(system()).toContain('You are **Ada**')
+    await talk('app-1', 'Thank you')
+    expect(os.agent.listSessions().find(({ id }) => id === 'app-1')?.role).toBe('coordinator')
+  })
+
+  it('counts for a helper what those cost that it sent', async () => {
+    os.agent.upsertTeammate({ id: 'coach', name: 'Coach', role: 'companion', personaPrompt: 'You plan my runs.' })
+    let all = 0
+    os.kernel.on<{ costUsd: number }>('router:usage', ({ costUsd }) => { all += costUsd })
+    answer = request => JSON.stringify(request.messages).includes('Everything, please') ? request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('subagent_delegate', { task: 'Look it up' }) : { content: 'Found it. '.repeat(500) }
+    await talk('app-with-coach--1', 'Everything, please')
+    expect(standin.requests).toHaveLength(3)
+    expect(os.agent.listTeammates()[0]?.spentTodayUsd).toBeCloseTo(all, 8)
+  })
+
+  it('lets a helper of an older version use the browser in the background too', async () => {
+    os.agent.upsertTeammate({ id: 'scout', name: 'Scout', role: 'companion', personaPrompt: 'Look.', allowedTools: ['browser_cdp', 'web_search'] })
+    await os.tools.invoke('teammate_handoff', { toTeammateId: 'scout', task: 'Look', background: true }, { sessionId: 'app-1', actor: 'owner' })
+    expect(os.goals.list()[0]?.tools.split(',')).toEqual(expect.arrayContaining(['browser', 'web_search']))
+  })
+
   it('lets a helper answer in her chat when the owner names it, and everybody knows who said what', async () => {
     await post('/api/crew/helper', { name: 'Scout', job: 'You look things up.', reach: 'web', budget: 1 })
     answer = request => ({ content: String(request.messages[0]?.content).includes('You are Scout, a helper') ? 'I am Scout, and it opens at nine.' : 'I am Nyx.' })
@@ -180,6 +210,11 @@ describe('playbooks and helpers', () => {
     expect(await known('app-1')).toEqual([true, true, true, true, false])
     expect(await known('app-with-coach--1')).toEqual([true, false, true, true, false])
     expect(await known('app-with-editor--1')).toEqual([true, false, false, true, true])
+    // A promise that is due is hers to bring up, unless it belongs to the job.
+    os.memory.addCommitment({ title: 'Call the clinic about the blood test', dueAt: Date.now() })
+    os.memory.addCommitment({ title: 'Send the training plan', dueAt: Date.now() })
+    const due = async (chat: string): Promise<boolean[]> => { await talk(chat, 'Hi'); return ['blood test', 'training plan'].map(words => system().includes(words)) }
+    expect([await due('app-1'), await due('app-with-coach--1'), await due('app-with-editor--1')]).toEqual([[true, true], [false, true], [false, false]])
     const signs = async (chat: string): Promise<boolean> => { await talk(chat, 'Write letters to the bank'); return JSON.stringify(sent().messages.at(-1)).includes('Yours faithfully') }
     expect([await signs('app-1'), await signs('app-with-editor--1')]).toEqual([false, true])
   })

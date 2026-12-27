@@ -62,6 +62,10 @@ function sanitizeSlug(raw: string): string {
   return raw.normalize('NFD').replace(/\p{M}+/gu, '').replace(/[đĐ]/g, 'd').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || `bot-${randomUUID().slice(0, 6)}`
 }
 
+/** The only tools that a helper may use, by the names of today. Nothing when it may use all. */
+export const toolsOfHelper = ({ allowedTools }: Pick<TeammateRecord, 'allowedTools'>): readonly string[] | undefined =>
+  allowedTools.length === 0 ? undefined : allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool)
+
 /** The helper that a message is for, because it names one: "@Scout look this up", or "Scout, look this up". */
 export function namedIn<Known extends Pick<TeammateRecord, 'name'>>(message: string, helpers: readonly Known[]): Known | undefined {
   const words = message.trim().toLowerCase()
