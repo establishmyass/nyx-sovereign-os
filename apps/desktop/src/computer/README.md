@@ -10,6 +10,7 @@ A driver is the part that touches one system. Each one is a file of its own here
 | `link.js` | The WebSocket to the server: dials out, signs in, dials again |
 | `desk.js` | One session: the owner's hands, Escape twice, the time, the apps, the state of the screen, what came of a step |
 | `picture.js`, `keys.js` | PNG, cutting and comparing. Reading keys. |
+| `mac.js`, `windows.js` | The drivers for macOS and Windows. What they share is in `helper/`. |
 | `computer.js` | All of that put together, without Electron: `pair()` and `connectComputer()` |
 | `app.js`, `overlay.*` | The part in the desktop app: the switch, the key, the menu, the frame around the screen |
 | `linux.js`, `linux/` | The driver for Linux, on X11 and in GNOME on Wayland |
@@ -51,6 +52,14 @@ Everything goes over sockets that the desktop has anyway, so no other program is
 
 GTK 4 gives away what the old kind of field for passwords holds (a `GtkEntry` that hides its letters), and doesn't say that it hides them. When such a field has no name, nobody reads it or writes into it. When it has a name that doesn't sound like a password, she can read it. The fields that GNOME's own programs use say what they are.
 
+## macOS and Windows
+
+Node alone can't see the screen there, so both drivers start two helpers that the system runs: `osascript` with `mac/*.js`, and PowerShell with `windows/*.cs`, which it compiles itself. One of them sees and presses, the other one only hears the owner. So a slow app never keeps the owner's hand from being heard. They speak in lines of JSON with `helper/process.js`, and `helper/pieces.js` cuts each step into small pieces, so that nothing more goes out once the owner takes over.
+
+- **macOS** needs two permissions, Accessibility and Input Monitoring, and Screen Recording only for pictures. macOS asks for them itself the first time. It counts what comes from real mice and keyboards apart from what programs send, and that is how the owner's hand is told from hers. A picture shows only the screen with the window in front.
+- **Windows** needs no permission. What she sends has a sign on it, and all the rest is the owner's. She can't use programs that run as administrator, because Windows lets nobody else press in them. `windows/*.cs` has to stay in C# 5, which is what PowerShell reads.
+- **A see-through sheet over the whole screen** that every click goes through, as some helpers of games lay it, is left out of `windows` on Windows. Otherwise nothing could be seen or pressed below it.
+
 ## Trying it
 
 `tests/support/standin-driver.js` is a whole driver for a system that doesn't exist, and `tests/computer-desk.test.js` shows what `desk.js` does with it. A real driver can stand in its place:
@@ -66,6 +75,8 @@ console.log((await desk.answer({ id: 2, do: 'look', session: 's', picture: true,
 ```
 
 `tests/linux-desktop.mjs` does that on a real X11 desktop that nobody sees, with a program of its own (`tests/support/form.py`).
+
+`tests/real-driver.mjs` does it for macOS and Windows: she opens a simple program, looks, types, presses and stops, and then another hand takes over. It uses the screen that you sit at, so leave it to GitHub's computers. When one of them doesn't give the permission, it says so and tries nothing. The other tests run everywhere: `tests/support/fake-mac.mjs` is as much of a Mac as the scripts touch.
 
 `tests/installed.mjs` tries the installed app on GitHub's computers, on every system. A driver belongs into it too: connect with six digits, answer the app's own question with a real key press, open a program that the system brings, and press something in it. For Linux, `tests/support/use-this-computer.mjs` does it.
 

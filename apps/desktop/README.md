@@ -67,6 +67,11 @@ GNOME on Wayland is stricter, and so a few things are different there:
 - No program can draw over the others, so there is no frame. A message says that she is at it, and it stays until she is done.
 - She gets no pictures and has no mouse. She presses what a program offers by name, and uses the keys for the rest.
 
+**On macOS and Windows:**
+
+- **macOS** asks you to allow Nyx under System Settings, Privacy & Security: Accessibility, Input Monitoring, and Screen Recording for pictures of the screen. Because the app isn't signed, macOS asks again after each new version.
+- **Windows** asks for nothing. She can't use programs that run as administrator.
+
 The app opens the line to your server, and nothing on this computer listens. The key for it lies in the settings of the app, sealed by your system where it can do that.
 
 ## How it stays safe
