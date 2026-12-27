@@ -48,7 +48,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     },
   })
   const reachOf = (allowed: readonly string[]): string => Object.entries(REACH).find(([, tools]) => tools.length === allowed.length && tools.every(tool => allowed.includes(tool)))?.[0] ?? 'own'
-  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, thinks: thinksOf(role), job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), look: lookOf(memory(), id) })
+  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, thinks: thinksOf(role), job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), ...(reachOf(allowedTools) === 'own' ? { tools: allowedTools } : {}), look: lookOf(memory(), id) })
   const showChange = ({ id, slug, name, description, previousMarkdown, proposedMarkdown, reason }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown, reason, description, steps: parseSkillMd(slug, proposedMarkdown, '').stepsMarkdown })
 
   return [

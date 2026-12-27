@@ -14,6 +14,7 @@ import { t } from './i18n.js'
 import { libraryScreen } from './library.js'
 import * as live from './live.js'
 import { createMenu } from './menu.js'
+import { sendOutbox } from './outbox.js'
 import { settingsScreen } from './settings.js'
 import { setupScreen } from './setup.js'
 
@@ -99,6 +100,8 @@ void navigator.storage?.persist?.()
 depth = history.state?.depth ?? 0
 startDesktopAlerts()
 live.on('agent:run', showEnd)
+// What was written without a connection goes out as soon as there is one, also when the chat isn't open any more.
+live.on('online', (online) => { if (online) void sendOutbox() })
 show()
 live.connect()
 void loadHome()

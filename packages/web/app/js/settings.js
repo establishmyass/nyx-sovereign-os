@@ -253,7 +253,7 @@ function addressPage(isClosed) {
       }
       button.disabled = false
     }
-    const about = data.domain !== '' ? 'Your domain' : data.url === '' ? 'Set on the server' : data.canChange ? `You reach her at ${data.url}` : 'Set on the server'
+    const about = data.domain !== '' ? 'Your domain' : data.url === '' ? data.canChange ? 'Only the computer that she runs on reaches her' : 'On the computer where she runs, "nyx setup domain" sets one.' : data.canChange ? `You reach her at ${data.url}` : 'Set on the server'
     card.replaceChildren(
       row({ title: data.domain === '' && (data.canChange || data.url === '') ? 'No domain yet' : data.url, sub: about, ...data.canChange ? { value: data.domain === '' ? 'Set' : 'Change', onclick: change } : {} }),
       data.domain === '' ? '' : row({ title: 'Test the address', sub: result, onclick: test }))
