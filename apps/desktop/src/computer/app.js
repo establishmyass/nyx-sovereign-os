@@ -9,18 +9,21 @@ import { openOverlay } from './overlay.js'
 
 /** The key opens a way to this computer, so it lies there sealed where the system has a place for that. @param {string} key */
 const seal = key => safeStorage.isEncryptionAvailable() ? `sealed:${safeStorage.encryptString(key).toString('base64')}` : `plain:${key}`
-/** @param {string} kept */
+/** Nothing while the system doesn't give it out, such as before the owner unlocked it. @param {string} kept @returns {string | undefined} */
 function unseal(kept) {
-  try { return kept.startsWith('sealed:') ? safeStorage.decryptString(Buffer.from(kept.slice(7), 'base64')) : kept.replace(/^plain:/, '') } catch { return '' }
+  try { return kept.startsWith('sealed:') ? safeStorage.decryptString(Buffer.from(kept.slice(7), 'base64')) : kept.replace(/^plain:/, '') } catch { return undefined }
 }
+const TRY_AGAIN_MS = 15_000
+const LOCKED = 'Your system keeps the key of this computer locked. Unlock its passwords, or turn the switch off and on.'
 
 /**
  * @param {object} options
  * @param {ReturnType<typeof import('../settings.js').openSettings>} options.settings
  * @param {() => Electron.BrowserWindow | undefined} options.window for the question to the owner
  * @param {() => void} options.changed the menu has to change
+ * @param {number} [options.tryAgainMs] how long it waits for a key that the system keeps locked
  */
-export async function openComputer({ settings, window, changed }) {
+export async function openComputer({ settings, window, changed, tryAgainMs = TRY_AGAIN_MS }) {
   // Also trust what the owner's system trusts, such as a certificate of their own network.
   try { tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('default'), ...tls.getCACertificates('system')])]) } catch { /* An older Electron can't. */ }
   const driver = await openDriver()
@@ -30,8 +33,12 @@ export async function openComputer({ settings, window, changed }) {
   /** What she uses now. */
   let apps = ''
   let hands = 'none'
+  /** Set while the key is locked. @type {ReturnType<typeof setTimeout> | undefined} */
+  let waits
 
   async function forget() {
+    clearTimeout(waits)
+    waits = undefined
     settings.set({ computer: { id: '', key: '' } })
     const old = computer
     computer = undefined
@@ -39,9 +46,13 @@ export async function openComputer({ settings, window, changed }) {
   }
   function start() {
     const { server, computer: { id, key } } = settings.get()
+    waits = undefined
     if (driver === undefined || overlay === undefined || server === '' || id === '') return
+    const mine = unseal(key)
+    // The server would turn a wrong key away, and this computer would forget the right one for that.
+    if (mine === undefined) { waits = setTimeout(start, tryAgainMs); return }
     computer = connectComputer({
-      driver, server, id, key: unseal(key), unseen: overlay.unseen,
+      driver, server, id, key: mine, unseen: overlay.unseen,
       show: (shown) => {
         overlay.show(shown)
         const next = shown === undefined ? 'none' : shown.isWithOwner ? 'owner' : 'her'
@@ -59,7 +70,7 @@ export async function openComputer({ settings, window, changed }) {
   return {
     async state() {
       const isOn = settings.get().computer.id !== ''
-      return { canBe: driver !== undefined, isOn, line: computer?.state ?? 'away', missing: isOn && driver !== undefined ? await driver.missing().catch(error => error instanceof Error ? error.message : String(error)) : '' }
+      return { canBe: driver !== undefined, isOn, line: computer?.state ?? 'away', missing: waits !== undefined ? LOCKED : isOn && driver !== undefined ? await driver.missing().catch(error => error instanceof Error ? error.message : String(error)) : '' }
     },
     /** With the six digits. The page only asks: the owner says yes in a window of the app itself. @param {string} code */
     async connect(code) {
@@ -86,6 +97,6 @@ export async function openComputer({ settings, window, changed }) {
         { type: 'separator' },
       ]
     },
-    close: async () => { const old = computer; computer = undefined; await old?.close() },
+    close: async () => { clearTimeout(waits); const old = computer; computer = undefined; await old?.close() },
   }
 }
