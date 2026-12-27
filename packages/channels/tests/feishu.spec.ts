@@ -44,6 +44,13 @@ describe('Feishu without an address on the internet', () => {
     expect(JSON.parse(String(ack?.payload))).toEqual({ code: 200 })
   })
 
+  it('says a word to several messages that were passed on together, which come without their text', async () => {
+    await connected()
+    feishu.write('ou_me', 'merge_forward', { content: 'Merged and Forwarded Message' })
+    await until(() => feishu.said.length === 1)
+    expect(feishu.said[0]?.text).toContain('I can\'t read this kind of message')
+  })
+
   it('puts a long event together, and ignores one that comes twice', async () => {
     await connected()
     const id = feishu.write('ou_me', 'text', { text: 'x'.repeat(5000) }, { pieces: 3 })

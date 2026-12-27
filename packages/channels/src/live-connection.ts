@@ -134,7 +134,8 @@ export abstract class LiveConnection {
     socket.addEventListener('message', ({ data }: { data: unknown }) => {
       if (this.socket !== socket) return
       this.isAlive = true
-      this.hear(typeof data === 'string' ? data : Buffer.from(data as ArrayBuffer))
+      // Anybody can write to a bot. Nothing that comes in may end the app.
+      try { this.hear(typeof data === 'string' ? data : Buffer.from(data as ArrayBuffer)) } catch { /* An event that nobody can read. */ }
     })
     // A line that never opened doesn't always say that it is closed.
     socket.addEventListener('error', () => { if (!wasOpen) ended(1006) })

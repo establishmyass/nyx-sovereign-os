@@ -5,7 +5,7 @@
  */
 
 import type { ApprovalDecisionAction, PendingImApproval } from '@nyx-os/sentinel'
-import { CANT_READ, needsNoWord, type ChatMedia } from './chat.ts'
+import { CANT_READ, asPassedOn, needsNoWord, type ChatMedia } from './chat.ts'
 import { Backoff } from './live-connection.ts'
 import { splitMessage } from './pieces.ts'
 import type { TelegramPairing } from './telegram-pairing.ts'
@@ -38,6 +38,8 @@ export interface TelegramUpdate {
     readonly audio?: { readonly file_id: string; readonly mime_type?: string; readonly file_name?: string }
     readonly photo?: readonly { readonly file_id: string; readonly width: number; readonly height: number }[]
     readonly document?: { readonly file_id: string; readonly mime_type?: string; readonly file_name?: string }
+    /** Who wrote it first, when it was passed on. */
+    readonly forward_origin?: object
   }
   readonly callback_query?: {
     readonly id: string
@@ -397,7 +399,9 @@ export class TelegramBotBridge {
     if (isPrivate) this.knownChatIds.add(chatId)
     const rawText = (msg.text ?? msg.caption ?? '').trim()
 
-    if (rawText.length > 0) {
+    // Somebody else wrote what the owner passes on, so it is no command of theirs either.
+    const isPassedOn = msg.forward_origin !== undefined
+    if (rawText.length > 0 && !isPassedOn) {
       const cmdMatch = /^\/([a-z_]+)(?:@[A-Za-z0-9_]+)?(?:\s+(.*))?$/is.exec(rawText)
       if (cmdMatch !== null) {
         const command = (cmdMatch[1] ?? '').toLowerCase()
@@ -498,13 +502,14 @@ export class TelegramBotBridge {
         await sending
       }
       let reply: string
+      const heard = isPassedOn ? asPassedOn(rawText, media) : { text: rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]'), media }
       try {
         reply = await this.hooks.onMessage({
           chatId,
           userId,
           isPrivate,
-          text: `${rawText || (media.some(m => m.kind === 'audio') ? '[Voice note]' : '[Media attachment]')}${missing > 0 ? `\n[${missing} of the files in this message couldn't be fetched.]` : ''}`,
-          media,
+          text: `${heard.text}${missing > 0 ? `\n[${missing} of the files in this message couldn't be fetched.]` : ''}`,
+          media: heard.media,
           onProgressDelta,
         })
       } catch (error) {
