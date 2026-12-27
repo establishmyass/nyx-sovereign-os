@@ -53,6 +53,7 @@ export class Outside {
   bin = BIN
   private standin: DeepSeekStandin | undefined
   private child: ChildProcess | undefined
+  private yes: NodeJS.Timeout | undefined
   private address = ''
   /** The key of the owner's device. */
   private key = ''
@@ -67,6 +68,8 @@ export class Outside {
     return {
       PATH: process.env.PATH, HOME: this.folder, LANG: 'C.UTF-8', TZ: 'UTC',
       NYX_HOME: this.home, NYX_WORKSPACE: this.work, NYX_PORT: '0',
+      // These tests look at the questions that she asks where nothing keeps her programs apart. walls.spec.ts builds them.
+      NYX_WALLS: 'off',
       DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: this.standin?.baseUrl ?? '',
       ...this.env,
     }
@@ -115,6 +118,7 @@ export class Outside {
   }
 
   async end(): Promise<void> {
+    clearInterval(this.yes)
     await this.stop('SIGKILL')
     await this.standin?.close()
     rmSync(this.folder, { recursive: true, force: true })
@@ -158,6 +162,18 @@ export class Outside {
   async waitsFor(runId: string): Promise<Json> {
     await until('she asks', async () => (await this.runOf(runId)).status === 'waiting')
     return (await this.get('/api/approvals')).pending[0] as Json
+  }
+  /** The owner lets her run every command. Where nothing keeps her programs apart, "Always" doesn't count, and they say yes each time. */
+  async allowCommands(): Promise<void> {
+    await this.post('/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    clearInterval(this.yes)
+    this.yes = setInterval(() => {
+      void this.get('/api/approvals').then(({ pending }) => Promise.all((pending as Json[]).filter(({ toolName }) => toolName === 'bash_exec').map(({ code }) => this.decide(code as string, 'approve')))).catch(() => undefined)
+    }, 25)
+  }
+  async askAboutCommands(choice: 'ask' | 'deny' = 'ask'): Promise<void> {
+    clearInterval(this.yes)
+    await this.post('/api/nyx/policy', { id: 'commands', choice })
   }
   decide(code: string, decision: 'approve' | 'deny' | 'trust'): Promise<Json> { return this.post('/api/approvals/decide', { code, decision }) }
   async messages(sessionId: string = 'talk'): Promise<Message[]> { return (await this.get(`/api/conversation?sessionId=${encodeURIComponent(sessionId)}`)).messages as Message[] }

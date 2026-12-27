@@ -145,6 +145,8 @@ describe('her memory, from the app and from her tools', () => {
   it('keeps her file tools out of the folder, wherever her home is', async () => {
     await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
     const [name = ''] = readdirSync(join(home, 'memory', 'preference'))
+    // Not even a yes of the owner opens it.
+    os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { setTimeout(() => os.sentinel.decidePending(code, 'approve'), 1) })
     expect(await use('fs_read', { path: join(home, 'memory', 'preference', name) })).toContain('only your memory tools')
     expect(JSON.stringify(await use('fs_search', { path: home, query: 'Likes tea' }))).not.toContain(name)
   })

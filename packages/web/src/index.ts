@@ -37,6 +37,7 @@ import { registerPushRoutes } from './push-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { registerServerCareRoutes } from './server-care-routes.ts'
 import { registerWayOutRoutes } from './way-out-routes.ts'
+import { registerWorkspaceRoutes } from './workspace-routes.ts'
 import { registerSetupRoutes } from './setup-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
@@ -205,6 +206,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerPushRoutes(kernel, http, this.pushHub),
       ...registerServerCareRoutes(kernel, http),
       ...registerWayOutRoutes(http),
+      ...registerWorkspaceRoutes(kernel, http),
       http.register({
         kind: 'exact',
         method: 'GET',

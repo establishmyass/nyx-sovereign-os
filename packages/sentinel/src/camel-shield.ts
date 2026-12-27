@@ -67,7 +67,7 @@ const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   + 'mesh_dispatch|channel_send|library_share|mcp_)',
 )
 /** Steps with plugins that only look, or that only manage them. */
-const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$/
+const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server)$/
 const LOOKS = /(?:^|[_-])(?:get|list|search|read|query|find|fetch|look|show|describe|count|view)(?:[_-]|$)/i
 /** "Add to the list" and "send a read receipt" do something, whatever else stands in their names. */
 const ACTS = /(?:^|[_-])(?:add|send|create|update|delete|remove|post|write|set|put|move|share|invite|reply|forward|publish|upload|edit|change|make|insert|append|archive|mark|run|execute|call|trigger|submit|book|order|pay|buy|cancel|approve|merge|close|push|sync|save|import|export|assign|notify|message|email|comment|react|start|stop|enable|disable)(?:[_-]|$)/i
@@ -78,8 +78,13 @@ function isHarmlessPluginStep(toolName: string): boolean {
   const name = toolName.replace(/([a-z\d])([A-Z])/g, '$1_$2')
   return LOOKS.test(name) && !ACTS.test(name)
 }
-/** What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. */
-const LASTING_PATTERN = /^(?:skill_crystallize|skill_history|memory_history|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
+/**
+ * What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. The
+ * tools of a plugin stand there too, and another computer or another model is there for every chat from then on.
+ */
+const LASTING_PATTERN = /^(?:skill_crystallize|skill_history|memory_history|teammate_manage|persona_tune|memory_remember|memory_supersede|mcp_connect_server|mesh_register_node|router_catalog)$/
+/** Those of them that widen what she can reach, and don't write words. */
+export const WIDENS = /^(?:mcp_connect_server|mesh_register_node|router_catalog)$/
 /** Outside text counts as fresh for this long. */
 const FRESH_MS = 600_000
 
@@ -184,6 +189,7 @@ export function isHerOwnAnswer({ toolName, args, output, ok }: { readonly toolNa
 export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
   if (!LASTING_PATTERN.test(toolName)) return false
   if (toolName === 'teammate_manage') return args.op === 'create' || args.op === 'update'
+  if (toolName === 'router_catalog') return !['presets', 'sync_live', 'list_profiles', undefined].includes(args.op as string | undefined)
   // Without a version it only looks.
   if (toolName.endsWith('_history')) return args.version !== undefined
   return !toolName.startsWith('memory_') || args.pinned === true

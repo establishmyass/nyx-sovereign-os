@@ -21,6 +21,8 @@ export interface SentinelMatcher {
   argPresent?: readonly string[] | undefined
   /** Name of a path argument. Matches when it points outside the workspace or into a `.git` folder. */
   pathOutsideWorkspace?: string | undefined
+  /** Name of a path argument. Matches when it points outside the workspace. Without it, the step stays in there. */
+  readsOutside?: string | undefined
   /** Name of a command argument. Matches when the command only shows the state of the computer. */
   looksOnly?: string | undefined
   /** Name of a command argument. Matches when the command hands something to other people. */
@@ -51,6 +53,8 @@ export interface PolicyGroup {
   readonly isOutside?: true
   /** For a workspace that is apart from Nyx's memory and keys. The group is hers there, so it is allowed unless the owner says otherwise. */
   readonly whenSeparate?: { readonly label: string } | 'hidden'
+  /** Such a step can do anything where no walls stand around it, also answer her own questions. So there it is never on "Always". */
+  readonly needsWalls?: true
   /** No choice for the settings page. */
   readonly isHidden?: true
 }
@@ -65,6 +69,8 @@ export interface PolicyChoice {
   readonly isOwn: boolean
   /** Nothing to choose for the owner. */
   readonly isHidden: boolean
+  /** Whether "Always" can count for this group here. */
+  readonly mayAlways: boolean
 }
 
 /** Target IM chat receiving Sentinel approval cards when no session-bound chat resolves. */

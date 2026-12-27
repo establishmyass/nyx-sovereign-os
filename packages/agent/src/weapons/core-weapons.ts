@@ -209,9 +209,10 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         const old = op === 'create' || op === 'list' ? undefined : store.listScheduledTasks().find(task => task.id === args.id)
         if (op !== 'create' && op !== 'list' && old === undefined) throw new Error('There is no such plan. `list` shows them with their ids.')
         const changesTime = [args.at, args.cronExpr, args.intervalMinutes, args.delayMinutes, args.scheduleKind, args.mailFrom, args.mailSubject].some(value => value !== undefined)
-        // It runs with no more than its maker may use, and for a limited helper that also counts for a plan of somebody else that it changes.
-        const { helperId = old?.helperId, allowedTools: limit = old?.allowedTools } = callCtx.allowedTools === undefined ? { helperId: callCtx.helperId } : callCtx
-        const maker = { ...(helperId === undefined ? {} : { helperId }), ...(limit === undefined ? {} : { allowedTools: [...limit] }) }
+        // Whoever plans it can't give it more than they have, also in a plan of somebody with more. Only the owner takes the limit away, when they save it in the app.
+        const only = [callCtx.allowedTools, old?.allowedTools === undefined ? undefined : new Set(old.allowedTools)].filter(limit => limit !== undefined)
+        const helperId = callCtx.helperId ?? old?.helperId
+        const maker = { ...(helperId === undefined ? {} : { helperId }), ...(only[0] === undefined ? {} : { allowedTools: [...only[0]].filter(name => only.every(limit => limit.has(name))) }) }
         if (old !== undefined && op === 'update' && !changesTime) {
           const { sessionId, intervalMs, scheduleKind, cronExpr, timezone, trigger, nextRunAt } = old
           const saved = store.updateTask(old.id, {

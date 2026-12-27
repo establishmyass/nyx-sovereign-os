@@ -226,33 +226,21 @@ export class NyxHttpServer {
     return this.trustProxy && String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
   }
 
-  /** False when another website's page (or cross-scheme/same-site sibling origin) sent the request. */
+  /**
+   * False when another website's page sent the request. The browser itself says so in `Sec-Fetch-Site`, which no page can
+   * change. It knows the address that the owner sees, also where a proxy of theirs ends https and gives on another host.
+   * A browser that doesn't say it, as without https, names the page, and then its host has to be the one that was asked.
+   */
   isSameOrigin(req: IncomingMessage): boolean {
-    const secFetchSite = req.headers['sec-fetch-site']
-    if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') return false
-    const expectedProtocol = this.isHttps(req) ? 'https:' : 'http:'
-    const expectedHost = req.headers.host
-    const origin = req.headers.origin
-    if (origin !== undefined) {
-      if (expectedHost === undefined) return false
-      try {
-        const parsed = new URL(origin)
-        return parsed.host === expectedHost && parsed.protocol === expectedProtocol
-      } catch {
-        return false
-      }
-    }
-    const referer = req.headers.referer
-    if (referer !== undefined) {
-      if (expectedHost === undefined) return false
-      try {
-        const parsed = new URL(referer)
-        return parsed.host === expectedHost && parsed.protocol === expectedProtocol
-      } catch {
-        return false
-      }
-    }
-    return true
+    const site = req.headers['sec-fetch-site']
+    if (site !== undefined && site !== 'none') return site === 'same-origin'
+    const page = req.headers.origin ?? req.headers.referer
+    if (page === undefined) return true
+    if (!URL.canParse(page)) return false
+    const { host, protocol } = new URL(page)
+    // Whoever sits in the network can make up a page without https, but none with it.
+    const isSafeHere = String(req.headers['x-forwarded-proto'] ?? '').split(',').at(-1)?.trim() === 'https'
+    return host === req.headers.host && (protocol === 'https:' || (protocol === 'http:' && !isSafeHere))
   }
 
   /** Cut every open answer of a principal, such as a live stream on a device that was removed. */

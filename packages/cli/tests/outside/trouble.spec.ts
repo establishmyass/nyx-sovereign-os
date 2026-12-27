@@ -6,7 +6,7 @@ describe('trouble, from outside', () => {
   const nyx = new Outside()
   let chat = ''
   let count = 0
-  beforeAll(async () => { await nyx.start(); await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'allow' }) })
+  beforeAll(async () => { await nyx.start(); await nyx.allowCommands() })
   afterAll(async () => { await nyx.end() })
   beforeEach(() => { nyx.answer = () => undefined; chat = `trouble-${count += 1}` })
   const talk = (text: string): Promise<string> => nyx.talk(text, { sessionId: chat })

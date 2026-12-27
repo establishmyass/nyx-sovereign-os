@@ -181,7 +181,7 @@ describe('her memory, seen from her workspace', () => {
     mkdirSync(join(folder, 'work'))
     writeFileSync(join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'for Scout alone')
     symlinkSync(join(folder, 'home', 'memory'), join(folder, 'work', 'link'))
-    const workspace = new LocalWorkspace({ root: join(folder, 'work'), memory: join(folder, 'home', 'memory') })
+    const workspace = new LocalWorkspace({ root: join(folder, 'work'), hidden: [join(folder, 'home', 'memory')] })
     for (const path of [join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'link/bots/scout/a.md']) {
       await expect(workspace.run('fs_read', { path })).rejects.toThrow('only your memory tools')
       await expect(workspace.run('fs_write', { path, content: 'x' })).rejects.toThrow('only your memory tools')

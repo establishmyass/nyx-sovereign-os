@@ -94,9 +94,9 @@ describe('@nyx-os/agent', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'nyx-agent-v2-'))
     try {
       // Sandbox confinement
-      expect(() => assertSafeFilePath('/etc/shadow', tempRoot, 'open')).toThrow(/Sandbox/)
-      expect(() => assertSafeFilePath('/tmp/outside.txt', tempRoot, 'workspace')).toThrow(/confinement/)
-      expect(() => assertSafeFilePath(join(tempRoot, '.master.key'), tempRoot, 'workspace')).toThrow(/Sandbox/)
+      expect(() => assertSafeFilePath('/etc/shadow', tempRoot)).toThrow(/Sandbox/)
+      expect(() => assertSafeFilePath('/tmp/outside.txt', tempRoot, { isConfined: true })).toThrow(/confinement/)
+      expect(() => assertSafeFilePath(join(tempRoot, '.master.key'), tempRoot, { isConfined: true })).toThrow(/Sandbox/)
 
       // Timezone cron math
       const base = Date.UTC(2026, 0, 1, 10, 0, 0)
@@ -256,7 +256,7 @@ describe('@nyx-os/agent', () => {
 
       // web_fetch SSRF-safe 302 redirect (public->public succeeds, public->127.0.0.1 blocked)
       const coreOk = createCoreWeapons({
-        workspace: new LocalWorkspace({ root: tempWs, confinementMode: 'workspace' }),
+        workspace: new LocalWorkspace({ root: tempWs }),
         getSessionStore: () => { throw new Error('unused') },
         ownerTimeZone: () => 'UTC', startPlan: () => false, hasMail: () => false,
         web: { search: new Slot<SearchMaker>({ id: 'search', secret: () => undefined }), reader: new Slot<PageReader>({ id: 'reader', secret: () => undefined }) },

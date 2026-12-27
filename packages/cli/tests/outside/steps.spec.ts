@@ -81,22 +81,22 @@ describe('steps and questions, from outside', () => {
   })
 
   it('does what the owner allowed for good, and never what they forbade', async () => {
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    await nyx.allowCommands()
     inOrder(command('echo a >> rule.txt'), { content: 'Done.' })
     expect(await talk('Go')).toBe('Done.')
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'deny' })
+    await nyx.askAboutCommands('deny')
     inOrder(command('echo b >> rule.txt'), { content: 'I may not.' })
     expect(await talk('Again')).toBe('I may not.')
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
+    await nyx.askAboutCommands()
     expect(nyx.linesIn('rule.txt')).toBe(1)
   })
 
   it('refuses to format a disk, whatever is allowed', async () => {
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    await nyx.allowCommands()
     // There is no such disk, so nothing could happen here even without the guard.
     inOrder(command('mkfs.ext4 /dev/nyx-there-is-no-such-disk'), { content: 'I won\'t do that.' })
     expect(await talk('Clean up')).toBe('I won\'t do that.')
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
+    await nyx.askAboutCommands()
     expect(lastWords(nyx.requests.at(-1)!)).toContain('blocked')
   })
 

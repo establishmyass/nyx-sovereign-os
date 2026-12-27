@@ -72,4 +72,13 @@ describe('i18n', () => {
     expect(t('3 waiting for you', 'zh')).toBe('3 项等待处理')
     expect(t('Name: Scout\nJob: Look things up.\nMay use: everything that Nyx may use\nLimit for a day: none', 'zh')).toBe('名字：Scout\n职责：Look things up.\n可以使用：Nyx 能用的全部\n每日限额：无')
   })
+
+  it('has the Chinese for every question of hers about walls, plugins and outside text', () => {
+    const [run, look] = ['She wants to run a command on the server.', 'She wants to look at or change something outside her workspace.']
+    const bare = 'Nothing here keeps it from your files or from her own keys, so read it first.'
+    for (const words of [`${run} ${bare}`, `${run} ${look}`, `${run} ${look} ${bare}`, 'The tools of "Notes" changed, and you haven\'t accepted the new ones. She would get them without that. You see what changed under Connections, Plugins.',
+      'She read outside content in this chat (web_fetch), and now wants to add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it.', 'Her folder isn\'t where it was. Put it back, and start Nyx again.']) {
+      expect(t(words, 'zh').replace(/web_fetch|Notes|Nyx/g, ''), words).not.toMatch(/[A-Za-z]{3}/)
+    }
+  })
 })

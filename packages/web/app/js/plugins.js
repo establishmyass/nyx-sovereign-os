@@ -5,14 +5,15 @@ import { ask, go, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, page, row, switchRow } from './parts.js'
 
-/** @typedef {{ id: string, name: string, state: 'works' | 'off' | 'broken' | 'signed-out', words: string, where: string, isProgram: boolean, place: 'workspace' | 'beside-her' | '', isSignedIn: boolean, way: 'sign-in' | 'token' | '', pick: string, tools: { name: string, about: string }[] }} Plugin */
+/** @typedef {{ id: string, name: string, state: 'works' | 'off' | 'broken' | 'signed-out' | 'changed', words: string, where: string, isProgram: boolean, place: 'workspace' | 'beside-her' | '', isSignedIn: boolean, way: 'sign-in' | 'token' | '', pick: string, tools: { name: string, about: string }[], changes?: { pin: string, tools: { name: string, before: string, now: string }[] } }} Plugin */
 /** @typedef {{ id: string, name: string, about: string, how: 'sign-in' | 'token', page?: string, steps?: string[], isAdded: boolean }} Pick */
 
 const LIST = '/connections?part=plugins'
 const outside = (/** @type {string} */ href, /** @type {string} */ words, classes = '') => h(`a${classes}`, { href, target: '_blank', rel: 'noopener noreferrer' }, words)
 const secret = (/** @type {string} */ id, /** @type {string} */ name, label = name, required = true) => h('div', {}, h('label', { for: id }, label), h('input', { id, name, type: 'password', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required }))
 /** @param {Plugin} plugin */
-const stateOf = ({ state }) => ({ works: [h('span.dotted.good'), 'On'], off: 'Off', broken: [h('span.dotted.bad'), 'Doesn\'t work'], 'signed-out': [h('span.dotted.busy'), 'Sign in'] })[state]
+const stateOf = ({ state }) => ({ works: [h('span.dotted.good'), 'On'], off: 'Off', broken: [h('span.dotted.bad'), 'Doesn\'t work'], 'signed-out': [h('span.dotted.busy'), 'Sign in'], changed: [h('span.dotted.busy'), 'Its tools changed'] })[state]
+const plainName = (/** @type {string} */ name) => name.replace(/[-_]+/g, ' ')
 const countOf = (/** @type {Plugin} */ { tools }) => tools.length === 1 ? '1 tool' : `${tools.length} tools`
 
 /** The owner signs in at the service, in a page of its own. This waits until they are back. @param {{ url: string, state: string, host: string }} open @param {string} name */
@@ -68,6 +69,8 @@ async function addPlugin(wanted) {
       title: `Start ${said.name}?`, about: 'This runs a program from somebody else on her server. Add it only if you trust who made it.',
       fields: [
         h('div.code', {}, h('pre', {}, h('code', {}, said.sure))),
+        said.getsKeys === undefined ? '' : h('p.note', {}, t('This program gets the key itself:'), ' ', said.getsKeys.join(', '), '. ', t('Nobody can tell what it does with it, so give it one that can do no more than it needs.')),
+        said.runsBeside !== true ? '' : h('p.note', {}, 'Nothing keeps it away from your files here, or from her memory and keys.'),
         said.showsKey !== true ? '' : h('p.note', {}, 'Its key stands in the command, where other programs in her workspace can see it.'),
         said.needsHome !== true ? '' : h('label.check', {}, h('input', { type: 'checkbox', name: 'home' }), h('span', {}, 'It needs your home network. Let it reach that, and with it also her memory and keys.')),
       ],
@@ -150,7 +153,7 @@ export function pluginsPart() {
         const open = picks.filter(pick => !pick.isAdded)
         el.replaceChildren(
           group('Hers', plugins.length === 0 ? nothing('None yet. With a plugin she can work in a service that you use.') : plugins.map(plugin => row({
-            title: plugin.name, sub: plugin.state === 'works' || plugin.state === 'off' ? countOf(plugin) : plugin.words, value: stateOf(plugin), href: `${LIST}&id=${encodeURIComponent(plugin.id)}`,
+            title: plugin.name, sub: ['works', 'off', 'changed'].includes(plugin.state) ? countOf(plugin) : plugin.words, value: stateOf(plugin), href: `${LIST}&id=${encodeURIComponent(plugin.id)}`,
           }))),
           group('Add one', [
             ...open.map(pick => row({ title: pick.name, sub: pick.about, value: pick.how === 'sign-in' ? 'Sign in' : 'Token', onclick: adding(() => addPick(pick), refresh) })),
@@ -193,14 +196,27 @@ export function pluginScreen(id) {
       const now = isSure ? (await call('/api/plugins/place', { id, isBesideHer: isOn })).plugin : plugin
       if (!closed) show(now)
     }
+    const accept = async () => {
+      try {
+        const { plugin: now } = await call('/api/plugins/accept', { id, pin: plugin.changes?.pin })
+        if (closed) return
+        show(now)
+        toast('She has the new tools now.')
+      } catch (error) { say(error); await refresh() }
+    }
+    const side = (/** @type {string} */ title, /** @type {string} */ words, /** @type {string} */ none) => h('div', {}, h('small', {}, title), words === '' ? h('p.none', {}, none) : h('p.as-written', { dir: 'auto' }, words))
     body.replaceChildren(
+      plugin.changes === undefined ? '' : group('Its tools changed', [
+        ...plugin.changes.tools.map(({ name, before, now }) => h('div.row.wrap', {}, h('span.main', {}, h('b', {}, plainName(name)), h('div.then-and-now', {}, side('Until now', before, 'It is new.'), side('Now', now, 'It is gone.'))))),
+        row({ title: 'Accept the new tools', onclick: accept }),
+      ], { note: 'She goes on with the ones from before until you accept these. She reads such words in every chat, and a plugin could hide orders for her in them. So read them first, and remove the plugin if something is odd.' }),
       group('', [
         switchRow({ title: 'On', sub: plugin.place === 'workspace' ? 'Runs in her workspace, away from her memory and keys' : plugin.isProgram ? 'Runs on her server' : plugin.where, on: plugin.state !== 'off', change: async (isOn) => { const { plugin: now } = await call('/api/plugins/switch', { id, isOn }); if (!closed) show(now) } }),
         plugin.state === 'off' ? '' : row({ title: 'Try it again', sub: trouble, onclick: again }),
         plugin.place === '' ? '' : switchRow({ title: 'Let it reach your home network', sub: 'It can then also reach her memory and keys.', on: plugin.place === 'beside-her', change: isOn => place(plugin, isOn) }),
         plugin.way === '' ? '' : row({ title: plugin.way === 'token' ? 'Change the token' : plugin.isSignedIn ? 'Sign in again' : 'Sign in', onclick: adding(() => letInAgain(plugin), refresh) }),
       ], { note: plugin.isProgram ? h('span', {}, h('code', {}, plugin.where), plugin.place === 'workspace' && plugin.where.includes('…') ? [' ', t('Its key stands in the command, where other programs in her workspace can see it.')] : '') : '' }),
-      group('What it can do', plugin.tools.map(tool => row({ title: tool.name.replace(/[-_]+/g, ' '), sub: tool.about }))),
+      group('What it can do', plugin.tools.map(tool => row({ title: plainName(tool.name), sub: tool.about }))),
       group('', [row({ title: 'Remove', danger: true, onclick: async () => {
         if (await ask({ title: `Remove ${plugin.name}?`, about: 'She loses its tools and forgets its keys. What is in the service itself stays.', action: 'Remove', danger: true, submit: () => call('/api/plugins/remove', { id }) })) go(LIST)
       } })]),

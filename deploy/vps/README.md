@@ -184,7 +184,7 @@ Open `https://<your-domain>/` and sign in (see section 4a). The app has four scr
 - **Every device has its own key.** Signing in needs the password and a code. The device then stays signed in until you remove it, or until it hasn't been used for 90 days.
 - **Lost phone:** sign in with a recovery code, or use the server: `./sovereignctl auth devices`, `./sovereignctl auth remove-device <id>`, `./sovereignctl auth reset --yes`. A reset keeps her memory and files. Afterwards `./sovereignctl setup` asks for a new password.
 - **Guessing is slowed down:** 10 wrong tries per address, or 5 wrong codes with the right password from anywhere, mean a 15 minute wait. Nyx tells you about every new device, and about anyone who has your password but no code.
-- **Behind another proxy than the bundled Caddy:** set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Otherwise a visitor could fake their address.
+- **Behind another proxy than the bundled Caddy:** signing in works as it is. Set `NYX_TRUST_PROXY=true` only if nothing but that proxy can reach port 3080. Then she sees the addresses of visitors and not that of the proxy, and her cookie is only sent over https. Otherwise a visitor could fake their address.
 
 **Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working. `NYX_AUTH_TOKEN` and the setup link are gone, because the password is chosen in the terminal.
 
