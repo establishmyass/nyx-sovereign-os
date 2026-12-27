@@ -79,8 +79,14 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
         case 'pause': return show(goals.pause(id))
         case 'drop': return show(goals.drop(id))
         case 'done': return show(goals.finish(id))
-        default: return show(goals.answer(id, words(args.answer).slice(0, 4000), ctx.sessionId))
       }
+      const answer = words(args.answer).slice(0, 4000)
+      const { tools } = goals.need(id)
+      // Through its words, a helper with few tools would get at all of hers.
+      if (answer !== '' && ctx.allowedTools !== undefined && (tools === '' || tools.split(',').some(tool => ctx.allowedTools?.has(tool) !== true))) {
+        throw new Error('This goal may use more tools than you, so you can\'t say what it does. Ask the owner to tell Nyx in a chat with her, or to write it under Activity.')
+      }
+      return show(goals.answer(id, answer, ctx.sessionId))
     },
   }),
   defineTool({
