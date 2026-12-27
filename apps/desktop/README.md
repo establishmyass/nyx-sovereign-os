@@ -16,9 +16,9 @@ Open `https://your-domain/download` or the [releases on GitHub](https://github.c
 
 **macOS** offers a `.dmg` for Apple silicon and another for Intel. These packages have no Apple developer signature. If macOS blocks the app, use Nyx in your browser.
 
-**Debian and Ubuntu** have a `.deb` package. After checking the checksum, open the package with your software installer. **Other Linux** users can unpack the `.tar.gz` and start `Nyx/nyx-desktop`. If the browser sandbox is unavailable, use the web app.
+**Debian and Ubuntu** have a `.deb` package. After checking the checksum, open the package with your software installer. **Portable Linux** users can keep the `.AppImage` in a permanent folder, allow execution with `chmod +x nyx-desktop-*-linux-amd64.AppImage`, then launch it. On systems without FUSE, use `./nyx-desktop-*-linux-amd64.AppImage --appimage-extract-and-run`. If the browser sandbox is unavailable, use the web app. When moving the file, turn “Start with the computer” off and back on to update its path.
 
-To build it yourself, on the system you want it for (Windows also needs Inno Setup 6):
+To build it yourself, on the system you want it for (Windows needs Inno Setup 6, Linux needs curl, dpkg-deb and squashfs-tools):
 
 ```bash
 cd apps/desktop

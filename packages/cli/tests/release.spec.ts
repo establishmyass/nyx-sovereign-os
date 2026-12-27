@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const SCRIPT = join(import.meta.dirname, '../../../scripts/release.sh')
-const DESKTOP = ['linux-amd64.deb', 'linux-amd64.tar.gz', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-1.0.0-${kind}`)
+const DESKTOP = ['linux-amd64.deb', 'linux-amd64.AppImage', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-1.0.0-${kind}`)
 
 let folder = ''
 const at = (path: string): string => join(folder, path)
@@ -30,16 +30,22 @@ const release = (): { status: number | null, stdout: string } => spawnSync('bash
 })
 
 describe('a release', () => {
-  it('has every app with its checksum, and says when the Android app is missing', () => {
+  it('lists all required clients and their checksums', () => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
     expect(release().status).toBe(0)
     const asked = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
     expect(asked.slice(0, 3)).toEqual(['release', 'create', 'v4.1.0'])
-    expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', ...DESKTOP].sort())
+    expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', 'nyx-android.apk', ...DESKTOP].sort())
     execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
-    expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')).toHaveLength(DESKTOP.length)
+    expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')).toHaveLength(DESKTOP.length + 1)
     const notes = readFileSync(at('notes'), 'utf8')
-    expect(notes).toContain('No Android app this time')
+    expect(notes).toContain('`.AppImage`')
     expect(notes).toContain('https://github.com/someone/nyx/blob/v4.1.0/apps/desktop/README.md')
+  })
+
+  it('stops before publication if the signed APK is absent', () => {
+    expect(release().status).toBe(1)
+    expect(existsSync(at('asked'))).toBe(false)
   })
 
   it('has the Android app when it was signed with the owner\'s key', () => {

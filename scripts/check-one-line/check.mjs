@@ -283,7 +283,9 @@ try {
   const notice = (await call('/api/setup/notice')).data
   check(notice.notice?.step === 'model' && notice.first === (kind !== 'older'), 'only first-time owners get the model introduction')
   if (kind !== 'older') await call('/api/setup/you', { ownerTitle: 'Sam' })
-  check((await call('/api/crew')).data.playbooks?.length === 8, 'she has the ready skills from the start')
+  const { data: crew } = await call('/api/crew')
+  check(crew.picks?.length === 8, 'all eight skill templates are available')
+  if (kind !== 'older') check(crew.playbooks?.length === 0 && crew.picks.every(pick => pick.isAdded === false), 'skills wait for the owner to choose them')
   check((await call('/api/nyx')).data.models.dailyLimitUsd === (kind === 'older' ? 4 : 0), 'and no daily limit, unless the owner set one')
 
   // ── The key, later. Stand-ins take the place of DeepSeek and Telegram here. ──

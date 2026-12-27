@@ -4,7 +4,7 @@ import { renderPage, type AuthPage } from './pages.ts'
 
 const REPO = 'https://github.com/establishmyass/nyx-sovereign-os/releases'
 const VERSION = /^v\d+\.\d+\.\d+$/
-const FILE = /^([a-f0-9]{64})  (nyx-android\.apk|nyx-desktop-\d+\.\d+\.\d+-(windows-x64-setup\.exe|windows-x64\.zip|linux-amd64\.(?:deb|tar\.gz)|mac-(?:intel|apple-silicon)\.dmg))$/
+const FILE = /^([a-f0-9]{64})  (nyx-android\.apk|nyx-desktop-\d+\.\d+\.\d+-(windows-x64-setup\.exe|windows-x64\.zip|linux-amd64\.(?:deb|AppImage)|mac-(?:intel|apple-silicon)\.dmg))$/
 type Platform = 'Android' | 'Windows' | 'Linux' | 'macOS' | 'iOS' | 'Web'
 
 function platform(agent: string): Platform {
