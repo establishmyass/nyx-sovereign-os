@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 // The owner's side, as it runs in the desktop app. Only the system below it is a stand-in.
 import { connectComputer, pair } from '../../../apps/desktop/src/computer/computer.js'
+import { openDoor } from '../../../apps/desktop/src/computer/door.js'
 import { StandinDriver } from '../../../apps/desktop/tests/support/standin-driver.js'
 import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
@@ -142,4 +143,72 @@ describe('her hand on the owner\'s computer', () => {
     await expect.poll(async () => (await rows())[0]?.missing).toBe('')
     expect((await begin()).ok).toBe(true)
   })
+})
+
+describe.skipIf(process.platform === 'win32')('the desktop on her server', () => {
+  const token = 'app-token-0123456789'
+  let folder: string
+  let os: NyxOsInstance
+  let driver: StandinDriver
+  let did: { kind: string }[]
+  let asked: string[]
+  let door: Awaited<ReturnType<typeof openDoor>> | undefined
+  const open = async (): Promise<void> => {
+    door = await openDoor({ path: join(folder, 'desktop.sock'), driver, owner: {
+      picture: async () => { const { width, height, pixels } = await driver.shoot(); return { width, height, pixels } },
+      // As on the real screen: the driver hears it like any hand that isn't hers.
+      hand: (input: { kind: string }) => { did.push(input); driver.ears?.hand({ kind: 'press' }); return Promise.resolve() },
+    } })
+  }
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-own-desk-'))
+    ;[did, asked, door, driver] = [[], [], undefined, new StandinDriver()]
+    os = await createNyxOs({ homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: token, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, env: { NYX_DESKTOP_DOOR: folder } })
+    await os.listen()
+    os.kernel.on<{ code: string, reason: string }>('sentinel:approval-requested', ({ code, reason }) => { asked.push(reason); setTimeout(() => os.sentinel.decidePending(code, 'approve'), 1) })
+  })
+  afterEach(async () => { await os.shutdown(); await door?.close(); rmSync(folder, { recursive: true, force: true }) })
+
+  const ask = async (path: string, body?: object, bearer = token): Promise<Record<string, any>> => (await fetch(os.http.baseUrl + path, { headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }) })).json() as Promise<Record<string, any>>
+  const desktop = async (): Promise<any> => (await ask('/api/computers')).desktop
+  const use = (args: object): Promise<{ ok: boolean, output: string }> => os.tools.invoke('computer', args as Record<string, unknown>, { sessionId: 'talk', actor: 'nyx' })
+
+  it('shows up when the owner turned it on, and she uses it only after they let her', async () => {
+    expect(await desktop()).toBeNull()
+    expect((await ask('/api/computers/screen')).error).toContain('Turn it on at the server with: nyx desktop on')
+    await open()
+    await expect.poll(desktop, { timeout: 10_000 }).toMatchObject({ id: 'server-desktop', isAllowed: false, missing: '', use: null })
+    // It is not one of the computers that the owner connected, so it can't be removed there.
+    expect((await ask('/api/computers')).computers).toEqual([])
+    expect((await use({ op: 'list' })).output).toContain('"Computer use" is switched off')
+    await ask('/api/computers/allow', {})
+    expect((await use({ op: 'open', computer: 'server-desktop', apps: ['Notes'], minutes: 5, reason: 'The list' })).output).toContain('[b1 button \\"Bold\\"]')
+    expect(asked).toEqual(['She wants to use Notes on her server\'s desktop.'])
+    expect(await desktop()).toMatchObject({ isAllowed: true, use: { sessionId: 'talk', apps: ['Notes'], isWithOwner: false } })
+
+    // The owner sees all of it, and only what is new.
+    const shot = await ask('/api/computers/screen')
+    expect([shot.width, shot.height, Buffer.from(shot.dataBase64, 'base64').toString('latin1', 1, 4)]).toEqual([800, 600, 'PNG'])
+    expect(await ask(`/api/computers/screen?mark=${shot.mark}`)).toEqual({ ok: true, mark: shot.mark })
+
+    // Their hand in the app is a hand at the computer.
+    expect(await ask('/api/computers/hand', { kind: 'click', x: 5, y: 6 })).toEqual({ ok: true })
+    expect(did).toEqual([{ kind: 'click', x: 5, y: 6 }])
+    await expect.poll(async () => (await desktop()).use?.isWithOwner).toBe(true)
+    expect((await use({ op: 'press', target: 'b1', screen: 1 })).output).toContain('The owner has mouse and keyboard right now.')
+    expect(await ask('/api/computers/hands', { id: 'server-desktop', to: 'her' })).toEqual({ ok: true })
+    await ask('/api/computers/stop', { id: 'server-desktop' })
+    await expect.poll(() => driver.listeners).toBe(0)
+  }, 20_000)
+
+  it('shows its screen to nobody else, and comes back after a new start', async () => {
+    await open()
+    await expect.poll(async () => await desktop() !== null, { timeout: 10_000 }).toBe(true)
+    for (const [path, body] of [['/api/computers/screen', undefined], ['/api/computers/hand', { kind: 'click', x: 1, y: 1 }], ['/api/computers/allow', {}]] as const) expect((await ask(path, body, 'somebody')).error).toBe('unauthorized')
+    expect(did).toEqual([])
+    await door?.close()
+    await expect.poll(desktop).toBeNull()
+    await open()
+    await expect.poll(async () => await desktop() !== null, { timeout: 10_000 }).toBe(true)
+  }, 30_000)
 })

@@ -23,6 +23,7 @@ export { CODING_AGENTS } from './coding/agents.ts'
 /** None yet, so she can't pay. The first one stands here once the owner has chosen it and it was tried with real money. */
 export const PAYMENT_WAYS: readonly PaymentWay[] = []
 export { ConnectedComputers } from './computer/connected.ts'
+export { SERVER_DESKTOP, ServerDesktop, type DesktopFrame } from './computer/server-desktop.ts'
 export { LIMITS as COMPUTER_LIMITS, PATH as COMPUTER_PATH, PROTOCOL as COMPUTER_PROTOCOL } from './computer/messages.ts'
 
 export const VOICE_MAKERS: readonly VoiceMaker[] = [wyoming, openaiVoice]

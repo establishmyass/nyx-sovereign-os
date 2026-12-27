@@ -59,6 +59,8 @@ export class NyxComputerService extends BaseNyxService {
     super.start(kernel)
     // What the owner switches off, stops.
     this.leave.push(
+      // The question to the owner names a computer as they know it, also when she never listed them.
+      kernel.on('computer:changed', () => { void this.connected().catch(() => undefined) }),
       kernel.on('abilities:changed', () => { if (this.open.size + this.opening.size > 0 && kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void this.closeAll() }),
       // Whoever stops her answer wants her hands off the computer too.
       kernel.on<{ readonly sessionId: string, readonly status: string }>('agent:run', ({ sessionId, status }) => { if (status === 'stopped') void this.close(sessionId) }),
@@ -93,7 +95,9 @@ export class NyxComputerService extends BaseNyxService {
   /** The ones that are there now, also those that still need something of the owner. */
   async connected(): Promise<readonly ComputerTarget[]> {
     const [driver] = this.slot.ready
-    return driver === undefined ? [] : answered(driver.targets(), AbortSignal.timeout(TO_ANSWER_MS))
+    const found = driver === undefined ? [] : await answered(driver.targets(), AbortSignal.timeout(TO_ANSWER_MS))
+    for (const { id, name } of found) this.names.set(id, name)
+    return found
   }
 
   nameOf(targetId: string): string { return this.names.get(targetId) ?? targetId }

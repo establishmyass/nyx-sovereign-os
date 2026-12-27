@@ -1,7 +1,7 @@
 /** The owner's computers that she may use: connecting one, what she does on it now, and the owner's hand on it. */
 
 import { call } from './api.js'
-import { ask, chooseFrom, h, icon, say, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
 import { row } from './parts.js'
@@ -9,8 +9,10 @@ import { row } from './parts.js'
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 const APP_PAGE = 'https://github.com/establishmyass/nyx-sovereign-os/blob/main/apps/desktop/README.md'
 
-/** @returns {Promise<any[]>} */
-const list = async () => (await call('/api/computers')).computers
+/** Where the owner sees the desktop on the server, and uses it. */
+const DESKTOP_PAGE = '/settings?page=desktop'
+/** @returns {Promise<{ computers: any[], desktop: any }>} */
+const list = () => call('/api/computers')
 const stop = (/** @type {any} */ pc) => call('/api/computers/stop', { id: pc.id }).then(() => toast('She stopped.'), say)
 const give = (/** @type {any} */ pc, /** @type {'her' | 'owner'} */ to) => call('/api/computers/hands', { id: pc.id, to }).catch(say)
 
@@ -54,10 +56,21 @@ export function computersGroup() {
       if (await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })) await show()
     }, { danger: true }],
   ] })
+  /** The one on her server, that nobody connects or removes here. @param {any} desktop */
+  const openDesktop = desktop => chooseFrom({ title: 'Her desktop', about: desktop.use === null ? 'A screen on your server with an editor, an office and her files. It has no internet. She asks you each time before she uses an app there.' : doing(desktop), options: [
+    ['devices', 'Look at it', () => go(DESKTOP_PAGE)],
+    desktop.isAllowed ? undefined : ['check', 'Let her use it', async () => { await call('/api/computers/allow', {}).catch(say); await show() }],
+    desktop.use === null ? undefined : ['stop', 'Stop her', () => stop(desktop)],
+  ] })
   async function show() {
-    const all = await list().catch(() => [])
+    const { computers, desktop } = await list().catch(() => ({ computers: [], desktop: null }))
     if (closed) return
-    card.replaceChildren(...all.map(pc => row({
+    card.replaceChildren(desktop === null ? '' : row({
+      title: 'Her desktop', lead: 'devices',
+      value: desktop.use !== null ? [dot('.busy'), desktop.use.isWithOwner ? 'Yours' : 'In use'] : desktop.missing !== '' ? [dot('.bad'), 'Needs you'] : desktop.isAllowed ? [dot('.good'), 'Ready'] : 'Off',
+      sub: desktop.use !== null ? doing(desktop) : desktop.missing !== '' ? desktop.missing : 'On your server, without internet',
+      onclick: () => openDesktop(desktop),
+    }), ...computers.map(pc => row({
       title: h('span', { dir: 'auto' }, pc.name), lead: 'devices', label: `More about ${pc.name}`,
       value: pc.use !== null ? [dot('.busy'), pc.use.isWithOwner ? 'Yours' : 'In use'] : pc.isOnline ? [dot(pc.missing === '' ? '.good' : '.bad'), pc.missing === '' ? 'Connected' : 'Needs you'] : '',
       sub: pc.use !== null ? doing(pc) : pc.isOnline ? pc.missing : t(`Last seen ${when(pc.lastSeenAt)}`),
@@ -72,19 +85,21 @@ export function computersGroup() {
   }
 }
 
-/** Above the field in the chat in which she uses a computer: what she does there, and how the owner stops it. @param {string} sessionId */
+/** What she does on a computer, and how the owner stops it: above the field in the chat in which she uses one, or without a chat above the picture of the desktop on her server. @param {string} [sessionId] */
 export function computerStrip(sessionId) {
   let closed = false
   const el = h('div.need', { role: 'region', 'aria-label': 'The computer that she uses', hidden: true })
   async function show() {
-    const pc = (await list().catch(() => [])).find(item => item.use?.sessionId === sessionId)
+    const { computers, desktop } = await list().catch(() => ({ computers: [], desktop: null }))
     if (closed) return
+    const pc = sessionId === undefined ? desktop?.use ? desktop : undefined : [...computers, ...(desktop === null ? [] : [desktop])].find(item => item.use?.sessionId === sessionId)
     el.hidden = pc === undefined
     if (pc === undefined) return
     const { isWithOwner } = pc.use
     el.replaceChildren(
       h('p', { role: 'status' }, icon('devices'), h('span', {}, doing(pc))),
       h('div.buttons', {},
+        pc === desktop && sessionId !== undefined ? h('a.button', { href: DESKTOP_PAGE, data: { nav: '1' } }, 'Watch') : '',
         h('button', { type: 'button', onclick: () => give(pc, isWithOwner ? 'her' : 'owner') }, isWithOwner ? 'Give it back to her' : 'Take over'),
         h('button.danger', { type: 'button', onclick: () => stop(pc) }, 'Stop her')))
   }

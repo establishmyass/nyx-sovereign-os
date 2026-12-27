@@ -86,6 +86,7 @@ const ZH = {
   Deny: '拒绝',
   No: '拒绝',
   Off: '关闭',
+  Ready: '就绪',
   On: '开启',
   'Turn on': '开启',
   'Set up': '设置',
@@ -1274,6 +1275,14 @@ const ZH = {
   'With the Nyx app on one of them, she can use its apps while you watch.': '在电脑上装好 Nyx 应用后，她可以在你的注视下使用上面的应用。',
   'Then she can see and use the apps on it. Each time she asks you which ones and for how long, and you can take over at any moment.': '之后她可以查看并使用这台电脑上的应用。每次她都会先问你可以用哪些应用、用多久，你随时可以接管。',
   'Six digits': '六位数字',
+  'Her desktop': '她的桌面',
+  'What her desktop shows': '她的桌面画面',
+  'On your server, without internet': '在你的服务器上，不联网',
+  'A screen on your server with an editor, an office and her files. It has no internet. She asks you each time before she uses an app there.': '你服务器上的一个屏幕，有文本编辑器、办公软件和她的文件，不能上网。每次使用那里的应用前，她都会先问你。',
+  'Let her use it': '允许她使用',
+  'Watch': '观看',
+  'Escape': 'Esc',
+  'Her desktop doesn\'t answer right now.': '她的桌面现在没有响应。',
   'Install the Nyx app on that computer': '在那台电脑上安装 Nyx 应用',
   ', and sign in.': '并登录。',
   'In the app there, open Settings and turn on "Let her use this computer".': '在那里的应用中打开设置，开启“允许她使用这台电脑”。',
@@ -1748,6 +1757,9 @@ const ZH = {
   'She doesn\'t know anything about you yet.': '她还不了解你。',
 }
 
+/** The one that has no name from the owner. @param {string} name */
+const computerIn = name => name === 'her server\'s desktop' ? '她服务器上的桌面' : name
+
 /** @type {[RegExp, (...groups: string[]) => string][]} */
 const ZH_PATTERNS = [
   [/^You pay (.+) for what it uses\. The key is for this agent alone, so make a new one for it\.$/, name => `用量费用由你付给 ${name}。这个密钥只给这个助手用，所以请为它新建一个。`],
@@ -1903,11 +1915,11 @@ const ZH_PATTERNS = [
   [/^(.+) wants to do something, and Nyx can't tell what it does\.$/, agent => `${agent} 想做一件事，但 Nyx 无法判断它会做什么。`],
   [/^She wants to pay (.+) to (\S+)\.$/, (sum, site) => `她想向 ${site} 支付 ${sum}。`],
   [/^Pay: (.+?)(?:, for a price of (.+))?\nTo: (\S+), which calls itself "(.*)"\nFor: (.*)\nWith: (.*)$/s, (sum, price, site, name, what, way) => `支付：${sum}${price === '' ? '' : `（标价 ${price}）`}\n收款方：${site}，自称“${name}”\n用途：${what}\n方式：${way}`],
-  [/^She is using (.+) on (.+), until (.+)\.$/, (apps, computer, when) => `她正在 ${computer} 上使用 ${apps}，直到 ${when}。`],
-  [/^Mouse and keyboard on (.+) are yours\.$/, computer => `${computer} 的鼠标和键盘现在归你。`],
-  [/^She wants to use (.+) on (.+)\.$/, (apps, computer) => `她想在 ${computer} 上使用 ${apps}。`],
-  [/^On: (.*)\nApps: (.*)\nFor: (\d+) minutes\nTo do: (.*)$/s, (computer, apps, n, what) => `电脑：${computer}\n应用：${apps}\n时间：${n} 分钟\n要做的事：${what}`],
-  [/^She needs you at (.+?)\. (.*)$/s, (computer, what) => `${computer} 上需要你帮忙。${what}`],
+  [/^She is using (.+) on (.+), until (.+)\.$/, (apps, computer, when) => `她正在 ${computerIn(computer)} 上使用 ${apps}，直到 ${when}。`],
+  [/^Mouse and keyboard on (.+) are yours\.$/, computer => `${computerIn(computer)} 的鼠标和键盘现在归你。`],
+  [/^She wants to use (.+) on (.+)\.$/, (apps, computer) => `她想在 ${computerIn(computer)} 上使用 ${apps}。`],
+  [/^On: (.*)\nApps: (.*)\nFor: (\d+) minutes\nTo do: (.*)$/s, (computer, apps, n, what) => `电脑：${computerIn(computer)}\n应用：${apps}\n时间：${n} 分钟\n要做的事：${what}`],
+  [/^She needs you at (.+?)\. (.*)$/s, (computer, what) => `${computerIn(computer)} 上需要你帮忙。${what}`],
   [/^Make a password for a new account at (\S+), as (.*)$/, (site, user) => `在 ${site} 为新账号 ${user} 生成密码`],
   [/^Hand over to (\S+): (.*)$/s, (site, files) => `上传到 ${site}：${files}`],
   [/^(.+)\nThe page says: (.*)$/s, (step, says) => `${t(step)}\n网页显示：${says}`],

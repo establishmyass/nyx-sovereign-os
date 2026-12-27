@@ -235,6 +235,8 @@ On a server, everything that she opens goes out with the server's address. With 
 - **Stop her:** press Escape twice, or **Stop her** in the chat. Her answer ends too. She also stops when you lock the screen or the connection breaks.
 - To end it for good, turn the switch off, or remove the computer under Connections.
 
+**A desktop of her own.** On a server with Docker, `nyx desktop on` gives her a screen with a text editor, an office and her files, and without internet. Under **Connections, Her desktop** you let her use it. She asks in the same way, and you watch her in the app or take over with a press on the picture. [What it needs](../deploy/vps/README.md#2-by-hand-docker-compose)
+
 A computer at home can run an AI model for her. Under **Connections, Connect a computer** the app gives you a command with a code that works once, for 10 minutes. [pc-agent](../deploy/vps/pc-agent/README.md) says how the server reaches it, for example over Tailscale.
 
 ## For developers
