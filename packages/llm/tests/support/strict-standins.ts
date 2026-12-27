@@ -80,7 +80,7 @@ const tokensOf = (value: unknown): number => Math.ceil(JSON.stringify(value).len
 
 // ── OpenAI and xAI ─────────────────────────────────────────────────────────
 
-/** What a model thought before a call. Only this model wants it back: another one that steps in can't read it. */
+/** What a model thought before a call, or before words. Only this model wants it back: another one that steps in can't read it. */
 interface Sealed { readonly model: string, readonly seal: string }
 
 function responsesProblem({ path, body }: Asked, sealed: ReadonlyMap<string, Sealed>): string | undefined {
@@ -138,6 +138,7 @@ function responsesEvents(body: Json, { thinks, text, calls = [], stop }: Reply, 
     at += 1
   }
   if (text !== undefined) {
+    if (thinks === true) sealed.set(`msg_${index}`, { model: body.model, seal })
     events.push({ type: 'response.output_item.added', output_index: at, item: { id: `msg_${index}`, type: 'message', role: 'assistant', content: [] } })
     for (const delta of text.match(/.{1,6}/gs) ?? []) events.push({ type: 'response.output_text.delta', output_index: at, content_index: 0, delta })
     events.push({ type: 'response.output_item.done', output_index: at, item: { id: `msg_${index}`, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
