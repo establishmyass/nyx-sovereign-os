@@ -49,7 +49,10 @@ test('keeps good settings and forgets broken ones', () => {
     if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
     openSettings(file).set({ server: 'http://evil.test', shortcut: 'N', openAtLogin: 'yes', window: { width: 999999, height: 100.5 }, other: 1 })
     const after = openSettings(file).get()
-    assert.deepEqual(after, { server: 'https://nyx.example.com', shortcut: '', openAtLogin: false, window: { width: 900, height: 700, x: 5, y: 6 } })
+    assert.deepEqual(after, { server: 'https://nyx.example.com', shortcut: '', openAtLogin: false, window: { width: 900, height: 700, x: 5, y: 6 }, computer: { id: '', key: '' } })
+    openSettings(file).set({ computer: { id: 'computer-1', key: 'sealed' } })
+    openSettings(file).set({ computer: { id: '../../etc', key: 'x' } })
+    assert.deepEqual(openSettings(file).get().computer, { id: 'computer-1', key: 'sealed' })
     after.window.width = 1
     assert.equal(openSettings(file).get().window.width, 900)
     assert.ok(!readFileSync(file, 'utf8').includes('other'))

@@ -12,6 +12,15 @@ contextBridge.exposeInMainWorld('nyxDesktop', {
   /** @param {string} address */
   connect: address => ipcRenderer.invoke('nyx:connect', address),
   disconnect: () => ipcRenderer.invoke('nyx:disconnect'),
+  /** Whether she may use this computer. */
+  computer: {
+    /** @returns {Promise<{ canBe: boolean, isOn: boolean, line: string, missing: string }>} */
+    state: () => ipcRenderer.invoke('nyx:computer'),
+    /** @param {string} code the six digits */
+    connect: async (code) => { const problem = await ipcRenderer.invoke('nyx:computer-connect', code); if (problem !== '') throw new Error(problem) },
+    /** @returns {Promise<string>} what the server calls this computer */
+    disconnect: () => ipcRenderer.invoke('nyx:computer-disconnect'),
+  },
 })
 
 // The page hears that the window was opened, so that the owner can write at once.

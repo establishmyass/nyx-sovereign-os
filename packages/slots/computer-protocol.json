@@ -1,0 +1,485 @@
+{
+  "about": [
+    "What Nyx and one of the owner's computers say to each other, so that she can use its apps. Both sides test against this file: packages/adapters/tests/computer.spec.ts for the server, apps/desktop/tests/computer-messages.test.js for the computer.",
+    "The computer opens a WebSocket to the server, at `path`, with the subprotocol `protocol`. Two headers sign it in: `x-nyx-node` with its id, and `authorization` with `Bearer` and the key that it got for the six digits. Nothing on the computer listens. Without a right key the server answers 401. To a plain request with a right key it answers 426.",
+    "The server asks, and each question has a number. The computer answers once, with `ok` or with `error` in words for people. `cancel` takes a question back: what it began ends, and its answer counts for nothing. What the computer tells by itself has no number.",
+    "Every message is JSON as text. An answer with a picture is one binary message: four bytes with the length of the JSON (big-endian), the JSON, and then the picture as it is.",
+    "Another version of these messages gets another `protocol`, and the two sides then don't connect."
+  ],
+  "path": "/nyx/computer",
+  "protocol": "nyx-computer.1",
+  "limits": {
+    "fromServerBytes": 262144,
+    "fromComputerBytes": 12582912,
+    "perSecond": 60,
+    "answerMs": 60000,
+    "beatMs": 15000,
+    "silenceMs": 40000,
+    "sessionMs": 3600000,
+    "things": 400,
+    "nameLetters": 300,
+    "valueLetters": 2000
+  },
+  "closes": {
+    "4000": "The same computer opened a newer line.",
+    "4001": "The owner removed this computer. Its key is gone, so it forgets it too."
+  },
+  "fromServer": [
+    {
+      "means": "Which apps can she name?",
+      "message": {
+        "id": 1,
+        "do": "apps"
+      }
+    },
+    {
+      "means": "Begin. The owner said yes to these apps and this time. Another session that is still open ends.",
+      "message": {
+        "id": 2,
+        "do": "open",
+        "session": "a1",
+        "apps": [
+          "Notes",
+          "Mail"
+        ],
+        "forMs": 900000
+      }
+    },
+    {
+      "means": "What stands on the screen?",
+      "message": {
+        "id": 3,
+        "do": "look",
+        "session": "a1"
+      }
+    },
+    {
+      "means": "The same with a picture: only what changed since the last one.",
+      "message": {
+        "id": 4,
+        "do": "look",
+        "session": "a1",
+        "picture": true
+      }
+    },
+    {
+      "means": "The same with all of the picture.",
+      "message": {
+        "id": 5,
+        "do": "look",
+        "session": "a1",
+        "picture": true,
+        "whole": true
+      }
+    },
+    {
+      "means": "One step, only while the screen is still in this state.",
+      "message": {
+        "id": 6,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "press",
+          "at": {
+            "thing": "b4"
+          }
+        }
+      }
+    },
+    {
+      "means": "A press with the right button, or two, at a point of the last picture.",
+      "message": {
+        "id": 7,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "press",
+          "at": {
+            "x": 640,
+            "y": 300
+          },
+          "button": "right",
+          "times": 2
+        }
+      }
+    },
+    {
+      "means": "Write, into a field or where the keyboard is.",
+      "message": {
+        "id": 8,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "type",
+          "at": {
+            "thing": "f2"
+          },
+          "text": "Milk\nBread"
+        }
+      }
+    },
+    {
+      "means": "Keys, such as one with others held.",
+      "message": {
+        "id": 9,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "keys",
+          "keys": "Control+S"
+        }
+      }
+    },
+    {
+      "means": "Scroll by so many screens, less than 0 for up.",
+      "message": {
+        "id": 10,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "scroll",
+          "by": -1
+        }
+      }
+    },
+    {
+      "means": "Drag from one place to another.",
+      "message": {
+        "id": 11,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "drag",
+          "at": {
+            "thing": "b4"
+          },
+          "to": {
+            "x": 10,
+            "y": 20
+          }
+        }
+      }
+    },
+    {
+      "means": "Open an app that was allowed, or bring it to the front.",
+      "message": {
+        "id": 12,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "open",
+          "app": "Mail"
+        }
+      }
+    },
+    {
+      "means": "Mouse and keyboard go to the owner, or back to her.",
+      "message": {
+        "id": 13,
+        "do": "give",
+        "session": "a1",
+        "to": "owner"
+      }
+    },
+    {
+      "means": "She is done, or the owner stopped her.",
+      "message": {
+        "id": 14,
+        "do": "close",
+        "session": "a1"
+      }
+    },
+    {
+      "means": "Question 6 is taken back.",
+      "message": {
+        "cancel": 6
+      }
+    },
+    {
+      "means": "The line is alive. The computer says the same back.",
+      "message": {
+        "beat": true
+      }
+    }
+  ],
+  "fromComputer": [
+    {
+      "means": "The apps that she can name.",
+      "message": {
+        "id": 1,
+        "ok": {
+          "apps": [
+            "Notes",
+            "Mail"
+          ]
+        }
+      }
+    },
+    {
+      "means": "Done, and there is nothing more to say. The answer to open, give and close.",
+      "message": {
+        "id": 2,
+        "ok": {}
+      }
+    },
+    {
+      "means": "What stands on the screen. Of a field for a password no value.",
+      "message": {
+        "id": 3,
+        "ok": {
+          "screen": {
+            "state": "s7",
+            "app": "Notes",
+            "title": "Shopping",
+            "things": [
+              {
+                "id": "b4",
+                "kind": "button",
+                "name": "Save"
+              },
+              {
+                "id": "f2",
+                "kind": "text field",
+                "name": "Title",
+                "value": "Milk"
+              },
+              {
+                "id": "f3",
+                "kind": "text field",
+                "name": "Password",
+                "takesSecret": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "means": "An app that wasn't allowed: its name, and nothing else.",
+      "message": {
+        "id": 3,
+        "ok": {
+          "screen": {
+            "state": "s8",
+            "app": "Bank",
+            "title": "",
+            "things": []
+          }
+        }
+      }
+    },
+    {
+      "means": "With a picture, whose bytes stand behind the JSON. `isPart` when it is only what changed.",
+      "message": {
+        "id": 4,
+        "ok": {
+          "screen": {
+            "state": "s7",
+            "app": "Notes",
+            "title": "Shopping",
+            "things": []
+          },
+          "picture": {
+            "mimeType": "image/png",
+            "isPart": true
+          }
+        }
+      },
+      "picture": "iVBORw0KGgo="
+    },
+    {
+      "means": "Nothing changed since the last picture, so there is no new one.",
+      "message": {
+        "id": 4,
+        "ok": {
+          "screen": {
+            "state": "s7",
+            "app": "Notes",
+            "title": "Shopping",
+            "things": []
+          },
+          "isPictureSame": true
+        }
+      }
+    },
+    {
+      "means": "What came of a step: done, partly, unclear, nothing or refused.",
+      "message": {
+        "id": 6,
+        "ok": {
+          "result": "refused",
+          "note": "The screen has changed. Look again."
+        }
+      }
+    },
+    {
+      "means": "It didn't work.",
+      "message": {
+        "id": 6,
+        "error": "This session on the computer is over."
+      }
+    },
+    {
+      "means": "Whether she can use this computer now. If not, what the owner has to install or allow there.",
+      "message": {
+        "event": "ready",
+        "missing": ""
+      }
+    },
+    {
+      "means": "The owner took mouse and keyboard at the computer itself, or gave them back there.",
+      "message": {
+        "event": "hands",
+        "session": "a1",
+        "to": "owner"
+      }
+    },
+    {
+      "means": "The session is over. `stopped` when the owner stopped her there, with Escape twice or in the menu. Then her answer ends too. `ended` when the time is over or she can't go on.",
+      "message": {
+        "event": "over",
+        "session": "a1",
+        "why": "stopped"
+      }
+    },
+    {
+      "means": "The line is alive.",
+      "message": {
+        "beat": true
+      }
+    }
+  ],
+  "refusedByComputer": [
+    {
+      "why": "no number",
+      "message": {
+        "do": "apps"
+      }
+    },
+    {
+      "why": "nothing that it knows",
+      "message": {
+        "id": 1,
+        "do": "run",
+        "command": "ls"
+      }
+    },
+    {
+      "why": "no session",
+      "message": {
+        "id": 1,
+        "do": "look"
+      }
+    },
+    {
+      "why": "no apps",
+      "message": {
+        "id": 1,
+        "do": "open",
+        "session": "a1",
+        "apps": [],
+        "forMs": 1000
+      }
+    },
+    {
+      "why": "no time",
+      "message": {
+        "id": 1,
+        "do": "open",
+        "session": "a1",
+        "apps": [
+          "Notes"
+        ]
+      }
+    },
+    {
+      "why": "no state",
+      "message": {
+        "id": 1,
+        "do": "act",
+        "session": "a1",
+        "act": {
+          "do": "scroll",
+          "by": 1
+        }
+      }
+    },
+    {
+      "why": "a place that is neither a thing nor a point",
+      "message": {
+        "id": 1,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "press",
+          "at": {
+            "x": "left"
+          }
+        }
+      }
+    },
+    {
+      "why": "a step that it doesn't know",
+      "message": {
+        "id": 1,
+        "do": "act",
+        "session": "a1",
+        "state": "s7",
+        "act": {
+          "do": "shell",
+          "text": "ls"
+        }
+      }
+    },
+    {
+      "why": "nobody to give it to",
+      "message": {
+        "id": 1,
+        "do": "give",
+        "session": "a1",
+        "to": "everybody"
+      }
+    }
+  ],
+  "refusedByServer": [
+    {
+      "why": "no JSON object",
+      "message": "hello"
+    },
+    {
+      "why": "an answer without a number",
+      "message": {
+        "ok": {}
+      }
+    },
+    {
+      "why": "neither an answer nor an error",
+      "message": {
+        "id": 1
+      }
+    },
+    {
+      "why": "an event that it doesn't know",
+      "message": {
+        "event": "click",
+        "session": "a1"
+      }
+    },
+    {
+      "why": "hands of nobody",
+      "message": {
+        "event": "hands",
+        "session": "a1",
+        "to": "everybody"
+      }
+    }
+  ]
+}

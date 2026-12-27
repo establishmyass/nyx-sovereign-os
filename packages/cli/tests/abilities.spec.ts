@@ -99,7 +99,7 @@ describe('what she knows about her own tools', () => {
     }
     expect(asked).toEqual([])
     expect([...missing.keys()].sort()).toEqual([
-      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
+      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'computer', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
     expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toBe('Keenable, then DuckDuckGo')
@@ -170,7 +170,7 @@ describe('what she knows about her own tools', () => {
   it('starts without what most people never need, tells her that it exists, and switches it on by itself when it is connected', async () => {
     await boot()
     const isOn = (): string[] => os.abilities.list().filter(({ id }) => os.abilities.isOn(id)).map(({ id }) => id)
-    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'computers'])
+    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'computer-use', 'computers'])
     expect(isOn()).not.toContain('computers')
     const names = all().map(tool => tool.name)
     expect(names.filter(name => /^(?:ssh_|mesh_)/.test(name))).toEqual([])

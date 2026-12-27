@@ -85,7 +85,7 @@ A file that you attach in a chat, such as a photo or a table, stays with your me
 
 She asks you before she controls another device, moves mail to another folder, makes a link for others, writes to someone else, or approves something she proposed. The question shows the exact command or message. It reaches you in the app and as an alert on your phone. In the chat app where you wrote, and in your private Telegram chat, you get a notice with a link.
 
-Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Two start off, because most people never need them: your other computers and coding agents. They switch themselves on when you connect something for them.
+Under **Settings, What she can do** each of her abilities has a switch. What you switch off is gone for her until you switch it on again. Three start off, because most people never need them: the apps on your computer, commands on your other computers, and coding agents. They switch themselves on when you connect something for them.
 
 Under **Settings, Permissions** you choose how much she does by herself: "Ask me first", "Approve for me", "Turbo" or "Full access". The app says what each one means. Below, you can set each kind of step to always, ask or never yourself, and that stays when you take another preset. When you take a preset, or set a step to ask or never, everything that you allowed for 30 minutes ends too. A few dangerous commands stay blocked either way.
 
@@ -241,6 +241,18 @@ Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in he
 ## Her way out
 
 On a server, everything that she opens goes out with the server's address. With a proxy of your own, such as a static residential one, you can choose another address for the AI services, for her browser or for single sites. When that proxy is down, those sites stay closed until it is back, and nothing goes out another way. Turn it on with `nyx egress on`, on the server. After that you change it in the app under **Settings, Her way out**. [How it works](../deploy/vps/README.md#1b-her-way-out)
+
+## Your computers
+
+**Let her use the apps on your computer.** Install [the Nyx app](../apps/desktop/README.md) there and sign in. Then open **Connections, Connect a computer** on any device, turn on **Let her use this computer** under Settings in the app on that computer, and type the six digits. From then on you can write "make the title of my notes bold" from your phone.
+
+- Each time she asks which apps she may use and for how long, an hour at most. Of every other app she sees only the name, and never what stands in a field for a password.
+- A frame around the screen shows that she is at it, what she does now and where she presses. On Linux with Wayland a message says it instead.
+- **Take over:** move the mouse or press a key. She stops at once and sees nothing until you give it back, in the chat, under Connections or in the menu of the app.
+- **Stop her:** press Escape twice, or **Stop her** in the chat. Her answer ends too. She also stops when the connection breaks, and on a Mac or in Windows when you lock the screen. On Linux she can do nothing behind a locked screen, and mouse and keyboard are yours when you unlock it.
+- To end it for good, turn the switch off, or remove the computer under Connections.
+
+**A desktop of her own.** On a server with Docker, `nyx desktop on` gives her a screen with a text editor, an office and her files, and without internet. Under **Connections, Her desktop** you let her use it. She asks in the same way, and you watch her in the app or take over with a press on the picture. [What it needs](../deploy/vps/README.md#2-by-hand-docker-compose)
 
 ## For developers
 

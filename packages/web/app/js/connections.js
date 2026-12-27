@@ -6,7 +6,8 @@
 import { accountsGroup, herMailboxGroup } from './accounts.js'
 import { call, load } from './api.js'
 import { chatAppGroups } from './chat-apps.js'
-import { ask, chooseFrom, h, icon, say, when } from './dom.js'
+import { computersGroup } from './computers.js'
+import { chooseFrom, h, icon, say } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
 import { group, nothing, page, row } from './parts.js'
@@ -40,7 +41,7 @@ export function connectionsScreen() {
 function appsPart() {
   let closed = false
   const body = h('div.stack')
-  const computers = h('div')
+  const computers = computersGroup()
 
   /** @param {any} key */
   const openSearch = key => !key.configured && !key.isOptional ? editKey(key, refresh) : chooseFrom({ title: key.label, options: [
@@ -71,21 +72,8 @@ function appsPart() {
         ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.trouble !== '' ? h('small.bad', {}, key.trouble) : key.configured ? '' : key.about, value: key.configured || key.isOptional ? [dot(key.trouble === '' ? '.good' : '.bad'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
       ], { note: 'She asks the first of these that is on, and the next one when it fails. At the end she tries DuckDuckGo.' }),
-      computers,
+      computers.el,
     )
-  }
-
-  async function showComputers() {
-    const { computers: all } = await call('/api/computers').catch(() => ({ computers: [] }))
-    if (closed) return
-    computers.replaceChildren(all.length === 0 ? '' : group('Your computers', all.map((/** @type {any} */ pc) => row({
-      title: pc.name, lead: 'devices', value: pc.isOnline ? [dot('.good'), 'On'] : '',
-      sub: pc.isOnline ? '' : t(`Last seen ${when(pc.lastSeenAt)}`),
-      label: `More about ${pc.name}`,
-      onclick: () => chooseFrom({ title: pc.name, options: [['trash', 'Remove', async () => {
-        if (await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })) await showComputers()
-      }, { danger: true }]] }),
-    }))))
   }
 
   async function refresh() {
@@ -98,6 +86,5 @@ function appsPart() {
     }
   }
   void refresh()
-  void showComputers()
-  return { el: body, close() { closed = true } }
+  return { el: body, close() { closed = true; computers.close() } }
 }

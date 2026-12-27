@@ -12,7 +12,9 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, setUp, signIn, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
+import { connectComputer, pair } from '../apps/desktop/src/computer/computer.js'
+import { StandinDriver } from '../apps/desktop/tests/support/standin-driver.js'
+import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sayIn, setUp, signIn, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
 try {
   // ── The front door ──
@@ -165,6 +167,41 @@ try {
   check(isSignedIn(), 'a sign-in stays when her browser starts again, also one from just before')
   check((await browses({ op: 'open', url: 'https://example.com' })).includes('Example Domain'), 'and she goes on in it')
   console.log(`    Her browser uses ${docker('stats', '--no-stream', '--format', '{{.MemUsage}}', VAULT).trim()} of memory with one page.`)
+
+  // ── A computer of the owner ──
+  const { data: digits } = await call('/api/computers/pair', {})
+  const computer = connectComputer({ driver: new StandinDriver(), server: HOME, ...await pair(HOME, digits.code, 'check-computer') })
+  const isThere = async () => (await call('/api/computers')).data.computers.find(({ id }) => id === 'check-computer')?.isOnline === true
+  await until('The line of the computer', isThere, 20)
+  check(computer.state === 'connected', 'a computer connects with six digits, over a line through the front door that stays open')
+  check((await call('/nyx/computer')).status === 401, 'and nobody without a key gets one')
+  await call('/api/computers/remove', { id: 'check-computer' })
+  await until('The end of the line', () => computer.state === 'removed', 20)
+  await computer.close()
+
+  // ── Her desktop ──
+  console.log(sovereignctl('desktop', 'on'))
+  const desktop = async () => (await call('/api/computers')).data.desktop
+  await until('Her desktop', async () => await desktop() !== null, 60).catch((error) => { throw new Error(`${error.message}\n${docker('logs', 'sovereign-desktop')}`) })
+  await call('/api/computers/allow', {})
+  // The owner says yes to the desktop, the app and the time.
+  const yes = setInterval(() => {
+    void call('/api/approvals').then(async ({ data }) => { for (const { code } of data.pending ?? []) await call('/api/approvals/decide', { code, decision: 'approve' }) }).catch(() => undefined)
+  }, 500)
+  const hand = (args) => ({ toolCalls: [{ name: 'computer', arguments: args }] })
+  const written = await sayIn('desktop', 'Write a note there.', hand({ op: 'open', computer: 'server-desktop', apps: ['Mousepad'], minutes: 5, reason: 'A note' }), hand({ op: 'open_app', app: 'Mousepad', screen: 1 }), hand({ op: 'type', text: 'Written on her desktop', screen: 2 }), { content: 'Done.' })
+  clearInterval(yes)
+  check(written.findLast(message => message.role === 'tool').content.includes('Written on her desktop'), 'she opens an editor on the desktop on her server, and writes in it', written)
+  const screen = (await call('/api/computers/screen')).data
+  check(screen.width === 1280 && Buffer.from(screen.dataBase64, 'base64').toString('latin1', 1, 4) === 'PNG', 'the owner sees it in the app')
+  await call('/api/computers/hand', { kind: 'click', x: 640, y: 400 })
+  await until('The hands of the owner', async () => (await desktop()).use?.isWithOwner === true, 20)
+  check(true, 'and with a press there the mouse is theirs')
+  const walls = docker('exec', '-u', '10003:10003', 'sovereign-desktop', 'sh', '-c', 'ls /sys/class/net; for file in /app/x /etc/x /usr/x; do if (: > $file) 2>/dev/null; then echo OPEN; fi; done; for id in /proc/[0-9]*; do grep -E "^(Uid|CapBnd):" $id/status 2>/dev/null | tr "\\n" " "; echo; done')
+  check(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', 'sovereign-desktop').trim() === 'none' && !/OPEN|^eth/m.test(walls) && walls.split('\n').filter(line => line.startsWith('Uid:\t10003')).every(line => /CapBnd:\t0+\s*$/.test(line)), 'it has no network, and her programs there no rights', walls)
+  sovereignctl('desktop', 'off')
+  await until('The end of her desktop', async () => await desktop() === null, 20)
+  check(!docker('ps', '-a', '--format', '{{.Names}}').includes('sovereign-desktop'), 'and it goes away again')
 
   // ── Restart, update, backup ──
   const compose = (...args) => execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), ...args], { stdio: ['ignore', 'ignore', 'inherit'] })

@@ -42,7 +42,7 @@ describe('a home from before the smart home, tools from templates and the model 
     expect(JSON.stringify(os.agent.listSessions())).not.toContain('pc-gpu')
     expect(JSON.stringify([os.router.listRoleRoutes(), await get('/api/models'), os.router.resolveRolePlan('coordinator')])).not.toMatch(/pc-gpu|private-local|sovereign-local/)
     expect(os.router.resolveRolePlan('coordinator').primaryRoute).toMatch(/^deepseek\//)
-    expect((await get('/api/computers')).computers).toEqual([{ id: 'home-pc', name: 'Home PC', platform: 'windows', lastSeenAt: 1, isOnline: false }])
+    expect((await get('/api/computers')).computers).toEqual([{ id: 'home-pc', name: 'Home PC', platform: 'windows', lastSeenAt: 1, isOnline: false, missing: '', use: null }])
     expect(os.prompts.assemble().runtimeContext).not.toContain('Home PC')
     expect((await get('/api/abilities')).abilities.map((item: { id: string }) => item.id)).not.toEqual(expect.arrayContaining(['home']))
     expect((await get('/api/nyx')).policy.find((item: { id: string }) => item.id === 'devices').choice).toBe('allow')

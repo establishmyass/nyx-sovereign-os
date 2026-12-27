@@ -9,7 +9,7 @@ import { NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, sessionIn, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
-import { CODING_AGENTS, COMPUTER_DRIVERS, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
+import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
 import { NyxComputerService } from '@nyx-os/computer'
 import {
@@ -247,7 +247,20 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   fill(MAIL_SLOT, MAIL_WAYS)
   fill(CODING_SLOT, CODING_AGENTS)
   for (const way of PAYMENT_WAYS) payments.connect(way)
-  for (const driver of COMPUTER_DRIVERS) computer.connect(driver)
+  // The owner's computers open a line to here, each with its own key.
+  const computers = new ConnectedComputers((target) => { mesh.saw(target); kernel.emit('computer:changed', { target }) })
+  http.registerSocket({
+    path: COMPUTER_PATH, protocol: COMPUTER_PROTOCOL, limits: { maxBytes: COMPUTER_LIMITS.fromComputerBytes, perSecond: COMPUTER_LIMITS.perSecond },
+    signIn: req => mesh.computerBehind(req.headers),
+    open: (line, who) => computers.take(line, who),
+  })
+  kernel.on<{ id: string }>('mesh:removed', ({ id }) => { computers.drop(id) })
+  kernel.on<{ sessionId: string }>('computer:stopped', ({ sessionId }) => { agent.abortSession(sessionId) })
+  // The desktop in a container beside her, when the owner turned it on there.
+  const desktopDoor = env.NYX_DESKTOP_DOOR ?? ''
+  const serverDesktop = desktopDoor === '' ? undefined : new ServerDesktop(desktopDoor, computers)
+  if (serverDesktop !== undefined) kernel.provide('serverDesktop', serverDesktop)
+  computer.connect(computers)
   const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
     route: 'google/gemini-3.8-flash', purpose: 'auxiliary', signal,
     messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words.', attachments: [{ kind: 'audio', mimeType, dataBase64: bytes.toString('base64') }] }],
@@ -431,6 +444,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       offAuth()
       offResumed()
       await backups.stop()
+      serverDesktop?.close()
       await http.close()
       await kernel.shutdown()
       await workspace.close()

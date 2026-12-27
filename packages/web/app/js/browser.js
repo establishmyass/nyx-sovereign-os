@@ -1,6 +1,7 @@
-/** Her browser on the owner's screen: what it shows, the owner's hand on it, and what she needs them to do there. */
+/** Her browser on the owner's screen, or the desktop on her server: what it shows, the owner's hand on it, and what she needs them to do there. */
 
 import { OfflineError, call } from './api.js'
+import { computerStrip } from './computers.js'
 import { ask, buzz, h, icon, iconButton, say, siteOf, toast } from './dom.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
@@ -15,7 +16,11 @@ const pause = (/** @type {number} */ ms) => new Promise((done) => { setTimeout(d
 /** A phone that was asleep may wait forever for an old answer. @param {Promise<any>} answer @returns {Promise<any>} */
 const inTime = answer => Promise.race([answer, pause(20_000).then(() => { throw new OfflineError() })])
 
-export function browserScreen() {
+export const browserScreen = () => liveScreen(false)
+export const desktopScreen = () => liveScreen(true)
+
+/** @param {boolean} isDesktop */
+function liveScreen(isDesktop) {
   let closed = false
   let isThere = false
   /** Whether a finger holds what it touches, instead of moving the page. */
@@ -25,10 +30,12 @@ export function browserScreen() {
   /** The page that the picture shows. What the owner does goes to that one. */
   let tab = ''
   let page = ''
+  /** Which picture of the desktop this is. The server sends only another one. */
+  let mark = ''
 
   const where = h('bdi', { dir: 'auto' })
   const need = h('div.need', { role: 'region', 'aria-label': 'What she needs from you', hidden: true })
-  const picture = h('img', { alt: 'What her browser shows', draggable: 'false', hidden: true })
+  const picture = h('img', { alt: isDesktop ? 'What her desktop shows' : 'What her browser shows', draggable: 'false', hidden: true })
   const words = h('p.none', { role: 'status' }, 'Looking…')
   const question = h('form.card.asks', { hidden: true })
   const place = h('div.window', {}, picture, question, words)
@@ -41,10 +48,11 @@ export function browserScreen() {
   const key = (/** @type {string} */ name) => h('button', { type: 'button', onclick: () => send({ kind: 'key', key: name === 'Delete' ? 'Backspace' : name }) }, name)
   const hands = h('div.hands', {},
     h('form.inline', { autocomplete: 'off', onsubmit: write }, lineField, h('button.icon.round.strong', { type: 'submit', 'aria-label': 'Send', title: 'Send' }, icon('send'))),
-    h('div.keys', {}, iconButton('back', 'Back to the page before', () => send({ kind: 'navigate', navAction: 'back' })), iconButton('again', 'Reload', () => send({ kind: 'navigate', navAction: 'reload' })), key('Enter'), key('Delete'), key('Tab'), drag))
+    h('div.keys', {}, ...(isDesktop ? [key('Escape')] : [iconButton('back', 'Back to the page before', () => send({ kind: 'navigate', navAction: 'back' })), iconButton('again', 'Reload', () => send({ kind: 'navigate', navAction: 'reload' }))]), key('Enter'), key('Delete'), key('Tab'), drag))
+  const strip = isDesktop ? computerStrip() : undefined
   const el = h('div.her-browser', {},
-    bar({ title: h('span.main', {}, h('b', {}, 'Her browser'), h('small', {}, where)), back: '/settings', right: iconButton('globe', 'Go to an address', goTo, '.round') }),
-    need, place, hands)
+    bar({ title: h('span.main', {}, h('b', {}, isDesktop ? 'Her desktop' : 'Her browser'), isDesktop ? '' : h('small', {}, where)), back: isDesktop ? '/connections' : '/settings', right: isDesktop ? '' : iconButton('globe', 'Go to an address', goTo, '.round') }),
+    strip?.el ?? need, place, hands)
   // The phone's keyboard stays open while the owner taps from field to field.
   for (const part of [place, hands]) part.addEventListener('mousedown', (/** @type {MouseEvent} */ event) => { if (event.target !== line) event.preventDefault() })
 
@@ -81,6 +89,7 @@ export function browserScreen() {
     waiting = undefined
   }
   async function findNeed() {
+    if (isDesktop) return
     const { pending, recent } = await call('/api/approvals').catch(() => ({}))
     if (closed || pending === undefined) return
     const next = pending.find(isHandOver)
@@ -108,7 +117,7 @@ export function browserScreen() {
     const began = Date.now()
     if (document.activeElement !== line || place.clientWidth !== room.width) room = { width: place.clientWidth, height: place.clientHeight }
     try {
-      show(await inTime(call(`/api/browser/frame?width=${room.width}&height=${room.height}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`)))
+      show(await inTime(call(isDesktop ? `/api/computers/screen?mark=${encodeURIComponent(mark)}` : `/api/browser/frame?width=${room.width}&height=${room.height}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`)))
       misses = 0
     } catch (error) {
       misses += 1
@@ -131,19 +140,25 @@ export function browserScreen() {
   }
   /** @param {any} shot */
   function show(shot) {
+    if (isDesktop) { mark = shot.mark; if (shot.dataBase64 !== undefined) showPicture(shot); setThere(true); return }
     tab = shot.tab
     page = shot.url
     if (shot.dialog !== undefined) { showQuestion(shot.dialog, siteOf(shot.url)); setThere(true); return }
     question.hidden = true
-    size = { width: shot.width, height: shot.height }
-    picture.src = `data:${shot.mimeType};base64,${shot.dataBase64}`
     where.textContent = siteOf(shot.url) || t('No page is open yet')
     setThere(true)
+    showPicture(shot)
+  }
+  /** @param {{ width: number, height: number, mimeType: string, dataBase64: string }} shot */
+  function showPicture({ width, height, mimeType, dataBase64 }) {
+    size = { width, height }
+    picture.src = `data:${mimeType};base64,${dataBase64}`
     fit()
   }
   /** @param {unknown} error */
   function showNone(error) {
     words.textContent = t(error instanceof OfflineError ? 'This needs a connection.'
+      : isDesktop ? 'Her desktop doesn\'t answer right now.'
       : error instanceof Error && error.message.startsWith('Her browser isn\'t there') ? 'Her browser isn\'t running. It needs a server with at least 4 GB of memory.'
         : 'Her page doesn\'t answer right now.')
     where.textContent = ''
@@ -187,7 +202,7 @@ export function browserScreen() {
     sent = sent.then(async () => {
       if (unsent === input) unsent = undefined
       try {
-        await inTime(call('/api/browser/input', { ...input, ...on }))
+        await inTime(isDesktop ? call('/api/computers/hand', input) : call('/api/browser/input', { ...input, ...on }))
       } catch (error) {
         if (!isMove) say(error)
         return false
@@ -303,6 +318,7 @@ export function browserScreen() {
     closed = true
     line.value = ''
     clearTimeout(timer)
+    strip?.close()
     resized.disconnect()
     document.removeEventListener('visibilitychange', seen)
     for (const off of offs) off()

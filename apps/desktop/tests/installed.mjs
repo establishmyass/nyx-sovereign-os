@@ -12,6 +12,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
 import { makeOwner } from '../../../scripts/make-owner.mjs'
+import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
+import { addProgram, answerOf, useThisComputer } from './support/use-this-computer.mjs'
 
 const [program = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
@@ -57,10 +59,11 @@ const talkTo = async (address) => {
   }) }
 }
 
+const model = await startDeepSeekStandin({ replies: answerOf })
 const nyx = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url))
 const { secret, usedStep } = await makeOwner(process.execPath, [nyx, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'server') })
 const server = start(process.execPath, [nyx, 'up', '--port', String(PORT)], {
-  NYX_HOME: join(folder, 'server'), NYX_WORKSPACE: join(folder, 'work'),
+  NYX_HOME: join(folder, 'server'), NYX_WORKSPACE: join(folder, 'work'), DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl,
 })
 const appArgs = [`--user-data-dir=${join(folder, 'app')}`, '--remote-debugging-port=9333']
 let app
@@ -68,7 +71,7 @@ try {
   await until('The start of the server', async () => (await fetch(`http://127.0.0.1:${PORT}/api/health`)).ok)
   console.log(`ok  the server runs on ${process.platform}`)
 
-  app = start(program, appArgs)
+  app = start(program, appArgs, process.platform === 'linux' ? addProgram(join(folder, 'menu')) : {})
   const page = async (part) => {
     const list = await (await fetch('http://127.0.0.1:9333/json/list')).json()
     return list.find(target => target.type === 'page' && target.url.includes(part))
@@ -107,6 +110,13 @@ try {
   if (await nyx.run('typeof require + typeof process') !== 'undefinedundefined') throw new Error('The page can reach the computer.')
   await nyx.run('nyxDesktop.notify({ title: "Nyx", body: "A test", url: "/activity" })')
   console.log('ok  the shortcut works, an alert goes out, and the page can\'t reach the computer')
+
+  const { isOn, canBe } = await nyx.run('nyxDesktop.computer.state()')
+  if (isOn !== false || typeof canBe !== 'boolean') throw new Error('She may use this computer, and nobody said so.')
+  const problem = await nyx.run('nyxDesktop.connect("nyx.example.com").then(() => "it did", error => error.message)')
+  if (!problem.includes('This page may not do that')) throw new Error(`A page of the server chose another server: ${problem}`)
+  console.log('ok  she may not use this computer until the owner says so')
+  if (process.platform === 'linux') await useThisComputer({ nyx, until, wait, pictures })
 
   const startsWithComputer = () => {
     if (process.platform === 'win32') return execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], { encoding: 'utf8' }).includes('Nyx.exe')
