@@ -234,7 +234,7 @@ For turning speech into text she uses an OpenAI or Gemini key, or a program of y
 
 Every device signs in with your password and a code from your authenticator app, and gets a key of its own that you can take away under **Settings, Signed-in devices**. Lost your phone? Use a recovery code, or run `nyx auth reset --yes` on the server. Then `nyx setup` asks for a new password. Her memory stays.
 
-She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy to keep somewhere else, with her chats, memory, keys, plans, pages and the files in her workspace. When you gave her a folder of yours on this computer, its files are not in it, and `nyx restore <file>` brings it back. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
+She backs herself up every night into `backups` in her home folder and keeps the last seven. Under **Settings, Backups** you save an encrypted copy to keep somewhere else, and `nyx restore <file>` brings it back. It holds her chats, memory, keys, plans, pages and the files in her workspace. When you gave her a folder of yours on this computer, its files are not in it. By hand: `nyx backup --out nyx-state.nyxbak --passphrase "your-strong-passphrase"`.
 
 Where the command `nyx` isn't there, write `node packages/cli/dist/bin.js` in her folder.
 
