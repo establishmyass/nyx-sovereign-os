@@ -80,7 +80,10 @@ const tokensOf = (value: unknown): number => Math.ceil(JSON.stringify(value).len
 
 // ── OpenAI and xAI ─────────────────────────────────────────────────────────
 
-function responsesProblem({ path, body }: Asked, sealed: ReadonlyMap<string, string>): string | undefined {
+/** What a model thought before a call. Only this model wants it back: another one that steps in can't read it. */
+interface Sealed { readonly model: string, readonly seal: string }
+
+function responsesProblem({ path, body }: Asked, sealed: ReadonlyMap<string, Sealed>): string | undefined {
   const tools = (body.tools ?? []) as Json[]
   if (path === '/v1/chat/completions') {
     return tools.length > 0 && body.reasoning_effort !== 'none' ? `Function tools with reasoning_effort are not supported for ${body.model} in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.` : undefined
@@ -109,14 +112,14 @@ function responsesProblem({ path, body }: Asked, sealed: ReadonlyMap<string, str
       open.push(item.call_id)
       if (typeof item.arguments !== 'string') return 'arguments is a string of JSON.'
       const before = input[index - 1]
-      const seal = sealed.get(item.call_id)
-      if (index > turn && seal !== undefined && input.slice(turn + 1, index).every(other => other.encrypted_content !== seal)) return `Item '${item.call_id}' of type 'function_call' was provided without its required 'reasoning' item.`
+      const { model, seal } = sealed.get(item.call_id) ?? {}
+      if (index > turn && model === body.model && input.slice(turn + 1, index).every(other => other.encrypted_content !== seal)) return `Item '${item.call_id}' of type 'function_call' was provided without its required 'reasoning' item.`
       if (before === undefined) return 'A call comes from an answer.'
       continue
     }
     if (open.length > 0) return `No tool output found for function call ${open[0]}.`
     if (item.type === 'reasoning') {
-      if (![...sealed.values()].includes(item.encrypted_content)) return 'Could not decrypt the provided encrypted_content.'
+      if (![...sealed.values()].some(({ model, seal }) => model === body.model && seal === item.encrypted_content)) return 'Could not decrypt the provided encrypted_content.'
       continue
     }
     if (!['developer', 'system', 'user', 'assistant'].includes(item.role)) return `Invalid item ${JSON.stringify(item)}`
@@ -125,7 +128,7 @@ function responsesProblem({ path, body }: Asked, sealed: ReadonlyMap<string, str
   return open.length > 0 ? `No tool output found for function call ${open[0]}.` : undefined
 }
 
-function responsesEvents(body: Json, { thinks, text, calls = [], stop }: Reply, index: number, sealed: Map<string, string>): Json[] {
+function responsesEvents(body: Json, { thinks, text, calls = [], stop }: Reply, index: number, sealed: Map<string, Sealed>): Json[] {
   const events: Json[] = [{ type: 'response.created', response: { id: `resp_${index}`, status: 'in_progress', output: [] } }]
   let at = 0
   const seal = `sealed-${index}`
@@ -143,7 +146,7 @@ function responsesEvents(body: Json, { thinks, text, calls = [], stop }: Reply, 
   for (const [number, call] of calls.entries()) {
     const item = { id: `fc_${index}_${number}`, type: 'function_call', call_id: `call_${index}_${number}`, name: call.name }
     const input = JSON.stringify(call.arguments)
-    if (thinks === true) sealed.set(item.call_id, seal)
+    if (thinks === true) sealed.set(item.call_id, { model: body.model, seal })
     events.push({ type: 'response.output_item.added', output_index: at, item: { ...item, arguments: '' } })
     for (const delta of input.match(/.{1,9}/gs) ?? []) events.push({ type: 'response.function_call_arguments.delta', output_index: at, delta })
     events.push({ type: 'response.function_call_arguments.done', output_index: at, arguments: input }, { type: 'response.output_item.done', output_index: at, item: { ...item, arguments: input } })
@@ -158,7 +161,7 @@ function responsesEvents(body: Json, { thinks, text, calls = [], stop }: Reply, 
 
 /** Also stands for xAI, which speaks the same. */
 export function startOpenAi(replies: (body: Json, index: number) => Reply): Promise<Standin> {
-  const sealed = new Map<string, string>()
+  const sealed = new Map<string, Sealed>()
   return start((asked, reply, index) => {
     if (asked.headers.authorization === undefined) return { status: 401, refusal: 'Missing bearer authentication in header' }
     const refusal = responsesProblem(asked, sealed)
