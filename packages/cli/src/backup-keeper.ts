@@ -11,7 +11,7 @@ import { Worker } from 'node:worker_threads'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import type { NyxAuthService } from '@nyx-os/auth'
 import { readBoundedBody, writeJson, type Disposer, type NyxHttpServer, type SettingsStore } from '@nyx-os/kernel'
-import type { BackupResult } from './backup.ts'
+import { isTheirOwn, type BackupResult } from './backup.ts'
 
 const HOUR = 3_600_000
 const KEPT = 7
@@ -97,10 +97,10 @@ export class BackupKeeper {
     return readdirSync(this.folder).filter(name => /^nyx-[\dT-]+Z\.nyxbak$/.test(name)).map((name) => { const path = join(this.folder, name); const { mtimeMs, size } = statSync(path); return { path, at: mtimeMs, size } }).sort((a, b) => b.at - a.at)
   }
 
-  status(): { readonly last?: { readonly at: number, readonly size: number }, readonly count: number, readonly problem: string } {
+  status(): { readonly last?: { readonly at: number, readonly size: number }, readonly count: number, readonly problem: string, readonly isWithoutFolder: boolean } {
     const all = this.list()
     const problem = this.options.settings.get('backupProblem')
-    return { ...(all[0] === undefined ? {} : { last: { at: all[0].at, size: all[0].size } }), count: all.length, problem: typeof problem === 'string' ? problem : '' }
+    return { ...(all[0] === undefined ? {} : { last: { at: all[0].at, size: all[0].size } }), count: all.length, problem: typeof problem === 'string' ? problem : '', isWithoutFolder: isTheirOwn(this.options.homeDir, this.options.workspace) }
   }
 
   /** Make one when it is time. */
