@@ -5,7 +5,6 @@ import { createConnection } from 'node:net'
 import { homedir, hostname } from 'node:os'
 
 /** @typedef {import('../driver.js').Area} Area */
-/** @typedef {{ major: number, event: number }} Extension */
 /** @typedef {{ kind: 'move' | 'button' | 'buttonUp' | 'key' | 'keyUp', detail: number, source: number }} Raw what a device did, before any window gets it */
 
 const NOTHING = Buffer.alloc(0)
@@ -168,10 +167,10 @@ export async function openX(display, env = process.env) {
     atoms.set(name, next)
     return next
   }
-  /** @param {string} name @returns {Promise<Extension | undefined>} */
+  /** @param {string} name @returns {Promise<{ major: number } | undefined>} */
   async function extension(name) {
     const answer = await ask(request(98, 0, Buffer.concat([words16(name.length, 0), Buffer.from(name)])))
-    return answer[8] === 1 ? { major: answer[9], event: answer[10] } : undefined
+    return answer[8] === 1 ? { major: answer[9] } : undefined
   }
   const [xtest, xi, xres] = await Promise.all(['XTEST', 'XInputExtension', 'X-Resource'].map(extension))
   if (xi !== undefined) {
@@ -190,7 +189,7 @@ export async function openX(display, env = process.env) {
   const numbers = async (window, name) => { const value = await property(window, name); return Array.from({ length: Math.floor(value.length / 4) }, (_, i) => value.readUInt32LE(i * 4)) }
 
   return {
-    root, minCode, maxCode, atom, property, numbers,
+    root, minCode, maxCode, property, numbers,
     canSend: xtest !== undefined, canHear: xinput !== 0,
     get isOpen() { return isOpen },
     /** @param {() => void} heardIt */

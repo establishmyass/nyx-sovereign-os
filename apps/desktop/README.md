@@ -56,7 +56,16 @@ Cross-platform release builds are configured in `.github/workflows/desktop-relea
 
 It is off until you turn it on under Settings and type the six digits that Nyx shows under **Connections, Connect a computer**. The app asks you once more in a window of its own. When something is missing, such as a permission of your system, the switch says what. You see the switch only where the app has a driver for your system.
 
-She asks each time which apps she may use and for how long. While she does, a frame stands around the screen. Move the mouse or press a key to take over, and press Escape twice to stop her. The app itself makes sure of that, whatever the server says: [how it is built](src/computer/README.md). On Wayland no program may stay above the others, so the frame can end up behind a window, and a message of the desktop says it too.
+She asks each time which apps she may use and for how long. While she does, a frame stands around the screen. Move the mouse or press a key to take over, and press Escape twice to stop her. The app itself makes sure of that, whatever the server says: [how it is built](src/computer/README.md).
+
+**On Linux** it works on X11 with every desktop that has a window manager, and on Wayland in GNOME. It needs the package `at-spi2-core`, which most desktops have. With X11 she can also look at pictures of the apps that you allowed.
+
+GNOME on Wayland is stricter, and so a few things are different there:
+
+- Nyx has to notice your mouse and keyboard, or you couldn't take over. Only members of the group `input` can do that: `sudo usermod -aG input $USER`, then sign out and in again. Know what you allow with it: every program that you run can then read the keyboard, as on X11.
+- GNOME asks once whether Nyx may use the keyboard. Turn on "Allow Remote Interaction" and choose "Share". While she is at it, GNOME shows its orange sign at the top, which also stops her.
+- No program can draw over the others, so there is no frame. A message says that she is at it, and it stays until she is done.
+- She gets no pictures and has no mouse. She presses what a program offers by name, and uses the keys for the rest.
 
 The app opens the line to your server, and nothing on this computer listens. The key for it lies in the settings of the app, sealed by your system where it can do that.
 

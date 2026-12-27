@@ -1,7 +1,7 @@
 /** The programs of this computer, by the names that the owner knows from the menu. */
 
 import { spawn } from 'node:child_process'
-import { access, readdir, readFile, readlink } from 'node:fs/promises'
+import { readdir, readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, join } from 'node:path'
 
@@ -130,6 +130,3 @@ export function openApps(env = process.env) {
   }
 }
 /** @typedef {ReturnType<typeof openApps>} Apps */
-
-/** @param {string} program @param {NodeJS.ProcessEnv} [env] */
-export const isInstalled = async (program, env = process.env) => (await Promise.all((env['PATH'] ?? '').split(delimiter).map(folder => access(join(folder, program)).then(() => true, () => false)))).includes(true)
