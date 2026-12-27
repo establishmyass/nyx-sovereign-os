@@ -1761,6 +1761,25 @@ const ZH = {
 /** The one that has no name from the owner. @param {string} name */
 const computerIn = name => name === 'her server\'s desktop' ? '她服务器上的桌面' : name
 
+/** What she does on a computer, as the question to the owner says it. @type {[RegExp, (...groups: string[]) => string][]} */
+const ON_COMPUTER = [
+  [/^Press (".*"|at \S+)$/s, what => `点击 ${place(what)}`],
+  [/^Press twice (".*"|at \S+)$/s, what => `双击 ${place(what)}`],
+  [/^Press with the right button (".*"|at \S+)$/s, what => `右键点击 ${place(what)}`],
+  [/^Press (at \S+) and type: (.*)$/s, (at, text) => `点击 ${place(at)} 并输入：${text}`],
+  [/^Type into (".*?"): (.*)$/s, (field, text) => `在 ${place(field)} 中输入：${text}`],
+  [/^Type: (.*)$/s, text => `输入：${text}`],
+  [/^Press the keys (.*)$/s, keys => `按键 ${keys}`],
+  [/^Drag (".*?"|at \S+) to (".*"|at \S+)$/s, (from, to) => `把 ${place(from)} 拖到 ${place(to)}`],
+  [/^Open (.+)$/s, app => `打开 ${app}`],
+]
+const place = (/** @type {string} */ what) => what.replace(/^"(.*)"$/s, '“$1”').replace(/^at /, '画面中的位置 ')
+/** @param {string} step */
+function onComputer(step) {
+  for (const [pattern, format] of ON_COMPUTER) { const match = pattern.exec(step); if (match !== null) return format(...match.slice(1)) }
+  return translate(step)
+}
+
 /** @type {[RegExp, (...groups: string[]) => string][]} */
 const ZH_PATTERNS = [
   [/^You pay (.+) for what it uses\. The key is for this agent alone, so make a new one for it\.$/, name => `用量费用由你付给 ${name}。这个密钥只给这个助手用，所以请为它新建一个。`],
@@ -1920,6 +1939,7 @@ const ZH_PATTERNS = [
   [/^Mouse and keyboard on (.+) are yours\.$/, computer => `${computerIn(computer)} 的鼠标和键盘现在归你。`],
   [/^She wants to use (.+) on (.+)\.$/, (apps, computer) => `她想在 ${computerIn(computer)} 上使用 ${apps}。`],
   [/^On: (.*)\nApps: (.*)\nFor: (\d+) minutes\nTo do: (.*)$/s, (computer, apps, n, what) => `电脑：${computerIn(computer)}\n应用：${apps}\n时间：${n} 分钟\n要做的事：${what}`],
+  [/^(.+)\nIn: (.+), on (.+)$/s, (step, app, computer) => `${onComputer(step)}\n应用：${app}\n电脑：${computerIn(computer)}`],
   [/^She needs you at (.+?)\. (.*)$/s, (computer, what) => `${computerIn(computer)} 上需要你帮忙。${what}`],
   [/^Make a password for a new account at (\S+), as (.*)$/, (site, user) => `在 ${site} 为新账号 ${user} 生成密码`],
   [/^Hand over to (\S+): (.*)$/s, (site, files) => `上传到 ${site}：${files}`],
