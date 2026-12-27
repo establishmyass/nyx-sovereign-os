@@ -5,7 +5,7 @@ permissions:
 
 on:
   push:
-    branches: [main, 'feat/new-core']
+    branches: [main, 'nyx/**']
   # Every pull request, so one that builds on another pull request is checked too.
   pull_request:
 
