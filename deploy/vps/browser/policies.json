@@ -12,9 +12,12 @@
   "DefaultGeolocationSetting": 2,
   "AudioCaptureAllowed": false,
   "VideoCaptureAllowed": false,
-  "WebRtcIPHandling": "default_public_interface_only",
+  "WebRtcIPHandling": "disable_non_proxied_udp",
   "ExternalProtocolDialogShowAlwaysOpenCheckbox": false,
   "PromptForDownloadLocation": false,
   "AlwaysOpenPdfExternally": true,
-  "MetricsReportingEnabled": false
+  "MetricsReportingEnabled": false,
+  "DefaultSearchProviderEnabled": false,
+  "SpellcheckEnabled": false,
+  "BrowserNetworkTimeQueriesEnabled": false
 }

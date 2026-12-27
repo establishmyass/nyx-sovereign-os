@@ -30,7 +30,6 @@
       "@nyx-os/auth": ["./packages/auth/src/index.ts"],
       "@nyx-os/mesh": ["./packages/mesh/src/index.ts"],
       "@nyx-os/router": ["./packages/router/src/index.ts"],
-      "@nyx-os/goals": ["./packages/goals/src/index.ts"],
       "@nyx-os/coding": ["./packages/coding/src/index.ts"],
       "@nyx-os/payments": ["./packages/payments/src/index.ts"],
       "@nyx-os/voice": ["./packages/voice/src/index.ts"],

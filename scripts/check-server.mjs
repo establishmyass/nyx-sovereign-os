@@ -1,19 +1,21 @@
 /**
  * Check the running server setup from deploy/vps the way the owner uses it: through Caddy, with sovereignctl, and
- * with the program for a home PC. GitHub's checks run it on a fresh machine. It sets a password, restarts everything
+ * from another computer that pairs with it. GitHub's checks run it on a fresh machine. It sets a password, restarts everything
  * and puts back a backup, so never run it against a server that you use.
  *
  *   NODE_EXTRA_CA_CERTS=<Caddy's root.crt> node scripts/check-server.mjs
  */
 
-import { execFile, execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
+import { createHmac } from 'node:crypto'
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sessionOf, setUp, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
+import { connectComputer, pair } from '../apps/desktop/src/computer/computer.js'
+import { StandinDriver } from '../apps/desktop/tests/support/standin-driver.js'
+import { HOME, PASSWORD, VAULT, VPS, browses, call, check, device, docker, freshCode, model, runs, say, sayIn, setUp, signIn, sovereignctl, until, untilBrowser, untilWorkspace } from './server-tools.mjs'
 
-let bridge
 try {
   // ── The front door ──
   await until('The health check', async () => (await call('/api/health')).status === 200)
@@ -22,13 +24,11 @@ try {
   check(plain.status === 308 && plain.headers.get('location') === `${HOME}/`, 'http leads to https', plain.status)
   check((await call('/api/nyx')).status === 401, 'nobody gets in before the setup')
 
-  const { link, secret, finished } = await setUp()
-  check(link.startsWith(`${HOME}/setup#token=`), 'the setup link has the address of the server', link.replace(/token=.*/, 'token=…'))
-  check(finished.status === 200 && finished.data.recoveryCodes?.length === 10, 'the password and the authenticator app are set', finished.text)
-  device.cookie = ''
-  const signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) })
-  device.cookie = sessionOf(signedIn)
-  check(device.cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a second device signs in, and its cookie travels only over https', signedIn.text)
+  const { secret, said: shown } = await setUp()
+  check(shown.match(/[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}/g)?.length === 10 && !shown.includes(PASSWORD), 'the owner is set up in the terminal, with ten recovery codes', shown)
+  check(shown.includes('Not finished yet') && shown.includes('Missing: a domain'), 'and it says that she still needs a domain', shown)
+  const signedIn = await signIn(secret)
+  check(device.cookie !== '' && /; ?Secure/i.test(signedIn.headers.get('set-cookie')), 'a device signs in, and its cookie travels only over https', signedIn.text)
   check((await call('/')).text.includes('<title>Nyx'), 'the app opens')
 
   // ── Her workspace ──
@@ -72,7 +72,8 @@ try {
   // A coding agent gets a copy of one project. In its place stands a program that does what its task says.
   await runs('git init -q site && cd site && echo one > index.js && echo KEY=1 > .env && echo .env > .gitignore && git add . && git -c user.name=Sam -c user.email=sam@example.com commit -qm "What only she knows"')
   const agent = JSON.parse(execFileSync('docker', ['exec', '-i', '-e', `STANDIN_PROGRAM=${readFileSync(join(import.meta.dirname, '../packages/coding/tests/support/agent.mjs'), 'utf8')}`, 'sovereign-agent', 'node', '--input-type=module', '-'], { input: readFileSync(join(import.meta.dirname, 'check-server-agent.mjs')), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] }).trim().split('\n').at(-1))
-  check(/user 2000[2-9] in 2000[2-9]/.test(agent.first.report) && !agent.first.report.includes('OPEN') && agent.first.report.includes('"KEY":"key-of-the-agent"'), 'a coding agent works as a user of its own, with its own key, and sees none of her files', agent.first)
+  check(/user 2000[2-9] in 2000[2-9]/.test(agent.first.report) && !agent.first.report.includes('OPEN') && !agent.first.report.includes('key-of-the-agent'), 'a coding agent works as a user of its own, and sees none of her files and no key', agent.first)
+  check(agent.first.report.includes('200: the provider answers') && agent.keys.join() === 'key-of-the-agent', 'the door for keys puts the owner\'s key in the place of its token, for its provider alone', agent)
   check(agent.first.report.includes('The project as it stands') && !/What only she knows|KEY=1/.test(agent.first.report) && agent.asked.includes('git push') && agent.first.note.includes('Not allowed: Push'), 'it gets the project without its past and its keys, and is asked about before it sends something', agent)
   check(agent.second.state === 'done' && agent.second.branch === agent.first.branch && agent.stdout === 'two\nmore\nKEY=1\nNyx\n', 'its work comes back as a branch, also after more to do, and nothing else in the project changes', agent)
 
@@ -87,18 +88,17 @@ try {
   check(!full.includes('20000000000') && (await call('/api/nyx')).status === 200, 'a program that wants all of the memory ends, and she stays', full)
   check((await runs('echo alive')).includes('alive'), 'and the workspace too')
 
-  // ── A PC at home ──
+  // ── Another computer of the owner ──
   check((await call('/nyx/mesh/pair', { code: '000000', nodeId: 'stranger' })).status === 401, 'a wrong pairing code opens nothing')
   const { data: pairing } = await call('/api/computers/pair', {})
-  const said = []
-  bridge = spawn(process.execPath, [join(VPS, 'pc-agent/sovereign-pc-bridge.mjs'), '--vps-url', HOME, '--pair-code', pairing.code, '--name', 'Home PC'], {
-    env: { ...process.env, NYX_HOME: mkdtempSync(join(tmpdir(), 'nyx-pc-')) },
-  })
-  for (const stream of [bridge.stdout, bridge.stderr]) stream.on('data', data => { said.push(String(data)) })
-  await until('The first sign of life of the PC', () => said.join('').includes('Heartbeat ok'), 20).catch((error) => { throw new Error(`${error.message}\n${said.join('')}`) })
-  const pcs = (await call('/api/computers')).text
-  check(pcs.includes('Home PC'), 'a PC pairs with six digits and shows up')
-  bridge.kill()
+  const { data: pc } = await call('/nyx/mesh/pair', { code: pairing.code, nodeId: 'home-pc', name: 'Home PC', platform: 'linux' })
+  const beat = async () => {
+    const body = JSON.stringify({ id: pc.nodeId })
+    return (await fetch(`${HOME}/nyx/mesh/heartbeat`, { method: 'POST', body, headers: { 'content-type': 'application/json', 'x-nyx-node': pc.nodeId, 'x-nyx-signature': `sha256=${createHmac('sha256', pc.meshSecret).update(body).digest('hex')}` } })).status
+  }
+  check(await beat() === 200 && (await call('/api/computers')).text.includes('Home PC'), 'a computer pairs with six digits, signs with its own key and shows up')
+  await call('/api/computers/remove', { id: pc.nodeId })
+  check(await beat() === 401, 'and after the owner removes it, its key opens nothing')
 
   // ── Her browser ──
   await untilBrowser()
@@ -168,6 +168,41 @@ try {
   check((await browses({ op: 'open', url: 'https://example.com' })).includes('Example Domain'), 'and she goes on in it')
   console.log(`    Her browser uses ${docker('stats', '--no-stream', '--format', '{{.MemUsage}}', VAULT).trim()} of memory with one page.`)
 
+  // ── A computer of the owner ──
+  const { data: digits } = await call('/api/computers/pair', {})
+  const computer = connectComputer({ driver: new StandinDriver(), server: HOME, ...await pair(HOME, digits.code, 'check-computer') })
+  const isThere = async () => (await call('/api/computers')).data.computers.find(({ id }) => id === 'check-computer')?.isOnline === true
+  await until('The line of the computer', isThere, 20)
+  check(computer.state === 'connected', 'a computer connects with six digits, over a line through the front door that stays open')
+  check((await call('/nyx/computer')).status === 401, 'and nobody without a key gets one')
+  await call('/api/computers/remove', { id: 'check-computer' })
+  await until('The end of the line', () => computer.state === 'removed', 20)
+  await computer.close()
+
+  // ── Her desktop ──
+  console.log(sovereignctl('desktop', 'on'))
+  const desktop = async () => (await call('/api/computers')).data.desktop
+  await until('Her desktop', async () => await desktop() !== null, 60).catch((error) => { throw new Error(`${error.message}\n${docker('logs', 'sovereign-desktop')}`) })
+  await call('/api/computers/allow', {})
+  // The owner says yes to the desktop, the app and the time.
+  const yes = setInterval(() => {
+    void call('/api/approvals').then(async ({ data }) => { for (const { code } of data.pending ?? []) await call('/api/approvals/decide', { code, decision: 'approve' }) }).catch(() => undefined)
+  }, 500)
+  const hand = (args) => ({ toolCalls: [{ name: 'computer', arguments: args }] })
+  const written = await sayIn('desktop', 'Write a note there.', hand({ op: 'open', computer: 'server-desktop', apps: ['Mousepad'], minutes: 5, reason: 'A note' }), hand({ op: 'open_app', app: 'Mousepad', screen: 1 }), hand({ op: 'type', text: 'Written on her desktop', screen: 2 }), { content: 'Done.' })
+  clearInterval(yes)
+  check(written.findLast(message => message.role === 'tool').content.includes('Written on her desktop'), 'she opens an editor on the desktop on her server, and writes in it', written)
+  const screen = (await call('/api/computers/screen')).data
+  check(screen.width === 1280 && Buffer.from(screen.dataBase64, 'base64').toString('latin1', 1, 4) === 'PNG', 'the owner sees it in the app')
+  await call('/api/computers/hand', { kind: 'click', x: 640, y: 400 })
+  await until('The hands of the owner', async () => (await desktop()).use?.isWithOwner === true, 20)
+  check(true, 'and with a press there the mouse is theirs')
+  const walls = docker('exec', '-u', '10003:10003', 'sovereign-desktop', 'sh', '-c', 'ls /sys/class/net; for file in /app/x /etc/x /usr/x; do if (: > $file) 2>/dev/null; then echo OPEN; fi; done; for id in /proc/[0-9]*; do [ "$id" = "/proc/$$" ] || grep -E "^(Uid|CapBnd):" $id/status 2>/dev/null | tr "\\n" " "; echo; done')
+  check(docker('inspect', '-f', '{{.HostConfig.NetworkMode}}', 'sovereign-desktop').trim() === 'none' && !/OPEN|^eth/m.test(walls) && walls.split('\n').filter(line => line.startsWith('Uid:\t10003')).every(line => /CapBnd:\t0+\s*$/.test(line)), 'it has no network, and her programs there no rights', walls)
+  sovereignctl('desktop', 'off')
+  await until('The end of her desktop', async () => await desktop() === null, 20)
+  check(!docker('ps', '-a', '--format', '{{.Names}}').includes('sovereign-desktop'), 'and it goes away again')
+
   // ── Restart, update, backup ──
   const compose = (...args) => execFileSync('docker', ['compose', '-f', join(VPS, 'docker-compose.yml'), ...args], { stdio: ['ignore', 'ignore', 'inherit'] })
   const isBack = () => until('Her return', async () => (await call('/api/nyx')).status === 200)
@@ -216,7 +251,7 @@ try {
   sovereignctl('up')
   await until('Her return', async () => (await call('/api/health')).status === 200)
   check((await call('/api/nyx')).status === 401, 'after a copy is brought back, every device signs in again')
-  device.cookie = sessionOf(await call('/api/auth/sign-in', { password: PASSWORD, code: await freshCode(secret) }))
+  await signIn(secret)
   check(await remembers(), 'a copy from the app brings the chat back')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'test', '-O', '/workspace/hello.txt')
   console.log('ok  and the files')
@@ -233,7 +268,6 @@ try {
   check(model.refusals.length === 0, 'every request to the model was right', model.refusals)
   console.log('\nThe server setup works.')
 } finally {
-  bridge?.kill()
   await model.close()
 }
 process.exit(0)

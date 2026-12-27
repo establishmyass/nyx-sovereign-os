@@ -1,27 +1,27 @@
 /**
- * Zero-dependency Feishu (Lark) Custom Bot Webhook, HMAC verification,
- * OpenAPI App Bot sender, webhook event receiver, and optional WebSocket listener.
+ * Feishu, and Lark, its version outside of China: sending through an app or a group's webhook, and reading what comes in.
  * @module @nyx-os/channels/feishu
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { ChatProblem, readFileFrom, sessionIn, type ChatFile, type ChatMessage } from './chat.ts'
 import { sendPieces } from './pieces.ts'
 
-export interface FeishuInboundMessage {
-  readonly messageId: string
-  readonly chatId: string
-  readonly senderId: string
-  /** Every id Feishu gave for the sender. An allow list may hold any of them. */
-  readonly senderIds: readonly string[]
-  /** A one-to-one chat with Nyx. False when Feishu doesn't say so. */
-  readonly isDm: boolean
-  readonly text: string
+export const FEISHU_API = 'https://open.feishu.cn'
+export const LARK_API = 'https://open.larksuite.com'
+
+/** How she reaches the owner's app at Feishu. */
+export interface FeishuWay {
+  readonly api: string
+  readonly appId: string
+  readonly appSecret: string
+  readonly fetchFn: typeof fetch
 }
 
 export interface FeishuWebhookOutcome {
   readonly kind: 'challenge' | 'message' | 'ignored' | 'unauthorized'
   readonly challenge?: string
-  readonly message?: FeishuInboundMessage
+  readonly message?: ChatMessage
 }
 
 /** Compute Feishu Custom Bot HMAC-SHA256 signature (`timestamp + "\n" + secret`). */
@@ -37,7 +37,7 @@ interface SendFeishuInput {
   readonly appId?: string
   readonly appSecret?: string
   readonly receiveId?: string
-  readonly receiveIdType?: 'chat_id' | 'open_id'
+  readonly api?: string
   readonly timeoutMs?: number
   readonly fetchFn?: typeof fetch
 }
@@ -77,24 +77,18 @@ async function sendFeishuPiece(input: SendFeishuInput): Promise<{ ok: boolean; s
   }
 
   if (input.appId && input.appSecret && input.receiveId) {
-    const tokRes = await fetchImpl('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ app_id: input.appId, app_secret: input.appSecret }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    const tokJson = await tokRes.json().catch(() => ({})) as { tenant_access_token?: string; msg?: string }
-    if (!tokRes.ok || !tokJson.tenant_access_token) {
-      return { ok: false, status: tokRes.status, error: tokJson.msg ?? 'Failed to obtain Feishu tenant token' }
+    let token: string
+    try { token = await feishuToken({ api: input.api ?? FEISHU_API, appId: input.appId, appSecret: input.appSecret, fetchFn: fetchImpl }) } catch (error) {
+      return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) }
     }
-    const idType = input.receiveIdType ?? (input.receiveId.startsWith('oc_') ? 'chat_id' : 'open_id')
+    const idType = input.receiveId.startsWith('oc_') ? 'chat_id' : input.receiveId.startsWith('on_') ? 'union_id' : input.receiveId.startsWith('ou_') ? 'open_id' : 'user_id'
     const msgRes = await fetchImpl(
-      `https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=${encodeURIComponent(idType)}`,
+      `${input.api ?? FEISHU_API}/open-apis/im/v1/messages?receive_id_type=${encodeURIComponent(idType)}`,
       {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          authorization: `Bearer ${tokJson.tenant_access_token}`,
+          authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
           receive_id: input.receiveId,
@@ -116,126 +110,63 @@ async function sendFeishuPiece(input: SendFeishuInput): Promise<{ ok: boolean; s
   return { ok: false, status: 400, error: 'Feishu webhookUrl or (appId + appSecret + receiveId) required.' }
 }
 
-/**
- * Extract a challenge or `im.message.receive_v1` text event, checking the verification token when one is given.
- * Public HTTP callers must always pass `expectedVerifyToken`. Only `FeishuWsBridge` may omit it, because its
- * connection is already authenticated with the app secret.
- */
-export function handleFeishuWebhookPayload(
-  body: Record<string, unknown>,
-  expectedVerifyToken?: string,
-): FeishuWebhookOutcome {
-  const header = (typeof body.header === 'object' && body.header !== null ? body.header : {}) as Record<string, unknown>
-  const token = typeof body.token === 'string'
-    ? body.token
-    : (typeof header.token === 'string' ? header.token : undefined)
-
-  if (expectedVerifyToken && expectedVerifyToken.length > 0) {
-    if (!token) return { kind: 'unauthorized' }
-    const a = Buffer.from(token)
-    const b = Buffer.from(expectedVerifyToken)
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return { kind: 'unauthorized' }
-  }
-
-  if (body.type === 'url_verification' && typeof body.challenge === 'string') {
-    return { kind: 'challenge', challenge: body.challenge }
-  }
-
-  if (header.event_type === 'im.message.receive_v1' && typeof body.event === 'object' && body.event !== null) {
-    const ev = body.event as Record<string, unknown>
-    const msg = (typeof ev.message === 'object' && ev.message !== null ? ev.message : {}) as Record<string, unknown>
-    const sender = (typeof ev.sender === 'object' && ev.sender !== null ? ev.sender : {}) as Record<string, unknown>
-    const senderIdObj = (typeof sender.sender_id === 'object' && sender.sender_id !== null ? sender.sender_id : {}) as Record<string, unknown>
-    if (msg.message_type !== 'text' || typeof msg.content !== 'string') return { kind: 'ignored' }
-    try {
-      const parsed = JSON.parse(msg.content) as { text?: string }
-      const text = typeof parsed.text === 'string' ? parsed.text.replace(/@_user_\d+\s*/g, '').trim() : ''
-      if (!text) return { kind: 'ignored' }
-      const senderIds = [senderIdObj.open_id, senderIdObj.user_id, senderIdObj.union_id]
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
-      return {
-        kind: 'message',
-        message: {
-          messageId: String(msg.message_id ?? ''),
-          chatId: String(msg.chat_id ?? ''),
-          senderId: senderIds[0] ?? '',
-          senderIds,
-          isDm: msg.chat_type === 'p2p',
-          text,
-        },
-      }
-    } catch {
-      return { kind: 'ignored' }
-    }
-  }
-  return { kind: 'ignored' }
+/** Sign in as the owner's app. */
+export async function feishuToken({ api, appId, appSecret, fetchFn }: FeishuWay): Promise<string> {
+  const res = await fetchFn(`${api}/open-apis/auth/v3/tenant_access_token/internal`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ app_id: appId, app_secret: appSecret }), signal: AbortSignal.timeout(15_000),
+  })
+  const { tenant_access_token: token, msg = '' } = await res.json().catch(() => ({})) as { tenant_access_token?: string, msg?: string }
+  if (token === undefined || token === '') throw new ChatProblem(`Feishu didn't let her in: ${msg.slice(0, 160) || `HTTP ${res.status}`}`, { isFinal: res.status < 500 })
+  return token
 }
 
-/** Optional zero-public-IP Feishu outbound WebSocket bridge placeholder/lifecycle manager. */
-export class FeishuWsBridge {
-  private readonly appId: string
-  private readonly appSecret: string
-  private readonly onMessage: (msg: FeishuInboundMessage) => Promise<string>
-  private ws: WebSocket | undefined
-  private stopped = false
+/**
+ * Read a challenge or a message that Feishu sent to her address, checking the verification token. That route is public,
+ * so the token must always be given.
+ */
+export function handleFeishuWebhookPayload(body: Record<string, unknown>, expectedVerifyToken: string, way: FeishuWay): FeishuWebhookOutcome {
+  const header = (typeof body.header === 'object' && body.header !== null ? body.header : {}) as Record<string, unknown>
+  const token = typeof body.token === 'string' ? body.token : typeof header.token === 'string' ? header.token : ''
+  const [given, expected] = [Buffer.from(token), Buffer.from(expectedVerifyToken)]
+  if (expected.length === 0 || given.length !== expected.length || !timingSafeEqual(given, expected)) return { kind: 'unauthorized' }
+  if (body.type === 'url_verification' && typeof body.challenge === 'string') return { kind: 'challenge', challenge: body.challenge }
+  const message = readFeishuEvent(body, way)
+  return message === undefined ? { kind: 'ignored' } : { kind: 'message', message }
+}
 
-  constructor(options: {
-    readonly appId: string
-    readonly appSecret: string
-    readonly onMessage: (msg: FeishuInboundMessage) => Promise<string>
-  }) {
-    this.appId = options.appId
-    this.appSecret = options.appSecret
-    this.onMessage = options.onMessage
-  }
+interface FeishuContent { readonly text?: string, readonly title?: string, readonly content?: readonly (readonly { tag?: string, text?: string, href?: string, image_key?: string }[])[], readonly image_key?: string, readonly file_key?: string, readonly file_name?: string }
 
-  async start(fetchFn: typeof fetch = fetch): Promise<boolean> {
-    if (this.stopped || typeof WebSocket === 'undefined') return false
-    try {
-      const res = await fetchFn('https://open.feishu.cn/callback/ws/endpoint', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ AppID: this.appId, AppSecret: this.appSecret }),
-        signal: AbortSignal.timeout(8_000),
-      })
-      const json = await res.json().catch(() => ({})) as { data?: { URL?: string } }
-      const wsUrl = json.data?.URL
-      if (!res.ok || !wsUrl) return false
-      const ws = new WebSocket(wsUrl)
-      ws.addEventListener('message', (ev) => {
-        void (async () => {
-          try {
-            const raw = typeof ev.data === 'string' ? ev.data : String(ev.data)
-            const body = JSON.parse(raw) as Record<string, unknown>
-            const out = handleFeishuWebhookPayload(body)
-            if (out.kind === 'message' && out.message !== undefined) {
-              const reply = await this.onMessage(out.message)
-              if (reply.trim().length > 0 && out.message.chatId) {
-                await sendFeishu({
-                  appId: this.appId,
-                  appSecret: this.appSecret,
-                  receiveId: out.message.chatId,
-                  receiveIdType: 'chat_id',
-                  text: reply,
-                  fetchFn,
-                })
-              }
-            }
-          } catch {
-            // Keep WS alive on binary protobuf/heartbeat frames.
-          }
-        })()
-      })
-      this.ws = ws
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  stop(): void {
-    this.stopped = true
-    this.ws?.close()
-    this.ws = undefined
+/** The message in an event, or nothing when it is about something else. */
+export function readFeishuEvent(body: Record<string, unknown>, way: FeishuWay): ChatMessage | undefined {
+  const { header, event } = body as { header?: { event_type?: string }, event?: { sender?: { sender_type?: string, sender_id?: Record<string, unknown> }, message?: Record<string, unknown> } }
+  const msg = event?.message
+  if (header?.event_type !== 'im.message.receive_v1' || msg === undefined || event?.sender?.sender_type === 'app') return undefined
+  let content: FeishuContent = {}
+  try { content = (JSON.parse(String(msg.content)) ?? {}) as FeishuContent } catch { /* It stays empty, and she says that she can't read it. */ }
+  const messageId = String(msg.message_id ?? '')
+  const load = (key: string, type: 'image' | 'file') => async (): Promise<Buffer> => readFileFrom(await way.fetchFn(
+    `${way.api}/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(key)}?type=${type}`,
+    { headers: { authorization: `Bearer ${await feishuToken(way)}` }, signal: AbortSignal.timeout(60_000) },
+  ))
+  const image = (key: string): ChatFile => ({ kind: 'image', mimeType: 'image/jpeg', load: load(key, 'image') })
+  // Several messages that were passed on together come with a word in this place, and without what they say.
+  const written: NonNullable<FeishuContent['content']> = Array.isArray(content.content) ? content.content : []
+  const parts = written.flat()
+  const files: ChatFile[] = [
+    ...(content.image_key === undefined ? [] : [image(content.image_key)]),
+    ...parts.flatMap(part => part.image_key === undefined ? [] : [image(part.image_key)]),
+    ...(content.file_key === undefined ? [] : [msg.message_type === 'audio'
+      ? { kind: 'audio' as const, mimeType: 'audio/ogg', load: load(content.file_key, 'file') }
+      : { kind: 'document' as const, mimeType: 'application/octet-stream', filename: content.file_name ?? 'file', load: load(content.file_key, 'file') }]),
+  ]
+  // A longer text with a format comes in lines of parts.
+  const lines = written.map(line => line.map(part => part.tag === 'a' ? `${part.text ?? ''} (${part.href ?? ''})` : part.text ?? '').join(''))
+  const { open_id, user_id, union_id } = event?.sender?.sender_id ?? {}
+  const senderIds = [open_id, user_id, union_id].filter((id): id is string => typeof id === 'string' && id !== '')
+  const isPrivate = msg.chat_type === 'p2p'
+  return {
+    channel: 'feishu', messageId, sessionId: sessionIn('feishu', String(msg.chat_id ?? '') || (senderIds[0] ?? ''), isPrivate), senderIds, isPrivate,
+    text: (content.text ?? [content.title ?? '', ...lines].join('\n')).replace(/@_(?:user_\d+|all)\s*/g, '').trim(), files,
   }
 }

@@ -17,8 +17,8 @@ import type { NyxRouterService } from '@nyx-os/router'
 import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, type SearchTrial } from '@nyx-os/slots'
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, type ModelChoiceId } from './model-choice.ts'
-import { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, tiersOf, type ModelChoiceId } from './model-choice.ts'
+import { STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
 type StepState = CheckResult['state'] | 'untried' | 'missing'
@@ -30,12 +30,6 @@ interface StepView {
   readonly at?: number
   /** What came back in the real call, to show that it is real. */
   readonly said?: string
-}
-
-/** The address of the server, as the setup on the server saw it. Only one that the internet can reach helps the owner. */
-export function readServerAddress(saved: string | undefined): string {
-  if (saved === undefined || !/^[\d.]{7,15}$|^[\da-f:]{3,39}$/i.test(saved)) return ''
-  return /^(?:10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fe80:|f[cd]|::1$)/i.test(saved) ? '' : saved
 }
 
 /** The first words in Telegram. They show the owner that the way back works too. */
@@ -71,7 +65,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
   const searchSlot = (): Slot<SearchMaker> => kernel.require<AbilityRegistry>('abilities').slot<SearchMaker>(SEARCH_SLOT) ?? new Slot({ id: SEARCH_SLOT, secret: () => undefined })
   const searchKeys = (): string[] => searchChoices(searchSlot().makers).map(item => item.name).filter(name => vault().has(name))
   const address = (): string => publicAddress(settings(), vault().resolve('NYX_PUBLIC_URL')) ?? ''
-  const keepSearch = (trial: SearchTrial): StepView => keep('search', judgeSearch(trial, searchKeys().length > 0), searchKeys().join())
+  const keepSearch = (trial: SearchTrial): StepView => keep('search', judgeSearch(trial, searchSlot().ready.length > 1), searchKeys().join())
   const telegramUsers = (): string[] => parseTelegramAllowlist(vault().resolve('TELEGRAM_ALLOWED_USER_IDS'))
 
   // ── Real calls ───────────────────────────────────────────────────────────
@@ -109,8 +103,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         ? { state: 'works', words: `Your phone reaches her at ${domain}.` }
         : { state: 'broken', words: trial.reason ?? 'It didn\'t work.' }, domain)
     },
-    async more() { return view('more') },
-    async asks() { return view('asks') },
     async you() { return view('you') },
     async first() { return view('first') },
   }
@@ -125,12 +117,21 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       case 'model': {
         if (await agent().isKeyMissing()) return { id, state: 'missing', words: 'Without it she can\'t think or answer.' }
         const route = await answeringRoute()
-        const problem = llm().problemOf(splitRoute(route).provider)
+        const problem = llm().problemOf(route)
         // What went wrong in a chat since the last test counts more than the test.
         if (problem !== undefined && LASTING_PROBLEMS.has(problem.kind) && problem.at > (last?.at ?? 0)) return { id, state: 'broken', words: problem.words, at: problem.at }
         return known(route, `${labelOf(route)} is set, but not tried yet.`)
       }
-      case 'search': return known(searchKeys().join(), 'Not tried yet. Without it she knows nothing new.')
+      case 'search': {
+        const slot = searchSlot()
+        const { failing } = slot
+        // The same here: she searches on with the next one, and the owner should know that theirs doesn't answer.
+        if (failing !== undefined && failing.trouble.at > (last?.at ?? 0)) {
+          const next = slot.ready.find(maker => maker !== failing.maker)
+          return { id, state: 'broken', words: `${failing.trouble.words}${next === undefined ? '' : ` She asks ${next.name} in its place.`}`, at: failing.trouble.at }
+        }
+        return known(searchKeys().join(), 'Not tried yet.')
+      }
       case 'accounts': {
         const all = ownersAccounts(accounts())
         if (all.length === 0) return { id, state: 'missing', words: 'Without them she can\'t see your day, your appointments or who waits for an answer.' }
@@ -148,15 +149,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         const url = address()
         return url.startsWith('https:') ? { id, state: 'works', words: `Your phone reaches her at ${url.replace(/^https:\/\//, '')}.` } : { id, state: 'missing', words: 'Without an address of her own you reach her only from this computer.' }
       }
-      case 'more': {
-        const [plugins, skills] = [kernel.get<NyxForgeService>('forge')?.listMcpServers().length ?? 0, agent().listSkills().length]
-        const have = [plugins === 0 ? '' : plugins === 1 ? '1 plugin' : `${plugins} plugins`, skills === 0 ? '' : skills === 1 ? '1 skill' : `${skills} skills`].filter(Boolean)
-        return have.length === 0 ? { id, state: 'missing', words: 'Tools of other services that you use, and ready ways to do a job.' } : { id, state: 'works', words: `She has ${have.join(' and ')}.` }
-      }
-      case 'asks': {
-        const chosen = OUTSIDE_CHOICES.find(item => item.id === settings().get(OUTSIDE_SETTING))
-        return chosen === undefined ? { id, state: 'untried', words: 'Whether she asks you before she writes to others.' } : { id, state: 'works', words: chosen.words }
-      }
       case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'She calls you by no name yet.' : `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
       case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'She does something for you by herself.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
     }
@@ -166,7 +158,6 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     const saved = record.read()
     const persona = memory().getPersona()
     const active = activePair(router(), llm())
-    const url = address()
     return {
       steps: await Promise.all(STEP_IDS.map(view)),
       passed: saved.passed ?? [],
@@ -182,10 +173,18 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       },
       search: searchChoices(searchSlot().makers).map(({ name, label, about = '', page = '' }) => ({ key: name, label, about, page, configured: vault().has(name) })),
       accounts: ownersAccounts(accounts()),
-      asks: { choice: settings().get(OUTSIDE_SETTING) === 'go' ? 'go' : 'ask', choices: OUTSIDE_CHOICES.map(({ id, label, about }) => ({ id, label, about })) },
-      telegram: { hasToken: vault().has('TELEGRAM_BOT_TOKEN'), accounts: telegramUsers().length },
-      phone: { canChange: vault().resolve('NYX_DOMAIN_IN_APP') === 'true', domain: chosenDomain(settings()) ?? '', url, serverAddress: readServerAddress(vault().resolve('NYX_SERVER_ADDRESS')), qr: url.startsWith('https:') ? qrSvg(`${url}/`, 'QR code with her address') : '' },
     }
+  }
+
+  // ── What an update took away, told once ──────────────────────────────────
+  const toldAbout = (): readonly unknown[] => { const saved = settings().get('toldAbout'); return Array.isArray(saved) ? saved : [] }
+  /** They were called `custom_morning_train`, and shown as "Morning train". */
+  const plainName = (name: string): string => name.replace(/^custom_(.)/, (_all, first: string) => first.toUpperCase()).replaceAll('_', ' ')
+  const untold = (): object | undefined => {
+    const tools = toldAbout().includes('stopped-tools') ? [] : (kernel.get<NyxForgeService>('forge')?.toolsFromBefore() ?? []).map(tool => ({ ...tool, name: plainName(tool.name) }))
+    if (tools.length > 0) return { step: '', kind: 'stopped-tools', words: tools.map(({ name }) => name).join(', '), tools }
+    const helpers = settings().get('helpersFromHome')
+    return toldAbout().includes('moved-helpers') || !Array.isArray(helpers) || helpers.length === 0 ? undefined : { step: '', kind: 'moved-helpers', words: helpers.join(', ') }
   }
 
   const get = (path: string, read: () => Promise<object>): Disposer => http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler: async (_req, res) => { await sendJson(res, read) } })
@@ -201,9 +200,11 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     /** One line for the first screen: what the owner should look at, if anything. */
     get('/api/setup/notice', async () => {
       const saved = record.read()
-      const steps = await Promise.all((['model', 'accounts', 'telegram'] as const).map(view))
-      const broken = steps.find(step => step.state === 'broken' || step.id === 'model' && step.state === 'missing')
+      const steps = await Promise.all((['model', 'search', 'accounts', 'telegram'] as const).map(view))
+      const broken = steps.find(step => step.state === 'broken' && (step.id !== 'search' || searchSlot().failing !== undefined) || step.id === 'model' && step.state === 'missing')
       if (broken !== undefined) return { notice: { step: broken.id, kind: broken.state, words: broken.words } }
+      const change = untold()
+      if (change !== undefined) return { notice: change }
       if (saved.isFinished === true || saved.isHidden === true) return { notice: null }
       return { notice: { step: '', kind: record.isOlder ? 'look' : 'open', words: '' } }
     }),
@@ -226,7 +227,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     post('/api/setup/key', async (body) => {
       const name = text(body.name)
       const value = text(body.value)
-      const pair = PROVIDER_TIERS.find(item => item.key === name)
+      const pair = tiersOf(router()).find(item => item.key === name)
       if (pair === undefined && !searchChoices(searchSlot().makers).some(item => item.name === name)) throw new RequestError('That key can\'t be set here.')
       if (value === '') throw new RequestError(name.endsWith('_URL') ? 'Write the address first.' : 'Paste the key first.')
       if (/\s/.test(value)) throw new RequestError('A key has no spaces in it. Copy it again.')
@@ -255,7 +256,12 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       return {}
     }),
     post('/api/setup/finish', () => { record.save({ isFinished: true }); return {} }),
-    post('/api/setup/hide', () => { record.save({ isHidden: true }); return {} }),
+    post('/api/setup/hide', (body) => {
+      const kind = text(body.kind)
+      if (kind === 'stopped-tools' || kind === 'moved-helpers') settings().set('toldAbout', [...new Set([...toldAbout(), kind])])
+      else record.save({ isHidden: true })
+      return {}
+    }),
 
     /** Look whose token it is, and give the link that shows her which account belongs to the owner. */
     post('/api/setup/telegram', async (body) => {
@@ -276,6 +282,8 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       if (owner === undefined) return { step: null }
       pairings.delete(text(body.id))
       const isSame = token === vault().resolve('TELEGRAM_BOT_TOKEN')
+      // Another bot is a new connection, and there the owner decides in the app until they choose otherwise.
+      if (!isSame) kernel.require<NyxChannelsService>('channels').setTelegramDecides({ questions: false, drafts: false })
       vault().setSecret('TELEGRAM_BOT_TOKEN', token)
       vault().setSecret('TELEGRAM_ALLOWED_USER_IDS', [...new Set([...(isSame ? telegramUsers() : []), owner.id])].join(','))
       await kernel.require<NyxChannelsService>('channels').reconnect('telegram')

@@ -21,6 +21,8 @@ export interface SentinelMatcher {
   argPresent?: readonly string[] | undefined
   /** Name of a path argument. Matches when it points outside the workspace or into a `.git` folder. */
   pathOutsideWorkspace?: string | undefined
+  /** Name of a path argument. Matches when it points outside the workspace. Without it, the step stays in there. */
+  readsOutside?: string | undefined
   /** Name of a command argument. Matches when the command only shows the state of the computer. */
   looksOnly?: string | undefined
   /** Name of a command argument. Matches when the command hands something to other people. */
@@ -51,6 +53,8 @@ export interface PolicyGroup {
   readonly isOutside?: true
   /** For a workspace that is apart from Nyx's memory and keys. The group is hers there, so it is allowed unless the owner says otherwise. */
   readonly whenSeparate?: { readonly label: string } | 'hidden'
+  /** Such a step can do anything where no walls stand around it, also answer her own questions. So there it is never on "Always". */
+  readonly needsWalls?: true
   /** No choice for the settings page. */
   readonly isHidden?: true
 }
@@ -65,14 +69,8 @@ export interface PolicyChoice {
   readonly isOwn: boolean
   /** Nothing to choose for the owner. */
   readonly isHidden: boolean
-}
-
-/** Target IM chat receiving Sentinel approval cards when no session-bound chat resolves. */
-export interface SentinelOwnerChat {
-  /** Satori bot id (for example `telegram:123456789`). */
-  bot: string
-  /** Platform chat id owned by the operator. */
-  chatId: string
+  /** Whether "Always" can count for this group here. */
+  readonly mayAlways: boolean
 }
 
 /** Time-bounded trust lease permitting one tool inside one session without repeated approval prompts. */
@@ -120,36 +118,4 @@ export interface PendingImApproval {
   readonly canTrust?: boolean
   /** Only a device that the owner connected with the server can say yes, by signing `detail` as it stands. */
   readonly needsDevice?: boolean
-}
-
-/** Plugin configuration for {@link SentinelService}. */
-export interface SentinelConfig {
-  /** SQLite file path for the audit ledger, or `:memory:` for ephemeral testing. */
-  auditDbPath: string
-  /** Maximum tool invocations permitted per rolling window before the circuit breaker trips. */
-  maxCallsPerWindow: number
-  /** Rolling window duration in milliseconds for the circuit breaker. */
-  windowMs: number
-  /** Ordered declarative policy rules evaluated on `tools/pre-execute`. */
-  rules: SentinelRule[]
-  /** Optional fallback IM chat where approval cards are delivered. */
-  ownerChat?: SentinelOwnerChat | undefined
-  /** Sender platform user ids permitted to decide approval cards. Empty permits any user in an admitted chat. */
-  allowedApproverUsers: string[]
-  /** Milliseconds an approval prompt waits before failing closed to `unavailable`. */
-  approvalTimeoutMs: number
-  /** Duration of a granted trust lease in milliseconds (default 15 minutes). */
-  trustLeaseDurationMs?: number | undefined
-  /** Enable Google DeepMind CaMeL taint tracking and Microsoft Spotlighting framing (default true). */
-  enableCamelShield?: boolean | undefined
-  /** Escalate privileged sinks on ANY unexpired untrusted read even when no injection heuristic fired (default false). */
-  strictCamelTaint?: boolean | undefined
-  /** Gate external egress sinks when private data access and untrusted input co-occur (default true). */
-  enableLethalTrifecta?: boolean | undefined
-  /** Wrap untrusted external text outputs in Spotlighting boundary markers (default true). */
-  spotlightUntrustedOutputs?: boolean | undefined
-  /** Lifetime in milliseconds of a per-session CaMeL taint window (default 10 minutes). */
-  taintWindowMs?: number | undefined
-  /** Register the read-only `sentinel_status` tool when `ctx.tools` is mounted. */
-  registerTools: boolean
 }

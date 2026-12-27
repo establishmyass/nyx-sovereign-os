@@ -5,7 +5,7 @@
  */
 
 import { answered } from '@nyx-os/kernel'
-import type { ActResult, ComputerAct, ComputerSession, ComputerTarget, Screen, ScreenThing, Spot } from '@nyx-os/slots'
+import type { ActResult, ComputerAct, ComputerNews, ComputerSession, ComputerTarget, Screen, ScreenThing, Spot } from '@nyx-os/slots'
 import { isQuietKey } from './words.ts'
 
 const TO_ANSWER_MS = 60_000
@@ -24,13 +24,16 @@ export interface OpenComputer {
   readonly sessionId: string
 }
 
+/** What the service hears of a session: that it is over, that hands changed, or that the owner stopped her at the computer itself. */
+export type GuardNews = 'over' | 'hands' | 'stopped'
+
 /** What she saw, with a number, so that a step can say which screen it means. */
 export interface SeenScreen extends Screen { readonly n: number }
 
 export class ComputerGuard {
   readonly about: OpenComputer
   private readonly session: ComputerSession
-  private readonly ended: () => void
+  private readonly tell: (news: GuardNews) => void
   private readonly now: () => number
   private readonly timer: NodeJS.Timeout
   private seen: SeenScreen | undefined
@@ -42,14 +45,33 @@ export class ComputerGuard {
   private inVain = 0
   private lastUsed: number
 
-  constructor(session: ComputerSession, about: OpenComputer, ended: () => void, now: () => number = Date.now) {
+  constructor(session: ComputerSession, about: OpenComputer, tell: (news: GuardNews) => void, now: () => number = Date.now) {
     this.session = session
     this.about = about
-    this.ended = ended
+    this.tell = tell
     this.now = now
     this.lastUsed = now()
     this.timer = setTimeout(() => { void this.close() }, Math.min(Math.max(0, about.until - now()), 2 ** 31 - 1))
     this.timer.unref()
+    session.listen?.((news) => { this.hear(news) })
+  }
+
+  /** The owner is at the computer itself. It did what they want already, so here only the books change. */
+  private hear(news: ComputerNews): void {
+    if (this.isClosed) return
+    if (news === 'ended' || news === 'stopped') {
+      if (news === 'stopped') this.tell('stopped')
+      void this.close()
+    // Theirs counts each time: it may come while she gets it back, and has to be the last word.
+    } else if (news === 'owner' || this.holder === 'owner') this.pass(news)
+  }
+  private pass(to: 'her' | 'owner'): void {
+    this.hands += 1
+    this.seen = undefined
+    this.inVain = 0
+    this.lastUsed = this.now()
+    this.holder = to
+    this.tell('hands')
   }
 
   get isWithOwner(): boolean { return this.holder === 'owner' }
@@ -61,12 +83,12 @@ export class ComputerGuard {
     if (this.holder === 'owner') throw new Error('The owner has mouse and keyboard right now. Wait until they give them back, or ask with op: hand_over whether they are done.')
   }
 
-  async look(withPicture: boolean, signal?: AbortSignal): Promise<SeenScreen> {
+  async look(withPicture: boolean, signal?: AbortSignal, whole = false): Promise<SeenScreen> {
     this.needHands()
     const { hands } = this
     this.lastUsed = this.now()
     const limit = within(signal)
-    const screen = await answered(this.session.look({ withPicture }, limit), limit)
+    const screen = await answered(this.session.look({ withPicture, ...(whole ? { whole } : {}) }, limit), limit)
     // The owner may have taken over while the picture was on its way, and what they do there is not for her.
     if (hands !== this.hands || this.isClosed) throw new Error('The owner took over in the meantime, so there is nothing to see.')
     this.count += 1
@@ -121,15 +143,11 @@ export class ComputerGuard {
   async give(to: 'her' | 'owner'): Promise<void> {
     if (this.isClosed) throw new Error('This session on the computer is over.')
     if (to === 'her' && this.holder === 'her') return
-    this.hands += 1
+    // First it is theirs, whatever the driver answers.
+    if (to === 'owner') this.pass('owner')
     const { hands } = this
-    this.seen = undefined
-    this.inVain = 0
-    this.lastUsed = this.now()
     const say = async (who: 'her' | 'owner'): Promise<void> => answered(this.session.give(who), AbortSignal.timeout(TO_CLOSE_MS))
     if (to === 'owner') {
-      // First it is theirs, whatever the driver answers.
-      this.holder = 'owner'
       const [given, film] = await Promise.allSettled([say('owner'), answered(this.session.film?.(false) ?? Promise.resolve(), AbortSignal.timeout(TO_CLOSE_MS))])
       for (const answer of [given, film]) if (answer.status === 'rejected') throw new Error(`She stopped. But the computer didn't confirm it: ${answer.reason instanceof Error ? answer.reason.message : 'It failed.'}`)
       return
@@ -137,7 +155,7 @@ export class ComputerGuard {
     await say('her')
     // The owner took it again in the meantime. The computer heard both, and theirs has to be the last.
     if (hands !== this.hands) { await say('owner'); return }
-    this.holder = 'her'
+    this.pass('her')
     await answered(this.session.film?.(true) ?? Promise.resolve(), AbortSignal.timeout(TO_CLOSE_MS)).catch(() => undefined)
   }
 
@@ -148,7 +166,7 @@ export class ComputerGuard {
     this.hands += 1
     this.seen = undefined
     clearTimeout(this.timer)
-    this.ended()
+    this.tell('over')
     await answered(Promise.resolve().then(() => this.session.close()), AbortSignal.timeout(TO_CLOSE_MS)).catch(() => undefined)
   }
 }

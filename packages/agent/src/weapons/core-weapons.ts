@@ -6,11 +6,12 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import { MACHINE_CHATS, defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, type NyxTool } from '@nyx-os/kernel'
 import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
 import type { WebSlots } from '../own-abilities.ts'
+import type { SourceBook } from '../sources.ts'
 import { createWebTools } from './web.ts'
 
 const execFileAsync = promisify(execFile)
@@ -31,6 +32,7 @@ export interface CoreWeaponsContext {
   readonly startPlan: (id: string) => boolean
   readonly hasMail: () => boolean
   readonly web: WebSlots
+  readonly sources: SourceBook
   readonly fetchFn?: typeof fetch
 }
 
@@ -145,7 +147,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
       execute: (args, { signal }) => ctx.workspace.run('data_query', args, signal),
     }),
 
-    ...createWebTools({ ...ctx.web, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
+    ...createWebTools({ ...ctx.web, sources: ctx.sources, ...(ctx.fetchFn === undefined ? {} : { fetchFn: ctx.fetchFn }) }),
 
     defineTool({
       name: 'ssh_exec',
@@ -197,7 +199,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         const store = ctx.getSessionStore()
         const op = String(args.op ?? 'list')
         const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
-        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, trigger, ...task }: ScheduledTaskRecord): object => ({
+        const show = ({ nextRunAt, sessionId: _sessionId, intervalMs, createdAt: _createdAt, lastRunAt, timezone, trigger, allowedTools: _allowedTools, ...task }: ScheduledTaskRecord): object => ({
           ...task,
           timezone,
           ...(task.scheduleKind === 'mail' ? { mailFrom: trigger?.from ?? '', mailSubject: trigger?.subject ?? '' } : task.scheduleKind === 'hook' ? {} : { next: ownerTime(nextRunAt, ctx.ownerTimeZone()) }),
@@ -207,10 +209,14 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         const old = op === 'create' || op === 'list' ? undefined : store.listScheduledTasks().find(task => task.id === args.id)
         if (op !== 'create' && op !== 'list' && old === undefined) throw new Error('There is no such plan. `list` shows them with their ids.')
         const changesTime = [args.at, args.cronExpr, args.intervalMinutes, args.delayMinutes, args.scheduleKind, args.mailFrom, args.mailSubject].some(value => value !== undefined)
+        // Whoever plans it can't give it more than they have, also in a plan of somebody with more. Only the owner takes the limit away, when they save it in the app.
+        const only = [callCtx.allowedTools, old?.allowedTools === undefined ? undefined : new Set(old.allowedTools)].filter(limit => limit !== undefined)
+        const helperId = callCtx.helperId ?? old?.helperId
+        const maker = { ...(helperId === undefined ? {} : { helperId }), ...(only[0] === undefined ? {} : { allowedTools: [...only[0]].filter(name => only.every(limit => limit.has(name))) }) }
         if (old !== undefined && op === 'update' && !changesTime) {
           const { sessionId, intervalMs, scheduleKind, cronExpr, timezone, trigger, nextRunAt } = old
           const saved = store.updateTask(old.id, {
-            sessionId, intervalMs, scheduleKind, timezone, runAt: nextRunAt, prompt: words(args.prompt) || old.prompt, title: words(args.title) || old.title,
+            sessionId, intervalMs, scheduleKind, timezone, runAt: nextRunAt, prompt: words(args.prompt) || old.prompt, title: words(args.title) || old.title, ...maker,
             ...(cronExpr === undefined ? {} : { cronExpr }), ...(trigger === undefined ? {} : { trigger }),
           })
           return saved === undefined ? {} : show(saved)
@@ -243,6 +249,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
             sessionId: chatForPlan(callCtx.sessionId),
             title: words(args.title) || (old?.title ?? ''),
             prompt,
+            ...maker,
             scheduleKind: kind,
             timezone,
             ...(kind === 'interval' ? { intervalMs: minutes * 60_000 } : {}),
@@ -264,8 +271,4 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
   ]
 
   return tools
-}
-
-export function vaultSecretHelper(vault: CredentialsVault | undefined, name: string): string | undefined {
-  return vault !== undefined ? vault.resolve(name) : process.env[name]
 }

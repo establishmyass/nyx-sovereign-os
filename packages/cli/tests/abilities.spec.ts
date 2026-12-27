@@ -11,12 +11,12 @@ import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 /** They make a draft or ask from inside, so no rule names them. */
 const ASKS_BY_ITSELF = ['calendar_draft', 'calendar_remove', 'draft_stage', 'mail_draft']
 const ONLY_LOOKS = [
-  'channel_list', 'data_query', 'draft_list', 'forge_health_audit', 'forge_list_tools', 'fs_list', 'fs_search', 'goal_list', 'memory_commitment_list', 'mesh_list_nodes',
+  'channel_list', 'draft_list', 'goal_list', 'memory_commitment_list', 'mesh_list_nodes',
   'pulse_status', 'router_fleet_status', 'router_status', 'sentinel_status', 'skill_list', 'skill_read', 'tool_search', 'vault_status',
 ]
 /** What they change is hers or the owner's own, and stays here. What a helper, a plan or a goal does then has the rules of each step. */
 const STAYS_HERE = [
-  'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'memory_forget', 'memory_learn', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'skill_history', 'subagent_delegate', 'teammate_handoff', 'teammate_manage', 'tracker_make',
+  'context_fold', 'file_show', 'goal_answer', 'goal_start', 'goal_update', 'memory_commitment_add', 'memory_commitment_done', 'pulse_notify', 'router_role_matrix', 'schedule_manage', 'skill_crystallize', 'skill_history', 'step_change', 'subagent_delegate', 'teammate_handoff', 'tracker_make',
 ]
 
 describe('what she knows about her own tools', () => {
@@ -49,7 +49,7 @@ describe('what she knows about her own tools', () => {
     await boot(env)
     switchAllOn()
     const names = new Set(all().map(tool => tool.name))
-    const isKnown = (name: string): boolean => names.has(name) || name.startsWith('custom_')
+    const isKnown = (name: string): boolean => names.has(name)
     /** Every word that is written like a tool: its beginning is one of theirs. */
     const strangers = (text: string): string[] => (text.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? []).filter(word => areaOf(word) !== undefined && !isKnown(word))
     for (const tool of all()) {
@@ -93,16 +93,16 @@ describe('what she knows about her own tools', () => {
       if (why === undefined) continue
       missing.set(tool.name, why)
       expect(why, tool.name).toMatch(/^[A-Z].*\.$|: nyx server-care on$/)
-      expect(await use(tool.name, { op: 'sign_in', to: 'a@example.com', channel: 'telegram', nodeId: 'x', command: 'x', mode: 'call_service', domain: 'lock', connector: 'x', action: 'trash', ids: ['1'] }), tool.name).toEqual({ ok: false, output: why })
+      expect(await use(tool.name, { op: 'sign_in', to: 'a@example.com', channel: 'telegram', nodeId: 'x', command: 'x', connector: 'x', action: 'trash', ids: ['1'] }), tool.name).toEqual({ ok: false, output: why })
       expect(everything).toContain(why)
       expect((await search(tool.name)).find(hit => hit.name === tool.name)?.missing, tool.name).toBe(why)
     }
     expect(asked).toEqual([])
     expect([...missing.keys()].sort()).toEqual([
-      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'connector_execute', 'email_inbox_triage', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'mesh_iot_control', 'server_change', 'server_look',
+      'browser', 'calendar_draft', 'calendar_look', 'calendar_remove', 'channel_send', 'coding_agent', 'computer', 'connector_execute', 'mail_draft', 'mail_organize', 'mail_read', 'mail_search', 'mesh_dispatch', 'server_change', 'server_look',
     ])
     expect(missing.get('browser')).toContain('--remote-debugging-port')
-    expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toContain('only DuckDuckGo')
+    expect((await search('search the web')).find(hit => hit.name === 'web_search')?.worksWith).toBe('Keenable, then DuckDuckGo')
   })
 
   it('shows everything that she can do in one short text, also what this setup can\'t give her', async () => {
@@ -114,7 +114,7 @@ describe('what she knows about her own tools', () => {
     expect(text.length).toBeLessThan(6000)
     expect(text).toMatch(/Missing for server_look, server_change: .*set up on a server with Docker/)
     expect(await search('restart the server')).toContainEqual(expect.objectContaining({ name: 'server_change', missing: expect.stringContaining('on a server with Docker') }))
-    expect((await search('turn the lights off'))[0]).toMatchObject({ name: 'mesh_iot_control', missing: expect.stringContaining('Settings, Saved keys') })
+    expect(await search('run a command on another computer')).toContainEqual(expect.objectContaining({ name: 'mesh_dispatch', missing: expect.stringContaining('mesh_register_node adds one') }))
     expect((await search('git commit'))[0]?.name).toBe('git_ops')
 
     // A helper hears only of what it may use.
@@ -138,7 +138,7 @@ describe('what she knows about her own tools', () => {
     expect(text).toContain('mail_draft, mail_organize, mail_read, mail_search now: lan@example.com, nyx@example.org (your own)')
     expect(text).toContain('Missing for calendar_draft, calendar_remove: The connected calendar is only a link')
     expect(text).toContain('browser now: saved logins for shop.example')
-    expect(text).toContain('web_search now: Tavily, then DuckDuckGo')
+    expect(text).toContain('web_search now: Tavily, then Keenable, then DuckDuckGo')
     expect(text).toContain('connector_execute now: github')
     expect(text).toContain('mesh_list_nodes now: Home PC (idle)')
     expect(text).not.toMatch(/a-password-1|tavily-key|github-token/)
@@ -152,19 +152,16 @@ describe('what she knows about her own tools', () => {
     expect(os.forge.listDrafts()).toEqual([])
   })
 
-  it('can use a tool that she made in her very next step', async () => {
-    const model = await startDeepSeekStandin({ replies: [
-      { toolCalls: [{ name: 'forge_create_tool', arguments: { name: 'custom_count_lines', description: 'Counts the lines of a file.', kind: 'shell-template', parametersJson: '{"file":{"type":"string","required":true}}', specJson: '{"command":"wc -l {{file}}"}' } }] },
-      { content: 'Made.' },
-    ] })
+  it('can use what her last step brought, such as a plugin, in her very next one', async () => {
+    const model = await startDeepSeekStandin({ replies: [{ toolCalls: [{ name: 'bring_more', arguments: {} }] }, { content: 'Added.' }] })
     try {
       await boot({ DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl })
-      switchAllOn()
-      os.kernel.require<SettingsStore>('settings').set('policy', { tools: 'allow' })
-      await os.agent.chat({ sessionId: 's', message: 'Make yourself a tool that counts lines' })
+      const bring = (name: string, execute: () => string): void => { os.tools.register(defineTool({ name, description: 'Counts what a shop has.', parameters: {}, execute })) }
+      bring('bring_more', () => { bring('mcp_shop_count', () => '3'); return 'Added.' })
+      await os.agent.chat({ sessionId: 's', message: 'Add the shop' })
       const names = (index: number): string[] => (model.requests[index]?.tools ?? []).map(tool => tool.function.name)
-      expect(names(0)).not.toContain('custom_count_lines')
-      expect(names(1)).toContain('custom_count_lines')
+      expect(names(0)).not.toContain('mcp_shop_count')
+      expect(names(1)).toContain('mcp_shop_count')
     } finally {
       await model.close()
     }
@@ -173,38 +170,36 @@ describe('what she knows about her own tools', () => {
   it('starts without what most people never need, tells her that it exists, and switches it on by itself when it is connected', async () => {
     await boot()
     const isOn = (): string[] => os.abilities.list().filter(({ id }) => os.abilities.isOn(id)).map(({ id }) => id)
-    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'own-tools', 'computers', 'home', 'own-models'])
-    expect(isOn()).not.toEqual(expect.arrayContaining(['home']))
+    expect(os.abilities.list().filter(({ startsOff }) => startsOff === true).map(({ id }) => id)).toEqual(['coding-agents', 'computer-use', 'computers'])
+    expect(isOn()).not.toContain('computers')
     const names = all().map(tool => tool.name)
-    expect(names.filter(name => /^(?:forge_|ssh_|mesh_|custom_)/.test(name))).toEqual([])
+    expect(names.filter(name => /^(?:ssh_|mesh_)/.test(name))).toEqual([])
     const text = (await use('tool_search')).output
-    expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Smart home: Sees and changes lights/)
+    expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Your other computers: Runs commands/)
     expect(text).toContain('under Settings, What she can do')
     // A tool of it that she still knows by name doesn't run, and nobody is asked.
-    expect(await use('mesh_iot_control', { mode: 'call_service', domain: 'lock' })).toEqual({ ok: false, output: '"Smart home" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
+    expect(await use('ssh_exec', { host: 'lan@192.168.1.4', command: 'touch x' })).toEqual({ ok: false, output: '"Your other computers" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
     expect(asked).toEqual([])
 
-    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://192.168.1.4:8123')
-    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'a-token-123')
     os.mesh.registerNode({ id: 'home-pc', name: 'Home PC', kind: 'ssh', platform: 'linux', endpoint: 'lan@192.168.1.4' })
-    expect(isOn()).toEqual(expect.arrayContaining(['home', 'computers']))
-    expect(all().map(tool => tool.name)).toEqual(expect.arrayContaining(['mesh_iot_control', 'ssh_exec']))
+    expect(isOn()).toContain('computers')
+    expect(all().map(tool => tool.name)).toEqual(expect.arrayContaining(['mesh_dispatch', 'ssh_exec']))
     // The owner's own choice goes before that.
-    os.abilities.turn('home', false)
-    expect(all().map(tool => tool.name)).not.toContain('mesh_iot_control')
+    os.abilities.turn('computers', false)
+    expect(all().map(tool => tool.name)).not.toContain('mesh_dispatch')
   })
 
   it('keeps what an owner used before this version, once, and only that', async () => {
     await boot()
     os.sentinel.recordAudit({ sessionId: 's', toolName: 'ssh_exec', decision: 'approval-approve', reason: 'x' })
-    os.sentinel.recordAudit({ sessionId: 's', toolName: 'forge_create_tool', decision: 'approval-deny', reason: 'x' })
-    os.sentinel.recordAudit({ sessionId: 's', toolName: 'forge_list_tools', decision: 'allow', reason: 'x' })
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'coding_agent', decision: 'approval-deny', reason: 'x' })
+    os.sentinel.recordAudit({ sessionId: 's', toolName: 'coding_agent_status', decision: 'allow', reason: 'x' })
     // As a home from before looks: the setting isn't there yet.
     os.kernel.require<SettingsStore>('settings').set('abilitiesSeen', undefined)
     await os.shutdown()
     await boot()
     expect(os.abilities.isOn('computers')).toBe(true)
-    expect(os.abilities.isOn('own-tools')).toBe(false)
+    expect(os.abilities.isOn('coding-agents')).toBe(false)
     os.abilities.turn('computers', false)
     await os.shutdown()
     await boot()

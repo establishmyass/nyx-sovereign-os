@@ -4,31 +4,35 @@
  * @module @nyx-os/agent/turn/prepare
  */
 
-import { isOwnerActor, type NyxTool } from '@nyx-os/kernel'
+import { helperOfChat, isOwnerActor, type NyxTool, type PromptReader } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { showRule } from '@nyx-os/memory'
-import { renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
+import { ONLY_OWN_WORK, renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
 import { cutWords } from '../library.ts'
 import type { LiveRun } from '../live-runs.ts'
 import { nextDays, zoneName } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
 import { RECEIVED_LINE } from '../received-files.ts'
 import type { SessionRecord } from '../session-store.ts'
-import type { TeammateRecord } from '../teammates.ts'
+import { toolsOfHelper, type TeammateRecord } from '../teammates.ts'
 import { listAbilities, toolsForMessage, toolsNamedIn } from '../tool-router.ts'
 import { storable, type AgentChatRequest } from '../types.ts'
+import { chooseModel } from '../work-kind.ts'
+import { Reading } from './conversation.ts'
 import { newsOfDrafts } from './drafts.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
 import { RepeatedCalls } from './guards.ts'
-import { recallMarks } from './marks.ts'
+import { SKILLS_START, recallMarks } from './marks.ts'
 import type { Resumed, Turn, TurnContext } from './turn.ts'
 
 /** Steps that leave nothing behind. She needn't hear about them again when the owner changes a message. */
-const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|tool_search|skill_read|data_query|fs_(?:read|list|search))/
+const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|context_fold|tool_search|skill_read|data_query|fs_(?:read|list|search))/
+/** To find her tools, to say how a goal stands and to end a step of her own reaches nothing else, so a limited helper has these too. */
+const NEEDED_ANYWAY = ['tool_search', 'goal_update', 'step_change']
 const DEFAULT_STEPS = 30
 const MOST_STEPS = 60
 
-const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
+const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, source ids, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
 
 export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Turn {
   const { parts } = ctx
@@ -36,7 +40,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   const session = parts.store.getSession(run.sessionId)
   if (session === undefined) throw new Error('This conversation was deleted.')
   const role: ModelRoleId = req.role ?? helper?.role ?? session.role
-  const route = parts.routeFor(role, req.routeOverride ?? session.routeOverride)
+  const route = chooseModel(parts, run, req, session, role)
   const actor = req.actor ?? (helper === undefined ? 'owner' : `teammate:${helper.id}`)
   const isPrivate = session.audience === 'private'
   // Channels only let the owner's own accounts through, so in a private chat their messages are the owner's words.
@@ -46,26 +50,36 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   if (parts.sentinel?.knows(session.id) === false) recallMarks(parts, session.id, isOwners)
   // She has the owner's memory and files here, so what goes out together with outside text gets a second look.
   if (isPrivate) parts.sentinel?.notePrivateAccess(session.id, false)
-  if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, isOwners, route: route.route })
+  const reader = helper?.id ?? ctx.helperOf(run) ?? helperOfChat(session.id)
+  if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, reader, isOwners, route: route.route })
   const allowedTools = toolLimit(req, session, helper)
-  const systemPrompt = isPrivate ? writePrompt(ctx, req, session, helper, allowedTools) : renderNonPrivatePrompt(session.audience, parts.memory?.getPersona().agentName ?? 'Nyx')
-  bringTools(parts, session.id, req.message, systemPrompt)
+  const systemPrompt = isPrivate ? writePrompt(ctx, req, session, helper, describeReader(parts, reader), allowedTools) : renderNonPrivatePrompt(session.audience, parts.memory?.getPersona().agentName ?? 'Nyx')
+  // Skills that fit stand beside the message, and what they name is needed too.
+  const asked = parts.store.listMessages(session.id, 100).findLast(message => message.role === 'user')
+  bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked?.context ?? ''}`)
+  const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
+  const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
 
   return {
     run,
     req,
     session,
     helper,
+    reader,
     role,
     actor,
     route,
     isOwners,
+    asked: isOwners ? [req] : [],
     timeZone: isPrivate ? parts.ownerTimeZone() : undefined,
     allowedTools,
     systemPrompt,
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
     signal: run.controller.signal,
     repeated: new RepeatedCalls(),
+    opener,
+    canFold: opener !== undefined && there.has('context_fold'),
+    reading: new Reading(),
     shownTools: undefined,
     toolsThere: undefined,
     steps: 0,
@@ -85,12 +99,18 @@ interface Asked {
   readonly req: AgentChatRequest
   readonly session: SessionRecord
   readonly helper: TeammateRecord | undefined
+  /** The helper whose work this is, also when it sent somebody else. */
+  readonly reader: string | undefined
   readonly isOwners: boolean
   readonly route: string
+  /** What else she should know about this message. */
+  readonly about?: readonly string[]
+  /** The run that takes this message up, when it isn't its own. */
+  readonly partOf?: string
 }
 
 /** Write the message into the conversation, together with what she already knows that may help. */
-function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, route }: Asked): void {
+export function saveMessage(ctx: TurnContext, { run, req, session, helper, reader, isOwners, route, about = [], partOf }: Asked): { readonly content: string } {
   const { parts } = ctx
   const { memory, sentinel } = parts
   const isPrivate = session.audience === 'private'
@@ -109,14 +129,14 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   }
   if (content.includes(DOCUMENT_START)) sentinel?.noteOutside(session.id, 'attached_document', filePart(content))
 
-  const inMind = isPrivate && (isOwners || req.actor === 'scheduler') ? memory?.whatMatters(req.message) ?? [] : []
+  const inMind = isPrivate && (isOwners || req.actor === 'scheduler') ? memory?.whatMatters(req.message, reader) ?? [] : []
   if (isOwners) sentinel?.noteOwnerWords(session.id, req.message)
   if (inMind.length > 0) sentinel?.notePrivateAccess(session.id)
   // One that she wrote down from a mail or a page is outside text in this chat too.
   for (const item of inMind) sentinel?.startMarked(`item:${item.id}`, session.id, item.content)
   sentinel?.notePrivateWords(session.id, inMind.map(item => item.content).join('\n'))
 
-  const learned = isPrivate ? memory?.learned.fitting(req.message) ?? [] : []
+  const learned = isPrivate ? memory?.learned.fitting(req.message, reader) ?? [] : []
   const offer = isOwners && helper === undefined ? memory?.learned.openOffers()[0] : undefined
   const used = [...learned, ...(offer === undefined ? [] : [offer])]
   if (used.length > 0) memory?.learned.noteUse(used.map(item => item.id))
@@ -126,12 +146,14 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
   if (kept.length === 0) kept.push(...(before?.context ?? '').split('\n').filter(line => line.startsWith(RECEIVED_LINE)))
 
   const context = [
+    ...about,
     ...alreadyDone,
     ...isOwners && isPrivate ? newsOfDrafts(parts, session.id) : [],
     ...kept,
     ...learned.map(item => `- How they want it [${item.id}]: ${showRule(item)}`),
     ...(offer === undefined ? [] : [`- After your answer to this message, ask them one thing: ${offer.rule} They brought it up on several days (${offer.quote}). Only ask it, and do nothing for it now.`]),
     ...inMind.map(item => `- ${cutWords(item.content.replace(/\s+/g, ' '), 500)}`),
+    ...isPrivate ? fittingSkills(parts, session.id, req.message) : [],
   ].join('\n')
   const saved = ctx.keep(run, {
     role: 'user',
@@ -140,32 +162,55 @@ function saveMessage(ctx: TurnContext, { run, req, session, helper, isOwners, ro
     ...(files.attachments.length > 0 ? { attachments: files.attachments } : {}),
   })
   run.baseMessageId = saved.id
-  parts.runs.markMessageSaved(run.id, JSON.stringify(storable(req, { withFiles: false })))
+  parts.runs.markMessageSaved(run.id, JSON.stringify({ ...storable(req, { withFiles: false }), ...(partOf === undefined ? {} : { partOf }) }))
+  return saved
 }
 
-/** The same limit filters the list that the model sees and guards every call it makes. */
+/** Whose knowledge she has in this work. A helper that the owner let go is only a name. */
+function describeReader({ teammates }: AgentParts, id: string | undefined): PromptReader | undefined {
+  if (id === undefined) return undefined
+  const { name = id, personaPrompt: job = '' } = teammates.get(id) ?? {}
+  return { id, name, job }
+}
+
+/** How the owner wants such a job done. It stands with the message, so that the system prompt stays the same. */
+function fittingSkills({ skills, store }: AgentParts, sessionId: string, message: string): string[] {
+  const fitting = skills.matchSkillsForMessage(message, 2).map(({ name, stepsMarkdown }) => ({ name, text: `### ${name}\n${stepsMarkdown}` }))
+  if (fitting.length === 0) return []
+  const standing = store.listStanding(sessionId).filter(({ id }) => id > store.notes.shortUpTo(sessionId)).map(({ context = '' }) => context)
+  return [`${SKILLS_START}\nThey say how the owner wants such a job done. Follow one when it really fits.`, ...fitting.map(({ name, text }) => standing.some(context => context.includes(text)) ? `### ${name}\nIts steps stand with an earlier message in this conversation.` : text)]
+}
+
+/**
+ * The same limit filters the list that the model sees and guards every call it makes. In a private conversation she can
+ * always put parts of it aside and open them again. Without a right to the owner's chats, that is all that she can open.
+ */
 function toolLimit(req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined): ReadonlySet<string> | undefined {
+  const own = helper === undefined ? undefined : toolsOfHelper(helper)
   const limits = [
     toolsForAudience(session.audience),
     req.allowedTools,
-    helper !== undefined && helper.allowedTools.length > 0 ? new Set([...helper.allowedTools.map(tool => tool === 'browser_cdp' ? 'browser' : tool), 'tool_search']) : undefined,
+    own === undefined ? undefined : new Set([...own, ...NEEDED_ANYWAY]),
   ].filter((limit): limit is ReadonlySet<string> => limit !== undefined)
   const [first] = limits
-  return first === undefined ? undefined : new Set([...first].filter(name => limits.every(limit => limit.has(name))))
+  if (first === undefined) return undefined
+  const allowed = new Set([...first].filter(name => limits.every(limit => limit.has(name))))
+  if (session.audience !== 'private') return allowed
+  if (limits.some(limit => !limit.has('session_recall') || limit.has(ONLY_OWN_WORK))) allowed.add(ONLY_OWN_WORK)
+  return allowed.add('session_recall').add('context_fold')
 }
 
 /** Have at hand what this message will most likely need, and every tool that a text in front of her names. */
-function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: string, message: string, systemPrompt: string): void {
+export function bringTools({ tools, abilities, foundTools }: AgentParts, sessionId: string, message: string, systemPrompt: string): void {
   if (tools === undefined) return
   const all = tools.list()
   foundTools.add(sessionId, [...toolsNamedIn(`${systemPrompt}\n${message}`, all), ...toolsForMessage(message, abilities, all as NyxTool<never, unknown>[])])
 }
 
 /** What she is told about herself and the owner in a private conversation. */
-function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, limit: ReadonlySet<string> | undefined): string {
-  const fitting = parts.skills.matchSkillsForMessage(req.message, 2)
-  const others = parts.skills.listSkills().filter(skill => !fitting.some(({ slug }) => slug === skill.slug)).slice(0, 40)
-  const assembled = parts.prompts?.assemble()
+function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, about: PromptReader | undefined, limit: ReadonlySet<string> | undefined): string {
+  const skills = parts.skills.listSkills().slice(0, 40)
+  const assembled = parts.prompts?.assemble(about)
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',
@@ -173,9 +218,8 @@ function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: Ses
     limit === undefined && parts.tools !== undefined ? listAbilities(parts.abilities, parts.tools.list()) : '',
     assembled?.runtimeContext ?? '',
     helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}\nYour own folder in the workspace: ${helper.workspaceSubdir}`,
-    fitting.length === 0 ? '' : `## Skills that may fit this message\nThey say how the owner wants such a job done. Follow one when it really fits.\n${fitting.map(skill => `### ${skill.name}\n${skill.stepsMarkdown}`).join('\n\n')}`,
-    others.length === 0 ? '' : `## More skills\nBefore a job that one of these is about, read it with skill_read.\n${others.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
-    `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with the time it was sent, on their clock. Don't write such a line yourself.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
+    skills.length === 0 ? '' : `## Skills\nBefore a job that one of these is about, read it with skill_read, unless its steps stand beside the message already.\n${skills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
+    `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with its number and the time it was sent, on their clock, and each result of a tool with its number. Don't write such a line yourself. The numbers are for you, so don't tell them to the owner.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',
   ].filter(Boolean).join('\n\n')
 }

@@ -27,7 +27,7 @@ export async function editKey(key, refresh) {
 async function editLimit(current, refresh) {
   const done = await ask({
     title: 'Daily limit',
-    about: 'In US dollars, by the prices of the providers. When it is used up, she waits until the next day (UTC). 0 means no limit.',
+    about: 'In US dollars, by the prices of the providers. When it is used up, she waits until midnight where you are. 0 means no limit.',
     fields: [h('input', { type: 'text', name: 'usd', inputmode: 'decimal', required: true, value: String(current), 'aria-label': 'Dollars per day' })],
     action: 'Save',
     submit: form => call('/api/nyx/daily-limit', { usd: String(form.get('usd')).trim().replace(',', '.') }),
@@ -58,9 +58,10 @@ export function modelPage({ models }, refresh) {
   return [
     group('', [
       providers.length > 1 ? selectRow({ title: 'Provider', options: providers.map(item => [item.id, item.label]), value: active, change: async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() } }) : '',
-      selectRow({ title: 'How she thinks', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
+      // Without a key nothing is chosen yet.
+      models.thinksWith === '' ? '' : selectRow({ title: 'How she thinks', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
       row({ title: 'Daily limit', value: models.dailyLimitUsd > 0 ? `$${models.dailyLimitUsd.toFixed(2)}` : 'None', onclick: () => editLimit(models.dailyLimitUsd, refresh) }),
-    ], { note: 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.' }),
+    ], { note: models.thinksWith === '' ? '' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.' }),
     group('Keys', [
       ...saved.map((/** @type {any} */ key) => row({ title: key.label, value: 'Saved', onclick: () => editKey(key, refresh) })),
       others.length === 0 ? '' : row({ title: 'Add a key', onclick: addKey }),

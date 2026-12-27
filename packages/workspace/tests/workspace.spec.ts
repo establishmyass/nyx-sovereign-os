@@ -173,3 +173,22 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     file?.content.destroy()
   })
 })
+
+describe('her memory, seen from her workspace', () => {
+  it('stands behind her tools for it, also through a link', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'nyx-ws-'))
+    mkdirSync(join(folder, 'home', 'memory', 'bots', 'scout'), { recursive: true })
+    mkdirSync(join(folder, 'work'))
+    writeFileSync(join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'for Scout alone')
+    symlinkSync(join(folder, 'home', 'memory'), join(folder, 'work', 'link'))
+    const workspace = new LocalWorkspace({ root: join(folder, 'work'), hidden: [join(folder, 'home', 'memory')] })
+    for (const path of [join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'link/bots/scout/a.md']) {
+      await expect(workspace.run('fs_read', { path })).rejects.toThrow('only your memory tools')
+      await expect(workspace.run('fs_write', { path, content: 'x' })).rejects.toThrow('only your memory tools')
+    }
+    expect(await workspace.run('fs_search', { path: folder, query: 'Scout alone' })).toMatchObject({ hits: [] })
+    expect(readFileSync(join(folder, 'home', 'memory', 'bots', 'scout', 'a.md'), 'utf8')).toBe('for Scout alone')
+    await workspace.close()
+    rmSync(folder, { recursive: true, force: true })
+  })
+})

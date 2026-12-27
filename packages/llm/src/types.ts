@@ -18,6 +18,24 @@ export type LlmAttachment =
   | { readonly kind: 'audio'; readonly mimeType: string; readonly dataBase64: string; readonly transcript?: string }
   | { readonly kind: 'document'; readonly mimeType: string; readonly dataBase64?: string; readonly text?: string; readonly filename?: string }
 
+/**
+ * What a provider sealed in an answer for itself, such as its reasoning or a signature, and wants back unchanged while
+ * the turn goes on. Only the model that wrote it can read it: it isn't for the app, the search or another provider.
+ */
+export interface ProviderParts {
+  /** The route that wrote it. */
+  readonly route: string
+  /** The answer in its order. */
+  readonly order: readonly AnswerPart[]
+}
+
+/** So many characters of the text, or a call by its id, each with what the provider hung on it. Alone, `own` is a block that only the provider can read. */
+export interface AnswerPart {
+  readonly text?: number
+  readonly call?: string
+  readonly own?: Readonly<Record<string, unknown>>
+}
+
 export interface LlmMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool'
   readonly content: string
@@ -26,6 +44,8 @@ export interface LlmMessage {
   readonly toolCallId?: string
   readonly toolName?: string
   readonly thinking?: string
+  /** Older messages don't have it. */
+  readonly providerParts?: ProviderParts
 }
 
 export interface LlmUsage {
@@ -42,6 +62,8 @@ export type LlmStreamEvent =
   /** A piece of the arguments of a tool call, while the model still writes them. The whole call follows as `tool-call`. */
   | { readonly type: 'tool-input-delta'; readonly id: string; readonly name: string; readonly delta: string }
   | { readonly type: 'tool-call'; readonly call: LlmToolCall }
+  /** Whoever goes on with this answer in the same turn keeps this with it. */
+  | { readonly type: 'provider-parts'; readonly parts: ProviderParts }
   | { readonly type: 'usage'; readonly usage: LlmUsage }
   | { readonly type: 'done'; readonly stopReason: string; readonly routeUsed: string }
 

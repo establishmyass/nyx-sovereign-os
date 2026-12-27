@@ -62,8 +62,12 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
     const press = (at: ScreenThing | undefined): Judged => ({ effect: stricter(said, at === undefined ? undefined : effectHere(at.name)), isBlind: at === undefined || saysNothing(at.name) })
     switch (op) {
       case 'press': return press(thing)
-      // Into a field, words are only words. A new line in them is a press on Enter, and a tab leads on to something else.
-      case 'type': return thing !== undefined && !isField(thing.kind) ? press(thing) : { effect: said, isBlind: /\p{Cc}/u.test(String(args.text ?? '')) }
+      case 'type': {
+        // Into a field, words are only words. Anywhere else, and at a point in a picture, writing begins with a press there.
+        const into = words(args.target) === '' || (thing !== undefined && isField(thing.kind)) ? { effect: said, isBlind: false } : press(thing)
+        // A new line in them is a press on Enter, and a tab leads on to something else.
+        return { ...into, isBlind: into.isBlind || /\p{Cc}/u.test(String(args.text ?? '')) }
+      }
       case 'keys': return { effect: said, isBlind: !isQuietKey(words(args.text)) }
       case 'drag': return { effect: stricter(press(thing).effect, press(thingIn(args.to, sessionId)).effect), isBlind: true }
       default: return { effect: said, isBlind: false }
@@ -89,7 +93,8 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         amount: { type: 'number', description: 'For scroll: screens, less than 0 for up.' },
         twice: { type: 'boolean' },
         button: { type: 'string', enum: ['left', 'right'] },
-        picture: { type: 'boolean', description: 'For look: a picture too.' },
+        picture: { type: 'boolean', description: 'For look: a picture too. After the first one it shows only what changed.' },
+        whole: { type: 'boolean', description: 'For look with picture: all of it again.' },
         effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others. Say it whenever it does something.' },
       },
       touches: ['outside-text', 'private-data'],
@@ -107,7 +112,8 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         if (op === 'open') return { group: 'devices', site: words(args.computer), isOnce: true }
         if (!isAct(op)) return undefined
         const guard = computer.peek(sessionId)
-        const site = guard?.about.target.id ?? ''
+        // A yes for half an hour counts for the app that it was given in. Enter in a terminal is something else than Enter in a letter.
+        const site = guard === undefined ? '' : `${guard.about.target.id}/${(guard.screen?.app ?? '').replace(/\s+/g, '_')}`
         const { effect, isBlind } = judge(args, sessionId)
         if (effect !== undefined) return { group: effect, site, isOnce: true }
         // Half an hour of trust counts where nothing much can happen. With "Pay" on the screen, a press somewhere may be on that.
@@ -128,7 +134,8 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         const press = args.button === 'right' ? 'Press with the right button' : args.twice === true ? 'Press twice' : 'Press'
         const what: Readonly<Record<string, () => string>> = {
           press: () => `${press}${place}`,
-          type: () => `Type${place === '' ? '' : ` into${place}`}: ${oneLine(String(args.text ?? ''), 2000)}`,
+          // At a point it begins with a press, so the question says that first.
+          type: () => `${place.startsWith(' at ') ? `Press${place} and type` : `Type${place === '' ? '' : ` into${place}`}`}: ${oneLine(String(args.text ?? ''), 2000)}`,
           keys: () => `Press the keys ${oneLine(words(args.text), 100)}`,
           drag: () => `Drag${place} to ${at(args.to)}`,
           scroll: () => 'Scroll',
@@ -150,8 +157,9 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
           return { ownerIsDone: true, screen: screenFor(sessionId, await guard.look(false, signal)) }
         }
         if (op === 'look') {
-          const screen = await guard.look(args.picture === true, signal)
-          return screen.picture === undefined ? { screen: screenFor(sessionId, screen) } : { screen: screenFor(sessionId, screen), __nyxAttachments: [{ kind: 'image', mimeType: screen.picture.mimeType, dataBase64: screen.picture.bytes.toString('base64') }] }
+          const screen = await guard.look(args.picture === true, signal, args.whole === true)
+          const about = screen.isPictureSame === true ? { picture: 'Nothing changed since the last picture.' } : screen.picture?.isPart === true ? { picture: 'Only the part that changed. Points count from the top left of this new picture.' } : {}
+          return screen.picture === undefined ? { screen: screenFor(sessionId, screen), ...about } : { screen: screenFor(sessionId, screen), ...about, __nyxAttachments: [{ kind: 'image', mimeType: screen.picture.mimeType, dataBase64: screen.picture.bytes.toString('base64') }] }
         }
         const { result, note, screen } = await guard.act(actIn(args), Number(args.screen), signal)
         return { result, ...(note === '' ? {} : { note }), screen: screenFor(sessionId, screen) }

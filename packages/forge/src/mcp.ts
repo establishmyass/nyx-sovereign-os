@@ -6,6 +6,7 @@
 
 import type { Readable } from 'node:stream'
 import type { ProgramToStart, RunningProgram } from '@nyx-os/workspace'
+import { isAtHome } from './checks.ts'
 
 export type McpTransportKind = 'stdio' | 'http'
 
@@ -37,7 +38,10 @@ export interface McpServerRecord {
   readonly transport: McpTransportKind
   readonly config: McpServerConfig
   readonly enabled: boolean
+  /** As the owner accepted them. She knows only these. */
   readonly tools: readonly McpToolDescriptor[]
+  /** What the plugin offers now, when that isn't the same. It waits for the owner. */
+  readonly waiting?: readonly McpToolDescriptor[] | undefined
   readonly lastSyncAt: number
   readonly lastError: string
 }
@@ -189,6 +193,9 @@ class HttpClient {
     const signal = AbortSignal.timeout(waitFor(this.config))
     let address = new URL(resolveSecretRefs(this.config.url?.trim() ?? '', this.doors.resolveSecret))
     const isSeen = this.config.isOwnersChoice !== false
+    // Without https, everybody on the way reads along. At home that is the owner themselves.
+    const hasKey = this.config.isSignedIn === true || Object.keys(this.config.headers ?? {}).length > 0 || /\{\{secret:/.test(this.config.url ?? '')
+    if (address.protocol !== 'https:' && hasKey && !await isAtHome(address.hostname)) throw new Error(`The address of this plugin starts with http://, so everybody on the way to ${address.hostname} could read its key. Nothing was sent. Add it again with https://.`)
     let res = await this.doors.reach(address, { method: 'POST', headers, body, signal }, isSeen)
     // Her token goes to the service that the owner chose, and to no other.
     const next = [307, 308].includes(res.status) ? new URL(res.headers.get('location') ?? '', address) : undefined

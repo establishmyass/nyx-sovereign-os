@@ -1,7 +1,7 @@
 /**
- * Try the one line setup the way the owner does: sign in to a new server with SSH, paste the line, answer the
- * questions, open the link through the tunnel, restart the server, run the line again, and add a domain later. All the
- * while it looks from outside at which ports are open.
+ * Try the one line setup the way the owner does: sign in to a new server with SSH, paste the line, set her domain, the
+ * password and the authenticator app in the terminal, open her at the domain, restart the server and run the line again.
+ * All the while it looks from outside at which ports are open.
  *
  * GitHub's checks run it against a new Ubuntu or Debian with nothing on it (see `server.sh`). It fills that server
  * with test data, so never point it at one that you use.
@@ -13,16 +13,17 @@ import { execFileSync, spawn } from 'node:child_process'
 import { request } from 'node:https'
 import { connect as open } from 'node:net'
 import { connect } from 'node:tls'
+import { stripVTControlCharacters } from 'node:util'
 import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
 import { STANDIN_TOKEN, startTelegramStandin } from '../../packages/channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 import { checkServerCare, replyWithStep } from './server-care.mjs'
 
 const [user = '', server = '', keyFile = '', line = '', kind = 'new'] = process.argv.slice(2)
-const HOME = 'http://localhost:3080'
 const PASSWORD = 'quiet moon over water'
 const KEY = 'standin-key'
 const DOMAIN = 'nyx.test.example'
+const HOME = `https://${DOMAIN}`
 const SSH_PORT = kind === 'other-ssh-port' ? 2222 : 22
 const SSH = ['-o', `Port=${SSH_PORT}`, '-i', keyFile, '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=/dev/null', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=5']
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -51,34 +52,38 @@ const runInside = code => run(`echo ${Buffer.from(code).toString('base64')} | ba
 const run = command => execFileSync('ssh', [...SSH, `${user}@${server}`, user === 'root' ? command : `sudo sh -c '${command.replaceAll('\'', '\'\\\'\'')}'`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
 
 /**
- * A command in a real terminal. Each step waits for words on the screen, and then types an answer.
- * @param {string} command @param {[string, string | ((screen: string) => void)][]} steps What to type, or what else the owner does.
+ * A command in a real terminal of the usual size. Each step waits for words on the screen, and then types an answer.
+ * @param {string} command
+ * @param {[string, string | { key: string } | ((screen: string) => unknown)][]} steps What to type, a single key, or what else the owner does. What that gives back is typed.
  */
 async function talk(command, steps, seconds = 60) {
-  const terminal = spawn('ssh', ['-tt', ...SSH, `${user}@${server}`, command])
-  let screen = ''
+  const terminal = spawn('ssh', ['-tt', ...SSH, `${user}@${server}`, `stty cols 80 rows 24; ${command}`])
+  let written = ''
+  /** Without colors, and without the steps back that draw a list again. */
+  const screenNow = () => stripVTControlCharacters(written)
   let read = 0
   let ended
   for (const stream of [terminal.stdout, terminal.stderr]) {
     stream.setEncoding('utf8')
-    stream.on('data', (part) => { screen += part; process.stdout.write(part.replaceAll(/token=[\w-]+/g, 'token=…')) })
+    stream.on('data', (part) => { written += part; process.stdout.write(part) })
   }
   terminal.on('close', (code) => { ended = code })
   for (const [words, answer] of steps) {
     await until(`"${words}"`, () => {
-      const at = screen.indexOf(words, read)
+      const at = screenNow().indexOf(words, read)
       if (at < 0 && ended !== undefined) throw new Error(`It ended with ${ended}.`)
       if (at >= 0) read = at + words.length
       return at >= 0
     }, seconds)
     // People don't type before they have read the question.
     await wait(300)
-    if (typeof answer === 'function') answer(screen)
-    else terminal.stdin.write(`${answer}\r`)
+    const typed = typeof answer === 'function' ? await answer(screenNow()) : answer
+    if (typeof typed === 'object') terminal.stdin.write(typed.key)
+    else if (typed !== undefined) terminal.stdin.write(`${typed}\r`)
   }
   await until('The end', () => ended !== undefined, seconds)
   if (ended !== 0) throw new Error(`"${command.slice(0, 40)}" ended with ${ended}.`)
-  return screen.replaceAll('\r', '')
+  return screenNow().replaceAll('\r', '')
 }
 
 /** The ports of the server that a stranger reaches, by IPv4 and by IPv6. */
@@ -108,18 +113,28 @@ async function checkPorts(when, ...hers) {
 const untilPorts = (what, ...hers) => until(what, async () => await openPorts() === Array(2).fill([...OTHERS, ...hers].sort((a, b) => a - b).join(' ')).join(' and '))
 
 let cookie = ''
-async function call(path, body) {
-  const response = await fetch(HOME + path, {
-    headers: { cookie, origin: HOME, 'content-type': 'application/json' },
-    redirect: 'manual',
-    signal: AbortSignal.timeout(60_000),
-    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+/** The one who gives out certificates in this check. Nobody else trusts it. */
+let root
+/** Ask her at her domain, which only this check knows, the way the browser of the owner does. */
+const call = (path, body) => new Promise((done, fail) => {
+  const req = request({
+    host: server, servername: DOMAIN, ca: root, path, method: body === undefined ? 'GET' : 'POST', timeout: 60_000, agent: false,
+    headers: { host: DOMAIN, cookie, origin: HOME, 'content-type': 'application/json' },
+  }, (response) => {
+    let text = ''
+    response.setEncoding('utf8')
+    response.on('data', (part) => { text += part })
+    response.on('error', fail)
+    response.on('end', () => {
+      let data
+      try { data = JSON.parse(text) } catch { data = {} }
+      done({ status: response.statusCode, headers: response.headers, text, data })
+    })
   })
-  const text = await response.text()
-  let data
-  try { data = JSON.parse(text) } catch { data = {} }
-  return { status: response.status, headers: response.headers, text, data }
-}
+  req.on('error', fail)
+  req.on('timeout', () => { req.destroy(new Error('No answer.')) })
+  req.end(body === undefined ? undefined : JSON.stringify(body))
+})
 
 const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', apiKey: KEY, replies: request => replyWithStep(request) ?? { content: 'Hello from her.' } })
 const telegram = await startTelegramStandin({ port: 4011, host: '0.0.0.0' })
@@ -133,14 +148,21 @@ async function say(text) {
 }
 const remembers = async () => (await call('/api/conversation?sessionId=check')).data.messages?.some(message => message.content === 'Hello from her.')
 
-/** The command that the setup shows for the owner's own computer. */
-let tunnelCommand = ''
-let tunnel
-async function openTunnel() {
-  tunnel?.kill()
-  const [program, ...rest] = tunnelCommand.split(' ')
-  tunnel = spawn(program, ['-N', ...SSH, ...rest], { stdio: ['ignore', 'inherit', 'inherit'] })
-  await until('The tunnel', async () => (await call('/api/health')).status === 200, 90)
+/**
+ * The test certificates, before she starts for the first time. A second Caddy takes the place of the one who gives them
+ * out, and the domain leads to the server, as a real one does. Git doesn't look at the changed Caddyfile, because server
+ * care leaves a server alone whose files were changed by hand.
+ */
+async function prepareDomain() {
+  run(`cd /opt/nyx/scripts/check-one-line && docker run -d --restart unless-stopped --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${server} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data caddy:2-alpine`)
+  root = await until('The test certificates', () => run('docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
+  run(`docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
+    docker volume create --label com.docker.compose.project=sovereign --label com.docker.compose.volume=caddy_data sovereign_caddy_data
+    for volume in sovereign_caddy_data sovereign_sovereign_data; do docker run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro caddy:2-alpine cp /root.crt /to/test-root.crt; done
+    echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
+    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile
+    git -C /opt/nyx update-index --skip-worktree deploy/vps/Caddyfile
+    cp /tmp/root.crt /usr/local/share/ca-certificates/nyx-check.crt && update-ca-certificates`)
 }
 
 /** What a visitor on the internet gets at the server's address, under a name. */
@@ -173,27 +195,33 @@ try {
     ['type only the name', ''],
     ['Save them?', ''],
   ]
-  const first = await talk(line, [
+  const ESC = { key: '\x1b' }
+  let secret = ''
+  let usedStep = 0
+  // Neither the domain nor the password can be left out, and everything else can.
+  const setup = [
+    ['[01/07]', () => undefined],
+    ['Your domain', ''], ['She needs a domain here', () => undefined],
+    ['Your domain', 'my server'], ['type only the hostname', async () => { await prepareDomain() }],
+    ['Your domain', DOMAIN], ['leads nowhere yet', () => undefined], ['Look again?', { key: 'n' }],
+    ['Choose a password', ''], ['She needs a password', () => undefined],
+    ['Choose a password', PASSWORD], ['The same password again', PASSWORD],
+    ['The six digits', (screen) => {
+      secret = /Secret : ([A-Z2-7]+)/.exec(screen)?.[1] ?? ''
+      usedStep = totpStep()
+      return totpCode(secret, usedStep)
+    }],
+    ['Press Enter when you have saved them', ''], ['What should she call you?', 'Sam'],
+    ['Choose an AI provider', ESC], ['Add a search service?', ESC], ['What may she do without asking you?', ESC],
+    ['Connect your mail or calendar?', ESC], ['Connect a plugin?', ESC], ['Change something, or finish', ESC],
+  ]
+  let shownAtTheEnd = await talk(line, [
     ['Go on? [Y/n]', 'perhaps'],
     ['Please type y or n.', 'y'],
-    ...(kind === 'older' ? sixQuestions : [
-      ['What should she call you? (Enter to skip):', 'Sam'],
-      ['Number (Enter to skip):', 'x'], ['or press Enter.', ''],
-      ['[02/06]', () => {}], ['Number (Enter to skip):', ''],
-      ['Number (Enter to skip):', ''],
-      ['Number (Enter to skip):', ''],
-      ['leaves it as it is):', ''],
-      ['Your domain (Enter to skip):', 'my server'], ['type only the name', ''],
-      ['when you are done:', ''],
-    ]),
+    ...(kind === 'older' ? sixQuestions : setup),
     ...(kind === 'new' ? [['[close/keep]', 'what?'], ['Please type close or keep.', 'close']] : []),
     ...(kind === 'other-ssh-port' ? [['[close/keep]', 'keep']] : []),
   ], 1200)
-  if (kind !== 'older') check(first.includes('add an A record'), 'it says how the domain has to lead here')
-  const linkIn = screen => /http:\/\/localhost:3080\/setup#token=\S+/.exec(screen)?.[0] ?? ''
-  let link = linkIn(first)
-  tunnelCommand = /ssh .*-L .*/.exec(first)?.[0].trim() ?? ''
-  check(link !== '' && tunnelCommand.endsWith(`${user}@${server}`) && tunnelCommand.includes('-p 2222') === (SSH_PORT === 2222), 'it ends with the way in: a tunnel and a link', tunnelCommand)
 
   // ── The firewall ──
   if (kind === 'older') {
@@ -209,46 +237,42 @@ try {
     // It wrote that down after half a minute at the latest.
     await wait(35_000)
     run(`git -C /srv/nyx.git update-ref refs/heads/main ${process.env.COMMIT}`)
-    const updated = await talk('nyx update', [['Go on? [Y/n]', ''], ['Go on with the firewall? [Y/n]', ''], ['[close/keep]', 'close']], 1200)
-    check(updated.includes('SSH, port 22') && updated.includes('The firewall is on.'), 'an update turns the firewall on, and says so first')
+    // That version knew no owner in the terminal yet, so the update asks for what is missing.
+    shownAtTheEnd = await talk('nyx update', [['Go on? [Y/n]', ''], ...setup, ['Go on with the firewall? [Y/n]', ''], ['[close/keep]', 'close']], 1200)
+    check(shownAtTheEnd.includes('SSH, port 22') && shownAtTheEnd.includes('The firewall is on.'), 'an update turns the firewall on, and says so first')
     check(run('docker exec -u 10003 sovereign-workspace sh -c "cat /data/sovereign/workspace/trip/plan.md; test -O /workspace/trip/plan.md && echo hers"').trim() === 'Lisbon\nhers'
       && run('docker exec sovereign-agent sh -c "test -e /data/sovereign/workspace || echo gone"').trim() === 'gone', 'and her files move into her workspace')
-    // Each link for the first sign-in takes the place of the one before.
-    link = linkIn(updated)
   }
-  await checkPorts('without a domain')
+  check(shownAtTheEnd.includes('NYX IS READY') && shownAtTheEnd.includes(`${HOME}/`) && !shownAtTheEnd.includes('Not finished yet'), 'it ends with her address, which opens')
+  check(!shownAtTheEnd.includes(PASSWORD) && shownAtTheEnd.match(/[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}/g)?.length === 10, 'the password never stands on the screen, and the ten recovery codes do')
+  await checkPorts('with a domain', 80, 443)
   check(execFileSync('ssh', [...SSH, `${user}@fd77::2`, 'echo ready'], { encoding: 'utf8' }).includes('ready'), 'and SSH lets the owner in, by IPv6 too')
   const shown = run('nyx firewall')
-  check(shown.includes('Firewall       on (ufw)') && shown.includes(`port ${SSH_PORT}`) && shown.includes('closed, until she has a domain'), '"nyx firewall" shows the same', shown)
-  if (kind === 'own-rules') check(run('ufw show added').includes('ufw allow 8443/tcp comment \'my shop\'') && !run('ufw show added').includes('Nyx'), 'the rules of the owner are as they were')
+  check(shown.includes('Firewall       on (ufw)') && shown.includes(`port ${SSH_PORT}`) && shown.includes(`ports 80 and 443, at ${HOME}`), '"nyx firewall" shows the same', shown)
+  if (kind === 'own-rules') check(run('ufw show added').includes('ufw allow 8443/tcp comment \'my shop\''), 'the rules of the owner are as they were')
 
   // ── Closed to everybody else ──
-  for (const name of [server, 'localhost', DOMAIN]) {
-    check(await visit(name === server ? '' : name).then(() => false, () => true), `a visitor who asks for ${name} gets no answer`)
-  }
+  for (const name of ['', 'localhost', 'other.test.example']) check(await visit(name).then(() => false, () => true), `a visitor who asks for ${name || server} gets no answer`)
   check(await fetch(`http://${server}:3080/`, { signal: AbortSignal.timeout(5000) }).then(() => false, () => true), 'and none at port 3080')
 
   // ── The first sign-in ──
-  await openTunnel()
-  const token = decodeURIComponent(new URL(link).hash.slice('#token='.length))
-  const { data: draft } = await call('/api/auth/setup/start', { token })
-  const finished = await call('/api/auth/setup/finish', { token, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, totpStep()), deviceName: 'First device' })
-  cookie = /nyx_session=[^;]+/.exec(finished.headers.get('set-cookie') ?? '')?.[0] ?? ''
-  check(cookie !== '', 'the link sets the password and signs in', finished.text)
-  const { data: setup } = await call('/api/setup')
-  const stateOf = id => setup.steps.find(step => step.id === id).state
-  check(stateOf('model') === 'missing' && stateOf('accounts') === 'missing' && stateOf('phone') === 'missing', 'the app says what is missing', setup.steps)
+  check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
+  while (totpStep() <= usedStep) await wait(500)
+  const signedIn = await call('/api/auth/sign-in', { password: PASSWORD, code: totpCode(secret, totpStep()), deviceName: 'First device' })
+  cookie = /nyx_session=[^;]+/.exec(String(signedIn.headers['set-cookie'] ?? ''))?.[0] ?? ''
+  check(cookie !== '', 'the password and the code from the terminal sign in', signedIn.text)
+  check((await call('/api/setup/notice')).data.notice?.step === 'model', 'the app says that only the AI model is missing')
+  check((await call('/api/setup')).data.isFinished === true, 'and it doesn\'t set her up a second time')
+  check((await call('/api/crew')).data.playbooks?.length === 8, 'she has the ready skills from the start')
+  check((await call('/api/nyx')).data.models.dailyLimitUsd === (kind === 'older' ? 4 : 0), 'and no daily limit, unless the owner set one')
 
   // ── The key, later. Stand-ins take the place of DeepSeek and Telegram here. ──
   const here = `http://${server.replace(/\.\d+$/, '.1')}`
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=${here}:4010/v1|' /opt/nyx/deploy/vps/.env && echo TELEGRAM_API_URL=${here}:4011 >> /opt/nyx/deploy/vps/.env && nyx start`)
-  const model1 = [['Number (Enter to skip):', '1'], ['DeepSeek key (Enter to go back):', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day (0 = unlimited) [', '4']]
-  const second = await talk('nyx setup', kind === 'older'
-    ? [['What should she call you?', ''], ...model1, ['Number (Enter to skip):', ''], ['Number (Enter to skip):', ''], ['Number (Enter to skip):', ''], ['leaves it as it is):', ''], ['Your domain (Enter to skip):', ''], ['when you are done:', '']]
-    : [['when you are done:', '1'], ...model1, ['when you are done:', '']], 240)
+  const second = await talk('nyx setup model', [['Choose an AI provider', ''], ['DeepSeek API key', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day', '4']], 240)
   check(second.includes('She says: Hello from her.') && !second.includes(KEY) && !second.includes('wrong-key-123'), 'it tries the key and never shows it')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
-  // Pair Telegram through the app's Connections/Setup flow (removed from streamlined 6-step CLI setup).
+  // Telegram is connected in the app.
   const paired = await call('/api/setup/telegram', { token: STANDIN_TOKEN })
   check(paired.status === 200 && typeof paired.data.id === 'string' && typeof paired.data.link === 'string', 'the app starts Telegram pairing', paired.text)
   const startCode = /start=([\w-]+)/.exec(paired.data.link)?.[1] ?? ''
@@ -259,8 +283,8 @@ try {
   check(waited.status === 200 && waited.data.step?.state === 'works', 'the app pairs Telegram and greets the owner', waited.text)
   check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   const { data: nyx } = await call('/api/nyx')
-  check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.outsideSteps === 'ask', 'the app shows the answers', nyx)
-  check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'home').isOn === false, 'optional abilities stay off by default')
+  check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.policy.find(({ id }) => id === 'messages').choice === 'ask', 'the app shows the answers', nyx)
+  check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'computers').isOn === false, 'optional abilities stay off by default')
   for (const id of ['model', 'telegram']) check((await call('/api/setup/check', { id })).data.step?.state === 'works', `the app tries it too: ${id}`)
   telegram.write(4242, 'Are you there?')
   await until('Her answer in Telegram', () => telegram.sent.some(message => message.chatId === '4242' && message.text.includes('Hello from her.')))
@@ -287,16 +311,19 @@ try {
   check((await call('/api/nyx/daily-limit', { usd: 6 })).data.ok, 'the app changes the daily limit')
 
   // ── The server restarts ──
-  tunnel.kill()
   execFileSync('docker', ['restart', 'nyx-check-server'])
   await until('The server', () => run('echo ready').includes('ready'), 60)
-  await openTunnel()
+  await until('Her return', async () => (await call('/api/health')).status === 200, 120)
   check(await remembers(), 'after a restart of the server she is back by herself, with the chat and the sign-in')
-  await checkPorts('after the restart')
+  await checkPorts('after the restart', 80, 443)
 
   // ── The same line again ──
-  const again = await talk(kind === 'older' ? 'nyx update' : line, [['Go on? [Y/n]', '']], 1200)
-  check(again.includes('Backup created') && !again.includes('call you') && !again.includes('AI model') && !again.includes('/setup#token='), 'the line updates her, and asks nothing again')
+  // On one server sovereignctl lost its right to run, as it did for a while on December 26, 2026. Then not even
+  // "nyx update" works with the command from back then, and only the line heals it.
+  if (kind === 'older') run('chmod a-x /opt/nyx/deploy/vps/sovereignctl')
+  const again = await talk(kind === 'older' ? 'NYX_REPO=/srv/nyx.git NYX_BRANCH=main bash /opt/nyx/install.sh' : line, [['Go on? [Y/n]', '']], 1200)
+  check(again.includes('Backup created') && !again.includes('call you') && !again.includes('AI provider') && !again.includes('Your domain'), 'the line updates her, and asks nothing again')
+  check(run('test -x /opt/nyx/deploy/vps/sovereignctl && nyx help').includes('Looks after Nyx'), 'and the command nyx works')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
   check(await remembers() && kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
@@ -308,28 +335,22 @@ try {
     restartServer: async () => {
       // This server is a container, so its end is the end of the container.
       await until('The end of the server', () => execFileSync('docker', ['inspect', '-f', '{{.State.Running}}', 'nyx-check-server'], { encoding: 'utf8' }).trim() === 'false', 90)
-      tunnel.kill()
       execFileSync('docker', ['start', 'nyx-check-server'])
       await until('The server', () => run('echo ready').includes('ready'), 60)
-      await openTunnel()
     },
   })
-  await checkPorts('after server care')
+  await checkPorts('after server care', 80, 443)
 
-  // ── A domain, added in the app. It leads to the server's address, as a real one does. A second Caddy takes the place
-  // of the one who gives out certificates. ──
-  run(`cd /opt/nyx/scripts/check-one-line && docker run -d --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${server} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine`)
-  const root = await until('The test certificates', () => run('docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
-  run(`docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
-    docker cp /tmp/root.crt sovereign-caddy:/data/test-root.crt
-    docker cp /tmp/root.crt sovereign-agent:/data/sovereign/test-root.crt
-    echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
-    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile
-    nyx start
-    echo "${server} ${DOMAIN}" >> "$(docker inspect -f "{{.HostsPath}}" sovereign-agent)"`)
-  await until('Her return', async () => (await call('/api/nyx')).status === 200)
-  await checkPorts('before she has a domain')
-  check((await call('/api/address', { domain: DOMAIN })).data.url === `https://${DOMAIN}`, 'the app takes a domain')
+  // ── Without the domain and with it again, in the app ──
+  const setDomain = domain => until('The change', async () => { const answer = await call('/api/address', { domain }); return answer.status === 200 && answer })
+  check((await setDomain('')).data.domain === '', 'the app lets the domain go')
+  await untilPorts('The closing of the web ports')
+  await checkPorts('without a domain')
+  check(run('nyx link').includes('Missing: a domain') && run('nyx firewall').includes('closed, until she has a domain'), 'and the server says that she needs one')
+  check(run(`nyx setup domain ${DOMAIN}`).includes('NYX IS READY'), 'one command gives it back')
+  await untilPorts('The opening of the web ports', 80, 443)
+  // The app tries her address from inside of her container, so it has to know the name too.
+  run(`echo "${server} ${DOMAIN}" >> "$(docker inspect -f "{{.HostsPath}}" sovereign-agent)"`)
   // The server opens her ports now, and the connection breaks off for a moment. The app tries again then, too.
   const tested = await until('The test in the app', async () => {
     const answer = await call('/api/address/test', {})
@@ -338,15 +359,10 @@ try {
   check(tested.data.works === true, 'the test in the app reaches her there, with a certificate that she just got', tested.text)
   check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
   check(await visit('other.test.example').then(() => false, () => true), 'any other name still gets no answer')
-  await checkPorts('with a domain', 80, 443)
-  check(run('nyx firewall').includes(`ports 80 and 443, at https://${DOMAIN}`), 'and "nyx firewall" shows her address')
-  check((await until('The change', async () => { const answer = await call('/api/address', { domain: '' }); return answer.status === 200 && answer })).data.domain === '', 'the app lets the domain go')
-  await untilPorts('The closing of the web ports')
-  await checkPorts('without the domain again')
+  await checkPorts('with the domain again', 80, 443)
 
   console.log('\nThe one line setup works.')
 } finally {
-  tunnel?.kill()
   await model.close()
   await telegram.close()
 }

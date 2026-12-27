@@ -11,7 +11,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { Duplex, Readable, Writable } from 'node:stream'
-import { buildStealthChromiumArgs, resolveBrowserBinary } from '../stealth.ts'
+import { chromiumStart, screenSize } from './start.ts'
 
 const SOCKET = join(process.env.NYX_BROWSER_DOOR ?? '/run/nyx-browser', 'browser.sock')
 const PROFILE = '/data/browser-profile'
@@ -19,7 +19,7 @@ const PROFILE = '/data/browser-profile'
 const NEW_PROFILE = join(PROFILE, 'new-profile')
 const FILES = '/data/files'
 const [IN, OUT] = [join(FILES, 'in'), join(FILES, 'out')]
-const SIZE = /^\d{3,4}x\d{3,4}$/.test(process.env.BROWSER_SIZE ?? '') ? process.env.BROWSER_SIZE ?? '' : '1280x900'
+const SIZE = screenSize(process.env)
 const LARGEST = 100_000_000
 const note = (words: string): void => { console.log(`${new Date().toISOString()} ${words}`) }
 
@@ -64,24 +64,8 @@ function startChromium(): void {
   // After a crash or an update these say that the profile is still in use by a container that is gone.
   for (const name of readdirSync(profile)) if (name.startsWith('Singleton')) rmSync(join(profile, name), { force: true })
   startedAt = Date.now()
-  const binary = resolveBrowserBinary(process.env)
-  const args = buildStealthChromiumArgs({
-    profileDir: profile,
-    windowSize: SIZE,
-    noSandbox: process.env.NYX_BROWSER_NO_SANDBOX === '1',
-    disableGpu: process.env.NYX_BROWSER_GPU !== '1',
-    stealth: process.env.NYX_BROWSER_STEALTH !== '0',
-    ...(process.env.NYX_BROWSER_PROXY ? { proxyServer: process.env.NYX_BROWSER_PROXY } : {}),
-    ...(process.env.NYX_BROWSER_LOCALE ? { locale: process.env.NYX_BROWSER_LOCALE } : {}),
-  })
-  const child = spawn(binary, args, {
-    stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      DISPLAY: ':99',
-      ...(process.env.NYX_BROWSER_TIMEZONE ? { TZ: process.env.NYX_BROWSER_TIMEZONE } : {}),
-    },
-  })
+  const { args, env } = chromiumStart(profile, process.env)
+  const child = spawn('chromium', args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...process.env, DISPLAY: ':99', ...env } })
   chromium = child
   ;(child.stdio[4] as Readable).on('data', pass(() => line))
   ;(child.stdio[3] as Writable).on('error', () => undefined)

@@ -36,11 +36,13 @@ export interface StoredRun extends RunRecord {
   readonly requestJson: string
   readonly messageSaved: boolean
   readonly resumes: number
+  /** How many of them found her only waiting for the owner. */
+  readonly waited: number
 }
 
 const COLUMNS = `id, parent_id AS parentId, session_id AS sessionId, actor, title, status, durable, steps, tool_calls AS toolCalls,
   error, created_at AS createdAt, updated_at AS updatedAt, ended_at AS endedAt`
-const STORED_COLUMNS = `${COLUMNS}, request_json AS requestJson, message_saved AS messageSaved, resumes`
+const STORED_COLUMNS = `${COLUMNS}, request_json AS requestJson, message_saved AS messageSaved, resumes, waited`
 
 type Row = Record<string, unknown>
 const toRun = (row: unknown): RunRecord => ({ ...(row as RunRecord), durable: (row as Row).durable === 1 })
@@ -79,6 +81,8 @@ export class RunStore {
       CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
     `)
+    const columns = this.db.prepare('PRAGMA table_info(runs)').all()
+    if (!columns.some(({ name }) => name === 'waited')) this.db.exec('ALTER TABLE runs ADD COLUMN waited INTEGER NOT NULL DEFAULT 0')
   }
 
   close(): void {
@@ -153,8 +157,8 @@ export class RunStore {
     this.db.prepare('UPDATE runs SET steps = steps + 1, tool_calls = tool_calls + ?, updated_at = ? WHERE id = ?').run(toolCalls, now, id)
   }
 
-  noteResume(id: string): void {
-    this.db.prepare('UPDATE runs SET resumes = resumes + 1 WHERE id = ?').run(id)
+  noteResume({ id, status }: RunRecord): void {
+    this.db.prepare('UPDATE runs SET resumes = resumes + 1, waited = waited + ? WHERE id = ?').run(status === 'waiting' ? 1 : 0, id)
   }
 
   forgetSession(sessionId: string): void {
@@ -184,6 +188,12 @@ export class RunHub<T extends { readonly type: string }> {
 
   isWatched(runId: string): boolean {
     return (this.streams.get(runId)?.listeners.size ?? 0) > 0
+  }
+
+  /** The number of the last event of a run. Whoever joins after it hears only what is new. */
+  lastSeq(runId: string): number {
+    const stream = this.streams.get(runId)
+    return stream === undefined ? 0 : stream.firstSeq + stream.events.length - 1
   }
 
   publish(runId: string, event: T): void {

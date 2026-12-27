@@ -13,10 +13,10 @@ import type {
   PersonaProfile,
 } from './types.ts'
 
-/** Kinetic mechanical / classical-physics abstract avatar geometries in canonical order. */
+/** The shapes in the order in which they are shown. The first one is hers, so a helper that nobody gave a face never gets it. */
 export const AVATAR_SHAPES: readonly AvatarShapeId[] = [
-  'hexagon',
   'circle',
+  'hexagon',
   'crystal',
   'shield',
   'arch',
@@ -29,23 +29,23 @@ export const AVATAR_SHAPES: readonly AvatarShapeId[] = [
   'neko',
 ]
 
-/** Cool-slate, machined-metal, and deep-lacquer avatar palettes in canonical order. */
+/** The colors in the order in which they are shown. The first one is hers. */
 export const AVATAR_COLORS: readonly AvatarColorId[] = [
-  'titanium',
+  'porcelain',
   'arctic',
   'ink',
   'crimson',
   'starlight',
   'mint',
   'jade',
-  'porcelain',
+  'titanium',
   'obsidian-gold',
   'sakura',
   'amber',
   'mocha',
 ]
 
-/** Kinetic motion states / expressions in canonical order. */
+/** How a face can look. */
 export const AVATAR_EXPRESSIONS: readonly AvatarExpressionId[] = [
   'focused',
   'cool',
@@ -61,7 +61,7 @@ export const AVATAR_EXPRESSIONS: readonly AvatarExpressionId[] = [
   'sleepy',
 ]
 
-/** Minimalist mechanical instrument accents in canonical order. */
+/** What a face can wear. */
 export const AVATAR_ACCESSORIES: readonly AvatarAccessoryId[] = [
   'none',
   'visor',
@@ -81,16 +81,13 @@ export const DEFAULT_PERSONA_PROFILE: PersonaProfile = {
   updatedAt: 0,
 }
 
-/**
- * Default primary kinetic avatar for Nyx: machined titanium + abstract hexagon
- * geometry + focused orbital state + zero cartoonish accessories.
- */
+/** Her face until the owner chooses another one: round, the color of chalk, awake, with a small moon. */
 export const DEFAULT_PRIMARY_AVATAR: BotAvatarProfile = {
   botId: 'primary',
-  shape: 'hexagon',
-  color: 'titanium',
-  expression: 'focused',
-  accessory: 'none',
+  shape: 'circle',
+  color: 'porcelain',
+  expression: 'attentive',
+  accessory: 'crescent',
   label: '',
   customImage: '',
   updatedAt: 0,

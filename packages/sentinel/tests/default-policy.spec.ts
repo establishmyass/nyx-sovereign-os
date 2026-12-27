@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
-import { NyxSentinelService, buildPolicyRules, readPolicy, type PendingImApproval, type SentinelRule } from '../src/index.ts'
+import { NyxSentinelService, buildPolicyRules, readPolicy, resolveAutonomyPreset, type PendingImApproval, type SentinelRule } from '../src/index.ts'
 
 describe('what Nyx asks about first', () => {
   let kernel: NyxKernel
@@ -18,7 +18,7 @@ describe('what Nyx asks about first', () => {
     kernel.provide('tools', tools)
     sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', rules, workspaceRoot: workspace, blockOnAsk }))
     const any = { type: 'string' } as const
-    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'forge_create_tool', 'mesh_iot_control', 'draft_decide', 'memory_remember']) {
+    for (const name of ['bash_exec', 'ssh_exec', 'mesh_dispatch', 'process_manage', 'fs_write', 'fs_edit', 'fs_read', 'channel_send', 'mcp_connect_server', 'draft_decide', 'memory_remember']) {
       tools.register(defineTool({
         name,
         description: name,
@@ -26,7 +26,7 @@ describe('what Nyx asks about first', () => {
         execute: () => 'ran',
       }))
     }
-    tools.register(defineTool({ name: 'custom_backup', description: 'shell template', parameters: {}, runsCommands: true, execute: () => 'ran' }))
+    tools.register(defineTool({ name: 'own_backup', description: 'starts a shell', parameters: {}, runsCommands: true, execute: () => 'ran' }))
   }
 
   beforeEach(() => {
@@ -53,26 +53,26 @@ describe('what Nyx asks about first', () => {
       ['mesh_dispatch', { command: 'touch x' }],
       ['process_manage', { op: 'start', command: 'touch x' }],
       ['process_manage', { op: 'START', command: 'touch x' }],
-      ['custom_backup', {}],
+      ['own_backup', {}],
       ['fs_write', { path: join(folder, 'elsewhere', 'a.txt') }],
       ['fs_write', { path: '../elsewhere/a.txt' }],
       ['fs_write', { path: 'link/a.txt' }],
       ['fs_write', { path: 'dangling/a.txt' }],
       ['fs_edit', { path: '.git/hooks/pre-commit' }],
+      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_read', { path: 'link/a.txt' }],
       ['channel_send', { text: 'hi', to: 'boss@example.com' }],
-      ['forge_create_tool', {}],
-      ['mesh_iot_control', { mode: 'call_service', domain: 'lock' }],
+      ['mcp_connect_server', {}],
       ['draft_decide', { decision: 'approve' }],
     ] as const) {
       expect(await run(name, args), `${name} ${JSON.stringify(args)}`).toBe(false)
     }
     for (const [name, args] of [
       ['process_manage', { op: 'list' }],
-      ['fs_read', { path: '/etc/hostname' }],
+      ['fs_read', { path: '.git/config' }],
       ['fs_write', { path: 'notes/a.txt' }],
       ['fs_write', { path: join(workspace, 'a.txt') }],
       ['channel_send', { text: 'to the owner' }],
-      ['mesh_iot_control', { mode: 'call_service', domain: 'light' }],
       ['draft_decide', { decision: 'reject' }],
       ['memory_remember', { text: 'x' }],
     ] as const) {
@@ -110,18 +110,28 @@ describe('what Nyx asks about first', () => {
   })
   it('asks about a step that needs a yes of its own, whatever the owner allowed', async () => {
     await boot(buildPolicyRules({ tools: 'allow' }))
-    tools.register(defineTool({ name: 'forge_careful', description: 'x', parameters: { key: { type: 'string' } }, needsYes: args => args.key === undefined ? undefined : 'It gets a key.', execute: () => 'ran' }))
-    expect(await run('forge_careful', {})).toBe(true)
-    expect((await tools.invoke('forge_careful', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
+    tools.register(defineTool({ name: 'careful_step', description: 'x', parameters: { key: { type: 'string' } }, needsYes: args => args.key === undefined ? undefined : 'It gets a key.', execute: () => 'ran' }))
+    expect(await run('careful_step', {})).toBe(true)
+    expect((await tools.invoke('careful_step', { key: 'A' }, { sessionId: 's', actor: 'agent' }))).toMatchObject({ ok: false, output: expect.stringContaining('It gets a key.') })
   })
 
-  const choicesOf = (saved: Record<string, unknown>): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }).map(({ id, choice }) => [id, choice]))
+  const choicesOf = (saved: Record<string, unknown>, isSeparate = false): Record<string, string> => Object.fromEntries(readPolicy({ get: name => saved[name] }, isSeparate).map(({ id, choice }) => [id, choice]))
 
   it('lets one choice stand for every step that reaches other people, and a choice of its own go before it', () => {
     expect(choicesOf({})).toMatchObject({ messages: 'ask', sharing: 'ask', devices: 'ask' })
     expect(choicesOf({ outsideSteps: 'go' })).toMatchObject({ messages: 'allow', sharing: 'allow', devices: 'ask', commands: 'ask', tools: 'ask', 'own-requests': 'ask' })
     expect(choicesOf({ outsideSteps: 'go', policy: { sharing: 'deny' } })).toMatchObject({ messages: 'allow', sharing: 'deny' })
     for (const odd of ['yes', true, 1, null, { go: true }]) expect(choicesOf({ outsideSteps: odd }).messages).toBe('ask')
+  })
+
+  it('asks before commands with every preset and every choice, unless something keeps them apart', () => {
+    const commands = (saved: Record<string, unknown>, isSeparate: boolean): string | undefined => readPolicy({ get: name => saved[name] }, isSeparate).find(item => item.id === 'commands')?.choice
+    expect(commands({ autonomyPreset: 'approve-for-me' }, false)).toBe('ask')
+    expect(commands({ autonomyPreset: 'approve-for-me' }, true)).toBe('allow')
+    expect(commands({ autonomyPreset: 'approve-for-me', policy: { commands: 'allow' } }, false)).toBe('ask')
+    expect(commands({ autonomyPreset: 'turbo' }, false)).toBe('ask')
+    expect(commands({ autonomyPreset: 'turbo' }, true)).toBe('allow')
+    expect(commands({ autonomyPreset: 'turbo', policy: { commands: 'deny' } }, true)).toBe('deny')
   })
 
   it('keeps the stricter one of two old choices, and never lets her say yes to herself', () => {
@@ -131,5 +141,21 @@ describe('what Nyx asks about first', () => {
     expect(choicesOf({ policy: { remote: 'deny', devices: 'allow' } }).devices).toBe('allow')
     expect(choicesOf({ policy: { 'own-requests': 'allow' } })['own-requests']).toBe('ask')
     expect(choicesOf({ policy: { 'own-requests': 'deny' } })['own-requests']).toBe('deny')
+  })
+
+  it('takes every group from the preset, warns about the widest one, and still never lets her say yes to herself', () => {
+    expect(choicesOf({ autonomyPreset: 'turbo' }, true)).toMatchObject({ commands: 'allow', messages: 'allow', money: 'ask', devices: 'ask' })
+    // Where nothing keeps her programs apart, one command could answer every other question for her.
+    for (const autonomyPreset of ['approve-for-me', 'turbo', 'full-access']) expect(choicesOf({ autonomyPreset }), autonomyPreset).toMatchObject({ commands: 'ask', files: 'ask' })
+    expect(choicesOf({ policy: { commands: 'allow', files: 'allow', mailbox: 'allow' } })).toMatchObject({ commands: 'ask', files: 'ask', mailbox: 'allow' })
+    expect(choicesOf({ policy: { commands: 'deny' } }).commands).toBe('deny')
+    expect(choicesOf({ autonomyPreset: 'full-access' })).toMatchObject({ devices: 'allow', money: 'ask', 'own-requests': 'ask' })
+    expect(choicesOf({ autonomyPreset: 'full-access', policy: { messages: 'deny' } }).messages).toBe('deny')
+    expect(resolveAutonomyPreset('full-access')?.warning).toBeTruthy()
+  })
+
+  it('refuses the harmless steps of a group too when it is on "Never" from the start', () => {
+    const group = { id: 'strict', label: 'Strict', defaultAction: 'deny' as const, reason: 'No.', rules: [{ toolPattern: '^safe_read$', exempt: true as const }, { toolPattern: '^danger_op$' }] }
+    expect(buildPolicyRules({}, [group]).map(rule => rule.toolPattern)).toEqual(['^danger_op$'])
   })
 })

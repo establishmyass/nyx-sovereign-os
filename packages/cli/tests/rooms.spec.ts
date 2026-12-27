@@ -70,6 +70,18 @@ describe('who sees what', () => {
     await expect(os.agent.chat({ sessionId: 'p', audience: 'shared', message: 'What did we say?' })).rejects.toThrow('private')
   })
 
+  it('lets a new message in a room take the place of a question there, so that nobody waits for it', async () => {
+    await boot([{ toolCalls: [{ name: 'web_fetch', arguments: { url: 'https://example.com' } }] }, { content: 'At nine.' }])
+    os.tools.register({ ...os.tools.get('web_fetch')!, needsYes: () => 'She wants to read this page.' })
+    const room = { sessionId: 'room:telegram:-5', audience: 'shared' as const, actor: 'telegram:7' }
+    const first = os.agent.chat({ ...room, message: 'Read the page' })
+    first.catch(() => undefined)
+    await expect.poll(() => os.sentinel.pendingApprovals().length).toBe(1)
+    expect((await os.agent.chat({ ...room, message: 'When do you open?' })).text).toBe('At nine.')
+    await expect(first).rejects.toThrow('something new')
+    expect(os.sentinel.pendingApprovals()).toEqual([])
+  })
+
   it('asks in the terminal, shows the command, and runs it only after a yes', async () => {
     await boot([
       { toolCalls: [{ name: 'bash_exec', arguments: { command: 'printf first > first.txt \u202e' } }] },

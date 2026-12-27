@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -11,11 +11,26 @@ import {
   SystemPromptRegistry,
   ToolRegistry,
   defineTool,
+  helperOfChat,
+  isOwnerActor,
   verifyHmacOrBearer,
   writeJson,
 } from '../src/index.ts'
 
 describe('@nyx-os/kernel', () => {
+  it('knows the owner on every chat app that lets only their own accounts in', () => {
+    expect(['owner', 'web-app:me', 'telegram:1', 'whatsapp:1', 'slack:U1', 'discord:1', 'feishu:ou_1', 'qq:1', 'sms:+1555'].filter(actor => !isOwnerActor(actor))).toEqual([])
+    expect(['scheduler', 'goal', 'subagent', 'teammate:scout', 'mail:1'].filter(isOwnerActor)).toEqual([])
+  })
+
+  it('knows whose chat it is, also for whoever works for a helper there', () => {
+    const chats = {
+      'app-with-scout--k3x': 'scout', 'app-with-my-scout--k3x:sub:0a1b2c3d': 'my-scout', 'app-1:sub:editor:0a1b2c3d': 'editor', 'app-with-scout--k3x:sub:editor:0a1b2c3d': 'editor',
+      'app-1:sub:editor:0a1b2c3d:sub:4e5f6a7b': 'editor', 'tm:editor:0a1b2c3d': 'editor', 'app-1': undefined, 'app-1:sub:0a1b2c3d': undefined, 'app-1:sub:0a1b2c3d:sub:4e5f6a7b': undefined, 'tg:42': undefined,
+    }
+    expect(Object.fromEntries(Object.keys(chats).map(id => [id, helperOfChat(id)]))).toEqual(chats)
+  })
+
   it('runs lifecycle, events, and async waterfall middleware in order', async () => {
     const kernel = new NyxKernel()
     const order: string[] = []
@@ -68,6 +83,16 @@ describe('@nyx-os/kernel', () => {
       const out = await tools.invoke('echo_secret', { text: 'token=sk-nyx-secret-9988776655' }, { sessionId: 's1', actor: 'test' })
       expect(out.ok).toBe(true)
       expect(out.output).toBe('token=[REDACTED]')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('hides the key of its own file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nyx-vault-key-'))
+    try {
+      const vault = new CredentialsVault({ homeDir: dir })
+      expect(vault.redact(`leaked=${readFileSync(join(dir, '.master.key'), 'utf8').trim()}`)).toBe('leaked=[REDACTED]')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

@@ -3,19 +3,17 @@
  * @module @nyx-os/browser/tool
  */
 
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { defineTool, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import { addressIn, type HerBrowser, type Step, type StepEffect, type Target, type View } from './browser.ts'
 import { stricter, type Effect } from './effects.ts'
 import { isPasting } from './keys.ts'
 
 export interface BrowserToolHooks {
   /** Ask the owner to do something on the page themselves. Ends when they are done, or say no. */
-  readonly handOver: (request: { readonly url: string, readonly reason: string, readonly sessionId: string, readonly signal?: AbortSignal | undefined }) => Promise<boolean>
+  readonly handOver: (request: { readonly url: string, readonly reason: string } & Pick<NyxToolCallContext, 'sessionId' | 'runId' | 'callId' | 'durable' | 'signal'>) => Promise<boolean>
 }
 
 const OPS = ['open', 'look', 'read', 'click', 'type', 'key', 'scroll', 'choose', 'hover', 'drag', 'upload', 'tabs', 'back', 'forward', 'reload', 'wait', 'answer', 'sign_in', 'new_login', 'hand_over'] as const
-/** Steps that change nothing for anybody. */
-export const LOOKING_OPS: ReadonlySet<string> = new Set(['look', 'read', 'scroll', 'hover', 'tabs', 'back', 'forward', 'reload', 'wait'])
 const EFFECTS: Readonly<Record<string, Effect | undefined>> = { sends: 'messages', account: 'accounts', pays: 'money' }
 
 type Args = Readonly<Record<string, unknown>>
@@ -174,7 +172,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
           }
           case 'new_login': return browser.newLogin(me, text(args.login).trim(), asked)
           case 'hand_over': {
-            const isDone = await browser.inOwnersHands(me, () => hooks.handOver({ url: browser.shownAddress(browser.addressFor(me)), reason: text(args.reason) || 'The page needs you.', sessionId: me, signal: ctx.signal }))
+            const isDone = await browser.inOwnersHands(me, () => hooks.handOver({ ...ctx, url: browser.shownAddress(browser.addressFor(me)), reason: text(args.reason) || 'The page needs you.' }))
             const view = await browser.look(me, false)
             return { ...view, text: `${isDone ? 'The owner did it and gave the page back.' : 'The owner didn\'t do it, or nobody answered in time.'}\n${view.text}` }
           }

@@ -24,14 +24,20 @@ const RUNS = {
 const OPEN = ['queued', 'running', 'waiting']
 
 /** @param {string} title What her own jobs are about, without the words that start them. */
-function runTitle(title) {
+export function runTitle(title) {
   // The first of these is from before there were goals.
   const step = /^Execute mission step (?<n>\d+) of \d+ for "(?<name>.+?)"/.exec(title) ?? /^\[Goal\] "(?<name>.+?)", turn \d+/.exec(title)
   if (step?.groups?.n !== undefined) return `${step.groups.name}, ${t(`step ${step.groups.n}`)}`
   if (step?.groups !== undefined) return step.groups.name
   if (title.startsWith('[Goal check]')) return t('Looks a goal over')
-  return (planOf(title) ?? title) || 'A task'
+  return (planOf(title) ?? title) || t('A task')
 }
+
+/** Say something about a goal that she goes on with. @param {any} goal @returns {Promise<boolean>} */
+export const tellGoal = goal => ask({
+  title: goal.title, about: goal.why, action: 'Go on', submit: form => call('/api/activity/goal', { id: goal.id, decision: 'go-on', answer: form.get('answer') }),
+  fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, 'aria-label': 'Your answer', placeholder: goal.question === 'limit' || goal.status === 'active' ? 'Anything to add?' : 'Your answer, or leave it empty to let her try again' })],
+})
 
 /** @param {number} at */
 export function dayName(at) {
@@ -51,6 +57,8 @@ export function activitySide() {
   const opened = new Map()
   /** The same for the goals. @type {Map<string, boolean>} */
   const goalsOpened = new Map()
+  const wanted = new URLSearchParams(location.search).get('goal')
+  if (wanted !== null) goalsOpened.set(wanted, true)
   const el = h('div.stack')
 
   /** @param {any} run */
@@ -82,10 +90,7 @@ export function activitySide() {
     const decide = (/** @type {object} */ body) => call('/api/activity/goal', { id: goal.id, ...body })
     const now = async (/** @type {object} */ body) => { try { await decide(body); await refresh() } catch (error) { say(error) } }
     const then = async (/** @type {any} */ question) => { if (await ask({ title: goal.title, ...question })) await refresh() }
-    const goOn = () => then({
-      about: goal.why, action: 'Go on', submit: (/** @type {FormData} */ form) => decide({ decision: 'go-on', answer: form.get('answer') }),
-      fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, 'aria-label': 'Your answer', placeholder: goal.question === 'limit' ? 'Anything to add?' : 'Your answer, or leave it empty to let her try again' })],
-    })
+    const goOn = async () => { if (await tellGoal(goal)) await refresh() }
     const setLimit = () => then({
       about: 'When it has cost this much, she stops and asks you.', action: 'Save', submit: (/** @type {FormData} */ form) => decide({ decision: 'limit', limitUsd: form.get('limitUsd') }),
       fields: [h('div', {}, h('label', { for: 'goal-limit' }, 'Dollars for this goal'), h('input', { id: 'goal-limit', type: 'text', name: 'limitUsd', inputmode: 'decimal', value: goal.limitUsd.toFixed(2), required: true }))],
@@ -140,21 +145,27 @@ export function activitySide() {
 
   async function refresh() {
     try {
-      await load('/api/activity', (next) => { if (!closed) { data = next; show() } })
+      await load('/api/activity', (next) => {
+        if (closed) return
+        data = next
+        // This may have been on its way already when the owner answered.
+        if (stillRead() > 0) soon()
+        else show()
+      })
     } catch (error) {
       if (closed) return
       if (data === undefined) el.replaceChildren(nothing(error instanceof OfflineError ? 'Activity needs a connection the first time.' : String(error)))
       else say(error)
     }
   }
+  /** What the owner just answered stays long enough to read how it ended. */
+  const stillRead = () => Math.max(0, ...[...el.querySelectorAll('.question[data-at]')].map(card => Number(card.dataset.at))) + 2500 - Date.now()
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   const soon = (ms = 250) => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      // What the owner just answered stays long enough to read how it ended.
-      const answered = [...el.querySelectorAll('.question.answered')].map(card => Number(card.dataset.at))
-      const left = Math.max(0, ...answered) + 2500 - Date.now()
+      const left = stillRead()
       if (left > 0) soon(left)
       else void refresh()
     }, ms)

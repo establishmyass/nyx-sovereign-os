@@ -1,7 +1,9 @@
+import { createCipheriv, randomBytes, scryptSync } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { totpCode, totpStep } from '@nyx-os/auth'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
@@ -141,6 +143,29 @@ describe('backups', () => {
     await expect(exportSovereignBackup({ homeDir: home, outPath: join(folder, 'copy'), passphrase: PHRASE })).rejects.toThrow('NYX_MASTER_KEY')
   })
 
+  it('brings back a folder that only an older version made, and leaves one alone that isn\'t in the backup', async () => {
+    const parts = ['skills/a/SKILL.md', 'from-before/notes/tea.md'].flatMap((path) => {
+      const head = Buffer.from(JSON.stringify({ path, mode: 0o600, size: 4 }))
+      const length = Buffer.alloc(4)
+      length.writeUInt32BE(head.length)
+      return [length, head, Buffer.from('kept')]
+    })
+    const [salt, iv] = [randomBytes(16), randomBytes(12)]
+    const cipher = createCipheriv('aes-256-gcm', scryptSync(PHRASE, salt, 32), iv)
+    const old = join(folder, 'old.nyxbak')
+    writeFileSync(old, Buffer.concat([Buffer.from(`${JSON.stringify({ format: 'nyx-backup-v2', createdAt: 1, salt: salt.toString('base64'), iv: iv.toString('base64') })}\n`), cipher.update(gzipSync(Buffer.concat([...parts, Buffer.alloc(4)]))), cipher.final(), cipher.getAuthTag()]))
+    await importSovereignBackup({ homeDir: home, inPath: old, passphrase: PHRASE })
+    const note = join(home, 'from-before', 'notes', 'tea.md')
+    expect(readFileSync(note, 'utf8')).toBe('kept')
+
+    await boot(home)
+    await stop()
+    const copy = join(folder, 'copy.nyxbak')
+    await exportSovereignBackup({ homeDir: home, outPath: copy, passphrase: PHRASE })
+    await importSovereignBackup({ homeDir: home, inPath: copy, passphrase: PHRASE })
+    expect(readFileSync(note, 'utf8')).toBe('kept')
+  })
+
   it('makes one every night, keeps seven, and makes up for a night when it was off', async () => {
     const { backups } = await boot(home)
     os?.kernel.require<{ set(key: string, value: unknown): void }>('settings').set('timeZone', 'America/Chicago')
@@ -170,15 +195,25 @@ describe('backups', () => {
     expect((await importSovereignBackup({ homeDir: home, inPath: file })).restoredFiles).toBeGreaterThan(5)
   })
 
+  it('says when her files lie in a folder of the owner, which no backup holds', async () => {
+    const isWithout = async (nyx: NyxOsInstance): Promise<unknown> => (await (await fetch(`${nyx.http.baseUrl}/api/backup`, { headers: { authorization: 'Bearer start-token-0123456789' } })).json() as { isWithoutFolder: unknown }).isWithoutFolder
+    expect(await isWithout(await boot(home))).toBe(false)
+    await stop()
+    os = await createNyxOs({ homeDir: home, workspaceRoot: join(folder, 'projects'), port: 0, authToken: 'start-token-0123456789', env: {}, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0, scryptCost: 1024 })
+    await os.listen()
+    expect(await isWithout(os)).toBe(true)
+  })
+
   it('gives the owner a copy only with their password and a code', async () => {
     const nyx = await boot(home)
     const post = async (path: string, body: object, cookie = ''): Promise<{ status: number, data: any, cookie: string }> => {
       const res = await fetch(`${nyx.http.baseUrl}${path}`, { method: 'POST', headers: { cookie }, body: JSON.stringify(body) })
       return { status: res.status, data: await res.json(), cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
     }
-    const { data: offer } = await post('/api/auth/setup/start', { token: 'start-token-0123456789' })
     const password = 'quiet moon over water'
-    const { data: { recoveryCodes: [recovery] }, cookie } = await post('/api/auth/setup/finish', { token: 'start-token-0123456789', draftId: offer.draftId, password, code: totpCode(offer.secret, totpStep()) })
+    const { draftId, secret } = nyx.auth.beginLocalSetup()
+    const [recovery] = await nyx.auth.completeLocalSetup({ draftId, password, code: totpCode(secret, totpStep()) })
+    const { cookie } = await post('/api/auth/sign-in', { password, code: totpCode(secret, totpStep() + 1) })
     expect((await post('/api/backup/copy', { passphrase: PHRASE })).status).toBe(401)
     expect((await post('/api/backup/copy', { passphrase: 'short', password, code: recovery }, cookie)).data.error).toContain('12 characters')
     // 401 would tell the app that it is signed out.

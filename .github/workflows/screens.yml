@@ -6,7 +6,7 @@ permissions:
 # Uses the app in a real browser on every pull request and keeps the pictures for two weeks.
 on:
   push:
-    branches: [main, 'feat/new-core', 'try-screens/**']
+    branches: [main, 'nyx/**', 'try-screens/**']
   pull_request:
 
 jobs:

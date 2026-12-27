@@ -4,13 +4,14 @@
  */
 
 import { posix } from 'node:path'
-import { BaseNyxService, Slot, offerAbility, readSlotOrder, type CredentialsVault, type Disposer, type AbilityRegistry, type NyxKernel, type NyxToolCallContext, type SettingsStore, type ToolRegistry } from '@nyx-os/kernel'
+import { BaseNyxService, Slot, offerAbility, readSlotOrder, type CredentialsVault, type Disposer, type AbilityRegistry, type NyxKernel, type NyxService, type NyxToolCallContext, type SettingsStore, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { CODING_SLOT, type CodingAgent } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { CodingDesk, programName } from './desk.ts'
+import { KeyDoor } from './key-door.ts'
 import { SignIns } from './sign-in.ts'
 import { CodingStore } from './store.ts'
 import { createCodingTools } from './tools.ts'
@@ -23,7 +24,7 @@ const ABILITY = 'coding-agents'
 const SIGNED_IN = 'codingSignedIn'
 /** What one job may cost, when the owner pays by use. */
 const USD_FOR_ONE = 5
-const NOT_APART = 'Coding agents work only where your workspace is a container of its own, as on a server that was set up with the install script. There they get nothing of the owner\'s but the project.'
+const NOT_APART = 'Coding agents work only where your programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There they get nothing of the owner\'s but the project.'
 
 export interface NyxCodingOptions {
   readonly dbPath?: string
@@ -39,7 +40,7 @@ export class NyxCodingService extends BaseNyxService {
   private readonly asking = new Set<string>()
   /** The agent that the last question about a project named. */
   private readonly askedAbout = new Map<string, string>()
-  private kept: { readonly store: CodingStore, readonly desk: CodingDesk } | undefined
+  private kept: { readonly store: CodingStore, readonly desk: CodingDesk, readonly keys: KeyDoor } | undefined
 
   constructor(options: NyxCodingOptions) {
     super('coding')
@@ -60,8 +61,10 @@ export class NyxCodingService extends BaseNyxService {
     const store = new CodingStore(this.options.dbPath ?? ':memory:')
     for (const { id, state } of store.list(200)) if (state === 'working') store.change(id, { state: 'stopped', note: 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.', endedAt: Date.now() })
     const tools = kernel.get<ToolRegistry>('tools')
+    const keys = new KeyDoor(this.options.workspace)
     const desk = new CodingDesk({
       store, workspace: this.options.workspace,
+      lend: (agent, key) => keys.open(agent, key),
       keyOf: agent => this.secret(agent.key.name)?.trim() ?? '',
       signedOut: (agent) => { this.noteSignIn(agent, false) },
       ask: async (job, agent, step, callId, signal) => {
@@ -74,7 +77,7 @@ export class NyxCodingService extends BaseNyxService {
       spend: (job, agent, usd) => kernel.get<NyxRouterService>('router')?.noteCost({ provider: agent.company.toLowerCase(), model: agent.id, sessionId: job.sessionId, costUsd: usd }) ?? true,
       ended: (job, wasAwaited) => { this.tell(job, wasAwaited) },
     })
-    this.kept = { store, desk }
+    this.kept = { store, desk, keys }
     const agentKeys = (): CodingAgent['key'][] => this.slot.makers.map(({ key }) => key)
     this.disposers.push(offerAbility(kernel, {
       id: ABILITY, order: 92, name: 'Coding agents', startsOff: true,
@@ -95,6 +98,7 @@ export class NyxCodingService extends BaseNyxService {
     const { kept } = this
     this.kept = undefined
     await kept?.desk.close()
+    kept?.keys.close()
     kept?.store.close()
     while (this.disposers.length > 0) this.disposers.pop()?.()
     await super.stop()
@@ -204,10 +208,13 @@ export class NyxCodingService extends BaseNyxService {
     this.changed()
     if (wasAwaited || this.kept === undefined) return
     const name = this.nameOf(job.agent)
+    const title = job.state === 'done' ? `${name} is done` : `${name} stopped`
+    const body = `It worked on ${job.project}. ${job.branch === '' ? 'Nothing changed there.' : 'Its work waits on a branch of its own until Nyx has looked it over.'} Ask her how it went.`
+    // The news stands in the chat where she started it too. What the agent itself wrote isn't in it.
+    const agent = this.kernelRef?.get<NyxService & { tellInChat?(sessionId: string, words: string, about: { readonly fromWork: string, readonly marks: string }): boolean }>('agent')
+    const stands = agent?.tellInChat?.(job.sessionId, `**${title}**\n\n${body}`, { fromWork: job.id, marks: `project:${job.id}` }) === true
     void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({
-      title: job.state === 'done' ? `${name} is done` : `${name} stopped`,
-      body: `It worked on ${job.project}. ${job.branch === '' ? 'Nothing changed there.' : 'Its work waits on a branch of its own until Nyx has looked it over.'} Ask her how it went.`,
-      urgency: 'normal', source: 'coding', tags: ['coding', job.state],
+      title, body, urgency: 'normal', source: 'coding', tags: ['coding', job.state, ...(stands ? [`chat:${job.sessionId}`] : [])],
     }).catch(() => undefined)
   }
   private changed(): void { this.kernelRef?.emit('coding:changed', {}) }

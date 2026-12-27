@@ -9,7 +9,8 @@ import type { AccountBook, AccountView } from '@nyx-os/forge'
 import type { CredentialsVault, SettingsStore } from '@nyx-os/kernel'
 import type { SearchTrial } from '@nyx-os/slots'
 
-export const STEP_IDS = ['you', 'model', 'search', 'accounts', 'telegram', 'more', 'asks', 'phone', 'first'] as const
+/** The last two are set up elsewhere, and only shown and tried beside the others. */
+export const STEP_IDS = ['you', 'model', 'search', 'accounts', 'first', 'telegram', 'phone'] as const
 export type StepId = typeof STEP_IDS[number]
 
 /** `works`: a real call showed it. `weak`: it works, but not reliably. `broken`: a real call failed. */
@@ -64,12 +65,8 @@ export function judgeSearch(trial: SearchTrial, hasService: boolean): CheckResul
   return { state: 'weak', words: hasService ? `Only DuckDuckGo answers right now. ${trial.problems.join(' ')}` : 'It works right now with DuckDuckGo, which often turns away servers.' }
 }
 
-/** The owner's one choice for every step that reaches other people. */
+/** Whether steps that reach other people go ahead without a question: `go` or `ask`. */
 export const OUTSIDE_SETTING = 'outsideSteps'
-export const OUTSIDE_CHOICES = [
-  { id: 'ask', label: 'Ask me first', about: 'You see every mail, message and post before it goes out.', words: 'She shows you what she wants to send, and sends it when you say yes.' },
-  { id: 'go', label: 'Go ahead', about: 'She writes by herself to people whom you named or wrote to before. For somebody new she still asks after she read a mail or a page.', words: 'She writes by herself to people whom you named or wrote to before.' },
-] as const
 
 /** Which bot and which accounts were tried, without showing either. */
 export const telegramMark = (vault: CredentialsVault): string => createHash('sha256').update(`${vault.resolve('TELEGRAM_BOT_TOKEN') ?? ''} ${vault.resolve('TELEGRAM_ALLOWED_USER_IDS') ?? ''}`).digest('hex').slice(0, 16)

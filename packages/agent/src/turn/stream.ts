@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/stream
  */
 
-import { readArguments, type LlmStreamRequest, type LlmToolCall } from '@nyx-os/llm'
+import { readArguments, type LlmStreamRequest, type LlmToolCall, type ProviderParts } from '@nyx-os/llm'
 import { AnswerWatch, quotePiece, type Stuck } from './guards.ts'
 import type { Answer, Turn, TurnContext } from './turn.ts'
 
@@ -20,6 +20,7 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
   let text = ''
   let thinking = ''
   let stopReason = ''
+  let providerParts: ProviderParts | undefined
   let stuck: Stuck | undefined
   try {
     for await (const event of ctx.parts.llm.stream(request)) {
@@ -36,6 +37,8 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
         stuck = watch.call(event.id, event.name, event.delta)
       } else if (event.type === 'tool-call') {
         calls.push(event.call)
+      } else if (event.type === 'provider-parts') {
+        providerParts = event.parts
       } else if (event.type === 'done') {
         turn.routeUsed = event.routeUsed
         stopReason = event.stopReason
@@ -56,7 +59,7 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
     for (const [id, { name, input }] of begun) if (id !== stuck.id && !calls.some(call => call.id === id)) calls.push({ id, name, ...readArguments(input) })
     calls.push({ id: stuck.id, name: stuck.tool, arguments: {}, argumentsError: ranAway(stuck.piece) })
   }
-  return { text, thinking, calls, stopReason, ...(stuck === undefined ? {} : { wasStuck: stuck.at }) }
+  return { text, thinking, calls, stopReason, ...(providerParts === undefined ? {} : { providerParts }), ...(stuck === undefined ? {} : { wasStuck: stuck.at }) }
 }
 
 /** Keep what the owner has already read. After a shutdown the step starts again, so nothing is kept twice. */

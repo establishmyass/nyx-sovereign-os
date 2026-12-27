@@ -59,7 +59,7 @@ describe('the app', { timeout: 15_000 }, () => {
     expect(csp).toContain('script-src \'self\'')
     expect(csp).not.toContain('unsafe')
     expect(await page.text()).not.toMatch(/ style=| on\w+=|<script>/)
-    for (const screen of ['/activity', '/nyx', '/devices']) expect((await fetch(`${baseUrl}${screen}`, { headers })).status).toBe(200)
+    for (const screen of ['/activity', '/nyx', '/library']) expect((await fetch(`${baseUrl}${screen}`, { headers })).status).toBe(200)
 
     // The files hold nothing private, so the service worker can fetch them before the sign-in.
     const worker = await (await fetch(`${baseUrl}/sw.js`)).text()
@@ -85,7 +85,6 @@ describe('the app', { timeout: 15_000 }, () => {
     expect((await get('/api/nyx')).policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('ask')
     expect((await post('/api/nyx/policy', { id: 'commands', choice: 'maybe' })).ok).toBe(false)
     expect((await post('/api/nyx/policy', { id: 'nothing', choice: 'allow' })).ok).toBe(false)
-    expect((await post('/api/nyx/policy', { id: 'commands', choice: '' })).ok).toBe(false)
     expect((await post('/api/nyx/policy', { id: 'own-requests', choice: 'allow' })).ok).toBe(false)
     expect((await post('/api/nyx/policy', { id: 'commands', choice: 'deny' })).ok).toBe(true)
     const { runId } = await post('/api/messages', { text: 'Say hi', sessionId: 's' })
@@ -102,19 +101,6 @@ describe('the app', { timeout: 15_000 }, () => {
     expect(after.policy.find((group: { id: string }) => group.id === 'commands').choice).toBe('deny')
     expect(after.quietHours).toEqual({ startHour: 22, endHour: 7, timeZone: 'America/Chicago' })
     expect(after.models.choice).toBe('best')
-  })
-
-  it('has one choice for every step that reaches other people', async () => {
-    await boot()
-    const messages = async (): Promise<unknown> => (await get('/api/nyx')).policy.find((group: { id: string }) => group.id === 'messages')
-    expect((await get('/api/nyx')).outsideSteps).toBe('ask')
-    expect((await post('/api/nyx/outside-steps', { choice: 'always' })).ok).toBe(false)
-    expect((await post('/api/nyx/outside-steps', { choice: 'go' })).ok).toBe(true)
-    expect(await messages()).toMatchObject({ choice: 'allow', isOutside: true, isOwn: false })
-    expect((await post('/api/nyx/policy', { id: 'messages', choice: 'ask' })).ok).toBe(true)
-    expect(await messages()).toMatchObject({ choice: 'ask', isOwn: true })
-    expect((await post('/api/nyx/policy', { id: 'messages', choice: '' })).ok).toBe(true)
-    expect(await messages()).toMatchObject({ choice: 'allow', isOwn: false })
   })
 
   it('stores a key without ever showing it, and says whether it works', async () => {
@@ -134,10 +120,10 @@ describe('the app', { timeout: 15_000 }, () => {
     const { abilities } = await get('/api/abilities')
     const isOn = (all: { id: string, isOn: boolean }[], id: string): boolean | undefined => all.find(item => item.id === id)?.isOn
     expect(abilities.length).toBeGreaterThan(15)
-    expect([isOn(abilities, 'mail'), isOn(abilities, 'home'), isOn(abilities, 'own-models')]).toEqual([true, false, false])
+    expect([isOn(abilities, 'mail'), isOn(abilities, 'computers')]).toEqual([true, false])
     expect(isOn((await post('/api/abilities', { id: 'mail', isOn: false })).abilities, 'mail')).toBe(false)
-    expect(isOn((await post('/api/abilities', { id: 'home', isOn: true })).abilities, 'home')).toBe(true)
-    expect(os.tools.list().map(({ name }) => name)).toEqual(expect.arrayContaining(['mesh_iot_control']))
+    expect(isOn((await post('/api/abilities', { id: 'computers', isOn: true })).abilities, 'computers')).toBe(true)
+    expect(os.tools.list().map(({ name }) => name)).toEqual(expect.arrayContaining(['ssh_exec']))
     expect(os.tools.list().map(({ name }) => name)).not.toContain('mail_search')
     // What she can't be without has no switch, and neither has what isn't there.
     for (const body of [{ id: 'memory', isOn: false }, { id: 'nothing', isOn: false }, { id: 'mail' }, { id: 'mail', isOn: 'no' }, {}]) expect((await post('/api/abilities', body)).ok, JSON.stringify(body)).toBe(false)
@@ -168,7 +154,7 @@ describe('the app', { timeout: 15_000 }, () => {
       const address = `http://127.0.0.1:${(searx.address() as AddressInfo).port}`
       expect((await post('/api/nyx/key', { name: 'SEARXNG_URL', value: 'my-server' })).ok).toBe(false)
       expect(await post('/api/nyx/key', { name: 'SEARXNG_URL', value: address })).toMatchObject({ configured: true })
-      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'searxng')).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true })
+      expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'searxng')).toEqual({ id: 'searxng', name: 'SEARXNG_URL', label: 'Your own SearXNG server', about: expect.stringContaining('private'), configured: true, isOptional: false, trouble: '' })
       expect(await post('/api/nyx/test-search')).toMatchObject({ works: true, with: 'your own search server' })
 
       const ctx = { sessionId: 's', actor: 'owner' as const }
@@ -183,6 +169,20 @@ describe('the app', { timeout: 15_000 }, () => {
       const opened = await os.tools.invoke('web_fetch', { url: 'https://orchids.example/care?mother=Lan' }, ctx)
       expect(opened.ok).toBe(false)
       expect(codes).toEqual([expect.stringContaining('An address can carry data away')])
+    } finally {
+      searx.close()
+    }
+  })
+
+  it('leads from a claim to the page that says it', async () => {
+    const searx = createServer((_request, response) => { response.end(JSON.stringify({ results: [{ title: 'Orchids', url: 'https://orchids.example/care', content: 'Water them once a week.' }] })) })
+    await new Promise<void>(resolve => searx.listen(0, '127.0.0.1', resolve))
+    try {
+      await boot([{ toolCalls: [{ name: 'web_search', arguments: { query: 'orchids' } }] }, { content: 'Once a week [s1].' }], { SEARXNG_URL: `http://127.0.0.1:${(searx.address() as AddressInfo).port}` })
+      expect((await os.agent.chat({ message: 'How often do orchids need water?', sessionId: 'app-1' })).text).toBe('Once a week [s1](https://orchids.example/care).')
+      const { messages } = await get('/api/conversation?sessionId=app-1')
+      expect(messages.at(-1).content).toBe('Once a week [s1](https://orchids.example/care).')
+      expect(messages.at(-2).content).toMatch(/"source":\s*"s1",\s*"url":\s*"https:\/\/orchids\.example\/care"/)
     } finally {
       searx.close()
     }
@@ -296,7 +296,8 @@ describe('the app', { timeout: 15_000 }, () => {
 
   it('changes the daily limit from the next answer on, and keeps it', async () => {
     await boot([{ content: 'Hello.' }, { content: 'Hello again.' }])
-    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(10)
+    // Nobody asked for a limit, so there is none.
+    expect((await get('/api/nyx')).models.dailyLimitUsd).toBe(0)
     for (const usd of ['', 'a lot', -1, 1e9]) expect((await post('/api/nyx/daily-limit', { usd })).ok).toBe(false)
     expect((await post('/api/nyx/daily-limit', { usd: '0.0000001' })).ok).toBe(true)
     await post('/api/messages', { text: 'Hi', sessionId: 's' })
@@ -432,9 +433,13 @@ describe('the app', { timeout: 15_000 }, () => {
     const initial = await get('/api/nyx')
     expect(initial.models.providers.map((item: { id: string }) => item.id)).toEqual(expect.arrayContaining(['deepseek', 'anthropic']))
     expect(await post('/api/nyx/model', { provider: 'anthropic', choice: 'best' })).toMatchObject({ ok: true, provider: 'anthropic', choice: 'best' })
-    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-opus-5-5')
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-opus-5-6')
     expect(await post('/api/nyx/model', { provider: 'anthropic', choice: 'fast' })).toMatchObject({ ok: true, provider: 'anthropic', choice: 'fast' })
-    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-sonnet-5-5')
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-sonnet-5-6')
     expect((await get('/api/nyx')).models).toMatchObject({ activeProvider: 'anthropic', choice: 'fast' })
+    // Whoever chose before the newest models came out still has that choice, and those models.
+    for (const role of ['coordinator', 'architect', 'coder', 'researcher', 'companion'] as const) os.router.setRoleRoute(role, { primaryRoute: 'anthropic/claude-opus-5-5', fallbackRoute: 'anthropic/claude-sonnet-5-5' })
+    expect((await get('/api/nyx')).models).toMatchObject({ activeProvider: 'anthropic', choice: 'best' })
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-opus-5-5')
   })
 })

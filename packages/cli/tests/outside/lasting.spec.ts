@@ -22,7 +22,7 @@ describe('what stays, from outside', () => {
   })
 
   it('doesn\'t start a command twice that a power cut interrupted, and says that nobody knows', async () => {
-    await nyx.post('/api/nyx/policy', { id: 'commands', choice: 'allow' })
+    await nyx.allowCommands()
     nyx.answer = request => lastWords(request).includes('Clean the attic') ? command('echo started >> attic.txt; sleep 5') : { content: 'I look at it first.' }
     const { runId } = await nyx.send('Clean the attic')
     await until('the command runs', () => nyx.linesIn('attic.txt') === 1)
@@ -30,6 +30,7 @@ describe('what stays, from outside', () => {
     await nyx.start()
     expect((await nyx.over(runId)).status).toBe('done')
     expect(nyx.linesIn('attic.txt')).toBe(1)
+    await nyx.askAboutCommands()
     expect(lastWords(nyx.requests.at(-1)!)).toMatch(/restarted while this step was running/)
   })
 

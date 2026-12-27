@@ -21,10 +21,12 @@ export const ALWAYS_THERE: readonly string[] = [
   'memory_recall',
   'memory_remember',
   'memory_learn',
+  'context_fold',
   'schedule_manage',
+  'goal_start',
 ]
 /** A helper or a plan with so few tools of its own sees all of them. */
-const FEW = 16
+const FEW = 18
 /** More than this at once, and the ones that came first go again. */
 const MOST_FOUND = 40
 /** An ability with more tools than this, such as many plugins, brings only what fits. */

@@ -53,7 +53,7 @@ Architecture: ${arch}
 Maintainer: Nyx OS <noreply@nyx-os.invalid>
 Installed-Size: ${size}
 Depends: libgtk-3-0t64 | libgtk-3-0, libnss3, libnotify4, libxss1, libxtst6, libatspi2.0-0t64 | libatspi2.0-0, libasound2t64 | libasound2, libsecret-1-0, libuuid1, xdg-utils
-Recommends: libayatana-appindicator3-1, speech-dispatcher
+Recommends: at-spi2-core, libayatana-appindicator3-1, speech-dispatcher
 Section: utils
 Priority: optional
 Description: ${DESCRIPTION}

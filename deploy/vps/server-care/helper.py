@@ -62,7 +62,7 @@ CODE_LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 P256_PREFIX = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d030107034200')
 
 # What she calls her own containers, and their names.
-HERS = {'nyx': 'sovereign-agent', 'workspace': 'sovereign-workspace', 'browser': 'sovereign-browser-vault', 'web': 'sovereign-caddy'}
+HERS = {'nyx': 'sovereign-agent', 'workspace': 'sovereign-workspace', 'browser': 'sovereign-browser-vault', 'desktop': 'sovereign-desktop', 'web': 'sovereign-caddy'}
 
 # Services that decide who gets into the server, or that the server can't be without.
 PROTECTED = re.compile(
@@ -484,7 +484,7 @@ def look_logs(request):
 
 
 def look_firewall(_):
-    code, out = outside([os.path.join(home(), 'deploy/vps/sovereignctl'), 'firewall'], 60)
+    code, out = outside(['bash', os.path.join(home(), 'deploy/vps/sovereignctl'), 'firewall'], 60)
     return {'isGuarded': code == 0, 'says': clean_lines(out, 8000)}
 
 
@@ -636,6 +636,7 @@ def plan_container(args):
     if name not in HERS:
         raise Refused(f'She may restart only her own containers: {", ".join(HERS)}.')
     about = {'nyx': 'She is away for up to a minute, and goes on with this chat afterwards.', 'workspace': 'Programs that she started there end. Her files stay.', 'browser': 'Pages that are open in her browser are closed.',
+             'desktop': 'Programs that are open on her desktop end, and what isn\'t saved there is lost.',
              'web': 'You can\'t reach her for a few seconds.'}
     return f'Restart {HERS[name]}', [about[name]], {'container': HERS[name]}
 
@@ -981,7 +982,7 @@ def do_nyx(facts):
     folder = home()
     write_json('update.json', {'to': facts['to']})
     try:
-        out = must([os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
+        out = must(['bash', os.path.join(folder, 'deploy/vps/sovereignctl'), 'update'], 5000,
                    NYX_DIR=folder, NYX_BRANCH=config().get('branch', 'main'), NYX_COMMIT=facts['to'], NYX_KEEP_FIREWALL='1')
     finally:
         wake_her()
@@ -991,7 +992,7 @@ def do_nyx(facts):
 
 def do_backup(_):
     try:
-        return must([os.path.join(home(), 'deploy/vps/sovereignctl'), 'backup'], 1800)
+        return must(['bash', os.path.join(home(), 'deploy/vps/sovereignctl'), 'backup'], 1800)
     finally:
         wake_her()
 

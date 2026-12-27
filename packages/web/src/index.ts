@@ -3,7 +3,7 @@
  * @module @nyx-os/web
  */
 
-import type { FinishedAnswer, NyxAgentService } from '@nyx-os/agent'
+import type { FinishedAnswer, NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import {
   BaseNyxService,
   openSseStream,
@@ -18,17 +18,19 @@ import type { PendingImApproval } from '@nyx-os/sentinel'
 import { registerAbilityRoutes } from './ability-routes.ts'
 import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
+import { registerAutonomyRoutes } from './autonomy-routes.ts'
 import { registerBrowserRoutes } from './browser-routes.ts'
+import { registerComputerRoutes } from './computer-routes.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
-import { registerFrontierRoutes } from './frontier-routes.ts'
+import { registerChatAppRoutes } from './chat-app-routes.ts'
 import { registerHomeRoutes } from './home-routes.ts'
 import { registerCodingRoutes } from './coding-routes.ts'
 import { registerKeyRoutes } from './keys-routes.ts'
 import { registerLearnedRoutes } from './learned-routes.ts'
+import { registerMemoryRoutes } from './memory-routes.ts'
 import { registerVersionRoutes } from './version-routes.ts'
 import { registerLibraryRoutes, writePage } from './library-routes.ts'
 import { registerLogRoutes } from './log-routes.ts'
-import { registerOwnToolRoutes } from './own-tools-routes.ts'
 import { registerPlanRoutes } from './plan-routes.ts'
 import { registerPluginRoutes } from './plugin-routes.ts'
 import { registerProviderRoutes } from './provider-routes.ts'
@@ -36,16 +38,17 @@ import { registerPushRoutes } from './push-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { registerServerCareRoutes } from './server-care-routes.ts'
 import { registerWayOutRoutes } from './way-out-routes.ts'
+import { registerWorkspaceRoutes } from './workspace-routes.ts'
 import { registerSetupRoutes } from './setup-routes.ts'
 import { WebPushHub, type PushMessage } from './web-push.ts'
 
-export { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice } from './model-choice.ts'
+export { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, dayCost, keyPage, readModelChoice, thinksWith, tiersOf } from './model-choice.ts'
 export { PluginDesk, readPasted, wordsForTrouble, wordsOfCommand, type AddAnswer, type PluginView } from './plugin-desk.ts'
-export { PLUGIN_PICKS, SKILL_PICKS, type PluginPick, type SkillPick } from './ready-made.ts'
+export { PLUGIN_PICKS, SKILL_PICKS, giveReadySkills, type PluginPick, type SkillPick } from './ready-made.ts'
 export { helloOnTelegram } from './setup-routes.ts'
-export { OUTSIDE_CHOICES, OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
+export { OUTSIDE_SETTING, STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type Check, type CheckResult, type StepId } from './setup-record.ts'
 export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVapidKeys } from './web-push.ts'
-export { registerFrontierRoutes } from './frontier-routes.ts'
+export { MEANING_SETTING } from './memory-routes.ts'
 
 export interface NyxWebOptions {
   readonly maxBodyBytes?: number
@@ -57,14 +60,15 @@ const EVENTS = [
   'sentinel:approval-resolved',
   'forge:draft-staged',
   'forge:draft-decided',
-  'browser:takeover-requested',
   'pulse:notify',
   'agent:run',
   'agent:answer',
+  'agent:news',
   'agent:library',
   'agent:learned',
   'goals:changed',
   'coding:changed',
+  'computer:changed',
 ]
 
 const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>This link is over</title><style>:root{color-scheme:dark light}body{display:grid;place-content:center;min-height:90vh;margin:0;padding:20px;font:16px/1.6 system-ui,sans-serif;text-align:center;background:#0B0E14;color:#E2E8F0}h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px;color:#22D3EE}p{margin:0;color:#94A3B8}</style><h1>This link is over</h1><p>Ask the person who sent it for a new one.</p></html>'
@@ -109,12 +113,14 @@ export class NyxWebService extends BaseNyxService {
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
         const step = `${question.reason}\n${question.detail}`
         const isHandOver = question.toolName === 'browser:hand_over'
+        // A goal asks in the chat where it began.
+        const chat = kernel.get<NyxGoalsService>('goals')?.get(/^goal:([^:]+):/.exec(question.sessionId)?.[1] ?? '')?.chat ?? ''
         const fits = !isHandOver && question.detail !== '' && step.length <= 220 && question.needsDevice !== true
         push({
           title: isHandOver ? 'Nyx needs you in her browser' : 'Nyx needs your answer',
           body: isHandOver ? question.reason.slice(0, 220) : fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
           tag: `approval-${question.code}`,
-          url: isHandOver ? '/settings?page=browser' : `/activity?question=${question.code}`,
+          url: isHandOver ? '/settings?page=browser' : chat === '' ? `/activity?question=${question.code}` : `/?chat=${encodeURIComponent(chat)}`,
           ...(fits ? { approvalCode: question.code } : {}),
           ttlSec: Math.max(60, Math.round((question.expiresAt - Date.now()) / 1000)),
           urgent: true,
@@ -181,25 +187,28 @@ export class NyxWebService extends BaseNyxService {
       ...registerAppFiles(http),
       ...registerRunRoutes(kernel, http, maxMediaBytes),
       ...registerHomeRoutes(kernel, http),
+      ...registerChatAppRoutes(kernel, http),
       ...registerAppRoutes(kernel, http),
       ...registerAbilityRoutes(kernel, http),
       ...registerSetupRoutes(kernel, http),
       ...registerPlanRoutes(kernel, http),
       ...registerLibraryRoutes(kernel, http),
+      ...registerComputerRoutes(kernel, http),
       ...registerCrewRoutes(kernel, http),
-      ...registerFrontierRoutes(kernel, http, maxBodyBytes),
+      ...registerAutonomyRoutes(kernel, http, maxBodyBytes),
       ...registerPluginRoutes(kernel, http),
       ...registerLearnedRoutes(kernel, http),
+      ...registerMemoryRoutes(kernel, http),
       ...registerVersionRoutes(kernel, http),
       ...registerProviderRoutes(kernel, http),
       ...registerKeyRoutes(kernel, http),
       ...registerCodingRoutes(kernel, http),
       ...registerLogRoutes(kernel, http),
-      ...registerOwnToolRoutes(kernel, http),
       ...registerBrowserRoutes(kernel, http, maxBodyBytes),
       ...registerPushRoutes(kernel, http, this.pushHub),
       ...registerServerCareRoutes(kernel, http),
       ...registerWayOutRoutes(http),
+      ...registerWorkspaceRoutes(kernel, http),
       http.register({
         kind: 'exact',
         method: 'GET',
@@ -216,16 +225,6 @@ export class NyxWebService extends BaseNyxService {
           })
         },
       }),
-      ...['/cockpit', '/sovereign'].map(path => http.register({
-        kind: 'exact',
-        method: 'GET',
-        path,
-        auth: 'anonymous',
-        handler: (_req, res) => {
-          res.writeHead(302, { location: '/' })
-          res.end()
-        },
-      })),
     )
   }
 

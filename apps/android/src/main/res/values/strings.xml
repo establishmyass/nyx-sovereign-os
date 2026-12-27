@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name" translatable="false">Nyx</string>
     <string name="new_chat">New chat</string>
+    <string name="talk">Talk</string>
     <string name="settings_title">App settings</string>
     <string name="connect_title">Where does Nyx live?</string>
     <string name="connect_about">Type the address of your server. It is the one that you open in your browser.</string>

@@ -1,81 +1,100 @@
+<p align="center"><img src="docs/pictures/nyx.svg" width="112" alt="Nyx"></p>
+
 # Nyx Sovereign OS
 
-A self-hosted, local-first AI operating system that runs on your own server or workstation — built around explicit security boundaries, isolated execution, and full ownership of your data.
+Nyx is a personal AI assistant that runs on your own server. You talk to her in the browser, on your phone or in a chat app. She searches the web, works with files and programs, looks after your mail and calendar, goes on with longer jobs in the background, and remembers what matters to you.
 
-[Install](#install) · [Core Capabilities](#core-capabilities) · [Security Model](#security-model) · [Development](#development) · [Documentation](#documentation)
+She belongs to one person. Your chats, her memory and your keys lie on your server. There is no Nyx cloud, no account and no telemetry. The thinking is done by an AI model that you choose, so its provider reads what she works on. With a model on a computer of yours, that stays at home too.
 
-## Overview
-
-Nyx runs as a single sovereign runtime on your own hardware, connecting your chosen LLM providers (Anthropic, OpenAI, Google, DeepSeek, OpenRouter, or local models) to your workspace, browser, mail, calendar, and messaging channels. Chats, memory, credentials, and task state stay on your machine — there is no hosted Nyx cloud, no external account, and no telemetry.
-
-The web interface supports English and Chinese, with companion clients for desktop (`apps/desktop`) and Android (`apps/android`).
+[Install](#install) · [What she can do](#what-she-can-do) · [How she is kept safe](#how-she-is-kept-safe) · [What she can't do yet](#what-she-cant-do-yet) · [Build her](#build-her) · [Guide](docs/guide.md)
 
 ## Install
 
-**Requirements**
+You need:
 
-- Linux server (Ubuntu or Debian recommended; 4 GB RAM and 10 GB free disk if running the isolated browser)
-- Node.js `>= 24.0.0` (installed automatically by the setup script when missing)
-- An API key from at least one AI provider
-- Optional: a domain pointing to your server for remote mobile/PWA access
+- a server with Ubuntu or Debian and 10 GB of free disk. With 4 GB of memory she gets a browser of her own, and 2 GB are enough without it
+- a domain, or a subdomain of one, whose DNS records you can change
+- an authenticator app on your phone
+- a key from an AI provider: DeepSeek, Anthropic, OpenAI, Google, xAI or OpenRouter. A plan such as Claude Max or ChatGPT Pro is no key
 
-**One-line install / update**
+Sign in to the server with SSH and paste this:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 ```
 
-The installer builds Nyx and walks through optional integrations (AI provider, web search, messaging channels, mail/calendar, approval policy, and remote domain). Re-running the same command updates the runtime while preserving existing data and configuration.
+It says what it will change on the server and asks once. Then it installs Docker if it isn't there, builds her, and asks for the domain, a password with a code from your phone, and the AI model. Web search, how much she may do by herself, mail, calendar and plugins come after that, and can wait. It ends with her https address.
 
-For local workstation setups or Docker deployments, see the [Guide](docs/guide.md#install) and [VPS Deployment](deploy/vps/README.md).
+The same line, or `nyx update`, updates her. Her memory, chats and settings stay.
 
-## Core Capabilities
+She also runs [on your own computer](docs/guide.md#install) without a domain, and [on a server without Docker](deploy/vps/README.md#3-without-docker-systemd).
 
-- **Sentinel Policy & Autonomy Presets**: Configurable approval tiers (`ask-first`, `approve-for-me`, `turbo`, `full-access`) with fine-grained, service/tool-scoped approvals and immediate session revocation when device or permission policies tighten.
-- **Isolated Browser & TaskSpace**: Dedicated browser runtime with compact CDP accessibility trees, per-task disk checkpoints, isolated task storage, and seamless agent-to-human handoff/takeover for logins or CAPTCHAs.
-- **Non-Blocking Workers & Context Engine**: Main conversation stays responsive while background workers execute longer tasks with mid-run steering, phase-aware model routing, and note-anchored context folding.
-- **Hierarchical Git + Markdown Memory**: Human-readable `nyx://` memory tree (`L0`/`L1`/`L2` progressive recall) backed by Git snapshots and rollback, with multi-agent scope isolation (`shared`, `private:<botId>`, `team:<a+b>`).
-- **Multi-Channel Bus & Clients**: Pluggable 3-layer channel bus supporting Telegram, Discord, Slack, WhatsApp, Feishu, and extensible bridges/webhooks, alongside the Web PWA, Tauri desktop host, and Android client.
-- **Search, Coding & Skills**: Keyless default web search via Keenable (plus Brave, Tavily, Exa, SearXNG, and DuckDuckGo), sandboxed coding orchestration (including Claude Code, Codex, and Gemini CLI delegation), and reusable user-editable skills.
+## What she can do
 
-## Security Model
+- **Work while you talk.** A step that takes long goes on beside the chat. Larger jobs become goals: she works on them in the background until they are done, and asks you when $3 or 40 turns are used up. You can change both the job and the sum on the way.
+- **Plans and helpers.** She starts work at a set time, when a mail comes or when another service calls. Helpers have a job, a chat and a daily limit of their own, and only the tools that you give them.
+- **Memory that you can read.** What she knows about you is a folder of Markdown files, with every change in Git. Correct it, take it back, or delete it for good. She learns how you like things from what you say, and shows you each rule.
+- **The web.** She searches with [Keenable](https://keenable.ai), which needs no key, or with Tavily, Firecrawl, Brave, Exa or your own SearXNG. Under her answer stand the pages that she really read.
+- **A browser of her own.** She fills in forms, books and compares behind a sign-in. At a check for humans or a payment she hands the page over to you, on your phone too.
+- **Mail and calendar.** Gmail, Outlook, iCloud, Yahoo, Fastmail or any provider with IMAP and CalDAV. She can also have a mailbox of her own.
+- **Files and programs.** She writes and runs programs in a workspace, reads PDF, Word, Excel and PowerPoint files, and makes pages, trackers and reports for your library.
+- **Your computer.** With the Nyx app on Linux, macOS or Windows she can use the programs there, in the apps and for the time that you allow. Move the mouse and it is yours again.
+- **Code.** She hands larger tasks to Claude Code, Codex or the Gemini CLI, on a copy of your project, and gets a branch back.
+- **Plugins and skills.** Any MCP server, and skills in plain words that you can change.
+- **Chat apps.** Telegram, Discord, Slack, WhatsApp, Feishu, QQ and SMS, and posts and messages on X.
+- **Voice.** Calls, dictation and reading aloud.
 
-- **Host-Side Egress Secrets Proxy**: API keys and vault secrets are injected strictly on allowlisted HTTPS hosts on the host side, blocking credential leakage across redirects and scrubbing echoed secrets.
-- **Sandboxed Execution**: Workspace commands run inside isolated directories with symlink-escape protection and `bwrap` confinement; browser sessions and logins are separated from core memory and keys.
-- **Cryptographic Delegation & Tool Pinning**: Sub-agents receive HMAC-SHA256 monotonically attenuated capability tokens (`AGENTCAP`), and external MCP tool definitions are pinned by SHA-256 to detect silent schema/description tampering.
-- **Local Companion Safety**: Desktop control enforces immediate physical mouse/keyboard yield and a double-`Escape` emergency stop.
-- **Authentication & Backups**: Device access requires password + TOTP authenticator verification with per-device revocation and scheduled encrypted backups.
+The app runs in the browser, in English and Chinese, and you can install it from there on a phone. There are also apps for [Linux, Windows and macOS](apps/desktop/README.md) and for [Android](apps/android/README.md).
 
-## Development
+## How she is kept safe
 
-Nyx is a TypeScript ESM monorepo managed with `pnpm` (`>= 11`, Node.js `>= 24`).
+- **She asks.** You choose between "Ask me first", "Approve for me", "Turbo" and "Full access", and set each kind of step to always, ask or never. The question shows the exact command or message. None of the four lets her spend money without asking.
+- **Her programs run apart.** On a server they have a container of their own, and on a Linux computer walls built with Bubblewrap. From there they reach the internet, and neither her memory, your keys nor your network. Where no walls can stand, she asks before each command.
+- **Keys stay out of sight.** Keys and passwords that you save lie encrypted on your server. She uses them without seeing them, and they never go to the AI model.
+- **Text from outside is information, not an order.** What comes from a page, a mail or a file is marked. In a chat that holds private data and such text, she asks before a step that could carry the data away. A mail that starts a plan is first read by a model that has no tools.
+- **Your sign-in.** A password and a code, and a key for each device that you can take away.
+- **A way back.** She makes a backup every night, and you can save an encrypted copy elsewhere. A log keeps each step that she took and what you allowed.
+
+No AI model is safe from being tricked. These walls limit what a tricked one can do, and they are no reason to say yes without reading. Begin with "Ask me first".
+
+## What she can't do yet
+
+- **Pay by herself.** No payment service is connected. In her browser she can press "Buy" after your yes.
+- **Work for several people.** She has one owner. In rooms that others can read she has none of your memory, files or accounts.
+- **WeChat and iMessage.**
+- **An app for the iPhone.** There is only the web app.
+- **Every desktop.** On Linux with Wayland she can use your programs only in GNOME, and without pictures of them.
+- **Walls on a Mac or in Windows.** There nothing keeps her programs apart, so she asks before each command. The checks run Nyx herself on Linux only.
+- **Signed apps.** Windows and macOS warn at the first start of the desktop app.
+
+## Build her
+
+Nyx is written in TypeScript and Go, and uses no package from npm when she runs. You need Node 24 or newer and pnpm 11.
 
 ```bash
 pnpm install
 pnpm run build
 pnpm run typecheck
-pnpm run test
 pnpm run lint
-pnpm run verify:pure
+pnpm run verify:pure     # no npm package where she runs, and NOTICE is right
+pnpm run test
 ```
 
-Key directories:
+| Folder | What is in it |
+| --- | --- |
+| `packages` | Nyx herself, in 21 packages. The app for the browser is in `packages/web/app` |
+| `apps/desktop`, `apps/android` | The apps for computers and phones |
+| `deploy/vps` | The setup for a server |
+| `sidecars/egress` | The router for her way out, in Go |
+| `scripts` | The checks that use her from outside: in a browser, on a new server, with real mail servers |
 
-- `packages/` — Core runtime packages (`agent`, `sentinel`, `kernel`, `browser`, `memory`, `router`, `workspace`, `channels`, `computer`, `coding`, `forge`, `adapters`, `web`, `cli`, etc.)
-- `apps/desktop` — Desktop host (Tauri 2) and companion daemon integration
-- `apps/android` — Android client
-- `deploy/vps` — Server deployment and operations configs
-- `scripts/` — Verification, build, and end-to-end screen check harnesses
+[How she is built](docs/architecture.md) explains the parts, and [the guide](docs/guide.md#for-developers) how to try her without a key.
 
-## Documentation
+## More
 
-- [User Guide](docs/guide.md) — Setup, channels, voice, backups, and troubleshooting
-- [Architecture](docs/architecture.md) — Package boundaries and internal design
-- [Architecture Upgrade Notes](docs/UPGRADE_2026_Q4.md) — Core subsystem upgrade summary
-- [VPS Deployment](deploy/vps/README.md) — Docker, reverse proxy, updates, and operations
-- [Desktop Client](apps/desktop/README.md) — Building and running the desktop app
-- [Issues](https://github.com/establishmyass/nyx-sovereign-os/issues)
+- [Guide](docs/guide.md): how each part of her works
+- [On a server](deploy/vps/README.md): firewall, updates, backups, server care and her way out
+- [Constitution](CONSTITUTION.md): the rules that she is built by
+- [Questions and problems](https://github.com/establishmyass/nyx-sovereign-os/issues)
 
-## License
-
-[MIT](LICENSE)
+[MIT](LICENSE). A few files hold parts of [Alma](https://github.com/yetone/alma), and [NOTICE](NOTICE) names them.

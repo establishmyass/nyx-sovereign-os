@@ -11,10 +11,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
+import { makeOwner } from '../../../scripts/make-owner.mjs'
+import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
+import { addProgram, answerOf, useThisComputer } from './support/use-this-computer.mjs'
 
 const [program = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
-const TOKEN = 'a-token-for-this-check-only'
 const PASSWORD = 'quiet moon over water'
 const folder = mkdtempSync(join(tmpdir(), 'nyx-installed-'))
 const wait = ms => new Promise(done => setTimeout(done, ms))
@@ -56,21 +58,20 @@ const talkTo = async (address) => {
     line.send(JSON.stringify({ id, method, params }))
   }) }
 }
-const post = async (path, body) => (await fetch(`http://127.0.0.1:${PORT}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()
 
-const server = start(process.execPath, [fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url)), 'up', '--port', String(PORT)], {
-  NYX_HOME: join(folder, 'server'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN,
+const model = await startDeepSeekStandin({ replies: answerOf })
+const nyx = fileURLToPath(new URL('../../../packages/cli/dist/bin.js', import.meta.url))
+const { secret, usedStep } = await makeOwner(process.execPath, [nyx, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'server') })
+const server = start(process.execPath, [nyx, 'up', '--port', String(PORT)], {
+  NYX_HOME: join(folder, 'server'), NYX_WORKSPACE: join(folder, 'work'), DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl,
 })
 const appArgs = [`--user-data-dir=${join(folder, 'app')}`, '--remote-debugging-port=9333']
 let app
 try {
   await until('The start of the server', async () => (await fetch(`http://127.0.0.1:${PORT}/api/health`)).ok)
-  const draft = await post('/api/auth/setup/start', { token: TOKEN })
-  const usedStep = totpStep()
-  await post('/api/auth/setup/finish', { token: TOKEN, draftId: draft.draftId, password: PASSWORD, code: totpCode(draft.secret, usedStep) })
   console.log(`ok  the server runs on ${process.platform}`)
 
-  app = start(program, appArgs)
+  app = start(program, appArgs, process.platform === 'linux' ? addProgram(join(folder, 'menu')) : {})
   const page = async (part) => {
     const list = await (await fetch('http://127.0.0.1:9333/json/list')).json()
     return list.find(target => target.type === 'page' && target.url.includes(part))
@@ -97,7 +98,7 @@ try {
 
   // A code works once, so wait for the next one.
   while (totpStep() <= usedStep) await wait(300)
-  await signIn.run(`document.querySelector('#password').value = ${JSON.stringify(PASSWORD)}; document.querySelector('#code').value = '${totpCode(draft.secret, totpStep())}'; document.querySelector('button[type=submit]').click()`)
+  await signIn.run(`document.querySelector('#password').value = ${JSON.stringify(PASSWORD)}; document.querySelector('#code').value = '${totpCode(secret, totpStep())}'; document.querySelector('button[type=submit]').click()`)
   const nyx = await open(`localhost:${PORT}/`)
   await until('The chat', () => nyx.run('document.querySelector(".composer textarea") !== null'))
   await wait(800)
@@ -109,6 +110,13 @@ try {
   if (await nyx.run('typeof require + typeof process') !== 'undefinedundefined') throw new Error('The page can reach the computer.')
   await nyx.run('nyxDesktop.notify({ title: "Nyx", body: "A test", url: "/activity" })')
   console.log('ok  the shortcut works, an alert goes out, and the page can\'t reach the computer')
+
+  const { isOn, canBe } = await nyx.run('nyxDesktop.computer.state()')
+  if (isOn !== false || typeof canBe !== 'boolean') throw new Error('She may use this computer, and nobody said so.')
+  const problem = await nyx.run('nyxDesktop.connect("nyx.example.com").then(() => "it did", error => error.message)')
+  if (!problem.includes('This page may not do that')) throw new Error(`A page of the server chose another server: ${problem}`)
+  console.log('ok  she may not use this computer until the owner says so')
+  if (process.platform === 'linux') await useThisComputer({ nyx, until, wait, pictures })
 
   const startsWithComputer = () => {
     if (process.platform === 'win32') return execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], { encoding: 'utf8' }).includes('Nyx.exe')

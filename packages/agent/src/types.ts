@@ -5,9 +5,9 @@
 
 import type { LlmAttachment, LlmToolCall, ReasoningEffort } from '@nyx-os/llm'
 import type { BrowserAddress } from '@nyx-os/browser'
-import type { ModelRoleId } from '@nyx-os/router'
+import type { ModelRoleId, WorkKind } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
-import type { PathConfinementMode, SandboxMode, Workspace } from '@nyx-os/workspace'
+import type { Workspace } from '@nyx-os/workspace'
 import type { ChatAudience } from './audience.ts'
 import type { RunStatus } from './runs.ts'
 
@@ -16,7 +16,15 @@ export type AgentChatEvent =
   | { readonly type: 'thinking-delta'; readonly delta: string }
   | { readonly type: 'text-delta'; readonly delta: string }
   | { readonly type: 'tool-start'; readonly call: LlmToolCall }
-  | { readonly type: 'tool-end'; readonly call: LlmToolCall; readonly ok: boolean; readonly blocked?: boolean; readonly output: string }
+  | { readonly type: 'tool-end'; readonly call: LlmToolCall; readonly ok: boolean; readonly blocked?: boolean; readonly goesOn?: boolean; readonly output: string }
+  /** She read what the owner wrote meanwhile, and goes on with it. `runId` is the run that the message began. */
+  | { readonly type: 'owner-wrote'; readonly runId: string; readonly message: string; readonly files: readonly string[] }
+  /** The run at work read this message. The answer comes in that one's stream, after `after`. */
+  | { readonly type: 'taken-up'; readonly runId: string; readonly after: number }
+  /** An answer stands, and the run goes on with what is still open, such as a question to the owner. */
+  | { readonly type: 'answered' }
+  /** What came of other work, in this chat. */
+  | { readonly type: 'news'; readonly text: string; readonly helperId?: string; readonly fromWork: string }
   | { readonly type: 'resumed' }
   | { readonly type: 'status'; readonly status: RunStatus }
   | { readonly type: 'approval'; readonly approval: PendingImApproval }
@@ -43,6 +51,8 @@ export interface AgentChatResult {
   readonly steps: number
   /** She had to stop and said nothing about it, so `text` isn't from her. */
   readonly saidNothing?: boolean
+  /** The owner wrote more meanwhile, and whoever sent that message got the answer. Only this is left for the first one to pass on. */
+  readonly leftToTell?: string
 }
 
 /** Work that took longer than one answer may take. Nobody stopped it, so it counts as failed. */
@@ -66,6 +76,10 @@ export interface AgentChatRequest {
   readonly message: string
   readonly attachments?: readonly LlmAttachment[]
   readonly role?: ModelRoleId
+  /** The kind of work, where the message doesn't show it. */
+  readonly work?: WorkKind
+  /** What the work is about, where the message has more in it than that. */
+  readonly about?: string
   readonly teammateId?: string
   readonly routeOverride?: string
   readonly reasoningEffort?: ReasoningEffort
@@ -86,12 +100,18 @@ export interface AgentChatRequest {
   readonly parentRunId?: string
   /** The run that waits for this one. While the owner is asked something here, no time passes there either. */
   readonly forRunId?: string
+  /** The step of that run in which it waits. */
+  readonly forCallId?: string
   readonly signal?: AbortSignal
   readonly onEvent?: (event: AgentChatEvent) => void
 }
 
 /** A run's request as it is kept on disk. */
-export type StoredRequest = Omit<AgentChatRequest, 'signal' | 'onEvent' | 'clientKey' | 'forRunId' | 'allowedTools'> & { readonly allowedTools?: readonly string[] }
+export type StoredRequest = Omit<AgentChatRequest, 'signal' | 'onEvent' | 'clientKey' | 'forRunId' | 'forCallId' | 'allowedTools'> & {
+  readonly allowedTools?: readonly string[]
+  /** The run that read this message while it was at work, and answers it. */
+  readonly partOf?: string
+}
 
 export interface NyxAgentOptions {
   readonly dbPath?: string
@@ -107,10 +127,10 @@ export interface NyxAgentOptions {
   readonly maxSteps?: number
   /** So long may she work on one message, not counting the time in which she waits for the owner. Two hours without it. */
   readonly maxWorkMs?: number
+  /** So long a step may still take after the owner wrote something. Then it goes on beside, and she reads that first. Five seconds without it. */
+  readonly letGoAfterMs?: number
   readonly schedulerIntervalMs?: number
   readonly registerTools?: boolean
-  readonly sandboxMode?: SandboxMode
-  readonly confinementMode?: PathConfinementMode
   readonly toolLoadingMode?: 'all' | 'role-smart'
   readonly shareSecret?: string
   readonly autoCaptureMemory?: boolean
@@ -118,7 +138,7 @@ export interface NyxAgentOptions {
 
 /** Without the parts that can't be written down, or that the conversation keeps already. */
 export function storable(req: AgentChatRequest, { withFiles }: { readonly withFiles: boolean }): StoredRequest {
-  const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, forRunId: _forRunId, allowedTools, attachments, ...plain } = req
+  const { signal: _signal, onEvent: _onEvent, clientKey: _clientKey, forRunId: _forRunId, forCallId: _forCallId, allowedTools, attachments, ...plain } = req
   return {
     ...plain,
     ...(withFiles && attachments !== undefined ? { attachments } : {}),

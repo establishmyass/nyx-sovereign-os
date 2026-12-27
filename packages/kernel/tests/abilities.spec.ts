@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest'
-import { AbilityRegistry, SettingsStore, Slot, putFirst, readSlotOrder, type SlotMaker } from '../src/index.ts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AbilityRegistry, Refusal, SettingsStore, Slot, putFirst, readSlotOrder, type SlotMaker } from '../src/index.ts'
 
 const maker = (id: string, more: Partial<SlotMaker> = {}): SlotMaker => ({ id, name: id.toUpperCase(), ...more })
 const withKey = (id: string): SlotMaker => maker(id, { needs: { name: `${id.toUpperCase()}_KEY`, label: id } })
 
 describe('a slot', () => {
+  afterEach(() => { vi.useRealTimers() })
+
   it('asks only makers that can work, in the owner\'s order, and the last resort always last', async () => {
     const settings = new SettingsStore()
     const secrets: Record<string, string> = { A_KEY: 'a', C_KEY: 'c' }
@@ -16,6 +18,65 @@ describe('a slot', () => {
     secrets.B_KEY = ' b '
     expect(slot.ready.map(item => slot.keyOf(item))).toEqual(['c', 'a', 'b', ''])
     expect(() => slot.fill(maker('a'))).toThrow(/already/)
+  })
+
+  it('asks one that works without a key, but after those that the owner set up', () => {
+    const secrets: Record<string, string> = {}
+    const slot = new Slot({ id: 'x', secret: name => secrets[name] }, [maker('free', { needs: { name: 'FREE_KEY', label: 'free', isOptional: true } }), withKey('own'), maker('last', { isLastResort: true })])
+    expect(slot.ready.map(({ id }) => id)).toEqual(['free', 'last'])
+    secrets.OWN_KEY = 'o'
+    expect(slot.ready.map(({ id }) => id)).toEqual(['own', 'free', 'last'])
+    secrets.FREE_KEY = 'f'
+    expect(slot.ready.map(({ id }) => id)).toEqual(['free', 'own', 'last'])
+  })
+
+  it('leaves one alone for as long as it asked for, and still tries it when the owner wants to know', async () => {
+    vi.useFakeTimers()
+    const slot = new Slot({ id: 'x', secret: () => undefined }, [maker('busy'), maker('good')])
+    const asked: string[] = []
+    let isBusy = true
+    const ask = async ({ id }: SlotMaker): Promise<number> => { asked.push(id); if (id === 'busy' && isBusy) throw new Refusal('Too much for now.', { waitMs: 60_000 }); return 42 }
+    await slot.firstOf(ask)
+    expect(await slot.firstOf(ask)).toMatchObject({ maker: { id: 'good' }, problems: ['Too much for now.'] })
+    expect(asked).toEqual(['busy', 'good', 'good'])
+    await slot.firstOf(ask, undefined, true)
+    expect(asked.slice(3)).toEqual(['busy', 'good'])
+    isBusy = false
+    vi.advanceTimersByTime(60_001)
+    expect(await slot.firstOf(ask)).toMatchObject({ maker: { id: 'busy' }, problems: [] })
+    expect(slot.troubleOf(maker('busy'))).toBeUndefined()
+  })
+
+  it('keeps the longest rest that one asked for, when several questions were on their way at once', async () => {
+    vi.useFakeTimers()
+    const slot = new Slot({ id: 'x', secret: () => undefined }, [maker('busy'), maker('good')])
+    const asked: string[] = []
+    const waits = [60_000, 0]
+    const ask = async ({ id }: SlotMaker): Promise<number> => { asked.push(id); if (id === 'busy') throw new Refusal('Too much for now.', { waitMs: waits.shift() ?? 0 }); return 42 }
+    await Promise.all([slot.firstOf(ask), slot.firstOf(ask)])
+    asked.length = 0
+    await slot.firstOf(ask)
+    expect(asked).toEqual(['good'])
+  })
+
+  it('knows when the first one keeps failing, and not after one bad minute', async () => {
+    vi.useFakeTimers()
+    const secrets: Record<string, string> = { A_KEY: 'old' }
+    const slot = new Slot({ id: 'x', secret: name => secrets[name] }, [withKey('a'), maker('last', { isLastResort: true })])
+    let error: Error = new Error('A is away.')
+    const ask = async ({ id }: SlotMaker): Promise<number> => { if (id === 'a') throw error; return 42 }
+    await Promise.all([slot.firstOf(ask), slot.firstOf(ask), slot.firstOf(ask), slot.firstOf(ask)])
+    expect(slot.failing).toBeUndefined()
+    expect(slot.lastingTroubleOf(withKey('a'))).toBeUndefined()
+    vi.advanceTimersByTime(11 * 60_000)
+    await slot.firstOf(ask)
+    expect(slot.failing).toMatchObject({ maker: { id: 'a' }, trouble: { words: 'A is away.' } })
+    // A new key is a new start, and a refused one is certain at once.
+    secrets.A_KEY = 'new'
+    expect(slot.failing).toBeUndefined()
+    error = new Refusal('A refused the key.', { isForOwner: true })
+    await slot.firstOf(ask)
+    expect(slot.failing).toMatchObject({ trouble: { words: 'A refused the key.', count: 1 } })
   })
 
   it('goes on with the next one after a failure, and says why each one before it brought nothing', async () => {

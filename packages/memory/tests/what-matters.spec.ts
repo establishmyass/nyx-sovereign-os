@@ -3,7 +3,7 @@ import { keywords, pickWhatMatters } from '../src/index.ts'
 import type { MemoryRecord } from '../src/types.ts'
 
 const memory = (content: string, more: Partial<MemoryRecord> = {}): MemoryRecord =>
-  ({ id: content as MemoryRecord['id'], category: 'knowledge', content, tags: [], importance: 5, pinned: false, source: 'app', trustTier: 'owner-verified', createdAt: 0, updatedAt: 0, accessCount: 0, ...more })
+  ({ id: content as MemoryRecord['id'], category: 'knowledge', scope: 'shared', content, tags: [], importance: 5, pinned: false, source: 'app', trustTier: 'owner-verified', createdAt: 0, updatedAt: 0, accessCount: 0, ...more })
 
 describe('what comes to her mind', () => {
   const all = [

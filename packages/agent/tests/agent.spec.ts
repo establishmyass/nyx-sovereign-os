@@ -6,6 +6,7 @@ import { NyxLlmService } from '@nyx-os/llm'
 import { NyxRouterService } from '@nyx-os/router'
 import { NyxSentinelService } from '@nyx-os/sentinel'
 import { LocalWorkspace } from '@nyx-os/workspace'
+import { SourceBook } from '../src/sources.ts'
 import {
   NyxAgentService,
   assertSafeExternalUrl,
@@ -93,9 +94,9 @@ describe('@nyx-os/agent', () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'nyx-agent-v2-'))
     try {
       // Sandbox confinement
-      expect(() => assertSafeFilePath('/etc/shadow', tempRoot, 'open')).toThrow(/Sandbox/)
-      expect(() => assertSafeFilePath('/tmp/outside.txt', tempRoot, 'workspace')).toThrow(/confinement/)
-      expect(() => assertSafeFilePath(join(tempRoot, '.master.key'), tempRoot, 'workspace')).toThrow(/Sandbox/)
+      expect(() => assertSafeFilePath('/etc/shadow', tempRoot)).toThrow(/Sandbox/)
+      expect(() => assertSafeFilePath('/tmp/outside.txt', tempRoot, { isConfined: true })).toThrow(/confinement/)
+      expect(() => assertSafeFilePath(join(tempRoot, '.master.key'), tempRoot, { isConfined: true })).toThrow(/Sandbox/)
 
       // Timezone cron math
       const base = Date.UTC(2026, 0, 1, 10, 0, 0)
@@ -161,36 +162,17 @@ describe('@nyx-os/agent', () => {
         fromTeammateId: researcher.id,
         toTeammateId: writer.id,
         task: 'Write summary',
-        hop: 1,
       })
       expect(handoffOk.ok).toBe(true)
-      await expect(agent.handoffToTeammate({
-        toTeammateId: writer.id,
-        task: 'Loop',
-        hop: 5,
-      })).rejects.toThrow(/hop ceiling/)
+      await expect(agent.handoffToTeammate({ fromTeammateId: researcher.id, toTeammateId: researcher.id, task: 'Loop' })).rejects.toThrow(/Scout may not hand work on to Scout/)
 
       // SKILL.md crystallization + non-owner diff guard
-      const saved = agent.crystallizeSkill({
-        name: 'Weekly Brief',
-        description: 'Summarize priorities',
-        triggers: ['weekly brief'],
-        stepsMarkdown: '1. Gather notes\n2. Draft summary',
-        actor: 'owner',
-      })
-      expect(saved.status).toBe('saved')
-      const staged = agent.crystallizeSkill({
-        name: 'Weekly Brief',
-        description: 'Modified',
-        triggers: ['weekly brief'],
-        stepsMarkdown: '1. Updated step',
-        actor: 'agent',
-      })
-      expect(staged.status).toBe('diff-pending')
-      if (staged.status === 'diff-pending') {
-        const approved = agent.decideSkillDiff(staged.diff.id, 'approve')
-        expect(approved?.status).toBe('approved')
-      }
+      agent.saveSkill(undefined, { name: 'Weekly Brief', description: 'Summarize priorities', stepsMarkdown: '1. Gather notes\n2. Draft summary' })
+      await tools.invoke('skill_crystallize', { name: 'Weekly Brief', description: 'Modified', stepsMarkdown: '1. Updated step' }, { sessionId: 'sk1', actor: 'agent' })
+      expect(agent.listSkills()).toMatchObject([{ description: 'Summarize priorities' }])
+      const [waiting] = agent.listPendingSkillDiffs()
+      expect(agent.decideSkillDiff(waiting?.id ?? '', 'approve')?.status).toBe('approved')
+      expect(agent.listSkills()).toMatchObject([{ description: 'Modified' }])
 
       // Dynamic tool_search
       const ts = await tools.invoke('tool_search', { query: 'artifact publish', limit: 3 }, { sessionId: 's_ts', actor: 'agent' })
@@ -198,15 +180,11 @@ describe('@nyx-os/agent', () => {
       expect(ts.output).toContain('artifact_publish')
 
       // Signed Artifact Studio deliverable
-      const art = agent.publishArtifact({
-        title: 'KPI Board',
-        kind: 'html-dashboard',
-        content: '<h1>KPI</h1>',
-        ttlHours: 2,
-      })
-      const validRead = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, art.signature)
+      const { id: pageId } = agent.library.addPage({ title: 'KPI Board', kind: 'html-dashboard', content: '<h1>KPI</h1>' })
+      const link = agent.shareItem(pageId, 2)
+      const validRead = agent.verifyAndReadSharedArtifact(pageId, link.until, link.signature)
       expect(validRead.ok).toBe(true)
-      const tampered = agent.verifyAndReadSharedArtifact(art.record.id, art.expiresAt, 'deadbeef')
+      const tampered = agent.verifyAndReadSharedArtifact(pageId, link.until, 'deadbeef')
       expect(tampered.ok).toBe(false)
 
       // Tokenized multi-word session_recall
@@ -260,10 +238,11 @@ describe('@nyx-os/agent', () => {
 
       // web_fetch SSRF-safe 302 redirect (public->public succeeds, public->127.0.0.1 blocked)
       const coreOk = createCoreWeapons({
-        workspace: new LocalWorkspace({ root: tempWs, confinementMode: 'workspace' }),
+        workspace: new LocalWorkspace({ root: tempWs }),
         getSessionStore: () => { throw new Error('unused') },
         ownerTimeZone: () => 'UTC', startPlan: () => false, hasMail: () => false,
         web: { search: new Slot<SearchMaker>({ id: 'search', secret: () => undefined }), reader: new Slot<PageReader>({ id: 'reader', secret: () => undefined }) },
+        sources: new SourceBook(),
         fetchFn: async (input) => {
           const url = String(input)
           if (url.includes('8.8.8.8/start')) {
@@ -331,6 +310,16 @@ describe('@nyx-os/agent', () => {
     } finally {
       rmSync(tempWs, { recursive: true, force: true })
     }
+  })
+
+  it('gives the results in the order of their calls, whichever step was over first', () => {
+    const calls = ['a', 'b', 'c'].map(id => ({ id, name: 'bash_exec', arguments: {} }))
+    const result = (id: string) => ({ role: 'tool' as const, toolCallId: id, toolName: 'bash_exec', content: `result ${id}` })
+    const repaired = repairToolTranscript([{ role: 'user', content: 'go' }, { role: 'assistant', content: '', toolCalls: calls }, result('c'), result('a'), { role: 'user', content: 'and now' }])
+    expect(repaired.map(({ toolCallId, content }) => toolCallId ?? content)).toEqual(['go', '', 'a', 'b', 'c', 'and now'])
+    expect(repaired[2]?.content).toBe('result a')
+    expect(repaired[3]?.content).toContain('interrupted')
+    expect(repaired[4]?.content).toBe('result c')
   })
 
   it('repairs orphan and incomplete tool transcripts after aborts or compaction', () => {

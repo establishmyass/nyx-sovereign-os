@@ -13,11 +13,11 @@
     { "path": "../llm" },
     { "path": "../memory" },
     { "path": "../mesh" },
-    { "path": "../goals" },
     { "path": "../coding" },
     { "path": "../voice" },
     { "path": "../pulse" },
     { "path": "../router" },
-    { "path": "../sentinel" }
+    { "path": "../sentinel" },
+    { "path": "../workspace" }
   ]
 }

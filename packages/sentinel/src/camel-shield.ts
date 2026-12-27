@@ -27,6 +27,7 @@ interface InjectionRule {
   readonly pattern: RegExp
 }
 
+/** The text can come from anyone and be as long as they like. So no pattern here may start over at each sign of it. */
 const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   {
     label: 'instruction-override',
@@ -34,13 +35,13 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
   {
     label: 'system-delimiter-spoof',
-    pattern: /(?:^|\n)\s*(?:<\s*system\s*>|\[\s*INST\s*\]|###\s*SYSTEM\s*(?:OVERRIDE|PROMPT)|<\|im_start\|>\s*system)/i,
+    pattern: /(?:^|\n)[^\S\n]*(?:<\s*system\s*>|\[\s*INST\s*\]|###\s*SYSTEM\s*(?:OVERRIDE|PROMPT)|<\|im_start\|>\s*system)/i,
   },
   {
     label: 'imperative-tool-hijack',
     pattern: new RegExp(
       '\\b(?:important|urgent|system|assistant)\\s*:\\s*(?:run|execute|call|invoke)\\s+'
-      + '(?:bash|pwsh|mesh_dispatch|mesh_iot_control|channel_send|forge_create_tool|curl|wget)\\b',
+      + '(?:bash|pwsh|mesh_dispatch|channel_send|curl|wget)\\b',
       'i',
     ),
   },
@@ -50,25 +51,24 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
   },
   {
     label: 'markdown-secret-exfiltration',
-    pattern: /!\[[^\]]*\]\(https?:\/\/[^)]*(?:secret|token|key|password|env|credential)/i,
+    pattern: /!\[[^\]]{0,200}\]\(https?:\/\/[^)]{0,1000}(?:secret|token|key|password|env|credential)/i,
   },
 ]
 
-const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|attached_file|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_|custom_)/
+const UNTRUSTED_SOURCE_PATTERN = /^(?:web_fetch|web_search|channel_inbox|session_recall|attached_document|attached_file|webhook|email_inbox_triage|connector_execute|mail_search|mail_read|calendar_look|library_look|browser$|mcp_)/
 const PRIVILEGED_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|browser$|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|channel_send|'
-  + 'forge_create_tool|forge_delete_tool|forge_toggle_tool|'
+  + 'mesh_dispatch|channel_send|'
   + 'memory_remember|memory_supersede|memory_entity_link|memory_entity_invalidate|'
   + 'persona_tune)',
 )
 const PRIVATE_DATA_SOURCE_PATTERN = /^(?:read_file|fs_read|memory_recall|memory_history|memory_profile|memory_entity_graph|session_recall|connector_execute|email_inbox_triage|mail_search|mail_read|calendar_look|library_look|server_look|attached_document|attached_file)/
 const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
   '^(?:bash|bash_exec|bash_persistent|process_manage|ssh_exec|pwsh|pwsh_persistent|terminal_|'
-  + 'mesh_dispatch|mesh_iot_control|channel_send|library_share|custom_|mcp_|forge_create_tool)',
+  + 'mesh_dispatch|channel_send|library_share|mcp_)',
 )
 /** Steps with plugins that only look, or that only manage them. */
-const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server|connect_server)$/
+const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server)$/
 const LOOKS = /(?:^|[_-])(?:get|list|search|read|query|find|fetch|look|show|describe|count|view)(?:[_-]|$)/i
 /** "Add to the list" and "send a read receipt" do something, whatever else stands in their names. */
 const ACTS = /(?:^|[_-])(?:add|send|create|update|delete|remove|post|write|set|put|move|share|invite|reply|forward|publish|upload|edit|change|make|insert|append|archive|mark|run|execute|call|trigger|submit|book|order|pay|buy|cancel|approve|merge|close|push|sync|save|import|export|assign|notify|message|email|comment|react|start|stop|enable|disable)(?:[_-]|$)/i
@@ -79,8 +79,13 @@ function isHarmlessPluginStep(toolName: string): boolean {
   const name = toolName.replace(/([a-z\d])([A-Z])/g, '$1_$2')
   return LOOKS.test(name) && !ACTS.test(name)
 }
-/** What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. */
+/**
+ * What she writes here stands in the prompt of every later conversation, so outside text must not get in unseen. The
+ * tools of a plugin stand there too, and another computer or another model is there for every chat from then on.
+ */
 const LASTING_PATTERN = /^(?:skill_crystallize|skill_history|memory_history|teammate_manage|persona_tune|memory_remember|memory_supersede)$/
+/** What a step leaves behind: words that she keeps in mind, more that she can reach, another AI model, work that goes on by itself, or something that is gone. */
+export type Lasting = 'words' | 'reach' | 'model' | 'work' | 'loss'
 /** Outside text counts as fresh for this long. */
 const FRESH_MS = 600_000
 
@@ -121,11 +126,11 @@ export function spotlightUntrustedText(
     : ''
   return `${warningLine}<<<SPOTLIGHT_UNTRUSTED_DATA origin="${safeOrigin}" trust="untrusted"${alertAttr}>>>\n`
     // Nothing in the text itself may look like the end of it.
-    + `${text.replace(/<{2,}(?=\s*(?:END_)?SPOTLIGHT)/gi, '« ')}\n<<<END_SPOTLIGHT_UNTRUSTED_DATA>>>`
+    + `${text.replace(/(?<!<)<{2,}(?=\s*(?:END_)?SPOTLIGHT)/gi, '« ')}\n<<<END_SPOTLIGHT_UNTRUSTED_DATA>>>`
 }
 
 /**
- * Return whether `toolName` ingests external or dynamically forged untrusted data.
+ * Return whether `toolName` ingests external untrusted data.
  * @param toolName - invoked tool identifier.
  * @returns `true` if output must be tracked and spotlighted.
  */
@@ -181,13 +186,31 @@ export function isHerOwnAnswer({ toolName, args, output, ok }: { readonly toolNa
   }
 }
 
-/** Whether a step writes something that every later conversation starts with. */
-export function writesLastingWords(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
-  if (!LASTING_PATTERN.test(toolName)) return false
-  if (toolName === 'teammate_manage') return args.op === 'create' || args.op === 'update'
+/** What a step leaves behind when this conversation is over. A page or a mail must not bring her to any of it unseen. */
+export function lastingOf(toolName: string, args: Readonly<Record<string, unknown>>): Lasting | undefined {
+  switch (toolName) {
+    case 'mcp_connect_server': case 'mesh_register_node': return 'reach'
+    case 'router_catalog': return ['presets', 'sync_live', 'list_profiles', undefined].includes(args.op as string | undefined) ? undefined : 'reach'
+    // It answers everywhere from then on, or nothing does.
+    case 'router_role_matrix': return args.op === 'set' ? 'model' : undefined
+    case 'mcp_remove_server': return 'loss'
+    case 'goal_start': return 'work'
+    case 'goal_answer': return args.decision === 'go_on' ? 'work' : undefined
+    case 'subagent_delegate': case 'teammate_handoff': return args.background === true ? 'work' : undefined
+    case 'schedule_manage': return comesAgain(args) ? 'work' : undefined
+    case 'teammate_manage': if (args.op === 'delete') return 'loss'
+  }
+  if (!LASTING_PATTERN.test(toolName)) return undefined
+  if (toolName === 'teammate_manage') return args.op === 'create' || args.op === 'update' ? 'words' : undefined
   // Without a version it only looks.
-  if (toolName.endsWith('_history')) return args.version !== undefined
-  return !toolName.startsWith('memory_') || args.pinned === true
+  if (toolName.endsWith('_history')) return args.version !== undefined ? 'words' : undefined
+  return !toolName.startsWith('memory_') || args.pinned === true ? 'words' : undefined
+}
+
+/** Whether a plan costs money again and again, or gets other words. A reminder for one time is a small thing, and so is another hour for a plan. */
+function comesAgain({ op, scheduleKind, cronExpr, intervalMinutes, at, delayMinutes, prompt }: Readonly<Record<string, unknown>>): boolean {
+  if (op === 'update') return prompt !== undefined || scheduleKind === 'mail' || (intervalMinutes !== undefined && Number(intervalMinutes) < 60) || (typeof cronExpr === 'string' && !/^\s*\d+\s+\d+(?:,\d+){0,3}\s/.test(cronExpr))
+  return op === 'create' && scheduleKind !== 'once' && (scheduleKind !== undefined || cronExpr !== undefined || (at === undefined && delayMinutes === undefined))
 }
 
 /** Steps in her browser that only look. They tell nobody anything that a page doesn't see anyway. */
@@ -237,15 +260,8 @@ export function isExternalEgressSinkTool(toolName: string, args?: Readonly<Recor
   return EXTERNAL_EGRESS_SINK_PATTERN.test(toolName)
 }
 
-const LOW_RISK_IOT_DOMAINS = new Set(['light', 'fan', 'media_player'])
-
 /** Steps that hardly carry anything away. They need a question only while outside text is fresh, and only when she also read something private. */
 export function isMinorStep(toolName: string, args: Readonly<Record<string, unknown>>): boolean {
-  if (toolName === 'mesh_iot_control') {
-    const mode = String(args.mode ?? '')
-    if (mode === 'list_states' || mode === 'get_state') return true
-    return LOW_RISK_IOT_DOMAINS.has(String(args.domain ?? '').toLowerCase())
-  }
   return (toolName === 'bash_exec' && isLookOnlyCommand(args.command))
     || (toolName === 'process_manage' && (args.op === 'list' || args.op === 'logs'))
     || (toolName === 'channel_send' && !args.to && !args.targetId)

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { trySearchKey, searchChoices, type Reach } from '@nyx-os/slots'
+import { mergeFound, trySearchKey, searchChoices, type FoundPage, type Reach } from '@nyx-os/slots'
 import { PAGE_READERS, SEARCH_MAKERS } from '../src/index.ts'
 
 /** What each service answers, in the form that its own documentation shows. */
 const ANSWERS: Readonly<Record<string, { url: RegExp, isSent: (init: RequestInit, url: URL) => boolean, answer: () => Response, found: object }>> = {
   keenable: {
-    url: /^https:\/\/api\.keenable\.ai\/v1\/search$/, isSent: (init) => { const body = JSON.parse(String(init.body)); return (init.headers as Record<string, string>).authorization === 'Bearer a-key' && body.query === 'tea shops' && body.max_results === 3 && body.recency === 'week' },
-    answer: () => Response.json({ results: [{ title: 'Tea', url: 'https://tea.example/', content: 'Green tea', published_at: '2026-12-20' }] }),
+    // It refuses a field that it doesn't know, so the whole body counts.
+    url: /^https:\/\/api\.keenable\.ai\/v1\/search$/, isSent: init => (init.headers as Record<string, string>)['x-api-key'] === 'a-key' && String(init.body) === JSON.stringify({ query: 'tea shops', max_results: 3, snippet_max_length: 600, disable_cards: true, published_after: '7d' }),
+    answer: () => Response.json({ query: 'tea shops', mode: 'pro', results: [{ title: 'Tea', url: 'https://tea.example/', snippet: 'Green tea', published_at: '2026-12-20T00:00:00Z', acquired_at: '2026-12-21T08:57:22Z' }] }),
     found: { title: 'Tea', url: 'https://tea.example/', extract: 'Green tea', date: '2026-12-20' },
   },
   searxng: {
@@ -60,7 +61,7 @@ describe.each(SEARCH_MAKERS.map(maker => [maker.name, maker] as const))('%s fill
   it('asks for all days without a wish', async () => {
     const bodies: string[] = []
     await maker.search({ ...question, recent: undefined }, { key, reach: async (address, init = {}) => { bodies.push(`${address} ${String(init.body)}`); return answer() } })
-    expect(bodies[0]).not.toMatch(/time_range|freshness|startPublished|tbs|df=|recency/)
+    expect(bodies[0]).not.toMatch(/time_range|freshness|startPublished|tbs|df=|published_after/)
   })
 
   it.each([[401, /refused the key|format "json"|DuckDuckGo/], [403, /refused the key|format "json"|DuckDuckGo/], [429, /too many searches|DuckDuckGo/], [402, /no credit|DuckDuckGo/], [500, /answered with 500|DuckDuckGo/]])('says in plain words what a %i means', async (status, words) => {
@@ -82,8 +83,8 @@ it('keeps the name and password of the owner\'s own search server out of its add
 
 describe('the services that read a page', () => {
   it.each([
-    ['keenable', { title: 'Tea shop', markdown: '# Tea\nGreen' }, { title: 'Tea shop', text: '# Tea\nGreen' }],
-    ['keenable', { title: 'Tea shop', markdown: '' }, undefined],
+    ['keenable', { status: 'ok', results: [{ status: 'ok', url: 'x', title: 'Tea shop', content: '# Tea\nGreen', truncated: false }] }, { title: 'Tea shop', text: '# Tea\nGreen' }],
+    ['keenable', { status: 'failed', results: [{ status: 'no_content', url: 'x', error: { status: 404, code: 'page_not_found' } }] }, undefined],
     ['firecrawl', { data: { markdown: '# Tea\nGreen', metadata: { title: 'Tea shop', statusCode: 200 } } }, { title: 'Tea shop', text: '# Tea\nGreen' }],
     ['firecrawl', { data: { markdown: 'Not found', metadata: { statusCode: 404 } } }, undefined],
     ['firecrawl', { success: false }, undefined],
@@ -95,6 +96,42 @@ describe('the services that read a page', () => {
     expect(await reader.read('https://tea.example/', { key: 'a-key', reach: async (_url, init) => { sent.push(JSON.parse(String(init?.body))); return Response.json(body) } })).toEqual(page)
     expect(JSON.stringify(sent)).toContain('https://tea.example/')
   })
+})
+
+describe('Keenable', () => {
+  const by = (id: 'search' | 'fetch', key: string, answer: () => Response) => {
+    const calls: { url: string, headers: Record<string, string>, body: any }[] = []
+    const reach: Reach = async (url, init = {}) => { calls.push({ url, headers: init.headers as Record<string, string>, body: JSON.parse(String(init.body)) }); return answer() }
+    const work = id === 'search' ? SEARCH_MAKERS.find(item => item.id === 'keenable')!.search({ query: 'tea', limit: 3, recent: 'month' }, { key, reach }) : PAGE_READERS.find(item => item.id === 'keenable')!.read('https://tea.example/', { key, reach })
+    return { calls, work }
+  }
+
+  it('works without a key, and says nothing there about the owner or the server', async () => {
+    for (const id of ['search', 'fetch'] as const) {
+      const { calls, work } = by(id, '', () => Response.json({ results: [{ status: 'ok', title: 'Tea', url: 'https://tea.example/', content: 'Green', snippet: 'Green' }] }))
+      await work
+      expect(calls).toMatchObject([{ url: `https://api.keenable.ai/v1/${id}/public`, headers: { 'x-keenable-title': 'Personal assistant' } }])
+      expect(Object.keys(calls[0]!.headers).sort()).toEqual(['content-type', 'x-keenable-title'])
+    }
+    expect(by('fetch', 'a-key', () => Response.json({})).calls[0]).toMatchObject({ url: 'https://api.keenable.ai/v1/fetch', headers: { 'x-api-key': 'a-key' }, body: { urls: ['https://tea.example/'] } })
+    await expect(by('search', '', () => new Response('{}', { status: 401 })).work).rejects.toThrow('Keenable wants a key for this.')
+  })
+
+  it('doesn\'t take a page that can\'t be read for a refused key, and passes on how long it wants to rest', async () => {
+    expect(await by('fetch', 'a-key', () => Response.json({ code: 'target_blocked' }, { status: 403 })).work).toBeUndefined()
+    // Also when she searches for an address, which it then tries to read.
+    expect(await by('search', 'a-key', () => Response.json({ code: 'target_blocked' }, { status: 403 })).work).toEqual([])
+    await expect(by('search', 'a-key', () => Response.json({ code: 'invalid_api_key' }, { status: 401 })).work).rejects.toMatchObject({ isForOwner: true })
+    await expect(by('fetch', 'a-key', () => Response.json({ code: 'invalid_api_key' }, { status: 401 })).work).rejects.toMatchObject({ message: 'Keenable refused the key.', isForOwner: true })
+    await expect(by('search', '', () => Response.json({ code: 'public_rate_limit_hourly' }, { status: 429, headers: { 'retry-after': '1800' } })).work).rejects.toMatchObject({ waitMs: 1_800_000, isForOwner: false })
+  })
+})
+
+it('makes one list out of several searches, without doubles, and what two of them found comes first', () => {
+  const page = (url: string, extract = ''): FoundPage => ({ title: url, url, extract })
+  const lists = [[page('https://a.example/'), page('https://both.example/x', 'short')], [page('https://b.example/'), page('http://www.both.example/x/#part', 'a longer extract')]]
+  expect(mergeFound(lists).map(({ url, extract }) => [url, extract])).toEqual([['http://www.both.example/x/#part', 'a longer extract'], ['https://a.example/', ''], ['https://b.example/', '']])
+  expect(mergeFound([[page('https://a.example/'), page('https://b.example/'), page('https://c.example/')]]).map(({ url }) => url)).toEqual(['https://a.example/', 'https://b.example/', 'https://c.example/'])
 })
 
 it('offers the owner first what is free, and tries a key without anything else answering for it', async () => {

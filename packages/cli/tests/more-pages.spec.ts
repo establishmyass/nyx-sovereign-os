@@ -1,18 +1,18 @@
 import { mkdtempSync, rmSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
-import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { readModelChoice, settleOldRoutes } from '../../web/src/model-choice.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+import { ApartWorkspace } from './support/apart.ts'
 
-describe('the pages for more providers, saved keys, the log and her own tools', () => {
+describe('the pages for more providers, saved keys and the log', () => {
   let folder: string
   let standin: DeepSeekStandin
   let os: NyxOsInstance
   let replies: StandinReply[]
-  const servers: Server[] = []
 
   const headers = { authorization: 'Bearer app-token-0123456789' }
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
@@ -25,7 +25,7 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     replies = []
     standin = await startDeepSeekStandin({ replies: () => replies.shift() ?? { content: 'I am ready.' } })
     os = await createNyxOs({
-      homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
+      homeDir: join(folder, 'home'), workspace: new ApartWorkspace(join(folder, 'work')), port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl, DEEPSEEK_API_KEY: 'standin-key', MISTRAL_BASE_URL: standin.baseUrl },
       enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
@@ -35,7 +35,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
   afterEach(async () => {
     await os.shutdown()
     await standin.close()
-    for (const server of servers.splice(0)) server.close()
     rmSync(folder, { recursive: true, force: true })
   })
 
@@ -77,6 +76,62 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await get('/api/nyx')).models).toMatchObject({ choice: 'mixed', thinksWith: 'DeepSeek' })
   })
 
+  it('says which model did her last work and why, how long she thinks, and whether she learns', async () => {
+    expect(await get('/api/models')).toMatchObject({ learns: true, lately: [] })
+    expect((await post('/api/models/effort', { id: 'coordinator', effort: 'endless' })).ok).toBe(false)
+    expect((await post('/api/models/effort', { id: 'nobody', effort: 'low' })).ok).toBe(false)
+    await post('/api/models/effort', { id: 'coordinator', effort: 'high' })
+    expect(await workOf('coordinator')).toMatchObject({ effort: 'high', isUsual: true })
+    expect((await get('/api/nyx')).models.choice).toBe('mixed')
+    await os.agent.chat({ message: 'Hi', sessionId: 's' })
+    expect((await get('/api/models')).lately).toMatchObject([{ work: 'Talking with you', effort: 'high', why: 'The usual one for this work.' }])
+    await post('/api/learned/correct', { rule: 'Shorter, please', sessionId: 's' })
+    expect(os.router.recentRuns(1)[0]?.verdict).toBe('corrected')
+    // What they say under an older answer isn't about the newest one.
+    const old = os.agent.listMessages('s').at(-1)?.id
+    await os.agent.chat({ message: 'And now?', sessionId: 's' })
+    await post('/api/learned/correct', { rule: 'Friendlier, please', sessionId: 's', messageId: old })
+    expect(os.router.recentRuns(1)[0]?.verdict).toBe('')
+    expect(await post('/api/models/learns', { on: false })).toMatchObject({ learns: false })
+    expect((await get('/api/models')).learns).toBe(false)
+  })
+
+  it('follows the newest version of a model that a choice stands for, and leaves one alone that was named', async () => {
+    os.vault.setSecret('ANTHROPIC_API_KEY', 'ant-test-key')
+    await post('/api/nyx/model', { provider: 'anthropic', choice: 'mixed' })
+    os.router.setRoleRoute('coder', { primaryRoute: 'anthropic/claude-opus-5-5' })
+    os.kernel.emit('llm:models', os.llm.knowModels('anthropic', [{ id: 'claude-opus-7', name: 'Claude Opus 7' }, { id: 'claude-opus-5-5' }], Date.now()))
+    expect(await workOf('architect')).toMatchObject({ route: 'anthropic/claude-opus-7', model: 'Claude Opus 7', isUsual: true })
+    expect(await workOf('coder')).toMatchObject({ route: 'anthropic/claude-opus-5-5', isUsual: false })
+    await post('/api/models/work', { id: 'coder', route: '' })
+    expect((await get('/api/nyx')).models.choice).toBe('mixed')
+    await post('/api/nyx/model', { choice: 'best' })
+    expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe('anthropic/claude-opus-7')
+  })
+
+  it('knows the choice of a home from before, and leaves models alone that were chosen one by one', () => {
+    const settle = (routes: Record<string, string>): boolean[] => {
+      for (const [role, primaryRoute] of Object.entries(routes)) os.router.setRoleRoute(role as 'coder', { primaryRoute })
+      const db = new DatabaseSync(join(folder, 'home', 'state', 'router.sqlite'))
+      db.exec('UPDATE role_routes SET by_hand = NULL')
+      db.close()
+      settleOldRoutes(os.router)
+      return Object.keys(routes).map(role => os.router.listRoleRoutes().find(entry => entry.role === role)?.isByHand ?? true)
+    }
+    const mixed = { coordinator: 'anthropic/claude-sonnet-5-5', companion: 'anthropic/claude-sonnet-5-5', coder: 'anthropic/claude-sonnet-5-5', architect: 'anthropic/claude-opus-5-5', researcher: 'anthropic/claude-opus-5-5' }
+    expect(settle(mixed)).toEqual([false, false, false, false, false])
+    expect(settle({ ...mixed, coder: 'zai/glm-5.4' })).toEqual([true, true, true, true, true])
+    // Google's fast model is another one now. Whoever chose the one before keeps it, and it still counts as their choice.
+    const google = { coordinator: 'google/gemini-3.8-flash', companion: 'google/gemini-3.8-flash', coder: 'google/gemini-3.8-flash', architect: 'google/gemini-4-neon', researcher: 'google/gemini-4-neon' }
+    expect(settle(google)).toEqual([false, false, false, false, false])
+    expect(readModelChoice(os.router)).toBe('mixed')
+    expect(os.router.listRoleRoutes().find(entry => entry.role === 'coder')?.primaryRoute).toBe('google/gemini-3.8-flash')
+    // Once is enough. A model that they name after that isn't taken for a part of a choice at the next start.
+    for (const [role, primaryRoute] of Object.entries({ ...mixed, architect: 'anthropic/claude-opus-5-4' })) os.router.setRoleRoute(role as 'coder', { primaryRoute })
+    settleOldRoutes(os.router)
+    expect(os.router.listRoleRoutes().find(entry => entry.role === 'architect')).toMatchObject({ primaryRoute: 'anthropic/claude-opus-5-4', isByHand: true })
+  })
+
   it('takes a key for a provider that she knows, and lets a tired one work again', async () => {
     expect(await post('/api/models/provider', { id: 'mistral', key: 'an-old-key' })).toMatchObject({ ok: false, error: expect.stringContaining('Mistral refused the key') })
     expect((await providerOf('mistral')).configured).toBe(false)
@@ -104,36 +159,25 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     expect((await post('/api/keys/save', { name: 'WEATHER_KEY', value: 'sunny-1234' })).ok).toBe(true)
     expect(os.vault.resolve('WEATHER_KEY')).toBe('sunny-1234')
     const list = await get('/api/keys')
-    expect(list).toMatchObject({ keys: [{ name: 'WEATHER_KEY', label: 'WEATHER_KEY' }], hers: ['Links to things that you shared'], home: { isSet: false } })
+    expect(list).toMatchObject({ keys: [{ name: 'WEATHER_KEY', label: 'WEATHER_KEY' }], hers: ['Links to things that you shared'] })
     expect(list.onServer).toContainEqual({ name: 'DEEPSEEK_API_KEY', label: 'DeepSeek' })
     expect(JSON.stringify(list)).not.toMatch(/sunny-1234|standin-key|made-by-her/)
     expect((await post('/api/keys/remove', { name: 'DEEPSEEK_API_KEY' })).error).toContain('settings file')
     expect((await post('/api/keys/remove', { name: 'WEATHER_KEY' })).removed).toBe(true)
   })
 
-  it('asks Home Assistant before it keeps the token', async () => {
-    const home = createServer((request, response) => {
-      const isRight = request.headers.authorization === 'Bearer right-token'
-      response.writeHead(isRight ? 200 : 401)
-      response.end(JSON.stringify([{ entity_id: 'light.desk', state: 'on' }]))
-    })
-    servers.push(home)
-    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve))
-    const address = `http://127.0.0.1:${(home.address() as AddressInfo).port}`
-    expect((await post('/api/keys/home', { address, token: 'wrong-token' })).error).toContain('refused the token')
-    expect(os.vault.has('HOME_ASSISTANT_TOKEN')).toBe(false)
-    expect((await post('/api/keys/home', { address, token: 'right-token' })).words).toContain('It works')
-    expect((await get('/api/keys')).home).toEqual({ address, isSet: true })
-    // A mistake later leaves the old one in place.
-    expect((await post('/api/keys/home', { address, token: 'wrong-token' })).ok).toBe(false)
-    expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('right-token')
-    await post('/api/keys/home', { address: '' })
-    expect((await get('/api/keys')).home.isSet).toBe(false)
+  it('keeps the token of a smart home from before, and lists it nowhere', async () => {
+    os.vault.setSecret('HOME_ASSISTANT_URL', 'http://192.168.1.4:8123')
+    os.vault.setSecret('HOME_ASSISTANT_TOKEN', 'a-token-123')
+    expect(JSON.stringify(await get('/api/keys'))).not.toContain('HOME_ASSISTANT')
+    expect((await os.tools.invoke('vault_status', {}, { sessionId: 's', actor: 'owner' })).output).not.toContain('HOME_ASSISTANT')
+    expect(os.vault.resolve('HOME_ASSISTANT_TOKEN')).toBe('a-token-123')
   })
 
   it('tells what she did and whether she was allowed to, and takes a permission back', async () => {
     const ctx = { sessionId: 's', actor: 'owner', kernel: os.kernel }
     os.agent.openChat('s', 'The garden')
+    await post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
     const answers: ('approve' | 'trust' | 'deny')[] = ['approve', 'deny', 'trust']
     const off = os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { const answer = answers.shift(); if (answer !== undefined) setTimeout(() => os.sentinel.decidePending(code, answer), 1) })
     for (const command of ['touch a', 'touch b', 'touch c', 'touch d']) await os.tools.invoke('bash_exec', { command }, ctx)
@@ -162,19 +206,6 @@ describe('the pages for more providers, saved keys, the log and her own tools', 
     const after = await get('/api/log')
     expect(after.outside).toEqual([])
     expect(after.chain.ok).toBe(true)
-  })
-
-  it('shows the tools that she made, and turns them off', async () => {
-    os.forge.forgeTool({ name: 'custom_morning_train', description: 'When the next train leaves', kind: 'http-json', parameters: {}, spec: { method: 'GET', url: 'https://trains.example/next', headers: { authorization: 'Bearer {{secret:TRAIN_KEY}}' } } })
-    os.forge.forgeTool({ name: 'custom_disk_space', description: 'How full the disk is', kind: 'shell-template', parameters: {}, spec: { command: 'df -h' } })
-    const { tools } = await get('/api/own-tools')
-    expect(tools).toContainEqual({ name: 'custom_morning_train', about: 'When the next train leaves', runsCommand: false, does: 'GET https://trains.example/next', isOn: true, used: 0, failed: 0, problem: '' })
-    expect(tools).toContainEqual(expect.objectContaining({ name: 'custom_disk_space', runsCommand: true, does: 'df -h' }))
-    expect(os.tools.get('custom_disk_space')).toBeDefined()
-    expect((await post('/api/own-tools/switch', { name: 'custom_disk_space', on: false })).isOn).toBe(false)
-    expect(os.tools.get('custom_disk_space')).toBeUndefined()
-    expect((await post('/api/own-tools/delete', { name: 'custom_disk_space' })).removed).toBe(true)
-    expect((await post('/api/own-tools/delete', { name: 'custom_disk_space' })).error).toBe('This tool is gone.')
   })
 
   it('pairs a computer and keeps her look without the old address', async () => {

@@ -6,10 +6,11 @@ Nyx in a window of her own. It shows the same screens as the browser, from your 
 - a shortcut that opens and hides her from any program: `Ctrl + Alt + N`, which you can change in the settings
 - alerts of your desktop when she needs your answer or has finished one
 - the microphone for dictation and voice calls
+- a switch that lets her use the apps on this computer, if you want that
 
 ## Install
 
-You get the files from the checks on GitHub: `nyx-desktop-linux` and `nyx-desktop-windows` from a pull request, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand.
+Every [release on GitHub](https://github.com/establishmyass/nyx-sovereign-os/releases) has the files, and `SHA256SUMS.txt` with their checksums. When there is no release yet, or you want something newer, take them from the checks: `nyx-desktop-linux` and `nyx-desktop-windows` from a run of CI, and `nyx-desktop-mac` from the newest run under Actions, Mac app. You can start that one by hand. Or build the app yourself, as below.
 
 **Windows:** start `nyx-desktop-1.0.0-windows-x64-setup.exe`. It installs for you alone, without administrator rights. Windows warns that it doesn't know the maker, because the app isn't signed: choose "More info", then "Run anyway". The `.zip` runs from any folder without installing.
 
@@ -37,20 +38,28 @@ The first start asks for the address of your server. It has to start with `https
 - **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Settings, Voice.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
 
-## Tauri 2 Native Host & Local Companion (`src-tauri/`)
+## Let her use this computer
 
-In addition to the Electron wrapper above, `apps/desktop/src-tauri/` provides the native Tauri 2 Rust desktop host with system tray integration, transparent companion overlay window, and the Local Companion Daemon state machine (immediate physical human yield and 600ms double-`Escape` emergency stop).
+It is off until you turn it on under Settings and type the six digits that Nyx shows under **Connections, Connect a computer**. The app asks you once more in a window of its own. When something is missing, such as a permission of your system, the switch says what. You see the switch only where the app has a driver for your system.
 
-```bash
-# Run Rust companion unit tests
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+She asks each time which apps she may use and for how long. While she does, a frame stands around the screen. Move the mouse or press a key to take over, and press Escape twice to stop her. The app itself makes sure of that, whatever the server says: [how it is built](src/computer/README.md).
 
-# Build a release binary and native installer (Linux requires libwebkit2gtk-4.1-dev, libayatana-appindicator3-dev, librsvg2-dev, patchelf)
-npx @tauri-apps/cli build --bundles deb
-```
+**On Linux** it works on X11 with every desktop that has a window manager, and on Wayland in GNOME. It needs the package `at-spi2-core`, which most desktops have. With X11 she can also look at pictures of the apps that you allowed.
 
-Cross-platform release builds are configured in `.github/workflows/desktop-release.yml`.
+GNOME on Wayland is stricter, and so a few things are different there:
+
+- Nyx has to notice your mouse and keyboard, or you couldn't take over. Only members of the group `input` can do that: `sudo usermod -aG input $USER`, then sign out and in again. Know what you allow with it: every program that you run can then read the keyboard, as on X11.
+- GNOME asks once whether Nyx may use the keyboard. Turn on "Allow Remote Interaction" and choose "Share". While she is at it, GNOME shows its orange sign at the top, which also stops her.
+- No program can draw over the others, so there is no frame. A message says that she is at it, and it stays until she is done.
+- She gets no pictures and has no mouse. She presses what a program offers by name, and uses the keys for the rest.
+
+**On macOS and Windows:**
+
+- **macOS** asks you to allow Nyx under System Settings, Privacy & Security: Accessibility, Input Monitoring, and Screen Recording for pictures of the screen. Because the app isn't signed, macOS asks again after each new version.
+- **Windows** asks for nothing. She can't use programs that run as administrator.
+
+The app opens the line to your server, and nothing on this computer listens. The key for it lies in the settings of the app, sealed by your system where it can do that.
 
 ## How it stays safe
 
-The pages run in a sandbox without access to this computer. They can use only the five calls in `src/preload.cjs`, and the app checks each time that the call comes from your server. Only your server opens in the window. Web and mail links open in your browser, and any other link is ignored. The microphone is allowed for your server alone, the camera and your location for nobody.
+The pages run in a sandbox without access to this computer. They can use only the few calls in `src/preload.cjs`, and the app checks each time that the call comes from your server. Only your server opens in the window. Web and mail links open in your browser, and any other link is ignored. The microphone is allowed for your server alone, the camera and your location for nobody.

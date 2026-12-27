@@ -4,8 +4,7 @@
  * @module @nyx-os/cli/goal-work
  */
 
-import type { AgentChatEvent, NyxAgentService } from '@nyx-os/agent'
-import type { GoalStep, GoalWorker } from '@nyx-os/goals'
+import type { AgentChatEvent, GoalStep, GoalWorker, NyxAgentService } from '@nyx-os/agent'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 
@@ -15,21 +14,39 @@ export const ONLY_READ: ReadonlySet<string> = new Set(['fs_read', 'fs_list', 'fs
 const ROLE = 'coder'
 
 export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelService, router: NyxRouterService): GoalWorker => ({
-  isReady: () => !router.isUsedUpFor(ROLE),
+  // A turn that begins while she shuts down would only be cut off.
+  isReady: () => !agent.isStopping && !router.isUsedUpFor(ROLE),
 
-  async turn({ goalId, sessionId, message, words, maxSteps, onlyReads, signal, onStep }) {
+  judged: (sessionId, verdict) => { router.noteVerdict(sessionId, verdict) },
+
+  async turn({ goalId, sessionId, message, words, about, maxSteps, onlyReads, isRepair, helper, tools, signal, onStep }) {
     sentinel.startMarked(`project:${goalId}`, sessionId, words)
     const onEvent = (event: AgentChatEvent): void => {
       if (event.type === 'tool-end') onStep({ tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok })
     }
+    // The end of a turn has to be said, whatever else is allowed.
+    const limit = tools === undefined ? undefined : new Set([...tools, 'goal_update'])
+    const allowedTools = !onlyReads ? limit : limit === undefined ? ONLY_READ : new Set([...ONLY_READ].filter(name => limit.has(name)))
     try {
-      const { text, saidNothing } = await agent.chat({ sessionId, role: ROLE, message, actor: 'goal', maxSteps, signal, onEvent, ...(onlyReads ? { allowedTools: ONLY_READ } : {}) })
+      const { text, saidNothing } = await agent.chat({ sessionId, ...(helper === undefined ? { role: ROLE } : { teammateId: helper }), work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', about, message, actor: 'goal', maxSteps, signal, onEvent, ...(allowedTools === undefined ? {} : { allowedTools }) })
       return saidNothing === true ? '' : text
     } finally {
       // What the turn brought back stands in the next ones.
       sentinel.passMarks(sessionId, `project:${goalId}`)
     }
   },
+
+  say: ({ sessionId, text, from, read }) => agent.passWords(sessionId, { text, read, ...(from === undefined ? {} : { from }) }),
+
+  doing(goalId, sessionId) {
+    // What she reads about it in a chat can come from a page that this very turn opened.
+    sentinel.passMarks(sessionId, `project:${goalId}`)
+    return agent.lastSteps(sessionId)
+  },
+
+  link: (sessionId, text) => agent.linkSources(sessionId, text),
+
+  tell: ({ id, chat, helper }, words) => agent.tellInChat(chat, words, { fromWork: id, helperId: helper, marks: `project:${id}` }),
 
   takeUp(goalId, sessionId) {
     // A power cut left no time for this at the end of that turn.

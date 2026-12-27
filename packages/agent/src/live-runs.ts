@@ -1,26 +1,41 @@
 /**
  * The runs of this process: which turn is next in which conversation, who follows it, and what happens to it when the
  * owner stops it, writes something new, or Nyx restarts.
+ *
+ * What the owner writes while a turn is at work begins a run of its own, as always. The turn at work takes it up before
+ * its next request to the model, and answers it with the rest. Only when it comes to its end first, that run has a turn.
  * @module @nyx-os/agent/live-runs
  */
 
 import { randomUUID } from 'node:crypto'
-import { isOwnerActor } from '@nyx-os/kernel'
+import { MACHINE_CHATS, isOwnerActor } from '@nyx-os/kernel'
 import { explainLlmProblem } from '@nyx-os/llm'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { resolveAudience } from './audience.ts'
 import type { AgentParts } from './parts.ts'
 import { RunHub, type RunRecord, type RunStatus, type RunStreamEvent, type StoredRun } from './runs.ts'
-import type { AgentSessionStore, StoredMessageRecord } from './session-store.ts'
+import type { AgentSessionStore, OpenNews, StoredMessageRecord } from './session-store.ts'
+import { withoutSources } from './sources.ts'
+import { namedIn } from './teammates.ts'
 import { WorkClock } from './turn/clock.ts'
-import type { Resumed, TurnContext } from './turn/turn.ts'
+import type { OpenStep, Resumed, TurnContext, Words } from './turn/turn.ts'
 import { TookTooLongError, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
+
+interface Answer {
+  readonly promise: Promise<AgentChatResult>
+  readonly resolve: (result: AgentChatResult) => void
+  readonly reject: (error: unknown) => void
+}
 
 export interface LiveRun {
   readonly id: string
   readonly parentId: string
   /** The run that waits for this one, also when the owner sees both as separate. */
   readonly waitedForBy: string
+  /** The step of that run in which it waits. */
+  readonly waitedForIn: string
+  /** The lasting helper that answers. Without one it is Nyx. */
+  readonly helperId: string
   readonly sessionId: string
   readonly durable: boolean
   readonly controller: AbortController
@@ -28,8 +43,24 @@ export interface LiveRun {
   readonly questions: Set<string>
   /** The questions on which this run waits, its helpers' included, with what to call when they are answered. */
   readonly waits: Map<string, () => void>
-  /** The owner's message, shown while the run still waits for its turn. */
-  readonly message: string
+  /** What began it. */
+  readonly req: AgentChatRequest
+  /** Its steps that go on beside the conversation. */
+  readonly beside: Map<string, OpenStep>
+  /** Messages of the owner that it took up, and hasn't answered yet. */
+  heard: LiveRun[]
+  /** What was said about its work somewhere else, and that it hasn't read. */
+  readonly passed: Words[]
+  /** What came of other work, and that has to wait for the end of a step. */
+  readonly news: (() => void)[]
+  /** Answers that stood before the end, and that nobody got who waits for this run. */
+  readonly untold: string[]
+  /** Called when there is something new to read. */
+  onWords: (() => void) | undefined
+  /** An answer stands, and only what goes on beside is open. */
+  isIdle: boolean
+  /** Whoever waits for the answer. */
+  readonly answer: Answer
   /** Counts from the moment in which its turn comes. */
   clock: WorkClock
   /** So long may it work. A helper never gets more than is left of the work that it is for. */
@@ -44,6 +75,8 @@ export interface LiveRun {
 const MAX_RESUMES = 3
 const RESUME_WITHIN_MS = 25 * 3_600_000
 const DEFAULT_WORK_MS = 2 * 3_600_000
+/** A step that is taken back gets this long to end. */
+const STOPPED_WITHIN_MS = 3000
 
 export type RunTurn = (ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed?: Resumed) => Promise<AgentChatResult>
 
@@ -79,7 +112,7 @@ export class LiveRuns implements TurnContext {
     return this.of(sessionId).map(run => ({
       runId: run.id,
       status: run.status,
-      message: run.message,
+      message: run.req.message,
       ...(run.baseMessageId === undefined ? {} : { baseMessageId: run.baseMessageId }),
     }))
   }
@@ -96,7 +129,7 @@ export class LiveRuns implements TurnContext {
   }
 
   stop(runId: string): boolean {
-    const run = this.runs.get(runId)
+    const run = this.runs.get(runId) ?? [...this.runs.values()].find(({ heard }) => heard.some(({ id }) => id === runId))
     run?.controller.abort(new Error('Stopped by the owner.'))
     return run !== undefined
   }
@@ -124,12 +157,14 @@ export class LiveRuns implements TurnContext {
 
   publish(run: LiveRun, req: AgentChatRequest, event: AgentChatEvent): void {
     this.hub.publish(run.id, event)
-    req.onEvent?.(event)
+    // Whoever wrote last reads along.
+    const { onEvent } = run.heard.at(-1)?.req ?? req
+    onEvent?.(event)
   }
 
   keep(run: LiveRun, message: Parameters<AgentSessionStore['appendMessage']>[1]): StoredMessageRecord {
     if (run.isForgotten === true) throw new Error('The owner deleted this conversation.')
-    return this.parts.store.appendMessage(run.sessionId, message)
+    return this.parts.store.appendMessage(run.sessionId, message.role === 'assistant' && run.helperId !== '' ? { ...message, helperId: run.helperId } : message)
   }
 
   private setStatus(run: LiveRun, status: RunStatus, error: string = ''): void {
@@ -145,13 +180,6 @@ export class LiveRuns implements TurnContext {
     if (run !== undefined) this.parts.kernel.emit<RunRecord>('agent:run', run)
   }
 
-  /** The run that the owner sees, for a run that may be a helper's. */
-  private rootOf(run: LiveRun): LiveRun {
-    let root = run
-    for (let parent = this.runs.get(root.parentId); parent !== undefined; parent = this.runs.get(root.parentId)) root = parent
-    return root
-  }
-
   /** This run, and all that wait for it. */
   private lineOf(run: LiveRun): LiveRun[] {
     const line = [run]
@@ -159,12 +187,23 @@ export class LiveRuns implements TurnContext {
     return line
   }
 
+  /** How many hand work on to each other here, this run included. */
+  depthOf(runId: string): number {
+    const run = this.runs.get(runId)
+    return run === undefined ? 0 : this.lineOf(run).length
+  }
+
+  /** Whose work a run is: that of the nearest lasting helper in its line, or of nobody but Nyx. */
+  helperOf(run: LiveRun): string | undefined { return this.lineOf(run).find(({ helperId }) => helperId !== '')?.helperId }
+  mayWait(run: LiveRun): boolean { return this.lineOf(run).some(({ durable }) => durable) }
+
   noteQuestion(question: PendingImApproval): void {
     const run = this.runs.get(question.runId ?? '')
       ?? [...this.runs.values()].find(item => item.sessionId === question.sessionId && item.status === 'running')
     if (run === undefined) return
-    for (const target of this.lineOf(run)) if (!target.waits.has(question.code)) target.waits.set(question.code, target.clock.wait())
-    for (const target of new Set([run, this.rootOf(run)])) {
+    // Everybody who waits for it waits for the owner now, and the chat at the end of the line shows the question.
+    for (const target of this.lineOf(run)) {
+      if (!target.waits.has(question.code)) target.waits.set(question.code, target.clock.wait())
       target.questions.add(question.code)
       this.setStatus(target, 'waiting')
       this.hub.publish(target.id, { type: 'approval', approval: question })
@@ -182,29 +221,34 @@ export class LiveRuns implements TurnContext {
   }
 
   /**
-   * Start a turn without waiting for it. One conversation has one turn at a time, so a second message waits for the
-   * first one's answer. Only when the first turn waits for an approval, the owner's new message takes its place.
+   * Start a turn without waiting for it. One conversation has one turn at a time. What the owner writes meanwhile is
+   * taken up by the turn at work, also while that one waits for a yes. Only rooms have no such inbox.
    */
   start(req: AgentChatRequest): { readonly runId: string, readonly sessionId: string, readonly result: Promise<AgentChatResult> | undefined } {
     const { runs, store, teammates } = this.parts
     const known = req.clientKey === undefined ? undefined : runs.byClientKey(req.clientKey)
     if (known !== undefined) return { runId: known.id, sessionId: known.sessionId, result: undefined }
 
-    const helper = req.teammateId === undefined ? undefined : teammates.get(req.teammateId)
+    const sentTo = req.teammateId === undefined ? undefined : teammates.get(req.teammateId)
+    const actor = req.actor ?? (sentTo === undefined ? 'owner' : `teammate:${sentTo.id}`)
+    // In a chat with Nyx the owner can name a helper, and then that one answers there.
+    const isWithHer = sentTo === undefined && isOwnerActor(actor) && (req.audience ?? 'private') === 'private' && !MACHINE_CHATS.test(req.sessionId ?? '') && req.sessionId?.startsWith('app-with-') !== true
+    const helper = sentTo ?? (isWithHer ? namedIn(req.message, teammates.list()) : undefined)
     const session = store.ensureSession({
       ...(req.sessionId === undefined ? {} : { id: req.sessionId }),
       title: req.message.slice(0, 60),
-      role: req.role ?? helper?.role ?? 'coordinator',
+      // A chat that begins with the name of a helper is still hers.
+      role: req.role ?? sentTo?.role ?? 'coordinator',
       ...(req.routeOverride === undefined ? {} : { routeOverride: req.routeOverride }),
       ...(req.audience === undefined ? {} : { audience: req.audience }),
     })
     const audience = resolveAudience(session.id, session.audience, req.audience ?? 'private')
-    const actor = req.actor ?? (helper === undefined ? 'owner' : `teammate:${helper.id}`)
-    if (isOwnerActor(actor)) {
+    // In a room nothing is taken up, so there a new message takes the place of one that waits for a yes.
+    if (audience !== 'private' && isOwnerActor(actor)) {
       for (const run of this.of(session.id)) if (run.status === 'waiting') run.controller.abort(new Error('The owner wrote something new instead.'))
     }
-    const full = { ...req, sessionId: session.id, actor, audience }
-    const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', waitedForBy: req.forRunId ?? req.parentRunId ?? '', sessionId: session.id, durable: req.durable === true, message: req.message })
+    const full = { ...req, sessionId: session.id, actor, audience, ...(helper === undefined ? {} : { teammateId: helper.id }) }
+    const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', waitedForBy: req.forRunId ?? req.parentRunId ?? '', durable: req.durable === true, req: full })
     runs.add({
       id: run.id,
       ...(req.clientKey === undefined ? {} : { clientKey: req.clientKey }),
@@ -230,12 +274,25 @@ export class LiveRuns implements TurnContext {
     else req.signal?.addEventListener('abort', onOutsideAbort, { once: true })
 
     const before = this.lines.get(run.sessionId) ?? Promise.resolve()
-    const result = before.then(() => this.execute(run, req, resumed)).then((done) => {
-      this.setStatus(run, 'done')
-      if (run.parentId === '') {
-        this.parts.kernel.emit<FinishedAnswer>('agent:answer', { runId: run.id, sessionId: run.sessionId, actor: req.actor ?? 'owner', text: done.text, watched: this.hub.isWatched(run.id) })
-      }
+    void before.then(() => { if (this.runs.get(run.id) === run) this.work(run, req, resumed).then(run.answer.resolve, run.answer.reject) })
+    void run.answer.promise.catch(() => undefined).finally(() => { req.signal?.removeEventListener('abort', onOutsideAbort) })
+    // A message that was taken up is answered before the turn that did it ends. The next one waits for both.
+    const end = Promise.allSettled([before, run.answer.promise]).then(() => undefined)
+    this.lines.set(run.sessionId, end)
+    void end.then(() => { if (this.lines.get(run.sessionId) === end) this.lines.delete(run.sessionId) })
+    for (const other of this.of(run.sessionId)) if (this.waiting(other).length > 0) other.onWords?.()
+    return run.answer.promise
+  }
+
+  /** The turn of a run, and what follows from how it ends. */
+  private work(run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Promise<AgentChatResult> {
+    return this.execute(run, req, resumed).then((result) => {
+      const isHeardByLater = run.heard.length > 0
+      const done = { ...result, text: [...run.untold, result.text].filter(Boolean).join('\n\n'), ...(isHeardByLater ? { leftToTell: run.untold.join('\n\n') } : {}) }
       this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
+      if (isHeardByLater) this.tellHeard(run, result)
+      else this.announceAnswer(run, run, done.text)
+      this.setStatus(run, 'done')
       return done
     }, (reason: unknown) => {
       // Whatever broke off when the time was over, that is why.
@@ -245,19 +302,165 @@ export class LiveRuns implements TurnContext {
       const { isStopping } = this.parts
       const status: RunStatus = !run.controller.signal.aborted || error instanceof TookTooLongError ? 'failed' : isStopping ? 'interrupted' : 'stopped'
       // A lasting run keeps its open status while Nyx shuts down, and goes on at the next start.
-      if (!(isStopping && run.durable)) this.setStatus(run, status, message)
+      if (!(isStopping && run.durable)) {
+        this.setStatus(run, status, message)
+        // They share the fate of this run. Only whoever began it hears why.
+        for (const other of isStopping ? [] : run.heard) this.setStatus(other, status, message)
+      }
       this.publish(run, req, { type: 'failed', status, error: message })
       // Who waits for the answer, like a chat app, gets the plain words too.
       throw problem === undefined ? error : new Error(message, { cause: error })
     }).finally(() => {
-      req.signal?.removeEventListener('abort', onOutsideAbort)
+      for (const other of run.heard) {
+        // It goes on with this run after the start, and whoever waits for its answer has to know that.
+        if (this.parts.isStopping && run.durable) other.answer.reject(new Error('Nyx is shutting down.'))
+        else other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
+      }
       this.runs.delete(run.id)
       this.hub.end(run.id)
+      if (run.isForgotten !== true && !this.parts.isStopping) this.writeNews(run)
     })
-    const end = result.then(() => undefined, () => undefined)
-    this.lines.set(run.sessionId, end)
-    void end.then(() => { if (this.lines.get(run.sessionId) === end) this.lines.delete(run.sessionId) })
-    return result
+  }
+
+  private announceAnswer(run: LiveRun, asked: LiveRun, text: string): void {
+    if (run.parentId !== '') return
+    this.parts.kernel.emit<FinishedAnswer>('agent:answer', { runId: asked.id, sessionId: run.sessionId, actor: asked.req.actor ?? 'owner', text: withoutSources(text), watched: this.hub.isWatched(run.id) })
+  }
+
+  /** The answer goes to the message that the owner wrote last. The ones before it hear that it stands there. */
+  private tellHeard(run: LiveRun, result: AgentChatResult): void {
+    const { heard } = run
+    run.heard = []
+    for (const other of heard) {
+      const isLast = other === heard.at(-1)
+      if (isLast) this.announceAnswer(run, other, result.text)
+      this.setStatus(other, 'done')
+      other.answer.resolve({ ...result, runId: other.id, text: isLast ? result.text : '' })
+    }
+  }
+
+  // What reaches a turn while it is at work.
+
+  /** What the owner wrote in this conversation since the run began, in its order. From here on it belongs to the run. */
+  private waiting(run: LiveRun): LiveRun[] {
+    if (run.parentId !== '' || MACHINE_CHATS.test(run.sessionId) || run.req.audience !== 'private') return []
+    const others = this.of(run.sessionId).filter(other => other !== run)
+    const end = others.findIndex(({ status, baseMessageId, controller, req }) => status !== 'queued' || baseMessageId !== undefined || controller.signal.aborted || req.replaces !== undefined || !isOwnerActor(req.actor ?? ''))
+    return end < 0 ? others : others.slice(0, end)
+  }
+
+  hasPassed(run: LiveRun): boolean { return run.passed.length > 0 }
+
+  /** Until there is something to read for this turn. */
+  written(run: LiveRun): Promise<void> {
+    if (this.waiting(run).length > 0 || run.passed.length > 0) return Promise.resolve()
+    return new Promise((resolve) => { run.onWords = resolve })
+  }
+
+  /** Everything that came for this turn since its last step. The caller writes it into the conversation. */
+  takeUp(run: LiveRun): { readonly owners: readonly LiveRun[], readonly passed: readonly Words[] } {
+    run.isIdle = false
+    this.writeNews(run)
+    const owners = this.waiting(run)
+    for (const other of owners) {
+      this.runs.delete(other.id)
+      run.heard.push(other)
+      this.setStatus(other, 'running')
+      this.hub.publish(other.id, { type: 'taken-up', runId: run.id, after: this.hub.lastSeq(run.id) })
+      this.hub.end(other.id)
+    }
+    return { owners, passed: run.passed.splice(0) }
+  }
+
+  /** An answer stands, but a step of the run is still open. */
+  answered(run: LiveRun, req: AgentChatRequest, result: AgentChatResult): void {
+    this.publish(run, req, { type: 'answered' })
+    if (run.heard.length > 0) this.tellHeard(run, result)
+    else run.untold.push(result.text)
+    this.writeNews(run)
+  }
+
+  private writeNews(run: LiveRun): void { for (const write of run.news.splice(0)) write() }
+
+  /**
+   * Write into a chat what came of other work, though nobody asked just now. A turn at work there gets it after its step.
+   * @returns whether there is such a chat.
+   */
+  tell(sessionId: string, words: string, { fromWork, helperId, marks }: { readonly fromWork: string, readonly helperId?: string, readonly marks: string }): boolean {
+    const { sources, store } = this.parts
+    if (MACHINE_CHATS.test(sessionId) || store.getSession(sessionId)?.audience !== 'private' || words.trim() === '') return false
+    // The pages behind it get the ids of this chat.
+    const text = sources.link(sessionId, sources.takeOver(sessionId, words).reply)
+    const news = { sessionId, text, fromWork, helperId: helperId ?? '', marks }
+    const run = this.of(sessionId).find(({ status }) => status !== 'queued')
+    // A step that waits for a yes may stand open for a day. The screen shows the news at once, and she reads them after the step.
+    const isHeldUp = run?.status === 'waiting' && run.beside.size === 0
+    if (run === undefined || run.isIdle || isHeldUp) this.showNews(run, news)
+    if (run === undefined || run.isIdle) {
+      this.writeDown(news)
+      return true
+    }
+    // Until then it stands on disk, because a restart may come first.
+    const kept = store.keepNews(news)
+    run.news.push(() => {
+      this.writeDown(kept)
+      if (!isHeldUp) this.showNews(run, kept)
+    })
+    return true
+  }
+
+  private showNews(run: LiveRun | undefined, { text, fromWork, helperId }: Omit<OpenNews, 'id'>): void {
+    if (run !== undefined) this.hub.publish(run.id, { type: 'news', text, fromWork, ...(helperId === '' ? {} : { helperId }) })
+  }
+
+  private writeDown({ id, sessionId, text, fromWork, helperId, marks }: Omit<OpenNews, 'id'> & { readonly id?: number }): void {
+    const { kernel, sentinel, store } = this.parts
+    if (store.getSession(sessionId) !== undefined) {
+      sentinel?.startMarked(marks, sessionId, text)
+      store.appendMessage(sessionId, { role: 'assistant', content: text, fromWork, ...(helperId === '' ? {} : { helperId }) })
+      kernel.emit('agent:news', { sessionId })
+    }
+    if (id !== undefined) store.dropNews(id)
+  }
+
+  /** What the owner said about work that goes on, for the turn that does it. `from` is the chat where they said it. */
+  pass(sessionId: string, { text, from, read }: Words & { readonly from?: string }): boolean {
+    const run = this.of(sessionId).find(({ status }) => status !== 'queued')
+    if (run === undefined) return false
+    const { sentinel } = this.parts
+    if (from === undefined) sentinel?.noteGiven(sessionId, text)
+    else sentinel?.startMarked(from, sessionId, text)
+    run.passed.push({ text, ...(read === undefined ? {} : { read }) })
+    run.onWords?.()
+    return true
+  }
+
+  /** What a conversation of hers did last, as she would say it herself. */
+  lastSteps(sessionId: string, most: number = 6): string[] {
+    return this.parts.store.listMessages(sessionId, 60).flatMap(({ toolCalls }) => toolCalls).slice(-most).map(({ name, arguments: args }) => `${name} ${JSON.stringify(args).slice(0, 200)}`)
+  }
+
+  /** A step that goes on beside this chat: look how far it is, pass on what the owner adds, or take it back. */
+  async steer(sessionId: string, stepId: string, what: 'look' | 'say' | 'stop', words: string): Promise<object> {
+    const run = this.of(sessionId).find(({ beside }) => beside.has(stepId))
+    const step = run?.beside.get(stepId)
+    if (run === undefined || step === undefined) throw new Error('This step is over. What became of it stands in this chat, or comes in a moment.')
+    if (what === 'stop') {
+      if (step.isOver) return { stopped: false, note: 'It was over before that. What it brought comes next.' }
+      step.controller.abort(new Error('Stopped by the owner.'))
+      await Promise.race([step.done, new Promise(resolve => setTimeout(resolve, STOPPED_WITHIN_MS).unref())])
+      // One that doesn't end at once still brings its last words later.
+      if (!step.isOver) return { stopped: false, note: 'It was told to stop, and hasn\'t ended yet.' }
+      run.beside.delete(stepId)
+      return { stopped: true, ...(step.outcome === undefined ? {} : { itSaid: step.outcome.output.slice(0, 1000) }) }
+    }
+    const helper = [...this.runs.values()].find(({ waitedForBy, waitedForIn }) => waitedForBy === run.id && waitedForIn === step.callId)
+    if (what === 'say') {
+      if (helper === undefined || !this.pass(helper.sessionId, { text: words, from: sessionId })) throw new Error('Nobody is at work in this step who could hear it. Stop it and begin again in another way, or wait for it.')
+      return { passedOn: true }
+    }
+    if (helper !== undefined) this.parts.sentinel?.passMarks(helper.sessionId, sessionId)
+    return { step: step.call.name, waitsForTheOwner: (helper ?? run).questions.size > 0, ...(helper === undefined ? {} : { didLast: this.lastSteps(helper.sessionId) }) }
   }
 
   private async execute(run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Promise<AgentChatResult> {
@@ -284,38 +487,72 @@ export class LiveRuns implements TurnContext {
     let resumed = 0
     for (const stored of runs.listInterrupted()) {
       if (this.runs.has(stored.id)) continue
+      const { partOf } = JSON.parse(stored.requestJson) as StoredRequest
+      if (partOf !== undefined && this.runs.has(partOf)) {
+        // The run that had read this message goes on, and answers it.
+        runs.setStatus(stored.id, 'done')
+        continue
+      }
       if (!stored.durable || now - stored.updatedAt > RESUME_WITHIN_MS) {
         runs.setStatus(stored.id, 'interrupted', 'Nyx restarted before this was finished.')
         continue
       }
-      if (stored.resumes >= MAX_RESUMES) {
-        runs.setStatus(stored.id, 'failed', 'Nyx restarted several times during this, so she stopped trying.')
+      // A question of hers can wait through any number of restarts. Only work that is cut off again and again is given up.
+      if (stored.status !== 'waiting' && stored.resumes - stored.waited >= MAX_RESUMES) {
+        const error = 'Nyx restarted several times during this, so she stopped trying.'
+        runs.setStatus(stored.id, 'failed', error)
+        this.parts.kernel.emit('agent:resumed-failure', { sessionId: stored.sessionId, error })
         continue
       }
       this.resume(stored)
       resumed += 1
+    }
+    for (const news of this.parts.store.listOpenNews()) {
+      const [run] = this.of(news.sessionId)
+      if (run === undefined) { this.writeDown(news); continue }
+      // The step that was cut off comes to its end first.
+      this.showNews(run, news)
+      run.news.push(() => { this.writeDown(news) })
     }
     return resumed
   }
 
   private resume(stored: StoredRun): void {
     const { kernel, runs, store } = this.parts
-    runs.noteResume(stored.id)
-    const { allowedTools, ...request } = JSON.parse(stored.requestJson) as StoredRequest
-    const run = newRun({ id: stored.id, parentId: stored.parentId, waitedForBy: '', sessionId: stored.sessionId, durable: true, message: request.message })
+    runs.noteResume(stored)
+    const { allowedTools, partOf: _partOf, ...request } = JSON.parse(stored.requestJson) as StoredRequest
+    const req = { ...request, sessionId: stored.sessionId, ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }) }
+    const run = newRun({ id: stored.id, parentId: stored.parentId, waitedForBy: '', durable: true, req })
     run.baseMessageId = stored.messageSaved ? store.listMessages(stored.sessionId, 1)[0]?.id : undefined
-    void this.enqueue(run, {
-      ...request,
-      ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }),
-    }, { messageSaved: stored.messageSaved, round: stored.resumes + 1 }).then((done) => {
+    void this.enqueue(run, req, { messageSaved: stored.messageSaved, round: stored.resumes + 1 }).then((done) => {
       // Whoever waited for this answer before the restart is gone, so the channels deliver it themselves.
-      kernel.emit('agent:resumed-answer', { sessionId: done.sessionId, actor: stored.actor, title: stored.title, text: done.text })
-    }, () => undefined)
+      kernel.emit('agent:resumed-answer', { sessionId: done.sessionId, actor: stored.actor, title: stored.title, text: done.leftToTell ?? done.text })
+    }, (reason: unknown) => {
+      kernel.emit('agent:resumed-failure', { sessionId: stored.sessionId, error: reason instanceof Error ? reason.message : String(reason) })
+    })
   }
 }
 
-const newRun = (about: Pick<LiveRun, 'id' | 'parentId' | 'waitedForBy' | 'sessionId' | 'durable' | 'message'>): LiveRun => ({
+function openAnswer(): Answer {
+  let settle: Pick<Answer, 'resolve' | 'reject'> | undefined
+  const promise = new Promise<AgentChatResult>((resolve, reject) => { settle = { resolve, reject } })
+  if (settle === undefined) throw new Error('A promise always begins at once.')
+  return { promise, ...settle as Pick<Answer, 'resolve' | 'reject'> }
+}
+
+const newRun = (about: Pick<LiveRun, 'id' | 'parentId' | 'waitedForBy' | 'durable'> & { readonly req: AgentChatRequest & { readonly sessionId: string } }): LiveRun => ({
   ...about,
+  sessionId: about.req.sessionId,
+  helperId: about.req.teammateId ?? '',
+  waitedForIn: about.req.forCallId ?? '',
+  beside: new Map(),
+  heard: [],
+  passed: [],
+  news: [],
+  untold: [],
+  onWords: undefined,
+  isIdle: false,
+  answer: openAnswer(),
   controller: new AbortController(),
   questions: new Set(),
   waits: new Map(),

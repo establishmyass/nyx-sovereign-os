@@ -21,7 +21,7 @@ describe('@nyx-os/cli', () => {
     }
   })
 
-  it('starts with all her tools and routes, and finds a model that runs on a computer at home', async () => {
+  it('starts with all her tools and routes', async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'nyx-cli-test-'))
     os = await createNyxOs({
       homeDir: tempDir,
@@ -36,8 +36,8 @@ describe('@nyx-os/cli', () => {
     await os.listen()
 
     const names = os.tools.list().map(tool => tool.name)
-    expect(names.length).toBe(75)
-    expect(os.tools.listAll()).toHaveLength(88)
+    expect(names.length).toBe(76)
+    expect(os.tools.listAll()).toHaveLength(84)
     // Experiments from the first version, which she doesn't have any more.
     expect(names.filter(name => /^(?:skydive_|mesh_a2a_|cortex_|mission_|memory_consolidate|council_|commerce_|router_(?:recommend|plan|record)|teammate_group)/.test(name))).toEqual([])
     // Nothing about her stands open on the internet, and no other company's agent can give her work.
@@ -56,11 +56,12 @@ describe('@nyx-os/cli', () => {
     expect(wa.status).toBe(200)
     expect(await wa.text()).toBe('nyx2026')
 
-    const art = os.agent.publishArtifact({ title: 'Demo', kind: 'markdown-report', content: '# Hi' })
-    const goodShare = await fetch(`${os.http.baseUrl}${art.sharePath}`)
+    const { id } = os.agent.library.addPage({ title: 'Demo', kind: 'markdown-report', content: '# Hi' })
+    const { path, until } = os.agent.shareItem(id, 1)
+    const goodShare = await fetch(`${os.http.baseUrl}${path}`)
     expect(goodShare.status).toBe(200)
     expect(goodShare.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
-    const badShare = await fetch(`${os.http.baseUrl}/share/${art.record.id}?exp=${art.expiresAt}&sig=bad`)
+    const badShare = await fetch(`${os.http.baseUrl}/share/${id}?exp=${until}&sig=bad`)
     expect(badShare.status).toBe(403)
 
     const hb = await fetch(`${os.http.baseUrl}/nyx/mesh/heartbeat`, {
@@ -68,17 +69,12 @@ describe('@nyx-os/cli', () => {
       headers: { 'content-type': 'application/json', authorization: 'Bearer mesh-cli-secret' },
       body: JSON.stringify({
         id: 'pc-rtx',
-        name: 'Home GPU',
+        name: 'Home PC',
         platform: 'windows',
         status: 'online',
-        telemetry: { gpuAvailable: true, llmEndpoint: 'http://100.64.0.9:11434/v1', llmModels: ['qwen4-32b'] },
       }),
     })
     expect(hb.status).toBe(200)
-
-    const endpoint = await os.llm.resolveEndpoint('pc-gpu/qwen4-32b')
-    expect(endpoint.baseUrl).toBe('http://127.0.0.1:21434/v1')
-    expect(endpoint.model).toBe('qwen4-32b')
   })
 
   it('opens only for a signed-in device once the owner has set up', async () => {
@@ -99,9 +95,9 @@ describe('@nyx-os/cli', () => {
       const res = await fetch(`${os!.http.baseUrl}${path}`, { method: 'POST', body: JSON.stringify(body) })
       return { status: res.status, data: await res.json() as Record<string, string>, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' }
     }
-    const offer = await post('/api/auth/setup/start', { token: 'cli-test-tok' })
-    const code = totpCode(offer.data.secret ?? '', totpStep())
-    const done = await post('/api/auth/setup/finish', { token: 'cli-test-tok', draftId: offer.data.draftId, password: 'quiet moon over water', code })
+    const { draftId, secret } = os.auth.beginLocalSetup()
+    await os.auth.completeLocalSetup({ draftId, password: 'quiet moon over water', code: totpCode(secret, totpStep()) })
+    const done = await post('/api/auth/sign-in', { password: 'quiet moon over water', code: totpCode(secret, totpStep() + 1) })
     expect(done.status).toBe(200)
 
     const chats = (headers: Record<string, string>): Promise<number> => fetch(`${os!.http.baseUrl}/api/sessions`, { headers }).then(res => res.status)

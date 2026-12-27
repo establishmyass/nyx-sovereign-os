@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 /**
- * Standalone Nyx OS v4.1 CLI binary (`nyx up|setup|ask|pair|doctor|vault|backup|restore|version`).
+ * Standalone Nyx OS v4.1 CLI binary (`nyx up|setup|ask|doctor|vault|backup|restore|version`).
  * @module @nyx-os/cli/bin
  */
 
 import { NyxAuthService, qrText } from '@nyx-os/auth'
 import { CredentialsVault, NyxKernel, SettingsStore, publicAddress, readWayOut, withReasons } from '@nyx-os/kernel'
+import { NyxMemoryService } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
+import { giveReadySkills } from '@nyx-os/web'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
-import { hostname, homedir } from 'node:os'
-import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, join, relative, resolve } from 'node:path'
+import { holdHome } from './backup.ts'
 import {
   NYX_OS_VERSION,
   createNyxOs,
@@ -18,17 +20,32 @@ import {
   exportSovereignBackup,
   importSovereignBackup,
 } from './index.ts'
-import { SetupStopped, runSetup } from './setup.ts'
+import { memoryPlaces } from './her-memory.ts'
+import { SetupStopped } from './setup-questions.ts'
+import { SetupProblem, missingParts, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
 import { watchWayOut } from './way-out-watch.ts'
+
+/** Without a container, walls keep her programs apart. An owner who doesn't want them is asked before each command instead. */
+const WALLS = process.env.NYX_WALLS?.trim().toLowerCase() !== 'off'
 
 function readFlag(args: readonly string[], flag: string): string | undefined {
   const idx = args.indexOf(flag)
   return idx >= 0 && idx + 1 < args.length ? args[idx + 1] : undefined
 }
 
+/** Whole, because Git and her programs run in other folders. */
 function resolveHome(argv: readonly string[]): string {
-  return readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os')
+  return resolve(readFlag(argv, '--home') ?? process.env.NYX_HOME ?? process.env.SOVEREIGN_HOME ?? join(homedir(), '.nyx-os'))
+}
+
+/** How the owner calls her here: `nyx` where that command is, and otherwise the way that works in this folder. */
+function howToCall(argv: readonly string[]): string {
+  const program = process.argv[1] ?? ''
+  // The server's own `nyx` runs this program in her container and asks for no hint.
+  if (argv.includes('--no-hint') || basename(program) !== 'bin.js') return 'nyx'
+  const near = relative(process.cwd(), program)
+  return `node ${near.startsWith('..') ? program : near}`
 }
 
 /** Where a browser reaches this server. */
@@ -43,19 +60,12 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
   const kernel = new NyxKernel()
   kernel.provide('vault', new CredentialsVault({ homeDir }))
   const auth = await kernel.mount(new NyxAuthService({ dbPath: join(homeDir, 'state', 'auth.sqlite') }))
-  const url = publicUrl(homeDir, process.env.NYX_HOST ?? '127.0.0.1', Number(process.env.NYX_PORT ?? process.env.SOVEREIGN_PORT ?? '3080'))
-  const printSetupLink = (): void => {
-    console.log(`Open this link within an hour to set your password and authenticator app:\n${url}/setup#token=${auth.createSetupKey()}`)
-  }
   try {
     switch (argv[1] ?? 'status') {
       case 'status':
         console.log(auth.isSetUp
           ? `Set up. ${auth.listDevices().length} device(s) signed in, ${auth.recoveryCodesLeft()} recovery code(s) left.`
-          : 'Not set up yet. Run "nyx auth setup-link".')
-        return
-      case 'setup-link':
-        printSetupLink()
+          : 'Not set up yet. Run: nyx setup')
         return
       case 'devices':
         for (const device of auth.listDevices()) {
@@ -82,12 +92,33 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
           return
         }
         auth.reset()
-        printSetupLink()
+        console.log('Your old sign-in is gone, and every device is signed out. Choose a new password with: nyx setup')
         return
       default:
-        console.error('Usage: nyx auth status | setup-link | devices | add-device <name> | remove-device <id>|--all | reset --yes')
+        console.error('Usage: nyx auth status | devices | add-device <name> | remove-device <id>|--all | reset --yes')
         process.exitCode = 1
     }
+  } finally {
+    await kernel.shutdown()
+  }
+}
+
+/** Her memory as files: where it is, and making the index anew from what stands in them. It works while she runs, too. */
+async function runMemoryCommand(argv: readonly string[]): Promise<void> {
+  const sub = argv[1]?.startsWith('--') === false ? argv[1] : 'status'
+  if (sub !== 'status' && sub !== 'rebuild') {
+    console.error('Usage: nyx memory status | rebuild')
+    process.exitCode = 1
+    return
+  }
+  const kernel = new NyxKernel()
+  const memory = await kernel.mount(new NyxMemoryService(memoryPlaces(resolveHome(argv))))
+  try {
+    if (sub === 'rebuild') console.log(`Read ${memory.rebuild()} things from the files, and made the index from them.`)
+    await memory.settled()
+    const { folder, problems, hasHistory, why } = memory.about()
+    console.log(`Her memory is in ${folder}: ${memory.items().length} files.\n${hasHistory ? 'Git keeps its history there.' : `There is no history of it. ${why}`}`)
+    for (const problem of problems) console.log(`  ${problem.path ?? problem.id ?? 'All of them'}: ${problem.why}`)
   } finally {
     await kernel.shutdown()
   }
@@ -116,15 +147,15 @@ async function main(): Promise<void> {
       '',
       'Usage:',
       '  nyx up [--host 127.0.0.1] [--port 3080]       Start her: the app and the chat apps',
-      '  nyx setup                                     Pick what she can use: AI model, web search, Telegram, mail, address',
+      '  nyx setup [part]                              Set her up: domain, password, model, search, autonomy, mail, plugins',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
-      '  nyx pair <vps-url> <6-digit-code>             Pair this PC with a Nyx OS VPS (saves 0600 cache)',
-      '  nyx doctor                                    Check Node, vault keys, Crowns, channels & weapons',
+      '  nyx doctor                                    Check Node, her keys, the chat apps and what keeps her programs apart',
       '  nyx address                                   Print where a browser reaches her',
-      '  nyx auth status | setup-link | devices | remove-device <id> | reset --yes',
+      '  nyx auth status | devices | remove-device <id> | reset --yes',
       '                                                Your sign-in, and the way back in if you lose your phone',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
+      '  nyx memory status | rebuild                   Where her memory stands as files, and reading all of them anew',
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
       '  nyx version                                   Print Nyx OS version',
@@ -134,53 +165,13 @@ async function main(): Promise<void> {
     return
   }
 
-  if (cmd === 'pair') {
-    const vpsUrl = (argv[1] ?? '').replace(/\/+$/, '')
-    const code = (argv[2] ?? '').trim()
-    if (!vpsUrl || !/^\d{6}$/.test(code)) {
-      console.error('Usage: nyx pair <vps-url> <6-digit-code> [--node-id id] [--name name]')
-      process.exit(1)
-    }
-    const homeDir = resolveHome(argv)
-    const nodeId = readFlag(argv, '--node-id') ?? process.env.PC_NODE_ID ?? 'home-pc'
-    const name = readFlag(argv, '--name') ?? process.env.PC_NODE_NAME ?? hostname()
-    const platform = process.platform === 'darwin' ? 'macos' : (process.platform === 'win32' ? 'windows' : 'linux')
-    const res = await fetch(`${vpsUrl}/nyx/mesh/pair`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code, nodeId, name, platform }),
-      signal: AbortSignal.timeout(15_000),
-    })
-    const data = await res.json().catch(() => ({})) as {
-      ok?: boolean
-      nodeId?: string
-      meshSecret?: string
-      heartbeatPath?: string
-      error?: string
-    }
-    if (!res.ok || data.ok !== true || !data.meshSecret) {
-      console.error(`Pairing failed (HTTP ${res.status}): ${data.error ?? 'unknown_error'}`)
-      process.exit(1)
-    }
-    mkdirSync(homeDir, { recursive: true })
-    const cachePath = join(homeDir, 'pc-pair.json')
-    writeFileSync(cachePath, JSON.stringify({
-      vpsUrl,
-      nodeId: data.nodeId ?? nodeId,
-      name,
-      platform,
-      meshSecret: data.meshSecret,
-      heartbeatPath: data.heartbeatPath ?? '/nyx/mesh/heartbeat',
-      pairedAt: Date.now(),
-    }, null, 2), { mode: 0o600 })
-    try { chmodSync(cachePath, 0o600) } catch {}
-    console.log(`Paired node "${data.nodeId ?? nodeId}" with ${vpsUrl}. Credentials cached at ${cachePath} (0600).`)
-    console.log('Now start: node deploy/vps/pc-agent/sovereign-pc-bridge.mjs')
+  if (cmd === 'auth') {
+    await runAuthCommand(argv)
     return
   }
 
-  if (cmd === 'auth') {
-    await runAuthCommand(argv)
+  if (cmd === 'memory') {
+    await runMemoryCommand(argv)
     return
   }
 
@@ -190,13 +181,39 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'setup') {
+    const homeDir = resolveHome(argv)
+    if (argv.includes('--check')) {
+      const missing = await missingParts({ homeDir })
+      console.log(missing.length === 0 ? 'Nothing is missing.' : `Missing: ${missing.join(', ')}`)
+      process.exitCode = missing.length === 0 ? 0 : 1
+      return
+    }
+    // What she saves while she runs would take the place of what is chosen here. Where a disk knows no locks, it goes on without.
+    let release: (() => void) | undefined
+    try { release = holdHome(homeDir) } catch { release = () => undefined }
+    if (release === undefined) {
+      console.error('She is running with this home folder. Stop her first, and then run it again.')
+      process.exitCode = 1
+      return
+    }
+    // While she waits for somebody else, no question is there that could hear Ctrl-C.
+    const nyx = howToCall(argv)
+    const home = readFlag(argv, '--home') === undefined ? '' : ` --home ${readFlag(argv, '--home')}`
+    const wayOn = (words: string): string => words.replace('nyx setup', `${nyx} setup${home}`)
+    process.once('SIGINT', () => {
+      console.error(`\n\n${wayOn(new SetupStopped().message)}`)
+      process.exit(130)
+    })
+    const [part, value] = argv.slice(1).filter((word, index, all) => !word.startsWith('--') && all[index - 1] !== '--home')
     try {
-      await runSetup({ homeDir: resolveHome(argv) })
-      if (!argv.includes('--no-hint')) console.log('Start her again, if she is running, and she uses them.')
+      await runSetup({ homeDir, ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
+      if (!argv.includes('--no-hint')) console.log(`Start her with: ${nyx} up${home}\nThen open the address that she shows, and sign in.`)
     } catch (error) {
-      if (!(error instanceof SetupStopped)) throw error
-      console.error(`\n${error.message}`)
-      process.exitCode = 130
+      if (!(error instanceof SetupStopped || error instanceof SetupProblem)) throw error
+      console.error(`\n${wayOn(error.message)}`)
+      process.exitCode = error instanceof SetupStopped ? 130 : 1
+    } finally {
+      release()
     }
     return
   }
@@ -273,6 +290,7 @@ async function main(): Promise<void> {
   if (cmd === 'doctor') {
     const os = await createNyxOs({
       homeDir: resolveHome(argv),
+      walls: WALLS,
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -298,10 +316,12 @@ async function main(): Promise<void> {
       console.log(`Home:       ${os.homeDir}`)
       console.log(`Vault Keys: ${os.vault.listVaultKeys().length}`)
       console.log(`Services:   ${os.kernel.listServices().length}`)
-      console.log(`Weapons:    ${os.tools.list().length}`)
+      console.log(`Tools:      ${os.tools.list().length}`)
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }
+      const { kind, problem } = os.workspace.describe()
+      console.log(`  ${kind === 'open' || problem !== '' ? '[note]' : '[ok]  '} Her programs: ${kind === 'container' ? 'in a container of their own' : kind === 'walls' ? 'behind walls on this computer' : 'nothing keeps them apart, so she asks before each command'}${problem === '' ? '' : `. ${problem}`}`)
       for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`  [note] ${line}`)
     } finally {
       await os.shutdown()
@@ -328,6 +348,7 @@ async function main(): Promise<void> {
     const canAnswer = approveAll || (process.stdin.isTTY === true && process.stderr.isTTY === true)
     const os = await createNyxOs({
       homeDir: resolveHome(argv),
+      walls: WALLS,
       enableTelegramPolling: false,
       enableDiscordGateway: false,
       enableFeishuWs: false,
@@ -336,6 +357,7 @@ async function main(): Promise<void> {
       // With nobody to answer, a risky step is refused at once instead of waiting for an approval.
       sentinelBlockOnAsk: canAnswer,
     })
+    giveReadySkills(os.agent, os.kernel.require<SettingsStore>('settings'))
     if (canAnswer) answerApprovalsInTerminal(os, { approveAll })
     try {
       const res = await os.agent.chat({
@@ -360,20 +382,23 @@ async function main(): Promise<void> {
     const goalsEveryMs = Number(process.env.NYX_GOALS_EVERY_MS ?? '30000')
     const os = await createNyxOs({
       homeDir: resolveHome(argv),
+      walls: WALLS,
       ...(host === undefined ? {} : { host }),
       ...(port !== undefined && Number.isFinite(port) ? { port } : {}),
       ...(Number.isFinite(goalsEveryMs) && goalsEveryMs >= 0 ? { goalsEveryMs } : {}),
+      modelsEveryMs: 60_000,
     })
+    giveReadySkills(os.agent, os.kernel.require<SettingsStore>('settings'))
     await os.listen()
     const displayHost = (host ?? process.env.NYX_HOST ?? '127.0.0.1') === '0.0.0.0'
       ? '127.0.0.1'
       : (host ?? process.env.NYX_HOST ?? '127.0.0.1')
     const actualPort = os.http.port ?? 3080
-    console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} native weapons mounted across ${os.kernel.listServices().length} services.`)
+    console.log(`Nyx OS v${NYX_OS_VERSION} online — ${os.tools.list().length} tools in ${os.kernel.listServices().length} services.`)
     const url = publicUrl(os.homeDir, displayHost, actualPort)
     console.log(os.auth.isSetUp
       ? `Open Nyx: ${url}/`
-      : `Set up your sign-in here: ${url}/setup#token=${os.http.authToken}`)
+      : 'She has no owner yet. Stop her, choose your password with "nyx setup", and start her again.')
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
     for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
     if (router !== undefined) watchWayOut(router, (title, body, urgency) => { void os.pulse.notify({ title, body, urgency, source: 'way-out' }).catch(() => undefined) }, Number(process.env.NYX_EGRESS_LOOK_MS ?? 30_000))

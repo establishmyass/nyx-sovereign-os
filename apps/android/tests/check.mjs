@@ -16,13 +16,14 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
 import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
+import { endedByPlayServices } from './play-services.mjs'
+import { makeOwner } from '../../../scripts/make-owner.mjs'
 
 const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
 /** The virtual phone finds this computer under the number, and gets the name for it. A web view wants a real name. */
 const NUMBER = '10.0.2.2'
 const HOST = 'nyx.example.com'
-const TOKEN = 'a-token-for-this-check-only'
 const PASSWORD = 'quiet moon over water'
 const APP = 'os.nyx.android'
 const folder = mkdtempSync(join(tmpdir(), 'nyx-android-'))
@@ -99,8 +100,10 @@ const model = await startDeepSeekStandin({
   },
 })
 const log = []
-const server = spawn(process.execPath, [join(import.meta.dirname, '../../../packages/cli/dist/bin.js'), 'up', '--port', String(PORT)], {
-  env: { ...process.env, NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_AUTH_TOKEN: TOKEN, NYX_TRUST_PROXY: 'true', NYX_PUBLIC_URL: `https://${HOST}:8443`, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl },
+const nyx = join(import.meta.dirname, '../../../packages/cli/dist/bin.js')
+const owner = await makeOwner(process.execPath, [nyx, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'home') })
+const server = spawn(process.execPath, [nyx, 'up', '--port', String(PORT)], {
+  env: { ...process.env, NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_TRUST_PROXY: 'true', NYX_PUBLIC_URL: `https://${HOST}:8443`, DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl },
 })
 for (const stream of [server.stdout, server.stderr]) stream.on('data', data => { log.push(String(data)) })
 
@@ -110,13 +113,12 @@ const api = async (path, body) => {
   cookie = /nyx_session=[^;]+/.exec(response.headers.get('set-cookie') ?? '')?.[0] ?? cookie
   return response.json()
 }
-let secret = ''
-let usedStep = 0
+let { usedStep } = owner
 /** Each code works once. */
 async function nextCode() {
   while (totpStep() <= usedStep) await wait(300)
   usedStep = totpStep()
-  return totpCode(secret, usedStep)
+  return totpCode(owner.secret, usedStep)
 }
 
 /** What the test on the phone may ask of this computer. */
@@ -163,8 +165,9 @@ const page = (req, res) => { res.writeHead(200, { 'content-type': 'text/html' })
 const others = [createServer(keysOf('stranger'), page), createServer(keysOf('trusted'), page)]
 
 const TEST = `${APP}.test/androidx.test.runner.AndroidJUnitRunner`
-/** Run a part of the test on the phone, and pass on what it says. */
-async function onPhone(name) {
+/** Run a part of the test on the phone, and pass on what it says. @returns {Promise<boolean>} false when it has to begin again */
+async function onPhone(name, mayBeginAgain = false) {
+  const since = shell("date '+%m-%d %H:%M:%S.000'").trim()
   const run = spawn('adb', ['shell', 'am', 'instrument', '-w', '-r', '-e', 'class', `${APP}.${name}`, TEST])
   let said = ''
   let test = ''
@@ -188,19 +191,34 @@ async function onPhone(name) {
   await new Promise(done => run.on('close', done))
   clearTimeout(tooLong)
   if (failed > 0 || !wasOk) {
+    // Only when no test failed before the end: a real problem is one also when Play Services die after it.
+    const why = mayBeginAgain && failed === 0 ? endedByPlayServices(adb('logcat', '-b', 'main,system,crash', '-d', '-T', since), APP) : undefined
+    if (why !== undefined) {
+      console.log(`Play Services died on the virtual phone, and Android ended the app with them: ${why}`)
+      return false
+    }
     // When the app itself went down, only the phone's own log says why.
     console.log(shell('logcat -b crash -d -t 80 || true'))
     throw new Error(`${name} didn't pass on the phone.`)
   }
+  return true
+}
+
+/** The app as it is on a phone that never had it, and a server that never saw the phone. */
+async function beginAgain() {
+  adb('uninstall', APP)
+  for (const { code } of (await api('/api/activity')).approvals ?? []) await api('/api/approvals/decide', { code, decision: 'deny' })
+  for (const { id, name } of (await api('/api/auth/devices')).devices) if (name !== 'The check') await api('/api/auth/devices/remove', { id })
+  asked.length = 0
+  isOld = false
+  adb('install', '-r', resolve(appFile))
 }
 const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${APP}' || true`)
 
 try {
   await until('The start of the server', async () => (await api('/api/health')).ok)
-  const draft = await api('/api/auth/setup/start', { token: TOKEN })
-  secret = draft.secret
-  usedStep = totpStep()
-  await api('/api/auth/setup/finish', { token: TOKEN, draftId: draft.draftId, password: PASSWORD, code: totpCode(secret, usedStep), deviceName: 'The check' })
+  // This check needs a device of its own, to ask her things from elsewhere.
+  await api('/api/auth/sign-in', { password: PASSWORD, code: await nextCode(), deviceName: 'The check' })
   for (const [each, port] of [[front, 8443], [others[0], 8444], [others[1], 8446]]) await new Promise(done => each.listen(port, '0.0.0.0', done))
 
   await trustOnPhone()
@@ -216,7 +234,11 @@ try {
   adb('install', '-r', resolve(testFile))
   console.log(`Android ${shell('getprop ro.build.version.release').trim()}, web view ${/versionName=(\S+)/.exec(shell('dumpsys package com.google.android.webview'))?.[1]}`)
 
-  await onPhone('EverydayTest')
+  if (!await onPhone('EverydayTest', true)) {
+    console.log('Once more from the beginning.')
+    await beginAgain()
+    await onPhone('EverydayTest')
+  }
 
   // Android ends the app, as it does when it needs the memory. The line has to come back without the owner.
   const pid = () => shell(`pidof ${APP} || true`).trim()

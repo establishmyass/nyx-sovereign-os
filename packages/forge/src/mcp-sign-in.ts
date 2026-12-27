@@ -25,7 +25,10 @@ interface Grant {
   readonly isForgotten?: boolean
 }
 
-interface Client { readonly id: string, readonly secret?: string, readonly how?: string }
+export interface Client { readonly id: string, readonly secret?: string, readonly how?: string }
+
+/** What another one says about itself at an address. */
+export interface KnownService { readonly issuer: string, readonly signInAddress: string, readonly tokenAddress: string, readonly client: Client, readonly scope: string }
 
 interface Open {
   readonly name: string
@@ -101,15 +104,25 @@ export class PluginSignIns {
     // Without what stands behind the "?", because that may be a key.
     const resource = word(about.resource) || `${address.origin}${address.pathname}`
     const scope = inChallenge(challenge, 'scope') || words(about.scopes_supported).join(' ')
+    return this.openAt(name, { issuer: named, signInAddress: target.href, tokenAddress, client, scope }, returnTo, resource, service.authorization_response_iss_parameter_supported === true)
+  }
+
+  /** Sign in at a service that doesn't describe itself, but is well known, with a client that the owner made there. */
+  beginAt(name: string, service: KnownService, returnTo: string): { readonly url: string, readonly state: string } {
+    return this.openAt(name, service, returnTo, '', false)
+  }
+
+  private openAt(name: string, { issuer, signInAddress, tokenAddress, client, scope }: KnownService, returnTo: string, resource: string, namesIssuer: boolean): { readonly url: string, readonly state: string } {
+    const target = new URL(signInAddress)
     const [state, verifier] = [randomBytes(32).toString('base64url'), randomBytes(32).toString('base64url')]
     const asked = {
-      response_type: 'code', client_id: client.id, redirect_uri: returnTo, state, resource,
+      response_type: 'code', client_id: client.id, redirect_uri: returnTo, state, ...(resource === '' ? {} : { resource }),
       code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
       ...(scope === '' ? {} : { scope }),
     }
     for (const [key, value] of Object.entries(asked)) target.searchParams.set(key, value)
     for (const [key, item] of this.open) if (Date.now() - item.openedAt > TEN_MINUTES || item.name === name) this.open.delete(key)
-    this.open.set(state, { name, verifier, issuer: named, namesIssuer: service.authorization_response_iss_parameter_supported === true, tokenAddress, client, returnTo, resource, openedAt: Date.now() })
+    this.open.set(state, { name, verifier, issuer, namesIssuer, tokenAddress, client, returnTo, resource, openedAt: Date.now() })
     return { url: target.href, state }
   }
 
@@ -120,14 +133,11 @@ export class PluginSignIns {
     if (open === undefined || Date.now() - open.openedAt > TEN_MINUTES) throw new SignInProblem('This sign-in is too old. Press "Connect" once more.')
     if (back.issuer === '' ? open.namesIssuer : plain(back.issuer) !== plain(open.issuer)) throw new SignInProblem('The answer came from another service than the one you signed in at, so she stopped.')
     if (back.error !== '' || back.code === '') throw new SignInProblem(back.error === 'access_denied' ? 'You said no there, so nothing is connected.' : 'The service ended the sign-in without a code. Try it once more.')
-    const said = await this.token(open.tokenAddress, open.client, { grant_type: 'authorization_code', code: back.code, redirect_uri: open.returnTo, code_verifier: open.verifier, resource: open.resource })
+    const said = await this.token(open.tokenAddress, open.client, { grant_type: 'authorization_code', code: back.code, redirect_uri: open.returnTo, code_verifier: open.verifier, ...(open.resource === '' ? {} : { resource: open.resource }) })
     if (said.status >= 400) throw new SignInProblem('The service didn\'t take the code from your sign-in. Try it once more.')
     this.keep(open.name, open, said.body, '')
     return open.name
   }
-
-  /** Whether the owner began a sign-in that is still open, so that a page can wait for it. */
-  isOpen(state: string): boolean { return this.open.has(state) }
 
   /** Make sure that the token still works. One renewal at a time: many services take each renewal key only once. */
   async renew(name: string, isRefused: boolean): Promise<boolean> {
@@ -149,7 +159,7 @@ export class PluginSignIns {
   }
 
   private async renewNow(name: string, grant: Grant): Promise<boolean> {
-    const said = await this.token(grant.tokenAddress, grant.client, { grant_type: 'refresh_token', refresh_token: grant.refresh, resource: grant.resource })
+    const said = await this.token(grant.tokenAddress, grant.client, { grant_type: 'refresh_token', refresh_token: grant.refresh, ...(grant.resource === '' ? {} : { resource: grant.resource }) })
     if (said.status < 400) { this.keep(name, grant, said.body, grant.refresh); return true }
     // Only the owner can sign in again. Without this, she would knock with a dead key every time.
     const reason = word(said.body.error)

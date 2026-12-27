@@ -3,7 +3,7 @@
 import { call } from './api.js'
 import { ask, chooseFrom, h, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
-import { group, nothing, row } from './parts.js'
+import { group, nothing, row, switchRow } from './parts.js'
 
 /** Names stay as they are in every language. @param {string} name */
 const named = name => h('span', { dir: 'auto' }, name)
@@ -11,6 +11,9 @@ const named = name => h('span', { dir: 'auto' }, name)
 const field = (id, label, props) => h('div', {}, h('label', { for: id }, label), h('input', { id, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', ...props }))
 /** @param {string} id @param {string} label @param {[string, string][]} options @param {string} [value] */
 const choice = (id, label, options, value) => h('div', {}, h('label', { for: id }, label), h('select', { id, name: id }, options.map(([key, name]) => h('option', { value: key, selected: key === value }, name))))
+
+/** How hard a model thinks, in the owner's words. @type {Record<string, string>} */
+const THINKS = { '': 'As usual', low: 'Short', medium: 'Medium', high: 'Long', max: 'Long' }
 
 /** @param {() => boolean} isClosed */
 export function providersPage(isClosed) {
@@ -57,13 +60,16 @@ export function providersPage(isClosed) {
     })
     if (done) await refresh()
   }
-  /** @param {{ id: string, label: string, isUsual: boolean }} work */
-  const chooseProvider = ({ id, label, isUsual }) => {
+  /** @param {{ id: string, label: string, effort?: string }} work */
+  const chooseEffort = ({ id, label, effort = '' }) => chooseFrom({ title: label, about: 'How long should she think before she answers? Longer is more careful, slower and costs more.', options: ['', 'low', 'medium', 'high'].map(level => /** @type {[any, string, () => unknown]} */ ([level === effort ? 'check' : 'spark', THINKS[level] ?? level, () => then(() => call('/api/models/effort', { id, effort: level }))])) })
+  /** @param {{ id: string, label: string, isUsual: boolean, effort?: string }} work */
+  const chooseProvider = ({ id, label, isUsual, effort }) => {
     const ready = data.providers.filter((/** @type {any} */ item) => item.configured)
     if (ready.length === 0) { toast('Add a key first.'); return }
     void chooseFrom({ title: label, about: 'Whose model should do this?', options: [
       isUsual ? undefined : ['again', 'The usual one', () => then(() => call('/api/models/work', { id, route: '' }))],
       ...ready.map((/** @type {any} */ item) => /** @type {[any, string, () => unknown]} */ (['spark', item.name, () => chooseModel(item, id)])),
+      effort === undefined ? undefined : ['clock', 'How long she thinks', () => chooseEffort({ id, label, effort }), { sub: THINKS[effort] ?? effort }],
     ] })
   }
 
@@ -119,6 +125,10 @@ export function providersPage(isClosed) {
         ...data.work.map((/** @type {any} */ work) => row({ title: work.label, sub: h('small', { dir: 'auto' }, work.provider), value: named(work.model), onclick: () => chooseProvider(work) })),
         row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
       ], { note: 'Fast, Mixed and Best on the page before set these for you. A change here counts for one kind of work.' }),
+      group('Which model is enough', [
+        switchRow({ title: 'She learns it from her goals', on: data.learns, change: on => call('/api/models/learns', { on }) }),
+        ...data.lately.map((/** @type {any} */ item) => row({ title: item.work, sub: h('small', {}, named(item.model), ' · ', THINKS[item.effort] ?? item.effort, ' · ', when(item.at), h('br'), item.why) })),
+      ], { note: 'She sees how often a second look was content with the work. When a cheaper model or shorter thinking is good enough, she uses that, and when one falls short, the strong model steps in. She rarely tries something out, never with money, messages or a deadline, and never where you chose the model yourself.' }),
       group('More providers', [
         ...added.map((/** @type {any} */ item) => row({ title: named(item.name), value: 'Saved', onclick: () => openProvider(item) })),
         row({ title: 'Add a provider', sub: 'Mistral, Kimi, GLM, Qwen, Groq and others', onclick: addKnown }),

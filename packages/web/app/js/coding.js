@@ -8,7 +8,7 @@ import { group, nothing, row } from './parts.js'
 
 /** @type {Record<string, string>} */
 const STATES = { working: 'Works on it', done: 'Done', stopped: 'Stopped', failed: 'Didn\'t work' }
-const APART = 'This works where she has a container of her own, as on a server that was set up with the install script. There such a program gets nothing of yours but the project.'
+const APART = 'This works where her programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There such a program gets nothing of yours but the project.'
 
 /** @param {() => boolean} isClosed */
 export function codingPage(isClosed) {

@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +23,9 @@ const standinAgent: CodingAgent = {
   signIn: { plan: 'Standin plan', sites: ['example.com'], command: process.execPath, args: ['-e', 'console.log("https://login.example.com/device"); process.stdin.once("data", () => process.exit(0))'], env: {} },
   open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: place.key === '' ? {} : { KEY: place.key } }, place),
 }
+
+/** A program starts before she asks, and that takes a while on a busy machine. */
+const PATIENT = { timeout: 15_000 }
 
 describe('a coding agent among everything else that she does', { timeout: 20_000 }, () => {
   let folder: string
@@ -67,11 +72,11 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     const task = DO({ ask: { kind: 'execute', title: 'Run the tests', rawInput: { command: 'npm test' } } }, { ask: { kind: 'execute', title: 'Publish it', rawInput: { command: 'npm publish' } } }, { env: 1 }, { write: ['index.js', 'two\n'] })
     answer = request => answersIn(request).length === 0 ? use('coding_agent', { op: 'start', project: 'site', task }) : { content: 'It is on a branch.' }
     const chat = os.agent.chat({ sessionId: 'talk', message: 'Let the agent change index.js' })
-    await expect.poll(() => asked.length).toBe(1)
+    await expect.poll(() => asked.length, PATIENT).toBe(1)
     expect(asked[0]).toMatchObject({ sessionId: 'talk', toolName: 'coding_agent', reason: expect.stringContaining('She wants to give Standin a copy of the project "site", so Standin Inc gets to see it.') as string })
     expect(existsSync(door.plugins)).toBe(false)
     os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')
-    await expect.poll(() => asked.length).toBe(2)
+    await expect.poll(() => asked.length, PATIENT).toBe(2)
     const [question] = os.sentinel.pendingApprovals()
     expect(question).toMatchObject({ toolName: expect.stringContaining('coding_agent_step') as string, reason: 'She wants to send something to other people.', detail: expect.stringContaining('Standin wants to do this in its copy of the project:\nnpm publish') as string })
     os.sentinel.decidePending(question?.code ?? '', 'deny')
@@ -88,6 +93,41 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(heard).not.toContain('key-for-the-agent')
     expect(os.sentinel.hasOutsideText('talk')).toBe(true)
     expect(JSON.stringify(await api('/api/coding'))).not.toContain('key-for-the-agent')
+  })
+
+  it('says in the chat where she started it that it is done, when nobody waited for it', async () => {
+    await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
+    yes()
+    const task = DO({ wait: 300 }, { write: ['index.js', 'two\n'] })
+    answer = request => answersIn(request).length === 0 ? use('coding_agent', { op: 'start', project: 'site', task, waitMinutes: 0 }) : { content: 'It works on it.' }
+    expect((await os.agent.chat({ sessionId: 'talk', message: 'Let the agent change index.js' })).text).toBe('It works on it.')
+    await expect.poll(() => os.agent.listMessages('talk').at(-1)?.content, { timeout: 5000 }).toContain('**Standin is done**')
+    expect(os.agent.listMessages('talk').at(-1)).toMatchObject({ role: 'assistant', fromWork: os.coding.list()[0]?.id })
+  })
+
+  it('works with its key and never sees it, where it takes another address for its AI', async () => {
+    let heard = ''
+    const provider = createServer((req, res) => { heard += String(req.headers['x-api-key']); res.end('It is fine') })
+    await new Promise<void>((done) => { provider.listen(0, '127.0.0.1', done) })
+    try {
+      os.abilities.slot('coding-agents')?.fill({
+        id: 'keyless', name: 'Keyless', company: 'Keyless Inc', key: { name: 'CODING_KEYLESS_KEY', label: 'Keyless' }, provider: { origin: `http://127.0.0.1:${(provider.address() as AddressInfo).port}`, paths: ['/v1/'], header: 'x-api-key' },
+        open: place => openAcp({ command: process.execPath, args: [PROGRAM], env: { KEY: place.key, BASE: place.keyAddress } }, place),
+      } as CodingAgent)
+      await api('/api/keys/save', { name: 'CODING_KEYLESS_KEY', value: 'key-that-costs-money' })
+      yes()
+      const run = (args: object): Promise<{ output: string }> => os.tools.invoke('coding_agent', args as Record<string, unknown>, { sessionId: 'talk', actor: 'nyx' })
+      await run({ op: 'start', project: 'site', task: DO({ think: '/v1/messages' }, { env: 1 }, { write: ['index.js', 'two\n'] }) })
+      const [job] = os.coding.list()
+      expect(job).toMatchObject({ state: 'done' })
+      expect(job?.report).toContain('200: It is fine.')
+      expect(heard).toBe('key-that-costs-money')
+      expect(job?.report).not.toContain('key-that-costs-money')
+      expect(job?.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+    } finally {
+      provider.closeAllConnections()
+      provider.close()
+    }
   })
 
   it('never gets a key that was hidden from her', async () => {

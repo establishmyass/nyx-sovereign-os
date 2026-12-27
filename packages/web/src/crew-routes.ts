@@ -4,10 +4,9 @@
  */
 
 import { parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
-import { writeJson, type AbilityRegistry, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
+import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
-import { MODELS_SLOT, type ModelHosts } from '@nyx-os/slots'
-import { SKILL_PICKS } from './ready-made.ts'
+import { SKILL_PICKS, takeSkill } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const WEB = ['web_search', 'web_fetch']
@@ -49,7 +48,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     },
   })
   const reachOf = (allowed: readonly string[]): string => Object.entries(REACH).find(([, tools]) => tools.length === allowed.length && tools.every(tool => allowed.includes(tool)))?.[0] ?? 'own'
-  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, thinks: thinksOf(role), job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), look: lookOf(memory(), id) })
+  const showHelper = ({ id, name, role, personaPrompt, allowedTools, dailyBudgetUsd, spentTodayUsd }: TeammateRecord): object => ({ id, name, thinks: thinksOf(role), job: personaPrompt, budget: dailyBudgetUsd, spent: spentTodayUsd, reach: reachOf(allowedTools), ...(reachOf(allowedTools) === 'own' ? { tools: allowedTools } : {}), look: lookOf(memory(), id) })
   const showChange = ({ id, slug, name, description, previousMarkdown, proposedMarkdown, reason }: PendingSkillDiff): object => ({ id, name, before: previousMarkdown, after: proposedMarkdown, reason, description, steps: parseSkillMd(slug, proposedMarkdown, '').stepsMarkdown })
 
   return [
@@ -62,7 +61,6 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
           picks: SKILL_PICKS.map(({ id, name, about }) => ({ id, name, about, isAdded: agent().listSkills().some(skill => skill.name === name) })),
           changes: agent().listPendingSkillDiffs().map(showChange),
           helpers: agent().listTeammates().map(showHelper),
-          hasOwnModel: kernel.get<AbilityRegistry>('abilities')?.slot<ModelHosts>(MODELS_SLOT)?.ready.some(maker => maker.hosts().length > 0) === true,
         })
       },
     }),
@@ -78,8 +76,7 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     post('/api/crew/skill/take', (body) => {
       const pick = SKILL_PICKS.find(item => item.id === body.id)
       if (pick === undefined) throw new RequestError('There is no such skill.')
-      const { slug } = agent().saveSkill(undefined, { name: pick.name, description: `${pick.about}. ${pick.when}`, stepsMarkdown: pick.steps })
-      return { id: slug }
+      return { id: takeSkill(agent(), pick) }
     }),
     post('/api/crew/playbook/forget', body => ({ removed: agent().removeSkill(text(body.id)) })),
     post('/api/crew/playbook/decide', (body) => {

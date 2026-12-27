@@ -1,6 +1,6 @@
 /**
  * @nyx-os/router — which AI model does which kind of work, what it costs, and what steps in when one fails,
- * PC-GPU bridge routing, `'llm:stream'` spend firewall, and 429 cooldown failover.
+ * `'llm:stream'` spend firewall, and 429 cooldown failover.
  * @module @nyx-os/router
  */
 
@@ -11,26 +11,35 @@ import {
   defineTool,
   type Disposer,
   type NyxKernel,
+  type SettingsStore,
   type ToolRegistry,
 } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
+  explainLlmProblem,
+  findProviderPreset,
   isQuotaOrRateError,
+  providerLabel,
   splitRoute,
   type CustomProviderRecord,
   type LlmStreamEvent,
   type LlmStreamRequest,
   type NyxLlmService,
   type ProviderProtocol,
+  type ReasoningEffort,
+  type DiscoveredModelsResult,
 } from '@nyx-os/llm'
-import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxPulseService } from '@nyx-os/pulse'
+import { chooseArm, type Arm, type Reason } from './learning.ts'
 import { ModelUsageLedger, dayKey, type RoleRouteMap } from './ledger.ts'
+import { LiveModels, familyOf, isOlder } from './live-models.ts'
 import {
   estimateUsageCostUsd,
-  isPcGpuRoute,
+  isOwnServerRoute,
   resolveModelPricing,
 } from './pricing.ts'
+import { RunBook, type RunEnd, type RunOutcome, type RunVerdict } from './run-book.ts'
+import { EFFORTS, USUAL_EFFORT, isHard, mayTryOut, type WorkKind } from './work.ts'
 import {
   MODEL_ROLE_IDS,
   type DailySpendSummary,
@@ -46,11 +55,13 @@ import {
 
 export type * from './types.ts'
 export { MODEL_ROLE_IDS, DEFAULT_ROLE_ROUTES } from './types.ts'
+export type { RunEnd, RunOutcome, RunVerdict } from './run-book.ts'
+export { EFFORTS, USUAL_EFFORT, type WorkKind } from './work.ts'
+export { familyOf } from './live-models.ts'
 export { BUILTIN_ROUTING_PROFILES, ModelUsageLedger, dayKey } from './ledger.ts'
 export {
-  DEFAULT_PRICING_RULES,
   estimateUsageCostUsd,
-  isPcGpuRoute,
+  isOwnServerRoute,
   resolveModelPricing,
 } from './pricing.ts'
 
@@ -59,10 +70,47 @@ const ROUTING_PRIORITIES = [
   'quality',
   'latency',
   'cost',
-  'pc-gpu-preferred',
-  'sovereign-local',
 ] as const
 const DEFAULT_COOLDOWN_MS = 15 * 60_000
+const ONCE_A_DAY_MS = 86_400_000
+/** A provider that gave no list is asked again after this. */
+const ASK_AGAIN_MS = 3_600_000
+/** The owner's switch for learning from what became of her work. */
+const LEARNS = 'learnsModels'
+
+const WHY = {
+  'chat': 'You chose it for this chat.',
+  'by-hand': 'You chose it for this work.',
+  'usual': 'The usual one for this work.',
+  'stands-in': 'The usual one rests or has no key.',
+  'repair': 'A stronger one, because the last try fell short.',
+  'enough': 'The cheapest one that did this work well enough.',
+  'strongest': 'The strongest one, because the others fell short lately.',
+  'try': 'A rare try, to learn whether this one is enough.',
+} as const satisfies Record<Reason | 'chat' | 'by-hand' | 'stands-in' | 'repair', string>
+
+/** A piece of work that is about to begin. */
+export interface WorkAhead {
+  readonly kind: WorkKind
+  readonly role: ModelRoleId
+  readonly runId: string
+  readonly sessionId: string
+  /** What she is asked. */
+  readonly words: string
+  /** A model that was chosen for this conversation. */
+  readonly route?: string
+  /** What the caller wants, before everything else. */
+  readonly effort?: ReasoningEffort
+  readonly isAgain?: boolean
+}
+
+export interface ModelChoice {
+  readonly route: string
+  readonly fallbackRoute?: string
+  readonly effort: ReasoningEffort
+  /** One line for the owner. */
+  readonly why: string
+}
 
 export interface NyxRouterOptions {
   readonly dbPath?: string
@@ -71,9 +119,12 @@ export interface NyxRouterOptions {
   readonly hardStopOverBudget?: boolean
   readonly customPricing?: readonly ModelPricingRule[]
   readonly tiers?: ModelTierRoutes
-  readonly localRoute?: string
   readonly cooldownDefaultMs?: number
   readonly registerTools?: boolean
+  /** How often she looks whether a provider should be asked for its models. 0 for never. */
+  readonly modelsEveryMs?: number
+  /** For a test that plays through what chance does. */
+  readonly random?: () => number
 }
 
 /** Roughly how many tokens a question has. The provider has read everything before the newest step already, and that costs less. */
@@ -94,11 +145,19 @@ export class NyxRouterService extends BaseNyxService {
     readonly hardStopOverBudget: boolean
     readonly customPricing: readonly ModelPricingRule[]
     readonly tiers: ModelTierRoutes
-    readonly localRoute: string
     readonly cooldownDefaultMs: number
     readonly registerTools: boolean
+    readonly modelsEveryMs: number
+    readonly random: () => number
   }
+  private kept: { readonly live: LiveModels, readonly book: RunBook } | undefined
+  /** When a provider was last asked in vain. */
+  private readonly askedInVain = new Map<string, number>()
+  /** The address and the key that each provider was last looked at with. Only in memory. */
+  private readonly askedWith = new Map<string, string>()
   private readonly warnedDays = new Set<string>()
+  /** Models that a provider doesn't offer to this account, as far as the owner was told. */
+  private readonly missingRoutes = new Set<string>()
   private readonly cooldowns = new Map<string, RouteCooldownEntry>()
   private readonly disposers: Disposer[] = []
   private ledgerInstance: ModelUsageLedger | undefined
@@ -107,7 +166,7 @@ export class NyxRouterService extends BaseNyxService {
     super('router')
     this.opts = {
       dbPath: options.dbPath ?? ':memory:',
-      dailyBudgetUsd: options.dailyBudgetUsd ?? 10,
+      dailyBudgetUsd: options.dailyBudgetUsd ?? 0,
       warnPercent: options.warnPercent ?? 80,
       hardStopOverBudget: options.hardStopOverBudget ?? true,
       customPricing: options.customPricing ?? [],
@@ -116,9 +175,10 @@ export class NyxRouterService extends BaseNyxService {
         standard: 'deepseek/deepseek-flash',
         deep: 'deepseek/deepseek-v4-pro',
       },
-      localRoute: options.localRoute ?? 'pc-gpu/local-model',
       cooldownDefaultMs: options.cooldownDefaultMs ?? DEFAULT_COOLDOWN_MS,
       registerTools: options.registerTools ?? true,
+      modelsEveryMs: options.modelsEveryMs ?? 0,
+      random: options.random ?? Math.random,
     }
   }
 
@@ -129,6 +189,12 @@ export class NyxRouterService extends BaseNyxService {
     return this.ledgerInstance
   }
 
+  private get on(): { readonly live: LiveModels, readonly book: RunBook } {
+    if (this.kept === undefined) throw new NyxError('NyxRouterService has not been started.', 'MODEL_ROUTER_UNINITIALIZED')
+    return this.kept
+  }
+  private get llm(): NyxLlmService | undefined { return this.kernelRef?.get<NyxLlmService>('llm') }
+
   override start(kernel: NyxKernel): void {
     super.start(kernel)
     this.ledgerInstance = new ModelUsageLedger(this.opts.dbPath)
@@ -138,8 +204,17 @@ export class NyxRouterService extends BaseNyxService {
         llm.upsertCustomProvider(provider)
       }
     }
+    const live = new LiveModels(this.opts.dbPath)
+    this.kept = { live, book: new RunBook(this.opts.dbPath) }
+    for (const { provider, models, at } of live.all()) llm?.knowModels(provider, models, at)
+    if (this.opts.modelsEveryMs > 0) {
+      const timer = setInterval(() => { void this.askForModels().catch(() => undefined) }, this.opts.modelsEveryMs)
+      timer.unref()
+      this.disposers.push(() => { clearInterval(timer) })
+    }
 
     this.disposers.push(
+      kernel.on<DiscoveredModelsResult>('llm:models', ({ provider, fetchedAt, told = [] }) => { this.kept?.live.keep({ provider, at: fetchedAt, models: told }) }),
       offerAbility(kernel, {
         id: 'models', order: 170, name: 'AI models', about: 'Knows which model does which work, and what it costs.', tools: /^router_/, isFixed: true, words: /\b(?:models?|costs?|spent|spend|budget|limit|tokens?|provider)\b|模型|费用|花了|预算|额度/,
         keys: PROVIDER_PRESETS.flatMap(preset => [
@@ -158,9 +233,9 @@ export class NyxRouterService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'router_status',
-            description: 'See which AI model answers the owner now, what the models used and cost today, and what is left of the daily limit.',
+            description: 'See which AI model answers the owner now, what the models used and cost today, what is left of the daily limit, and why a model was chosen for her last pieces of work.',
             parameters: {},
-            execute: () => ({ answersNow: this.resolveRolePlan('coordinator').primaryRoute, ...this.dailySummary() }),
+            execute: () => ({ answersNow: this.resolveRolePlan('coordinator').primaryRoute, ...this.dailySummary(), lately: this.recentRuns(8).map(({ at, kind, route, effort, why, costUsd, verdict }) => ({ at: new Date(at).toISOString(), work: kind, route, effort, why, costUsd, verdict })) }),
           })),
           tools.register(defineTool({
             name: 'router_fleet_status',
@@ -261,15 +336,28 @@ export class NyxRouterService extends BaseNyxService {
 
   override stop(): void {
     while (this.disposers.length > 0) this.disposers.pop()?.()
+    this.kept?.live.close()
+    this.kept?.book.close()
+    this.kept = undefined
     this.ledgerInstance?.close()
     this.ledgerInstance = undefined
     super.stop()
   }
 
-  /** The owner's own computer, and plans with a key where one more question costs nothing. */
+  /** What the provider says that it costs, or else what the table says. */
+  private priceOf(provider: string, model: string): ModelPricingRule {
+    const known = resolveModelPricing(provider, model, this.opts.customPricing)
+    const { inputPerMillion, outputPerMillion, cacheReadPerMillion } = this.llm?.toldAbout(`${provider}/${model}`) ?? {}
+    if (inputPerMillion === undefined || outputPerMillion === undefined || findProviderPreset(provider)?.flatRatePlan === true || this.opts.customPricing.includes(known)) return known
+    // Nobody checks what an address of the owner's own says, so its word alone makes nothing free.
+    if (findProviderPreset(provider) === undefined && inputPerMillion + outputPerMillion === 0) return known
+    return { pattern: `${provider}/${model}`, inputPerMillion, outputPerMillion, cacheReadPerMillion: cacheReadPerMillion ?? inputPerMillion }
+  }
+
+  /** A server of the owner's own, and plans with a key where one more question costs nothing. */
   private isFree(provider: string, model: string): boolean {
-    const price = resolveModelPricing(provider, model, this.opts.customPricing)
-    return isPcGpuRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
+    const price = this.priceOf(provider, model)
+    return isOwnServerRoute(provider, model) || (price.inputPerMillion === 0 && price.outputPerMillion === 0)
   }
 
   /** Whether the limit for today stands in the way of this kind of work. */
@@ -283,6 +371,7 @@ export class NyxRouterService extends BaseNyxService {
   noteCost({ provider, model, sessionId, costUsd }: { readonly provider: string, readonly model: string, readonly sessionId: string, readonly costUsd: number }): boolean {
     const day = this.today()
     this.ledger.recordUsage({ day, provider, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd })
+    this.kept?.book.addCost(sessionId, costUsd)
     this.kernelRef?.emit('router:usage', { sessionId, costUsd })
     this.warnOnce(day)
     return !this.isUsedUp()
@@ -307,13 +396,33 @@ export class NyxRouterService extends BaseNyxService {
     })
   }
 
+  /** The second route answers when the account can't use the model that the owner chose. That works, so nobody would notice. */
+  private sayMissing({ route, fallbackRoute }: LlmStreamRequest, error: unknown): void {
+    const problem = explainLlmProblem(error)
+    if (problem === undefined || (problem.kind !== 'no-model' && problem.kind !== 'not-allowed') || this.missingRoutes.has(route)) return
+    this.missingRoutes.add(route)
+    const isHelped = fallbackRoute !== undefined && fallbackRoute !== route
+    void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({ title: 'An AI model can\'t be used', body: `${problem.words}${isHelped ? ' Until then another one answers.' : ''}`, urgency: 'high', source: 'router', tags: ['models'] })
+  }
+
+  /** A choice stands for the newest model of its kind. When the provider offers this account only an older one, that one works, and the owner hears it. */
+  private sayOlder(providerId: string): void {
+    const used = new Map(this.listRoleRoutes().map(({ role, primaryRoute }) => [role, primaryRoute]))
+    for (const { role, primaryRoute: wanted, isByHand } of this.ledger.listRoleRoutes()) {
+      const { provider, model } = splitRoute(wanted)
+      const route = used.get(role) ?? wanted
+      if (isByHand || this.llm?.providerId(provider) !== providerId || !isOlder(route, wanted) || this.missingRoutes.has(wanted)) continue
+      this.missingRoutes.add(wanted)
+      void this.kernelRef?.get<NyxPulseService>('pulse')?.notify({ title: 'An AI model can\'t be used', body: `${providerLabel(provider)} doesn't offer the model ${model} to you. Until it does, ${splitRoute(route).model} answers.`, urgency: 'high', source: 'router', tags: ['models'] })
+    }
+  }
+
   private interceptStream(
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
   ): AsyncIterable<LlmStreamEvent> {
     const day = this.today()
     const { provider, model } = splitRoute(req.route)
-    const price = resolveModelPricing(provider, model, this.opts.customPricing)
     const isFree = this.isFree(provider, model)
 
     const summaryBefore = this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
@@ -329,9 +438,22 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     const ledger = this.ledger
-    const warnOnce = (): void => { this.warnOnce(day) }
+    /** What it cost, by the model that answered. A provider may know the one that was asked for under another name. */
+    const count = (route: string, inputTokens: number, outputTokens: number, cacheReadTokens: number, cacheWriteTokens: number): void => {
+      const answered = splitRoute(route)
+      const wasFree = this.isFree(answered.provider, answered.model)
+      const costUsd = wasFree ? 0 : estimateUsageCostUsd(this.priceOf(answered.provider, answered.model), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+      ledger.recordUsage({ day, ...answered, inputTokens, outputTokens, cacheReadTokens, costUsd })
+      book?.addCost(req.sessionId, costUsd)
+      kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
+      if (!wasFree) this.warnOnce(day)
+    }
+    const sayMissing = (error: unknown): void => { this.sayMissing(req, error) }
     const cooldownMs = this.opts.cooldownDefaultMs
     const kernelRef = this.kernelRef
+    const book = this.kept?.book
+    // Her notes and other small questions of her own need no long thought.
+    const asked = isBackground && req.reasoningEffort === undefined ? { ...req, reasoningEffort: USUAL_EFFORT.notes } : req
     const markCooldown = (reason: string): void => {
       this.markRouteCooldown(provider, cooldownMs, reason)
     }
@@ -343,8 +465,9 @@ export class NyxRouterService extends BaseNyxService {
       let cacheWriteTokens = 0
       let hasUsage = false
       let received = 0
+      let answeredBy = req.route
       try {
-        const inner = await next(req)
+        const inner = await next(asked)
         for await (const event of inner) {
           if ('delta' in event) received += event.delta.length
           if (event.type === 'usage') {
@@ -353,6 +476,8 @@ export class NyxRouterService extends BaseNyxService {
             outputTokens += event.usage.outputTokens
             cacheReadTokens += event.usage.cacheReadTokens
             cacheWriteTokens += event.usage.cacheWriteTokens ?? 0
+          } else if (event.type === 'done') {
+            answeredBy = event.routeUsed
           }
           yield event
         }
@@ -360,6 +485,7 @@ export class NyxRouterService extends BaseNyxService {
         if (isQuotaOrRateError(error)) {
           markCooldown('rate-limit-429')
         }
+        sayMissing(error)
         throw error
       } finally {
         // An answer that is stopped in the middle never says what it cost. It still costs, so count it roughly.
@@ -367,10 +493,7 @@ export class NyxRouterService extends BaseNyxService {
           ({ newTokens: inputTokens, knownTokens: cacheReadTokens } = roughInput(req))
           outputTokens = Math.ceil(received / 4)
         }
-        const costUsd = isFree ? 0 : estimateUsageCostUsd(price, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
-        ledger.recordUsage({ day, provider, model, inputTokens, outputTokens, cacheReadTokens, costUsd })
-        kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })
-        if (!isFree) warnOnce()
+        count(answeredBy, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
       }
     }
 
@@ -393,13 +516,123 @@ export class NyxRouterService extends BaseNyxService {
     return this.ledger.dailySummary(this.opts.dailyBudgetUsd, day)
   }
 
-  recentDays(limit: number = 14): { day: string; calls: number; costUsd: number }[] {
-    return this.ledger.recentDays(limit)
+  /** What the owner didn't choose by name follows the newest version of its model. */
+  listRoleRoutes(): RoleRouteEntry[] {
+    return this.ledger.listRoleRoutes().map((entry) => {
+      if (entry.isByHand) return entry
+      const [primaryRoute, fallbackRoute] = this.newestPair(entry.primaryRoute, entry.fallbackRoute)
+      return { ...entry, primaryRoute, fallbackRoute }
+    })
   }
 
-  listRoleRoutes(): RoleRouteEntry[] {
-    return this.ledger.listRoleRoutes()
+  /** The newest versions of two models, by what their provider offers now. Of two versions of the same model only the newer one moves on. */
+  newestPair(a: string, b: string): [string, string] {
+    const { live } = this.on
+    const newest = (route: string): string => live.newest(route, provider => this.llm?.providerId(provider) ?? provider)
+    const [first, second] = [familyOf(a), familyOf(b)]
+    if (a === b || first === undefined || first.name !== second?.name) return [newest(a), newest(b)]
+    const isFirstNewer = first.version.map((part, at) => part - (second.version[at] ?? 0)).find(part => part !== 0) ?? 0
+    return isFirstNewer > 0 ? [newest(a), b] : [a, newest(b)]
   }
+
+  /** Routes from an earlier version, of which nobody knows yet whether the owner chose them one by one. */
+  hasUnsettledRoutes(): boolean { return this.ledger.hasUnsettledRoutes() }
+  settleRoutes(): void { this.ledger.settleRoutes() }
+
+  /** Ask every provider with a key which models it has: once a day, and soon after a key was added. */
+  async askForModels(now: number = Date.now()): Promise<void> {
+    const { llm, kept } = this
+    if (llm === undefined || kept === undefined) return
+    await Promise.all(llm.listProviderStatuses().map(async ({ id, configured, supportsLiveModels }) => {
+      if (!configured) {
+        // With the next key it is asked at once.
+        this.askedInVain.delete(id)
+        const last = kept.live.all().find(({ provider }) => provider === id)
+        if (last !== undefined && last.at > 0) kept.live.keep({ ...last, at: 0 })
+        return
+      }
+      if (!supportsLiveModels) return
+      const { baseUrl, apiKey = '' } = await llm.resolveEndpoint(`${id}/_list`)
+      const access = `${baseUrl} ${apiKey}`
+      // A key that was put in the place of another one can use other models.
+      const isOther = (this.askedWith.get(id) ?? access) !== access
+      this.askedWith.set(id, access)
+      if (!isOther && (now - kept.live.at(id) < ONCE_A_DAY_MS || now - (this.askedInVain.get(id) ?? 0) < ASK_AGAIN_MS)) return
+      this.askedInVain.set(id, now)
+      const { source } = await llm.discoverProviderModels(id, { force: true })
+      if (source !== 'live') return
+      this.askedInVain.delete(id)
+      this.sayOlder(id)
+    }))
+  }
+
+  // Which model does a piece of work, how hard it thinks, and what became of it.
+
+  /** @returns the owner's choice for this work, or the usual effort. */
+  effortOf(kind: WorkKind, role?: ModelRoleId): ReasoningEffort {
+    const own = this.ledger.listRoleRoutes().find(entry => entry.role === (role ?? (kind === 'picture' ? 'vision-gui' : undefined)))?.effort
+    return own ?? (kind === 'helper' && role !== undefined && isHard(role) ? 'high' : USUAL_EFFORT[kind])
+  }
+
+  get learns(): boolean { return this.kernelRef?.get<SettingsStore>('settings')?.get(LEARNS) !== false }
+  setLearns(isOn: boolean): void { this.kernelRef?.get<SettingsStore>('settings')?.set(LEARNS, isOn) }
+
+  /** Choose for the work that begins now, and open its row. In a conversation the first choice stays, because another one empties the provider's cache. */
+  chooseFor(work: WorkAhead, now: number = Date.now()): ModelChoice {
+    const { book } = this.on
+    const { kind, sessionId } = work
+    const usual = this.usualFor(work)
+    const begun = book.begunWith(sessionId, kind, now)
+    // What was only tried ends where the talk turns to money, messages or a deadline.
+    const isRisky = begun?.why === WHY.try && !mayTryOut(work.words)
+    const isStill = begun !== undefined && !isRisky && work.route === undefined && begun.usualRoute === usual.route && !usual.hasOwnEffort && !this.isRouteCooling(begun.route) && (begun.route === usual.route || this.learns)
+    const arm: Arm & { readonly why: string } = isStill ? begun : this.learnedFor(work, usual, now) ?? usual
+    const effort = work.effort ?? (isStill || usual.hasOwnEffort ? arm.effort : book.effortIn(sessionId, arm.route, now) ?? arm.effort)
+    const { why } = arm
+    book.keepBegun(sessionId, kind, { usualRoute: usual.route, route: arm.route, effort, why }, now)
+    book.begin({ runId: work.runId, sessionId, kind, route: arm.route, effort, why, words: work.words, isAgain: work.isAgain === true }, now)
+    const fallbackRoute = arm.route === usual.route ? usual.fallbackRoute : usual.route
+    return { route: arm.route, ...(fallbackRoute === undefined ? {} : { fallbackRoute }), effort, why }
+  }
+
+  /** What does this work as long as nothing speaks for another one. */
+  private usualFor({ kind, role, route }: WorkAhead): Arm & { readonly fallbackRoute?: string, readonly why: string, readonly isFree: boolean, readonly hasOwnEffort: boolean } {
+    const entry = this.ledger.listRoleRoutes().find(item => item.role === role)
+    const hasOwnEffort = entry?.effort !== undefined
+    if (route !== undefined) return { route, effort: this.effortOf(kind, role), why: WHY.chat, isFree: false, hasOwnEffort }
+    const isByHand = entry?.isByHand === true
+    // A model that the owner named for this work does the second try too, and only thinks harder.
+    const plan = this.resolveRolePlan(kind === 'repair' && !isByHand ? 'architect' : role)
+    const why = plan.cooledDownFallback ? WHY['stands-in'] : kind === 'repair' && !isByHand ? WHY.repair : isByHand ? WHY['by-hand'] : WHY.usual
+    return { route: plan.primaryRoute, fallbackRoute: plan.fallbackRoute, effort: kind === 'repair' ? USUAL_EFFORT.repair : this.effortOf(kind, role), why, isFree: !isByHand && !hasOwnEffort && !plan.cooledDownFallback, hasOwnEffort }
+  }
+
+  /**
+   * Another model or effort, when what became of earlier work speaks for it. Only the second look says that work was
+   * good. In a chat silence proves little, so there nothing cheaper is tried: the strong model steps in when the usual one
+   * disappoints, and that is all.
+   */
+  private learnedFor({ kind, words, effort }: WorkAhead, usual: ReturnType<NyxRouterService['usualFor']>, now: number): Arm & { readonly why: string } | undefined {
+    if ((kind !== 'goal' && kind !== 'chat') || !usual.isFree || effort !== undefined || !this.learns) return undefined
+    const strong = this.resolveRolePlan('architect')
+    const strongest: Arm = { route: strong.cooledDownFallback ? usual.route : strong.primaryRoute, effort: 'high' }
+    const routes = [...new Set([usual.route, strongest.route])]
+    const { arm, reason } = chooseArm({
+      usual, strongest, now,
+      arms: kind === 'chat' ? [usual, strongest] : routes.flatMap(route => EFFORTS.map(level => ({ route, effort: level }))),
+      runs: this.on.book.judged(kind),
+      priceOf: ({ route }) => { const { provider, model } = splitRoute(route); const price = this.priceOf(provider, model); return price.inputPerMillion + price.outputPerMillion },
+      mayTry: mayTryOut(words),
+      random: this.opts.random,
+    })
+    return reason === 'usual' ? undefined : { ...arm, why: WHY[reason] }
+  }
+
+  /** The work in this conversation ended. */
+  noteEnd(sessionId: string, end: { readonly ended: RunEnd, readonly route?: string, readonly steps: number, readonly ms: number, readonly verdict?: RunVerdict }): void { this.kept?.book.end(sessionId, end) }
+  /** What the second look or the owner says about the newest work in a conversation. */
+  noteVerdict(sessionId: string, verdict: RunVerdict): void { this.kept?.book.judge(sessionId, verdict) }
+  recentRuns(limit: number = 20): RunOutcome[] { return this.on.book.recent(limit) }
 
   setRoleRoute(role: ModelRoleId, patch: RoleRoutePatch): RoleRouteEntry {
     if (!MODEL_ROLE_IDS.includes(role)) {
@@ -410,46 +643,32 @@ export class NyxRouterService extends BaseNyxService {
 
   /**
    * Resolve the live primary & fallback routes for a declarative cognitive role,
-   * respecting active 429 cooldowns and live PC GPU bridge discovery.
+   * respecting active 429 cooldowns.
    */
   resolveRolePlan(role: ModelRoleId): {
     role: ModelRoleId
     primaryRoute: string
     fallbackRoute: string
     priority: RoutingPriority
-    pcGpuOnline: boolean
     cooledDownFallback: boolean
   } {
-    const entry = this.ledger.listRoleRoutes().find(r => r.role === role)
+    const entry = this.listRoleRoutes().find(r => r.role === role)
     const primaryDefault = entry?.primaryRoute ?? this.opts.tiers.standard
     const fallbackDefault = entry?.fallbackRoute ?? this.opts.tiers.deep
     const priority = entry?.priority ?? 'balanced'
-    const pcGpu = this.resolveLivePcGpu()
-
-    if (priority === 'sovereign-local' || role === 'private-local') {
-      return {
-        role,
-        primaryRoute: pcGpu.route,
-        fallbackRoute: pcGpu.route,
-        priority: 'sovereign-local',
-        pcGpuOnline: pcGpu.online,
-        cooledDownFallback: false,
-      }
-    }
 
     const configured = this.listConfiguredProviders()
     const isPrimaryUsable = this.isRouteUsable(primaryDefault, configured)
     if (!isPrimaryUsable) {
       const promotedPrimary = this.isRouteUsable(fallbackDefault, configured)
         ? fallbackDefault
-        : this.pickHealthyBackupRoute(primaryDefault, configured)
+        : this.pickHealthyBackupRoute(primaryDefault, configured, isHard(role))
       const secondaryFallback = this.pickHealthyBackupRoute(promotedPrimary, configured)
       return {
         role,
         primaryRoute: promotedPrimary,
         fallbackRoute: secondaryFallback,
         priority,
-        pcGpuOnline: pcGpu.online,
         cooledDownFallback: true,
       }
     }
@@ -462,7 +681,6 @@ export class NyxRouterService extends BaseNyxService {
       primaryRoute: primaryDefault,
       fallbackRoute: effectiveFallback,
       priority,
-      pcGpuOnline: pcGpu.online,
       cooledDownFallback: false,
     }
   }
@@ -488,9 +706,6 @@ export class NyxRouterService extends BaseNyxService {
         }
       }
     }
-    if (this.resolveLivePcGpu().online) {
-      out.add('pc-gpu')
-    }
     return out
   }
 
@@ -505,13 +720,12 @@ export class NyxRouterService extends BaseNyxService {
     return this.getCooldownFor(provider) !== undefined || this.getCooldownFor(route) !== undefined
   }
 
-  private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>): string {
+  private pickHealthyBackupRoute(excludeRoute: string, configured: ReadonlySet<string>, needsStrong: boolean = false): string {
     if (configured.size > 0) {
       const configuredCandidates = [
-        this.opts.tiers.fast,
-        this.opts.tiers.deep,
+        ...(needsStrong ? [this.opts.tiers.deep, this.opts.tiers.fast] : [this.opts.tiers.fast, this.opts.tiers.deep]),
         'openai/gpt-6.2-sol',
-        'anthropic/claude-sonnet-5-5',
+        'anthropic/claude-sonnet-5-6',
         'google/gemini-4-neon',
         'xai/grok-4.7',
         'openrouter/openrouter/auto',
@@ -519,7 +733,6 @@ export class NyxRouterService extends BaseNyxService {
         'zai/glm-5.4',
         'minimax/MiniMax-M3.1-Flash',
         'qwen/qwen4-max',
-        this.resolveLivePcGpu().route,
       ]
       const usable = configuredCandidates.find(
         route => route !== excludeRoute && this.isRouteUsable(route, configured),
@@ -531,22 +744,6 @@ export class NyxRouterService extends BaseNyxService {
 
     const { deep, fast } = this.opts.tiers
     return [deep, fast].find(route => route !== excludeRoute && !this.isRouteCooling(route)) ?? fast
-  }
-
-  private resolveLivePcGpu(): { route: string; online: boolean } {
-    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
-    if (mesh !== undefined) {
-      const best = mesh.listOnlinePcGpuNodes()[0]
-      if (best !== undefined) {
-        return { route: `pc-gpu/${best.models[0] ?? 'local-model'}`, online: true }
-      }
-    }
-    const envUrl = process.env.SOVEREIGN_PC_LLM_URL?.trim()
-    if (envUrl !== undefined && envUrl.length > 0) {
-      const model = process.env.SOVEREIGN_PC_LLM_MODEL?.trim() || 'local-model'
-      return { route: `pc-gpu/${model}`, online: true }
-    }
-    return { route: this.opts.localRoute, online: false }
   }
 
   private getCooldownFor(providerOrRoute: string, now: number = Date.now()): RouteCooldownEntry | undefined {
@@ -596,28 +793,10 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   fleetStatus(now: number = Date.now()): {
-    pcGpuNodes: { nodeId: string; llmEndpoint: string; models: readonly string[] }[]
     cooldowns: RouteCooldownEntry[]
     elasticFallback: string
   } {
-    const mesh = this.kernelRef?.get<NyxMeshService>('mesh')
-    const meshNodes = mesh !== undefined
-      ? mesh.listOnlinePcGpuNodes(600_000, now).map(node => ({
-        nodeId: node.nodeId,
-        llmEndpoint: node.llmEndpoint,
-        models: node.models,
-      }))
-      : []
-    const envUrl = process.env.SOVEREIGN_PC_LLM_URL?.trim()
-    if (meshNodes.length === 0 && envUrl !== undefined && envUrl.length > 0) {
-      meshNodes.push({
-        nodeId: 'env-pc-gpu',
-        llmEndpoint: envUrl,
-        models: [process.env.SOVEREIGN_PC_LLM_MODEL?.trim() || 'local-model'],
-      })
-    }
     return {
-      pcGpuNodes: meshNodes,
       cooldowns: this.listActiveCooldowns(now),
       elasticFallback: this.opts.tiers.deep,
     }
@@ -654,22 +833,23 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   upsertCustomProvider(input: Omit<CustomProviderRecord, 'updatedAt'>): CustomProviderRecord {
+    const before = this.ledger.listCustomProviders()
     const saved = this.ledger.upsertCustomProvider(input)
-    this.kernelRef?.get<NyxLlmService>('llm')?.upsertCustomProvider(saved)
+    // Another address has other models, also after the next start.
+    if (before.some(({ id, baseUrl }) => id === saved.id && baseUrl !== saved.baseUrl)) {
+      this.kept?.live.forget(saved.id)
+      this.askedInVain.delete(saved.id)
+    }
+    this.llm?.upsertCustomProvider(saved)
     return saved
   }
 
   removeCustomProvider(id: string): boolean {
     const removed = this.ledger.removeCustomProvider(id)
-    if (removed) this.kernelRef?.get<NyxLlmService>('llm')?.removeCustomProvider(id)
+    if (removed) {
+      this.llm?.removeCustomProvider(id)
+      this.kept?.live.forget(id.trim().toLowerCase())
+    }
     return removed
   }
 }
-
-export {
-  AdaptivePhaseRouter,
-  type AgentExecutionPhase,
-  type ModelArm,
-  type PhaseRouteDecision,
-  type ReasoningEffortTier,
-} from './adaptive-router.ts'
