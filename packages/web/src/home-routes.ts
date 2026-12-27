@@ -10,6 +10,7 @@ import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 import { lookOf } from './crew-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { currentWork } from './now.ts'
 import { OWNER } from './version-routes.ts'
 
 /** A document of 6 MB, as text. */
@@ -83,6 +84,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
           return {
             chats: agent().listSessions(200).filter(isChat).slice(0, 80).map(session => showChat(session, open)),
             helpers: agent().listTeammates().map(({ id, name, personaPrompt }) => ({ id, name, job: personaPrompt, look: lookOf(memory(), id) })),
+            now: currentWork(agent(), kernel.get<NyxGoalsService>('goals'), open),
             waiting: (kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals().length ?? 0) + (kernel.get<NyxForgeService>('forge')?.listDrafts('pending').length ?? 0)
               + (kernel.get<NyxGoalsService>('goals')?.list().filter(goal => goal.status === 'asking').length ?? 0),
           }

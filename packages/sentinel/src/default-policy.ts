@@ -23,7 +23,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'ask-first',
     label: 'Ask me first',
-    summary: 'She asks before she runs commands, changes files, sends messages, or touches money and devices.',
+    summary: 'She shows you each step that changes or sends something, and waits for your yes.',
     policy: {
       commands: 'ask',
       files: 'ask',
@@ -39,7 +39,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'approve-for-me',
     label: 'Approve for me',
-    summary: 'She works in her own workspace and sorts your mail by herself. She asks before commands on the computer itself, messages, sign-ins, new plugins and money.',
+    summary: 'She works in her own workspace and sorts your mail by herself. She asks before anything that goes further.',
     policy: {
       commands: 'allow',
       files: 'ask',
@@ -55,7 +55,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'turbo',
     label: 'Turbo',
-    summary: 'She runs commands, changes files, adds plugins and sends messages by herself. She asks before money, sign-ins and your other computers.',
+    summary: 'She also writes to people, changes files and adds plugins by herself. She asks before she signs in somewhere, spends money or controls another computer.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -71,7 +71,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'full-access',
     label: 'Full access',
-    summary: 'She does nearly everything by herself, also sign-ins and your other computers. She asks before money, and a few dangerous commands stay blocked.',
+    summary: 'She does everything by herself, also in your accounts and on your other computers. She still asks before she spends money.',
     warning: 'She can then write to others, sign in for you and control your computers without a question.',
     policy: {
       commands: 'allow',

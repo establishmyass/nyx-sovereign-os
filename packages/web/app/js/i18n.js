@@ -85,10 +85,6 @@ export function setLangMode(mode) {
  */
 /** @type {Record<string, string>} */
 const EXTRA_ZH = {
-  Geometry: '几何构型',
-  'Motion, accents and pictures': '动效、配件和图片',
-  Motion: '动效',
-  Accent: '配件',
   Keenable: 'Keenable',
 }
 

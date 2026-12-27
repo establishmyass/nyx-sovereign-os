@@ -127,7 +127,6 @@ describe('@nyx-os/memory', () => {
       ownerTitle: 'Sam',
       avatarShape: 'crystal',
       avatarColor: 'jade',
-      avatarExpression: 'excited',
       avatarAccessory: 'visor',
     }, { sessionId: 'test-session', actor: 'owner', signal: new AbortController().signal, kernel }) as {
       ownerTitle: string
