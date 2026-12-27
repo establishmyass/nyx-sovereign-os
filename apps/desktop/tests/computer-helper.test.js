@@ -41,6 +41,10 @@ test('a helper: what a system lacks, what is secret, and which apps there are', 
   const { title, things } = await driver.look([], never)
   assert.deepEqual([title, things], ['Übung', [{ key: '1', kind: 'text field', name: 'PIN', takesSecret: true }, SCREEN.things[1]]])
   assert.deepEqual(await driver.front(never), { app: 'Notes', takesSecret: true })
+  // On these systems nothing says that a field is a terminal, only the question at its end.
+  const terminal = driverWith(helper('answers', { look: { ...SCREEN, things: ['$ sudo ls\n[sudo] password for ada: ', '$ cat notes\nThe password: it is on paper\n$ '].map((value, i) => ({ key: String(i), kind: 'text field', name: 'shell', value })) } }))
+  assert.deepEqual((await terminal.look([], never)).things.map(({ takesSecret, value }) => [takesSecret, value === undefined]), [[true, true], [undefined, false]])
+  await terminal.close()
   asked = []
   await driver.act({ do: 'open', app: 'Notes' }, never)
   assert.deepEqual([asked, await driver.apps()], [[{ name: 'Notes', path: '/new' }], ['Notes']])

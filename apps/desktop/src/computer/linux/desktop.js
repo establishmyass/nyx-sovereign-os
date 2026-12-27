@@ -1,6 +1,7 @@
 /** What a driver for Linux does the same on X11 and on Wayland: read the window in front, and do a step in it. */
 
 import { setTimeout as wait } from 'node:timers/promises'
+import { UNKNOWN } from './apps.js'
 import { keyOf, refOf } from './tree.js'
 
 /** @typedef {import('../driver.js').Driver} Driver */
@@ -133,7 +134,8 @@ export function openHand({ desktop, tree, apps }) {
   }
 
   return {
-    apps: async () => [...new Set([...await desktop.running(), ...await apps.listed()])],
+    // What nobody can name can't be allowed either. Otherwise one yes would count for all of them.
+    apps: async () => [...new Set([...await desktop.running(), ...await apps.listed()])].filter(name => name !== UNKNOWN),
     async look(allowed, signal) {
       const { front, windows } = await desktop.find(allowed)
       const rest = windows === undefined ? {} : { windows }
@@ -154,9 +156,8 @@ export function openHand({ desktop, tree, apps }) {
         case 'press': await press(step, signal); break
         case 'focus': {
           const ref = refOf(step.thing.key)
-          const { area } = step.thing
           if (!await tree.focus(ref, signal)) {
-            if (area !== undefined && desktop.click !== undefined) await desktop.click({ x: Math.floor(area.x + area.width / 2), y: Math.floor(area.y + area.height / 2) }, 1, 1, signal)
+            if (step.point !== undefined && desktop.click !== undefined) await desktop.click(step.point, 1, 1, signal)
             else if (!await reach(ref, signal)) throw new Error('This field doesn\'t take the keyboard.')
           }
           await tree.toEnd(ref, signal)

@@ -56,15 +56,16 @@ export function openHands(x) {
   /** The key that carries this sign without any other. @param {number} sign */
   const codeOf = (sign) => { for (let row = 0; row * board.wide < board.signs.length; row += 1) if ([0, 2].some(column => column < board.wide && board.signs[row * board.wide + column] === sign)) return x.minCode + row; return undefined }
   const free = () => Array.from({ length: x.maxCode - x.minCode + 1 }, (_, row) => row).filter(row => board.signs.slice(row * board.wide, (row + 1) * board.wide).every(sign => sign === 0)).map(row => x.minCode + row)
-  /** @param {Stroke} stroke */
+  /** @param {Stroke} stroke @returns {Promise<number>} the window that has the keyboard once the server did it */
   async function strike({ code, isShifted, isThird }) {
     const held = [...(isShifted ? [codeOf(HELD_SIGNS.Shift)] : []), ...(isThird ? [codeOf(THIRD)] : [])].filter(one => one !== undefined)
     for (const one of held) send(KEY_DOWN, one)
     send(KEY_DOWN, code)
     send(KEY_UP, code)
     for (const one of held.toReversed()) send(KEY_UP, one)
-    await x.sync()
+    const window = await x.focused()
     await wait(LETTER_MS)
+    return window
   }
   function giveBack() {
     for (const code of lent) x.setKey(code, 0)
@@ -79,6 +80,7 @@ export function openHands(x) {
       const layout = (mask >> 13) & 3
       const hasCaps = (mask & 2) !== 0
       const letters = [...text.replace(/\r\n?/g, '\n')].map(letter => ({ letter, sign: signOf(letter) }))
+      const window = await x.focused()
       for (let from = 0; from < letters.length;) {
         const spare = free()
         /** @type {Map<number, Stroke>} */
@@ -95,11 +97,12 @@ export function openHands(x) {
         }
         if (to === from) throw new Error('This keyboard has no room for that letter.')
         if (lent.size > 0) { await x.sync(); await wait(NEW_SIGN_MS) }
-        for (const { letter, sign } of letters.slice(from, to)) {
+        for (const [i, { letter, sign }] of letters.slice(from, to).entries()) {
           signal.throwIfAborted()
           const stroke = /** @type {Stroke} */ (strokes.get(sign))
           const isTurned = hasCaps && !lent.has(stroke.code) && letter.toLowerCase() !== letter.toUpperCase()
-          await strike({ ...stroke, isShifted: stroke.isShifted !== isTurned })
+          // A window that comes up in the middle of a text gets no more of it.
+          if (await strike({ ...stroke, isShifted: stroke.isShifted !== isTurned }) !== window && from + i + 1 < letters.length) throw new Error('Another window took the keyboard, so a part of the text may be missing.')
         }
         if (lent.size > 0) { await wait(NEW_SIGN_MS); giveBack(); await x.sync() }
         from = to

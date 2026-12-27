@@ -31,7 +31,7 @@ import { existsSync } from 'node:fs'
 
 /**
  * @typedef {{ do: 'press', thing?: Thing, point?: Point, button: 'left' | 'right', times: 1 | 2 }
- *   | { do: 'focus', thing: Thing }
+ *   | { do: 'focus', thing: Thing, point?: Point }
  *   | { do: 'type', text: string }
  *   | { do: 'keys', held: import('./keys.js').Held[], key: string }
  *   | { do: 'scroll', thing?: Thing, point?: Point, by: number }

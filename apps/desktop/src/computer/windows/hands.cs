@@ -68,7 +68,8 @@ namespace Nyx
         static readonly Dictionary<string, string> byId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, string> byPath = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, string> byName = new Dictionary<string, string>();
-        static readonly Dictionary<uint, string> byProcess = new Dictionary<uint, string>();
+        // By the file and not by the number of the process, because Windows soon gives that number to another program.
+        static readonly Dictionary<string, string> byFile = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static Thread reading;
 
         public static void Read()
@@ -124,9 +125,7 @@ namespace Nyx
         public static string Of(IntPtr window, uint process)
         {
             reading.Join();
-            string name;
-            if (byProcess.TryGetValue(process, out name) && name != null) return name;
-            string id, path = PathOf(process, out id);
+            string name, id, path = PathOf(process, out id);
             if (Ends(path, "ApplicationFrameHost.exe"))
             {
                 // This one only draws the frame around apps of others.
@@ -142,7 +141,9 @@ namespace Nyx
                 if (Array.IndexOf(new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW" }, kind.ToString()) >= 0) return "Windows";
                 return NameOf(id, path);
             }
-            return byProcess[process] = NameOf(id, path) ?? ProcessName(process);
+            if (path == null) return NameOf(id, path) ?? ProcessName(process);
+            if (!byFile.TryGetValue(path + "|" + id, out name)) byFile[path + "|" + id] = name = NameOf(id, path);
+            return name;
         }
         static string NameOf(string id, string path)
         {

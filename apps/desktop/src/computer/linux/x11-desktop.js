@@ -1,5 +1,6 @@
 /** A desktop on X11: every window has its place, so she can also press a point and get a picture. */
 
+import { overlap } from '../picture.js'
 import { openHands } from './hands.js'
 import { openWindows } from './windows.js'
 import { openX } from './x11.js'
@@ -108,10 +109,13 @@ export async function openX11Desktop({ display, tree, apps }) {
     shoot: signal => windows.shoot(allowed, signal),
     click: (point, button, times, signal) => hands.click(point, button, times, signal),
     async scroll(by, at, signal) {
-      const { window } = await find()
-      const area = at?.area ?? window?.area
-      const point = at?.point ?? (area === undefined ? undefined : { x: Math.round(area.x + area.width / 2), y: Math.round(area.y + area.height / 2) })
+      const { all, window } = await find()
+      const area = at.area ?? window?.area
+      const point = at.point ?? (area === undefined ? undefined : { x: Math.round(area.x + area.width / 2), y: Math.round(area.y + area.height / 2) })
       if (point === undefined) throw new Error('There is nothing to scroll.')
+      // The wheel turns whatever lies on top there.
+      const top = all.find(one => !one.isOverlay && overlap(one.area, { ...point, width: 1, height: 1 }) !== undefined)
+      if (top?.app !== window?.app) throw new Error('Something else lies over it. Move that away first.')
       const height = Math.min(area?.height ?? 600, window?.area.height ?? 600)
       await hands.roll(point, by < 0 ? WHEEL.up : WHEEL.down, Math.min(MOST_WHEEL, Math.max(1, Math.round(Math.abs(by) * height / WHEEL_POINTS))), signal)
     },

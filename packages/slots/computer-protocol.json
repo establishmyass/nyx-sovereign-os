@@ -1,6 +1,6 @@
 {
   "about": [
-    "What Nyx and one of the owner's computers say to each other, so that she can use its apps. Both sides test against this file: packages/adapters/tests/computer.spec.ts for the server, apps/desktop/tests/computer-protocol.test.js for the computer.",
+    "What Nyx and one of the owner's computers say to each other, so that she can use its apps. Both sides test against this file: packages/adapters/tests/computer.spec.ts for the server, apps/desktop/tests/computer-messages.test.js for the computer.",
     "The computer opens a WebSocket to the server, at `path`, with the subprotocol `protocol`. Two headers sign it in: `x-nyx-node` with its id, and `authorization` with `Bearer` and the key that it got for the six digits. Nothing on the computer listens. Without a right key the server answers 401. To a plain request with a right key it answers 426.",
     "The server asks, and each question has a number. The computer answers once, with `ok` or with `error` in words for people. `cancel` takes a question back: what it began ends, and its answer counts for nothing. What the computer tells by itself has no number.",
     "Every message is JSON as text. An answer with a picture is one binary message: four bytes with the length of the JSON (big-endian), the JSON, and then the picture as it is.",

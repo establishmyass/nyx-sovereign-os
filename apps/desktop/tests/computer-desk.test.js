@@ -111,6 +111,21 @@ test('leaves every app alone that the owner didn\'t allow', async () => {
   assert.deepEqual(await step({ do: 'type', at: { thing: 't2' }, text: 'x'.repeat(100) }), { result: 'partly', note: 'Another app came to the front. 40 of 100 letters are written.' })
 })
 
+test('does nothing at a place where something else lies over what she means', async () => {
+  await open()
+  // Mail is allowed too, but what it shows there isn't the field that she read.
+  driver.windows = [{ app: 'Mail', area: { x: 90, y: 90, width: 250, height: 200 } }, ...driver.windows]
+  await step(press('b1'))
+  assert.deepEqual(driver.did, [{ do: 'press', thing: driver.things[0], button: 'left', times: 1 }])
+  await step({ do: 'type', at: { thing: 't2' }, text: 'x' })
+  assert.deepEqual(driver.did[1], { do: 'focus', thing: { key: 'title', kind: 'text field', name: 'Title', value: '', area: { x: 100, y: 200, width: 200, height: 20 } } })
+  assert.match((await step({ do: 'scroll', at: { thing: 't2' }, by: 1 })).note, /Something else lies over it/)
+  driver.windows = driver.windows.slice(1)
+  await step({ do: 'type', at: { thing: 't2' }, text: 'y' })
+  assert.deepEqual(driver.did.at(-2).point, { x: 200, y: 210 })
+  assert.equal((await step({ do: 'scroll', at: { thing: 't2' }, by: 1 })).result, 'done')
+})
+
 test('never gets out of the allowed apps by keys that belong to the system', async () => {
   await open()
   for (const keys of ['Meta', 'Super+R', 'Alt+Tab', 'Alt+F2', 'Control+Alt+T', 'Control+Shift+Escape', 'Tab Super+L']) assert.equal((await step({ do: 'keys', keys })).result, 'refused', keys)
@@ -142,6 +157,27 @@ test('never reads or fills a field for a password', async () => {
   assert.equal((await step({ do: 'type', at: { x: 60, y: 205 }, text: 'x' }, seen.state)).result, 'refused')
   assert.deepEqual(driver.did, [])
   assert.equal((await step({ do: 'keys', keys: 'Tab' })).result, 'done')
+})
+
+test('shows no field for a password in a picture, and writes nothing into a terminal that asks for one', async () => {
+  // Its letters can be seen, because somebody pressed the eye beside it.
+  driver.things.push({ key: 'password', kind: 'text field', name: 'Password', takesSecret: true, area: { x: 100, y: 250, width: 200, height: 20 } })
+  driver.spots.push({ area: { x: 110, y: 255, width: 50, height: 10 }, color: [1, 200, 3] })
+  await open()
+  const { ok: { screen }, picture } = await desk.answer({ id: 1, do: 'look', session: 's', picture: true, whole: true }, never)
+  const { width, pixels } = readPng(picture)
+  const at = (x, y) => [...pixels.subarray(((y - 50) * width + x - 50) * 4, ((y - 50) * width + x - 50) * 4 + 3)]
+  assert.deepEqual([at(120, 260), at(299, 269), at(301, 260), at(70, 70)], [[0, 0, 0], [0, 0, 0], [250, 250, 250], [200, 40, 40]])
+  // A press on it still only gives it the keyboard.
+  assert.equal((await step({ do: 'press', at: { x: 60, y: 210 }, button: 'left', times: 1 }, screen.state)).result, 'done')
+
+  // The driver can't always say it of the keyboard alone. What it said of the screen counts as well.
+  driver.things = [{ key: 'terminal', kind: 'terminal', name: 'Terminal', takesSecret: true, hasKeyboard: true }]
+  driver.front = async () => ({ app: 'Notes', takesSecret: false })
+  driver.did = []
+  for (const act of [{ do: 'type', text: 'x' }, { do: 'keys', keys: 'x' }, { do: 'keys', keys: 'Enter' }]) assert.equal((await step(act)).result, 'refused', JSON.stringify(act))
+  assert.deepEqual(driver.did, [])
+  assert.equal((await step({ do: 'keys', keys: 'Tab x' })).result, 'done')
 })
 
 test('gives mouse and keyboard to the owner the moment they use them', async () => {

@@ -33,7 +33,9 @@ const BETWEEN_MOVES_MS = 12
 
 /** What a field says about itself when a code belongs into it. That it hides its letters is something that the system tells. */
 const FOR_A_CODE = /\b(?:password|passcode|pass ?phrase|pin|otp|totp|2fa|mfa|cvv|cvc|csc)\b|(?:verification|security|one[- ]time|authentication|confirmation|recovery|backup|login|sign[- ]in) (?:code|key)|\bcard ?(?:number|no)\b|passwort|kennwort|contrase[nñ]a|mot de passe|密码|密碼|验证码|驗證碼|口令|卡号/i
-const asksForCode = (/** @type {{ kind: string, name: string }} */ { kind, name }) => kind === 'text field' && FOR_A_CODE.test(name)
+/** What a program in a terminal asks last when it wants one. */
+const ASKS_SECRET = /(?:passwor[dt]|pass ?phrase|passcode|\bpin\b|\botp\b|verification code|kennwort|密[码碼]|口令|パスワード)[^\n]{0,80}[:：]\s*$/i
+const asksForCode = (/** @type {{ kind: string, name: string, value?: string | undefined }} */ { kind, name, value = '' }) => kind === 'text field' && (FOR_A_CODE.test(name) || ASKS_SECRET.test(value.trimEnd()))
 
 /** @param {System} system @returns {Driver} */
 export function helpedDriver(system) {
@@ -129,7 +131,7 @@ export function helpedDriver(system) {
       if (looks >= MOST_LOOKS) rest()
       looks += 1
       const seen = await ask({ do: 'look', apps, overlay: OVERLAY_TITLE }, signal)
-      const things = seen.things.map((/** @type {Thing} */ { value, ...thing }) => thing.takesSecret === true || asksForCode(thing) ? { ...thing, takesSecret: true } : { ...thing, ...(value === undefined ? {} : { value }) })
+      const things = seen.things.map((/** @type {Thing} */ { value, ...thing }) => thing.takesSecret === true || asksForCode({ ...thing, value }) ? { ...thing, takesSecret: true } : { ...thing, ...(value === undefined ? {} : { value }) })
       view = { ...seen, things }
       return { ...seen, things }
     },

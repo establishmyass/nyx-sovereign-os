@@ -113,6 +113,23 @@ try {
   assert.equal((await act({ do: 'open', app: 'Letters' })).result, 'done')
   ok('sees nothing of another program, and does nothing in it')
 
+  // Bank lies over the middle of Letters, and Letters keeps the keyboard.
+  const [, left, top] = /Position: (-?\d+),(-?\d+)/.exec(execFileSync('xdotool', ['search', '--name', 'Letters window', 'getwindowgeometry'], { encoding: 'utf8' })) ?? []
+  person('search', '--name', 'Bank window', 'windowmove', Number(left) + 80, Number(top) + 60, 'windowraise')
+  await pause(300)
+  screen = await look()
+  assert.equal(screen.app, 'Letters')
+  assert.match((await act({ do: 'scroll', by: 1 }, screen)).note, /Something else lies over it/)
+  screen = await look()
+  const writing = act({ do: 'type', at: named(screen, 'Title', 'text field'), text: 'w'.repeat(300) }, screen)
+  await Promise.all([writing.then(({ result }) => { assert.equal(result, 'partly') }), pause(700).then(() => { person('search', '--name', 'Bank window', 'windowfocus') })])
+  const taken = (await driver.look(['Bank'], never)).things.find(({ name, kind }) => name === 'Title' && kind === 'text field').value
+  // One letter may be on its way already.
+  assert.ok(taken.length <= 2, `Bank got "${taken}"`)
+  assert.equal(desk.hands, 'her')
+  assert.equal((await act({ do: 'open', app: 'Letters' })).result, 'done')
+  ok('scrolls nothing in a window that lies over hers, and stops in the middle of a text when one takes the keyboard')
+
   await pause(1600)
   person('key', 'Escape')
   person('key', 'Escape')

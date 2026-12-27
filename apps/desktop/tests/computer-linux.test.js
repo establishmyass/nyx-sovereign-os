@@ -7,7 +7,8 @@ import { test } from 'node:test'
 import { apart, readCommand, readEntry } from '../src/computer/linux/apps.js'
 import { openBus, placeOf, readMessage, variant, writeMessage } from '../src/computer/linux/dbus.js'
 import { isHand, openDevices, readHand } from '../src/computer/linux/devices.js'
-import { strokeFor } from '../src/computer/linux/hands.js'
+import { openHand } from '../src/computer/linux/desktop.js'
+import { openHands, strokeFor } from '../src/computer/linux/hands.js'
 import { signOf } from '../src/computer/linux/signs.js'
 import { keyOf, openTree, refOf } from '../src/computer/linux/tree.js'
 import { openWindows } from '../src/computer/linux/windows.js'
@@ -206,6 +207,36 @@ test('finds the screen and the key to it', () => {
   const line = (family, address, number, data) => Buffer.concat([Buffer.from([family >> 8, family & 255]), part(address), part(number), part('MIT-MAGIC-COOKIE-1'), part(data)])
   const file = Buffer.concat([line(256, 'other', '0', 'no'), line(256, 'here', '1', 'one'), line(256, 'here', '0', 'zero')])
   assert.deepEqual([readAuthority(file, '0', 'here')?.toString(), readAuthority(file, '1', 'here')?.toString(), readAuthority(Buffer.alloc(0), '0', 'here')], ['zero', 'one', undefined])
+})
+
+test('stops writing when another window takes the keyboard in the middle of a text', async () => {
+  let [keys, window] = [0, 7]
+  const x = {
+    minCode: 8, maxCode: 9, keyboard: async () => ({ wide: 2, signs: [0x61, 0x41, 0, 0] }), pointer: async () => ({ x: 0, y: 0, mask: 0 }), sync: async () => undefined, setKey: () => undefined,
+    fake: (kind) => { if (kind === 2) { keys += 1; if (keys === 3) window = 8 } }, focused: async () => window,
+  }
+  const hands = openHands(/** @type {any} */ (x))
+  await assert.rejects(hands.type('aaaaaaaa', never), /Another window took the keyboard/)
+  assert.equal(keys, 3)
+  // The last letter may open one. Then nothing is missing.
+  ;[keys, window] = [0, 7]
+  await hands.type('aaa', never)
+  assert.equal(keys, 3)
+})
+
+test('gives a field the keyboard by a click only where nothing else lies over it', async () => {
+  const clicks = []
+  const desktop = { hasPlaces: true, find: async () => ({ front: undefined }), running: async () => ['An unknown app', 'Notes'], click: async (point) => { clicks.push(point) } }
+  // A program that gives no field the keyboard when it is asked.
+  const tree = { focus: async () => false, toEnd: async () => undefined, neighbours: async () => [], hasKeyboard: async () => false }
+  const hand = openHand(/** @type {any} */ ({ desktop, tree, apps: { listed: async () => ['Mail'] } }))
+  const thing = { key: ':1.7/n/1', kind: 'text field', name: 'Title', area: { x: 0, y: 0, width: 10, height: 10 } }
+  await assert.rejects(hand.act({ do: 'focus', thing }, never), /doesn't take the keyboard/)
+  assert.deepEqual(clicks, [])
+  await hand.act({ do: 'focus', thing, point: { x: 5, y: 5 } }, never)
+  assert.deepEqual(clicks, [{ x: 5, y: 5 }])
+  // One name for all that nobody can tell apart is no name to allow.
+  assert.deepEqual(await hand.apps(), ['Notes', 'Mail'])
 })
 
 // ── The owner's hands on Wayland ──
