@@ -4,6 +4,7 @@ import { OfflineError, call, load } from './api.js'
 import { ask, buzz, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, selectRow } from './parts.js'
+import { workspacePart } from './workspace.js'
 
 /** @type {Record<string, string>} */
 const CHOICES = { allow: 'Always', ask: 'Ask', deny: 'Never' }
@@ -34,7 +35,7 @@ export function permissionsPage(isClosed) {
       h('p.note', {}, 'A few dangerous commands stay blocked either way.')),
       group('Your own choice for each kind of step', groups.map((/** @type {any} */ item) => selectRow({
         title: item.label,
-        options: [['', `${t('As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES)],
+        options: [['', `${t('As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
         value: item.isOwn ? item.choice : '',
         change: value => call('/api/nyx/policy', { id: item.id, choice: value }),
       })), { note: 'What you choose here stays when you take another preset. Always: she does it without asking. Ask: she shows you the exact step first. Never: she can\'t do it.' }),
@@ -49,5 +50,5 @@ export function permissionsPage(isClosed) {
     }
   }
   void refresh()
-  return [body]
+  return [body, workspacePart(isClosed)]
 }

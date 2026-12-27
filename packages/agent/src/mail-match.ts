@@ -3,11 +3,22 @@
  * @module @nyx-os/agent/mail-match
  */
 
+/** One that came since the last look. */
+export interface NewMail {
+  readonly id: string
+  readonly from: string
+  readonly address: string
+  readonly subject: string
+  readonly when: string
+  readonly account?: string
+  readonly text: string
+}
+
 /** What she needs of the owner's mail accounts. They live in `@nyx-os/forge`, which doesn't know this package. */
 export interface MailSource {
   readonly accounts: {
     list(): readonly { readonly id: string, readonly hasMail: boolean }[]
-    newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly { readonly from: string, readonly address: string, readonly subject: string }[] }>
+    newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly NewMail[] }>
   }
   listDrafts?(status?: 'rejected'): readonly DraftNews[]
 }

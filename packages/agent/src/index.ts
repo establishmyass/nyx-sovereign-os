@@ -42,9 +42,6 @@ export {
   isBinaryDocument,
   parseCsvRows,
   readZipEntries,
-  wrapSandboxedCommand,
   type ExtractedDocument,
-  type PathConfinementMode,
-  type SandboxMode,
   type WorkspaceFile,
 } from '@nyx-os/workspace'

@@ -72,6 +72,7 @@ export interface ScheduledTaskRecord {
   readonly prompt: string
   readonly scheduleKind: ScheduleKind
   readonly trigger?: PlanTrigger
+  /** All that she may use when it runs, because whoever planned it could use no more. */
   readonly cronExpr?: string
   readonly timezone: string
   readonly intervalMs: number

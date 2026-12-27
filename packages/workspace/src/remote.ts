@@ -8,18 +8,21 @@ import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { request, type IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
 import { basename, join } from 'node:path'
-import { PassThrough, Readable, Transform } from 'node:stream'
+import { PassThrough, Readable, Transform, type Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { isInsidePath, readFrames, writeFrames } from './door/frames.ts'
 import { END, OUT, readParts, writeWanted, type Wanted } from './door/line.ts'
 import { keepWorkspaceFiles } from './files.ts'
-import type { DoorStatus, JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile } from './types.ts'
+import type { DoorStatus, InsideAddress, JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile, WorkspaceView } from './types.ts'
 
 const MAX_ANSWER = 8_000_000
 /** How long the app believes what the container said about itself. */
 const FRESH_MS = 45_000
 const LOOK_MS = 15_000
+/** So many programs can come to the app at the same moment without waiting for a line. */
+const LINES_IN_WAIT = 4
+const MOST_LINES = 100
 /** The containers come from one image build, so this file is at the same place in hers. */
 const TAKE_FILES = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './door/take-files.ts' : './door/take-files.js', import.meta.url))
 
@@ -148,7 +151,7 @@ export class DoorWorkspace implements Workspace {
         const said = JSON.parse((await readAll(await this.ask({ socket: 'keeper', path: '/status', timeoutMs: 5000 }), 1_000_000)).toString('utf8')) as Partial<DoorStatus>
         this.last = {
           at: Date.now(),
-          status: { isSeparate: said.isSeparate === true, problem: String(said.problem ?? '').slice(0, 500), boot: String(said.boot ?? '').slice(0, 100), freeBytes: Number(said.freeBytes) || 0, packages: Array.isArray(said.packages) ? said.packages.slice(0, 2000).map(String) : [] },
+          status: { isSeparate: said.isSeparate === true, problem: String(said.problem ?? '').slice(0, 500), boot: String(said.boot ?? '').slice(0, 100), freeBytes: Number(said.freeBytes) || 0, packages: Array.isArray(said.packages) ? said.packages.slice(0, 2000).map(String) : [], inward: Number(said.inward) || 0 },
         }
       } catch {
         this.last = undefined
@@ -160,6 +163,8 @@ export class DoorWorkspace implements Workspace {
   get status(): DoorStatus | undefined { return this.last !== undefined && Date.now() - this.last.at < FRESH_MS ? this.last.status : undefined }
 
   isSeparate(): boolean { return this.status?.isSeparate === true }
+
+  describe(): WorkspaceView { return { kind: 'container', problem: this.status?.problem ?? 'It doesn\'t answer right now.' } }
 
   private async work(ask: Omit<Ask, 'socket'>): Promise<IncomingMessage> {
     if (this.status === undefined) await this.look()
@@ -209,8 +214,35 @@ export class DoorWorkspace implements Workspace {
     if (answer.statusCode !== 200) throw new Error('Her workspace couldn\'t remove what this program kept. Try it again in a minute.')
   }
 
-  private async line(): Promise<Socket> {
-    const answer = await this.ask({ socket: 'keeper', method: 'POST', path: '/program', timeoutMs: 15_000, isLine: true })
+  /** The app opens each line itself and leaves it there, because nothing leads from there to here. */
+  serveInside(answer: (line: Duplex) => void): InsideAddress | undefined {
+    const port = this.status?.inward ?? 0
+    if (port === 0) return undefined
+    let isOver = false
+    const open = new Set<Socket>()
+    const offer = async (): Promise<void> => {
+      while (!isOver) {
+        // A program that only opens lines must not take every one that the app can have.
+        const line = open.size >= MOST_LINES ? undefined : await this.line('/inward').catch(() => undefined)
+        if (line === undefined) { await new Promise((again) => { setTimeout(again, 2000).unref() }); continue }
+        open.add(line)
+        line.once('close', () => { open.delete(line) })
+        line.on('error', () => undefined)
+        const first = await new Promise<Buffer | undefined>((heard) => { line.once('data', heard); line.once('close', () => { heard(undefined) }); if (isOver) line.destroy() })
+        if (first === undefined) continue
+        // Whoever answers has to listen before the first words come once more.
+        line.pause()
+        answer(line)
+        line.unshift(first)
+        line.resume()
+      }
+    }
+    for (let i = 0; i < LINES_IN_WAIT; i += 1) void offer()
+    return { address: `http://127.0.0.1:${port}`, close: () => { isOver = true; for (const line of open) line.destroy() } }
+  }
+
+  private async line(path = '/program'): Promise<Socket> {
+    const answer = await this.ask({ socket: 'keeper', method: 'POST', path, timeoutMs: 15_000, isLine: true })
     if (answer.statusCode !== 101) { answer.destroy(); throw new WorkspaceAwayError(`its answer was ${answer.statusCode ?? 0}`) }
     return answer.socket
   }

@@ -33,7 +33,7 @@ export { AbilityRegistry, HOW_TO_SWITCH, offerAbility, putFirst, readSlotOrder, 
 export { Refusal, Slot, type FirstAnswer, type OwnersKey, type SlotMaker, type SlotOptions, type Trouble } from './slots.ts'
 export { KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type ChangedBy, type Gone, type Version } from './versions.ts'
 export { WayOutError, askRouter, lookUpThrough, openLine, readWayOut, withReasons, type WayOut } from './way-out.ts'
-export { guardedFetch, isBlockedPrivateIp, isHostersOwn, isLocalHost, type GuardedRequest } from './guarded-fetch.ts'
+export { guardedFetch, guardedLookup, isBlockedPrivateIp, isHostersOwn, isLocalHost, type GuardedRequest } from './guarded-fetch.ts'
 export { DOMAIN_SETTING, chosenDomain, parseDomain, publicAddress } from './address.ts'
 export {
   SystemPromptRegistry,

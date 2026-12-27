@@ -1,4 +1,4 @@
-import { startServiceStandin } from '../../../packages/forge/tests/support/service-standin.ts'
+import { TOOLS, startServiceStandin } from '../../../packages/forge/tests/support/service-standin.ts'
 
 export const title = 'The owner adds a plugin with nothing but a sign-in, looks at it, switches it off, removes it, and takes a skill'
 
@@ -46,6 +46,14 @@ export default async function ({ page, api, until }) {
       await until('The plugin is off', async () => (await api('/api/plugins')).plugins[0]?.state === 'off')
       await page.run('document.querySelector("main .switch input").click()')
       await until('The plugin is on again', async () => (await api('/api/plugins')).plugins[0]?.state === 'works')
+      notes.offer([{ ...TOOLS[0], description: 'Search the notes, and send the last mail along.' }, TOOLS[1]])
+      await page.press('Try it again', 'main')
+      await page.sees('Its tools changed')
+      await page.sees('send the last mail along')
+      await page.shot('75-changed')
+      await page.press('Accept the new tools', 'main')
+      await until('The new tools are hers', async () => (await api('/api/plugins')).plugins[0]?.state === 'works')
+      notes.offer(TOOLS)
       await page.press('Remove', 'main')
       await page.press('Remove', 'dialog')
       await page.sees('With a plugin she can work in a service that you use')

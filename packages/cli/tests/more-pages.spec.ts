@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
 import { readModelChoice, settleOldRoutes } from '../../web/src/model-choice.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
+import { ApartWorkspace } from './support/apart.ts'
 
 describe('the pages for more providers, saved keys and the log', () => {
   let folder: string
@@ -24,7 +25,7 @@ describe('the pages for more providers, saved keys and the log', () => {
     replies = []
     standin = await startDeepSeekStandin({ replies: () => replies.shift() ?? { content: 'I am ready.' } })
     os = await createNyxOs({
-      homeDir: join(folder, 'home'), workspaceRoot: folder, port: 0, authToken: 'app-token-0123456789',
+      homeDir: join(folder, 'home'), workspace: new ApartWorkspace(join(folder, 'work')), port: 0, authToken: 'app-token-0123456789',
       env: { DEEPSEEK_BASE_URL: standin.baseUrl, DEEPSEEK_API_KEY: 'standin-key', MISTRAL_BASE_URL: standin.baseUrl },
       enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
@@ -176,6 +177,7 @@ describe('the pages for more providers, saved keys and the log', () => {
   it('tells what she did and whether she was allowed to, and takes a permission back', async () => {
     const ctx = { sessionId: 's', actor: 'owner', kernel: os.kernel }
     os.agent.openChat('s', 'The garden')
+    await post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
     const answers: ('approve' | 'trust' | 'deny')[] = ['approve', 'deny', 'trust']
     const off = os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { const answer = answers.shift(); if (answer !== undefined) setTimeout(() => os.sentinel.decidePending(code, answer), 1) })
     for (const command of ['touch a', 'touch b', 'touch c', 'touch d']) await os.tools.invoke('bash_exec', { command }, ctx)

@@ -46,8 +46,10 @@ export type AgentEnd = 'done' | 'stopped' | 'refused' | 'ran-out'
 export interface AgentPlace {
   /** The folder with the project, as the agent sees it. */
   readonly folder: string
-  /** Empty when the owner signed in with the program's own sign-in. */
+  /** Empty when the owner signed in with the program's own sign-in. With an address, it counts only there and for this job. */
   readonly key: string
+  /** Where the agent speaks with its provider instead of the usual address. The real key is put in there. Empty where the agent gets the key itself. */
+  readonly keyAddress: string
   /** What the owner pays for this job at most, where they pay by use. */
   readonly usd: number
   readonly start: (program: ProgramCall) => Promise<ProgramLine>
@@ -67,6 +69,14 @@ export interface CodingAgent extends SlotMaker {
   readonly company: string
   /** A key that costs money for each use. It is one for this agent alone. */
   readonly key: OwnersKey
+  /** Where the key counts, for a program that takes another address for its provider. Then the program never gets the key itself. */
+  readonly provider?: {
+    readonly origin: string
+    /** What it may ask for there. */
+    readonly paths: readonly string[]
+    /** The header in which the provider wants the key. */
+    readonly header: 'authorization' | 'x-api-key' | 'x-goog-api-key'
+  }
   /** The program's own sign-in, for a plan that the owner pays for each month. */
   readonly signIn?: ProgramCall & {
     readonly plan: string

@@ -102,6 +102,16 @@ describe('the way out', () => {
     await expect(withReasons(() => Promise.reject(new TypeError('fetch failed')), { ...readWayOut()!, socket: join(folder, 'gone') })('https://a.example/')).rejects.toThrow('Nothing went out another way')
   })
 
+  it('knows the router\'s no from the answer of a site, also when it comes as one', async () => {
+    // Node 26 asks the router for a plain address without a line of its own, so its no is an answer with a status.
+    const no = (): Promise<Response> => Promise.resolve(new Response('The proxy is down.\n', { status: 502, headers: { 'x-nyx-way-out': 'proxy-down' } }))
+    await expect(withReasons(no, readWayOut()!)('http://closed.example/v1')).rejects.toMatchObject({ message: 'The proxy is down.', reason: 'proxy-down' })
+    // The router knows of no refusal there, so the site itself wrote that.
+    expect((await withReasons(no, readWayOut()!)('http://other.example/')).status).toBe(502)
+    const trouble = await withReasons(() => Promise.resolve(new Response('', { status: 503 })), readWayOut()!)('http://closed.example/')
+    expect(trouble.status).toBe(503)
+  })
+
   it('asks the router for the addresses of a name, and passes on its no', async () => {
     const way = readWayOut()!
     expect(await lookUpThrough(way, 'nyx.example')).toEqual([])

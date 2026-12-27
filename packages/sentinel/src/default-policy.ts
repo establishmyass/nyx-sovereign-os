@@ -96,6 +96,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     id: 'commands',
     label: 'Run commands on the server',
     defaultAction: 'ask',
+    needsWalls: true,
     whenSeparate: { label: 'Run programs and change files in her workspace' },
     rules: [
       { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
@@ -111,12 +112,18 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
   },
   {
     id: 'files',
-    label: 'Change files outside her workspace',
+    label: 'Read and change files outside her workspace',
     defaultAction: 'ask',
+    needsWalls: true,
     // Outside of it there is only the system of her own container.
     whenSeparate: 'hidden',
-    rules: [{ toolPattern: '^fs_(?:write|edit)$', pathOutsideWorkspace: 'path' }],
-    reason: 'She wants to change a file outside her workspace.',
+    rules: [
+      { toolPattern: '^fs_(?:write|edit)$', pathOutsideWorkspace: 'path' },
+      { toolPattern: '^fs_(?:read|list|search)$', readsOutside: 'path' },
+      { toolPattern: '^data_query$', readsOutside: 'filePath' },
+      { toolPattern: '^git_ops$', readsOutside: 'cwd' },
+    ],
+    reason: 'She wants to look at or change something outside her workspace.',
   },
   {
     id: 'tools',
@@ -220,19 +227,20 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
   const presetId = typeof settings.get('autonomyPreset') === 'string' ? String(settings.get('autonomyPreset')) : ''
   const preset = resolveAutonomyPreset(presetId)
   const mayGo = settings.get('outsideSteps') === 'go'
-  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate }) => {
+  return DEFAULT_POLICY_GROUPS.map(({ id, label, defaultAction, isOutside, isHidden, whenSeparate, needsWalls }) => {
     const hers = isSeparate ? whenSeparate : undefined
     const isOpen = hers !== undefined || (isOutside === true && mayGo)
-    const presetChoice = isHidden === true ? undefined
-      // Without a container around them, commands reach everything that is the owner's.
-      : preset?.id === 'approve-for-me' && id === 'commands' && !isSeparate ? 'ask' : preset?.policy[id]
+    const presetChoice = isHidden === true ? undefined : preset?.policy[id]
+    const mayAlways = isHidden !== true && (isSeparate || needsWalls !== true)
+    const wanted = own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction)
     return {
       id,
       label: typeof hers === 'object' ? hers.label : label,
-      choice: hers === 'hidden' ? 'allow' : own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction),
+      choice: hers === 'hidden' ? 'allow' : wanted === 'allow' && !mayAlways && needsWalls === true ? 'ask' : wanted,
       isOutside: isOutside === true,
       isOwn: own[id] !== undefined,
       isHidden: isHidden === true || hers === 'hidden',
+      mayAlways,
     }
   })
 }
