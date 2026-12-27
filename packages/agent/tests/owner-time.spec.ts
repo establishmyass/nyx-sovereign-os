@@ -13,9 +13,10 @@ describe('the owner\'s clock', () => {
     ownerTime(0, 'Asia/Tokyo')
     const made = vi.spyOn(Intl, 'DateTimeFormat')
     for (let at = 0; at < 500; at += 1) ownerTime(at * 60_000, 'Asia/Tokyo')
-    expect(isTimeZone('Asia/Tokyo')).toBe(true)
-    expect(made).toHaveBeenCalledTimes(1)
+    const isKnown = isTimeZone('Asia/Tokyo')
+    const { length } = made.mock.calls
     made.mockRestore()
+    expect([isKnown, length]).toEqual([true, 1])
   })
 
   it('names the next days with their weekdays, on the owner\'s calendar', () => {

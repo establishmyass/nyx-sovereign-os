@@ -29,7 +29,8 @@ describe('a second Nyx on the same computer', { timeout: 20_000 }, () => {
   })
 
   it('keeps the history of her memory also when --home names a folder from where the owner stands', async () => {
-    const { said } = await run(['memory', 'status'], undefined, false)
-    expect(said).toContain('Git keeps its history there.')
+    const { said, other } = await run(['memory', 'status'], undefined, false)
+    expect(said).toContain(`Her memory is in ${join(other, 'memory')}: `)
+    expect(existsSync(join(other, 'memory', '.git')), said).toBe(true)
   })
 })
