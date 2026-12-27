@@ -13,7 +13,7 @@ export function followUp({ memory, options }: AgentParts, { req, session, helper
   if (!isOwners || memory === undefined) return
   if (!hasRemembered && options.autoCaptureMemory !== false) {
     for (const item of extractCompanionSignals(req.message)) {
-      void memory.rememberAsync({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }).catch(() => undefined)
+      try { memory.remember({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }) } catch { /* It is too long, or holds a password. */ }
     }
   }
   if (!hasLearned && helper === undefined) {

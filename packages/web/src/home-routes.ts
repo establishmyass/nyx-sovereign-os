@@ -34,8 +34,10 @@ function rememberDocument(memory: NyxMemoryService, payload: JsonBody): { filena
   const chunks: string[] = []
   for (let i = 0; i < clean.length && chunks.length < 12; i += 1500) chunks.push(clean.slice(i, i + 1500))
   const slug = filename.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').slice(0, 48)
-  chunks.forEach((chunk, i) => {
-    memory.remember({ key: `kb:${slug}:${i + 1}`, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, pinned: false, source: 'kb-ingest' }, OWNER)
+  memory.together(() => {
+    chunks.forEach((chunk, i) => {
+      memory.remember({ key: `kb:${slug}:${i + 1}`, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, pinned: false, source: 'kb-ingest' }, OWNER)
+    })
   })
   return { filename, documentKind: kind, chars: clean.length, chunksStored: chunks.length }
 }
@@ -81,7 +83,6 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
           return {
             chats: agent().listSessions(200).filter(isChat).slice(0, 80).map(session => showChat(session, open)),
             helpers: agent().listTeammates().map(({ id, name, personaPrompt }) => ({ id, name, job: personaPrompt, look: lookOf(memory(), id) })),
-            earlier: memory().getPersona().earlier?.label ?? '',
             waiting: (kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals().length ?? 0) + (kernel.get<NyxForgeService>('forge')?.listDrafts('pending').length ?? 0)
               + (kernel.get<NyxGoalsService>('goals')?.list().filter(goal => goal.status === 'asking').length ?? 0),
           }
@@ -95,7 +96,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       if (lines.length > MAX_LINES) throw new RequestError(`At most ${MAX_LINES} things at a time.`)
       const known = new Set(memory().listRecent(1000).map(({ content }) => content.toLowerCase()))
       const fresh = lines.filter(line => !known.has(line.toLowerCase()))
-      for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' }, OWNER)
+      memory().together(() => { for (const content of fresh) memory().remember({ category: 'knowledge', content, pinned: false, source: 'app-import', trustTier: 'owner-verified' }, OWNER) })
       return { count: fresh.length }
     }, 1_048_576),
     post('/api/memories/document', body => rememberDocument(memory(), body), MAX_DOCUMENT_BYTES),

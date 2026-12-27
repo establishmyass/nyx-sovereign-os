@@ -115,7 +115,13 @@ She can't make a rule up: each one needs words that you wrote, or a step that we
 
 She thinks of fitting memories without looking for them. Under your message you can open "What she remembered" and see which ones. Under **Memory** you read, change, add and delete them.
 
-**Nothing is lost at once.** Open a memory and press "Earlier versions" to see what it said before, who changed it and when, and to bring it back. What you or she deleted stands under "Recently deleted" for 30 days. She doesn't see it there. "Delete for good" wipes it at once, also a single earlier version. Only the chat where you said it, and backups from before, still have the words. You can also just tell her that a change of hers was wrong.
+**Her memory is a folder of files** that you can open with any editor, in `memory` in her home folder (`~/.nyx-os`, or `/data/sovereign` with Docker). When you change a file, she notices it. A new file that ends in `.md`, in one of the folders there, becomes a memory. If Git is on her server, "What changed" shows every step, and you can take one back or make all of it like it was on that day. `nyx memory rebuild` reads all files anew.
+
+**Everybody in the family knows it,** she and all helpers, unless you or she says that something is only for one or a few of them. You set that in the memory itself. When you tell a helper how to work, or what to call you, that counts for this helper alone.
+
+**Nothing is lost at once.** Open a memory and press "Earlier versions" to see what it said before, who changed it and when, and to bring it back. What you or she deleted stands under "Recently deleted" for 30 days. She doesn't see it there. "Delete for good" wipes it at once, also a single earlier version. It goes from the history of the folder too. Only the chat where you said it, and backups from before, still have the words. You can also just tell her that a change of hers was wrong.
+
+**Search by meaning** is off at first: she compares words, and nothing leaves your server for that. When you choose OpenAI or a server of your own there, she also finds what says the same in other words. That service then reads every memory and every search.
 
 **Import memories** takes the memories of another assistant, one on each line, or a document. You see each line before she keeps it.
 

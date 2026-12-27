@@ -21,6 +21,7 @@ import { AUTONOMY_PRESETS, DEFAULT_POLICY_GROUPS, readOwnChoices } from '@nyx-os
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
 import { CHOICE_IDS, OUTSIDE_SETTING, PLUGIN_PICKS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, thinksWith, tiersOf, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 import { readDailyLimit } from './daily-limit.ts'
+import { memoryPlaces } from './her-memory.ts'
 import { Questions, SetupStopped, WentBack } from './setup-questions.ts'
 import { GO_BACK, renderBanner, renderStepHeader, renderSummaryBox, style } from './setup-tui.ts'
 
@@ -124,7 +125,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const agentName = vault.resolve('SOVEREIGN_AGENT_NAME')
   const ownerTitle = vault.resolve('SOVEREIGN_OWNER_TITLE')
   const memory = await kernel.mount(new NyxMemoryService({
-    path: join(state, 'memory.sqlite'),
+    ...memoryPlaces(homeDir),
     initialPersona: {
       ...(agentName === undefined ? {} : { agentName }),
       ...(ownerTitle === undefined ? {} : { ownerTitle }),

@@ -22,6 +22,8 @@ export interface JobOptions {
   readonly confinementMode?: PathConfinementMode
   /** What programs see of the settings of this computer. */
   readonly env?: NodeJS.ProcessEnv
+  /** The folder with her memory, where these tools have no business. */
+  readonly memory?: string
 }
 
 type Args = Readonly<Record<string, unknown>>
@@ -91,7 +93,7 @@ export class WorkspaceJobs {
 
   private place(value: unknown, otherwise = '.'): string {
     const path = text(value) || otherwise
-    return assertSafeFilePath(resolve(this.options.root, path), this.options.root, this.options.confinementMode ?? 'open')
+    return assertSafeFilePath(resolve(this.options.root, path), this.options.root, this.options.confinementMode ?? 'open', this.options.memory)
   }
 
   async run(job: JobName, args: Args, signal?: AbortSignal): Promise<unknown> {
@@ -108,7 +110,7 @@ export class WorkspaceJobs {
         const most = Math.max(1, Math.min(200, Number(args.maxHits ?? 50) || 50))
         return {
           path,
-          hits: searchFolder(path, String(args.query ?? ''), most, candidate => assertSafeFilePath(candidate, this.options.root, confinement)),
+          hits: searchFolder(path, String(args.query ?? ''), most, candidate => assertSafeFilePath(candidate, this.options.root, confinement, this.options.memory)),
         }
       }
       case 'git_ops': return doGit(this.place(args.cwd), args, this.env, signal)
