@@ -10,7 +10,7 @@ on:
       NYX_ANDROID_KEY_PASSWORD:
         required: false
   push:
-    branches: [main, 'feat/new-core']
+    branches: [main, 'nyx/**']
     paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
   pull_request:
     paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
