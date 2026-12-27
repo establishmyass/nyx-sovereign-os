@@ -65,7 +65,7 @@ export function wallsAround(bwrap: string, { folder, own, folders = [], run, has
     if (about !== undefined) words.push(...about.isSymbolicLink() ? ['--symlink', readlinkSync(path), path] : ['--ro-bind', path, path])
   }
   for (const name of FROM_ETC) words.push('--ro-bind-try', `/etc/${name}`, `/etc/${name}`)
-  for (const name of ['passwd', 'group', 'hosts']) words.push('--ro-bind', join(run, 'etc', name), `/etc/${name}`)
+  for (const name of ['passwd', 'group', 'hosts', 'gitconfig']) words.push('--ro-bind', join(run, 'etc', name), `/etc/${name}`)
   for (const path of [...ofNode(), PACKAGES]) words.push('--ro-bind', path, path)
   for (const { path, mayChange } of folders) words.push(mayChange ? '--bind' : '--ro-bind', path, path)
   for (const path of own) words.push('--bind', path, path)
