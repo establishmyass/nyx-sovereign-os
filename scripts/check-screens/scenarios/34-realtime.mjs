@@ -68,6 +68,12 @@ export default async function ({ page, api, until }) {
         }, 100)
         return source
       }
+      // Match the synthetic microphone with its own permission state. The host's real
+      // microphone remains unavailable, including on headless Linux without devices.
+      const original = navigator.permissions.query.bind(navigator.permissions)
+      const permission = window.micAccess = Object.assign(new EventTarget(), { state: 'granted' })
+      navigator.permissions.query = descriptor => descriptor.name === 'microphone'
+        ? Promise.resolve(permission) : original(descriptor)
       navigator.mediaDevices.getUserMedia = async () => window.microphone = sound()
       window.messages = []
       // Construct both session descriptions with Chromium. The in-process data channel records exactly
@@ -121,6 +127,15 @@ export default async function ({ page, api, until }) {
     await until('The first shared frame', () => page.run('messages.length === 2'))
     await page.press('Hang up')
     await until('Stopped all media', () => page.run('!screenSource.active && !microphone.active && channel.readyState === "closed"'))
+    await page.run(`void import('/app/js/voice-call.js').then(({ startCall }) => startCall('main'))`)
+    await page.press('Direct call')
+    await until('A new direct call', () => page.run('channel.readyState === "open" && microphone.active'))
+    await page.press('Preview screen')
+    await page.sees('Local preview only')
+    await page.run(`micAccess.state = 'denied'; micAccess.dispatchEvent(new Event('change'))`)
+    await until('Revoking microphone access stops the call and preview', () => page.run('!screenSource.active && !microphone.active && channel.readyState === "closed"'))
+    await page.run(`micAccess.state = 'granted'; micAccess.dispatchEvent(new Event('change'))`)
+    if (await page.run('microphone.active || screenSource.active || channel.readyState !== "closed"')) throw new Error('Capture restarted without a user gesture.')
     await page.run(`window.nyxDesktop = { openInBrowser: (...args) => { window.handoff = args } }; void import('/app/js/voice-call.js').then(({ startCall }) => startCall('main'))`)
     await page.press('Open in browser')
     await until('The browser receives no session information', () => page.run('window.handoff?.length === 0'))
@@ -129,7 +144,7 @@ export default async function ({ page, api, until }) {
     await until('Pending microphone permission', () => page.run('typeof window.grant === "function"'))
     await page.run(`window.dispatchEvent(new Event('nyx:hidden')); window.grant()`)
     await until('Late permissions cannot restart a hidden call', () => page.run('!microphone.active && channel.readyState === "closed"'))
-    if (opened !== 1) throw new Error('Expected a single call.')
+    if (opened !== 2) throw new Error('Expected a single call.')
   } finally {
     await page.run('window.other?.close()').catch(() => undefined)
     service.closeAllConnections()

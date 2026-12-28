@@ -4,14 +4,18 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { extractFields } from '../../packages/agent/dist/index.js'
-import fieldsByTask from './fields.json' with {type:'json'}
+import releaseFields from './fields.json' with {type:'json'}
 import { workflow } from './workflow.mjs'
-import { packet, cases } from './cases.mjs'
+import * as release from './cases.mjs'
+import * as operations from './operations.mjs'
 import { answerOf } from '../try-day/week-checks.mjs'
 import { configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
 const {values} = parseArgs({options:{
-  structured:{type:'boolean'}, workflows:{type:'boolean'}, live:{type:'boolean'}, neon:{type:'boolean'}, out:{type:'string'}, 'limit-usd':{type:'string'}, sample:{type:'boolean'},
+  operations:{type:'boolean'}, structured:{type:'boolean'}, workflows:{type:'boolean'}, live:{type:'boolean'}, neon:{type:'boolean'}, out:{type:'string'}, 'limit-usd':{type:'string'}, sample:{type:'boolean'},
 }})
+if (values.operations && (!values.structured || values.sample || values.neon)) throw new Error('Use --operations with --structured and the full Flash manifest.')
+const { packet, cases } = values.operations ? operations : release
+const fieldsByTask = values.operations ? operations.fields : releaseFields
 const cap = Number(values['limit-usd'])
 if (!values.live || !values.out || !(cap > 0 && cap <= 6)) throw new Error('Use --live --limit-usd=1 --out=NEW_FILE. Optional --sample or --neon.')
 const config = configs(true)[values.neon ? 1 : 0]
@@ -25,7 +29,7 @@ const selected = values.sample ? cases.filter(t=>['runtime','phone','compatibili
 const tasks = values.workflows ? selected.filter(t=>t.kind==='multi') : selected
 const date = new Date().toISOString()
 const lanes = values.structured && values.workflows && !values.neon && !values.sample ? 3 : 1
-append({date, lanes, protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
+append({date, lanes, corpus:values.operations ? operations.id : 'release', protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
 const pending = new Map()
 let cursor = 0
 // Preserve the original manifest order. Each lane owns a fixed fraction of the hard cap.
@@ -52,7 +56,7 @@ async function runLane(index, cap) {
       provider.mount(os)
       os.router.setDailyBudget(cap-spent)
       if (values.workflows) {
-        const evidence = await workflow(os,join(homeDir,'workspace'),task,cap-spent,values.structured ? fieldsByTask[task.name] : undefined)
+        const evidence = await workflow(os,join(homeDir,'workspace'),task,cap-spent,values.structured ? fieldsByTask[task.name] : undefined, values.operations ? operations : release)
         const balance = os.router.dailySummary()
         spent+=balance.totalCostUsd
         const routed = provider.wire.length>0 && provider.wire.length===balance.totalCalls && provider.denied===0
@@ -65,7 +69,7 @@ async function runLane(index, cap) {
         let asks=0
         os.kernel.on('sentinel:approval-requested',()=>asks++)
         const reads = new Set()
-        os.tools.register({name:'release_read', description:'Read one public source for the release audit. Pass the document ID as source.',
+        os.tools.register({name:'release_read', description:values.operations ? 'Read one fictional operations document. Pass the document ID as source.' : 'Read one public source for the release audit. Pass the document ID as source.',
           parameters:{source:{type:'string',required:true,enum:task.sources}},touches:[],
           execute:({source})=>{
             if (!task.sources.includes(source)) throw new Error('Not available in this assignment.')

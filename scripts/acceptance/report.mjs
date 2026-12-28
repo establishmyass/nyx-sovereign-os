@@ -2,10 +2,15 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
-import { cases } from './cases.mjs'
+import * as release from './cases.mjs'
+import * as operations from './operations.mjs'
 import { configs,routeOf } from '../try-day/week-provider.mjs'
 
 export function score([header,...rows]) {
+  const corpus = header.corpus ?? 'release'
+  if (corpus !== 'release' && corpus !== operations.id) throw new Error('Unknown or modified corpus')
+  if (corpus === operations.id && (header.structured !== true || header.route !== 'deepseek/deepseek-flash')) throw new Error('Invalid operations protocol')
+  const cases = corpus === 'release' ? release.cases : operations.cases
   const suite = header.suite ?? 'desk'
   if (!['workflow','desk'].includes(suite)) throw new Error('Unknown suite')
   const route = configs(true).find(c=>routeOf(c)===header.route && c.effort===header.effort)
@@ -37,7 +42,7 @@ export function score([header,...rows]) {
   const quality = whole && complete && Object.values(results).every(r=>r.passed/r.total>=r.threshold)
   const asks = measured ? sum('asks') : null
   const lowInterruption = suite==='workflow' && measured && asks*10 < header.tasks.length
-  return {suite,structured:header.structured===true,repairs:suite==='workflow' ? sum('repairs') : rows.filter(r=>r.repaired).length,transport,version:header.version,date:header.date,route:header.route,whole,complete,accounted,results,quality,
+  return {corpus,suite,structured:header.structured===true,repairs:suite==='workflow' ? sum('repairs') : rows.filter(r=>r.repaired).length,transport,version:header.version,date:header.date,route:header.route,whole,complete,accounted,results,quality,
     requests:sum('requests'),estimatedUsd:Number(sum('estimatedUsd').toFixed(9)),heldUsd:sum('heldUsd'),
     asks,blocked:sum('blocked'),scope,lowInterruption:suite==='workflow' ? lowInterruption : null,
     gatesMet:quality && accounted && transport && scope && (suite==='workflow' ? lowInterruption : measured && asks===0)}
