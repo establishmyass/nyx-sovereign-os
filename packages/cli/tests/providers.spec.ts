@@ -70,6 +70,22 @@ describe('every provider, with tools, in the whole program', () => {
     expect(await call('/api/models')).toMatchObject({recordOrigins:false,activity:{attempts:[]}})
   })
 
+  it('does not replace a manually split model selection when adding or rotating a provider key', async () => {
+    standin = await startOpenAi(() => ({ text: 'Ready.' }))
+    await boot({ OPENAI_BASE_URL: standin.url + '/v1' })
+    const route = 'deepseek/deepseek-flash'
+    os.router.useOnly(route, 'max')
+    os.router.setRoleRoute('coder', { primaryRoute: 'openai/gpt-6-luna', fallbackRoute: 'openai/gpt-6-luna', effort: 'high' })
+    const before = os.router.listRoleRoutes()
+    const candidate = { name: 'OPENAI_API_KEY', value: 'sk-test' }
+    for (const body of [candidate, { ...candidate, saveOnly: true, recipient: standin.url }]) {
+      expect(await call('/api/setup/key', body)).toMatchObject({ ok: true, step: { state: 'works' } })
+      expect(os.router.listRoleRoutes()).toEqual(before)
+      expect(os.router.resolveRolePlan('coordinator').primaryRoute).toBe(route)
+    }
+    expect(standin.asked).toHaveLength(2)
+  })
+
   it('OpenAI: saves the key in the setup, and works through a turn with tools', async () => {
     standin = await startOpenAi((body, index) => index === 0 ? { text: 'I am ready.' } : threeSteps(body, index - 1))
     await boot({ OPENAI_BASE_URL: `${standin.url}/v1` })
@@ -226,7 +242,7 @@ describe('every provider, with tools, in the whole program', () => {
     expect(await say('Hi again')).toBe('Hi.')
     const told = os.pulse.recentPulses(20).filter(({ title }) => title === 'An AI model can\'t be used')
     expect(told).toHaveLength(1)
-    os.router.setRoleRoute('coordinator', { primaryRoute: 'anthropic/claude-fable-5-2' })
+    os.router.setRoleRoute('coordinator', { primaryRoute: 'anthropic/claude-fable-5-2', fallbackRoute: 'anthropic/claude-sonnet-5-6' })
     expect(await say('Hi')).toBe('Hi.')
     expect(os.pulse.recentPulses(20).filter(({ body }) => body.includes('30-day data retention'))).toHaveLength(1)
     await call('/api/nyx/model', { provider: 'anthropic', choice: 'best' })

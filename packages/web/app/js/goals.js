@@ -18,11 +18,22 @@ export function tellGoal(goal, decision = 'amend') {
   const resume = decision === 'go-on'
   const checked = decision === 'checked'
   return ask({
-    title: goal.title, about: goal.why || goal.wish, action: checked ? label('I checked · Continue', '已核对，继续') : revise ? label('Request revision', '要求修订') : resume ? 'Go on' : 'Save',
-    fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: !resume, 'aria-label': 'Your answer', placeholder: checked ? label('What did you find? How should I continue?', '核对后发现了什么？下一步怎么做？') : resume ? 'Your answer, or leave it empty to let Nyx try again' : 'Anything to add?' })],
+    title: goal.title, about: goal.why || goal.wish, action: checked ? label('Save decision', '保存决定') : revise ? label('Request revision', '要求修订') : resume ? 'Go on' : 'Save',
+    fields: [
+      ...(checked ? [h('div', {}, h('label', { for: 'goal-resolution' }, label('What did you verify?', '核对结果')),
+        h('select', { id: 'goal-resolution', name: 'resolution' },
+          h('option', { value: 'hold' }, label('Still uncertain · Keep paused', '尚不确定，保持暂停')),
+          h('option', { value: 'applied' }, label('All took effect · Continue without repeating', '已核实全部生效，继续且不重做')),
+          goal.canRetry ? h('option', { value: 'retry' }, label('Did not take effect · Allow one identical retry', '已确认未执行，允许按原参数重试一次')) : ''),
+        h('p.note', {}, label('Check the destination and pending drafts first. Existing permissions still apply.', '请先检查目标端和待审批的草稿。仍需通过现有权限检查。')))] : []),
+      h('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: !resume && !checked, 'aria-label': 'Your answer', placeholder: checked ? label('Optional note', '备注（可选）') : resume ? 'Your answer, or leave it empty to let Nyx try again' : 'Anything to add?' }),
+    ],
     submit: async form => {
-      const saved = await decide(goal, decision, { answer: form.get('answer') })
-      if (held(saved)) toast(label('Saved. Work stays paused at the limit.', '已保存。额度受限，任务仍暂停。'))
+      // Older servers treated arbitrary text in "checked" as permission to resume.
+      const saved = await decide(goal, checked ? 'resolve-receipt' : decision, { answer: form.get('answer'), ...(checked ? { resolution: form.get('resolution') } : {}) })
+      if (saved.question === 'delivery') toast(label('Still paused. No retry authorized.', '仍在暂停，未授权重试。'))
+      else if (held(saved)) toast(label('Saved. Work stays paused at the limit.', '已保存。额度受限，任务仍暂停。'))
+      else if (checked) toast(label('Decision saved', '决定已保存'))
       else if (!resume) toast(label('Instructions saved', '已保存补充要求'))
     },
   })

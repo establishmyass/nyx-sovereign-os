@@ -4,6 +4,7 @@
  */
 
 import { GoalChanges } from './changes.ts'
+import { GoalReviews } from './reviews.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { openPrivateDatabase, atOnce } from '@nyx-os/kernel'
@@ -24,6 +25,7 @@ export type GoalChange = { -readonly [Key in keyof typeof COLUMNS]?: Goal[Key] }
 
 export class GoalStore {
   readonly changes: GoalChanges
+  readonly reviews: GoalReviews
   private readonly db: DatabaseSync
 
   constructor(path: string) {
@@ -87,6 +89,7 @@ export class GoalStore {
       END;
     `)
     this.changes = new GoalChanges(this.db)
+    this.reviews = new GoalReviews(this.db)
   }
 
   finishTurn(id: string): void {
@@ -163,7 +166,7 @@ export class GoalStore {
 
   /** Recovery must not lose an unfinished send behind the short, user-facing event window. */
   unfinished(id: string): GoalEvent[] {
-    return this.db.prepare(`SELECT n, at, kind, text FROM goal_events WHERE goal_id=? AND kind IN ('began','checked','receipt-wait')
+    return this.db.prepare(`SELECT n, at, kind, text FROM goal_events WHERE goal_id=? AND kind IN ('began','resolution','receipt-wait')
       AND n > (SELECT coalesce(max(n), 0) FROM goal_events WHERE goal_id=? AND kind='ended') ORDER BY n`)
       .all(id, id) as unknown as GoalEvent[]
   }

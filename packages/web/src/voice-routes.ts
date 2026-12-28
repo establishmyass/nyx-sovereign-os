@@ -1,6 +1,6 @@
 /** Speech settings, private transcription and progressive audio playback. */
 import { once } from 'node:events'
-import type { ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { acceptsSpeechKey, OWN_SERVER, SPEECH_KEY, SPEECH_MODEL, SPEECH_VOICE, type NyxVoiceService } from '@nyx-os/voice'
 import { realtimeStatus, registerRealtimeRoutes } from './realtime-routes.ts'
@@ -19,8 +19,19 @@ const { revision, revoke } = voiceRevisions([
 
 function checkAccess(kernel: NyxKernel, body: JsonBody): Revision {
   const current = revision(kernel)
-  if (current.id !== body.revision) throw new RequestError('Speech settings changed. Please start a new call.', 409)
+  if (current.id !== body.revision) throw new RequestError('Voice access expired. Refresh the app and start a new call.', 409)
   return current
+}
+
+/** Check again after any asynchronous device lookup, before accepting a spoken turn.
+ * The initial HTTP authentication may have been revoked while the request was waiting.
+ */
+export function checkSpokenRequest(kernel: NyxKernel, http: NyxHttpServer, req: IncomingMessage, body: JsonBody): void {
+  const principal = http.principalOf(req)
+  if (!principal || req.socket.destroyed || http.authenticate(req)?.id !== principal.id) {
+    throw new RequestError('Sign in again and start a new call.', 401)
+  }
+  checkAccess(kernel, body)
 }
 
 // One-shot dictation and playback still work independently of calls. Pin call traffic to
@@ -138,7 +149,8 @@ export function registerVoiceRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
               await checkVoiceComputer(kernel, text(body.sessionId), body.computerId)
             }
             if (closed.aborted) throw new RequestError('Call ended.', 409)
-            return { revision: checkAccess(kernel, body).id }
+            checkSpokenRequest(kernel, http, req, body)
+            return { revision: current.id }
           } finally { watchers-- }
         })
       },

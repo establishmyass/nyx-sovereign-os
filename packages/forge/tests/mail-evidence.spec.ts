@@ -67,6 +67,27 @@ describe('check a provider-side sent copy without a second submission', () => {
     expect(store.delivery.unresolved(step.sessionId)).toBe(false)
   })
 
+  it('holds a retry to the original payload and sender, even after a restart', () => {
+    const next = { ...step, sessionId: 'goal:goal_trial:turn:2', callId: '2:0' }
+    begin().attempt.checkSender!(nonce => 'original:' + nonce)
+    restart()
+    expect(store.delivery.retryable(step)).toBe(true)
+    expect(String(db.prepare('SELECT sender FROM delivery_steps').get()?.sender)).not.toContain('original')
+    expect(store.delivery.previous(next.sessionId, kind, payload)).toBe('unknown')
+    expect(store.delivery.previous(next.sessionId, kind, payload, step)).toBeUndefined()
+    expect(store.delivery.previous(next.sessionId, kind, { ...payload, to: 'other@example.invalid' }, step)).toBe('unknown')
+    expect(store.delivery.previous(next.sessionId, kind, payload, { ...step, callId: '1:1' })).toBe('unknown')
+    const draft = store.createDraft({kind, title:'test', target:'test', payload})
+    expect(store.claimDraft(draft.id,'nyx')).toBe(true)
+    const retry = store.delivery.start(next, draft.id, kind, payload, vault, step)!
+    expect(() => retry.checkSender!(() => '')).toThrow(/sender/)
+    expect(() => retry.checkSender!(nonce => 'new account:' + nonce)).toThrow(/sender/)
+    expect(() => retry.checkSender!(nonce => 'original:' + nonce)).not.toThrow()
+    retry.record('mail-accepted')
+    expect(db.prepare('SELECT sender FROM delivery_steps WHERE session=?').get(next.sessionId)?.sender).toBe('')
+    expect(store.delivery.previous(next.sessionId, kind, payload, step)).toBe('same')
+  })
+
   it('never borrows evidence, even between two calls on the same goal and credentials',async () => {
     const second = {...step,callId:'1:1'}
     begin().attempt.prepareMail(evidence)

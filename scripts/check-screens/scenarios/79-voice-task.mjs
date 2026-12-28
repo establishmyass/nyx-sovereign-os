@@ -20,7 +20,8 @@ export default async function ({ page, api, answer, until, home }) {
   const dialog = 'dialog.call[open]'
   const visible = text => until(text, () => page.run(`document.querySelector('${dialog}')?.innerText.includes(${JSON.stringify(text)})`))
   try {
-    const rejected = await api('/api/messages', { sessionId: 'app-test', text: 'Test offline computer', spoken: true, computerId: 'missing' }).catch(error => error.message)
+    const { voice } = await api('/api/voice/access', { start: true })
+    const rejected = await api('/api/messages', { sessionId: 'app-test', text: 'Test offline computer', spoken: true, revision: voice.taskRevision, computerId: 'missing' }).catch(error => error.message)
     if (typeof rejected !== 'string' || !rejected.includes('offline or unavailable')) throw new Error('A missing computer did not fail closed.')
     await page.size('phone')
     await page.open('/settings?page=computers')

@@ -76,6 +76,8 @@ export interface LlmStreamRequest {
   readonly sourceKinds?: readonly ('tool' | LlmAttachment['kind'])[]
   /** An explicit single-model selection never probes alternative model names. */
   readonly exactModel?: boolean
+  /** Router permission checked again just before each transmission, including retries. */
+  readonly mayDispatch?: () => boolean
   readonly fallbackRoute?: string
   readonly messages: readonly LlmMessage[]
   readonly systemPrompt?: string
@@ -85,7 +87,7 @@ export interface LlmStreamRequest {
   readonly maxBilledOutputTokens?: number
   readonly temperature?: number
   readonly reasoningEffort?: ReasoningEffort
-  readonly purpose?: 'interactive' | 'auxiliary'
+  readonly purpose?: 'interactive' | 'auxiliary' | 'transcription'
   readonly sessionId?: string
   readonly enablePromptCaching?: boolean
   readonly maxRetries?: number

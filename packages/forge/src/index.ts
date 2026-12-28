@@ -719,11 +719,13 @@ export class NyxForgeService extends BaseNyxService {
       draftId: id, status: 'waits for the owner', ...(problem === undefined ? {} : { problem }),
       say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.`,
     })
-    const previous = this.store.delivery.previous(sessionId, input.kind, input.payload)
+    const origin = input.kind === 'mail:send' && callId ? this.retryOrigin({ sessionId, callId, tool: 'mail_draft' }) : undefined
+    const previous = this.store.delivery.previous(sessionId, input.kind, input.payload, origin)
+    if (origin && previous) throw new ForgeValidationError('The original delivery no longer matches. No retry sent.')
     if (previous === 'same') return { alreadyAccepted: true, say: 'This goal already has a matching acceptance receipt. Nothing was sent again.' }
     if (previous === 'unknown') return waits(this.stageDraft(input, sessionId, bot, true), 'An earlier operation has no receipt. Verify it before approving another attempt.')
     // Asking the mail server takes a moment, so it comes only when the answer matters.
-    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input, sessionId, bot))
+    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input, sessionId, bot, !!origin))
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
     const step = callId ? { sessionId, callId, tool: input.kind === 'mail:send' ? 'mail_draft' : 'connector_execute' } : undefined
     const draft = await this.runDecision({ id: this.store.createDraft(input, bot).id, decision: 'approve', actor: 'nyx' }, step)
@@ -788,7 +790,7 @@ export class NyxForgeService extends BaseNyxService {
     if (parts.length === 2 && parts[0] && parts[1]) {
       try {
         const params = JSON.parse(effectiveJson) as Record<string, unknown>
-        const attempt = this.store.delivery.start(step, input.id, existing.kind, params, this.kernelRef?.get<CredentialsVault>('vault'))
+        const attempt = this.store.delivery.start(step, input.id, existing.kind, params, this.kernelRef?.get<CredentialsVault>('vault'), step && this.retryOrigin(step))
         // Preserve exactly what the owner approved if a transport accepts before the tool returns.
         if (attempt) this.store.updateDraftDecision(input.id, { status: 'approved', editedPayloadJson: effectiveJson, decidedBy: actor })
         const out = isOwnKind ? await this.runOwn(existing.kind, params, attempt) : await runProductivityConnector(
@@ -844,7 +846,7 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   private runOwn(kind: string, payload: Record<string, unknown>, attempt?: DeliveryAttempt): Promise<unknown> {
-    if (kind === 'mail:send') return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail)
+    if (kind === 'mail:send') return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail, attempt?.checkSender)
     if (kind === 'calendar:add') return this.accounts.addEvent(payload)
     if (kind === 'calendar:remove') return this.accounts.removeEvent(payload)
     throw new ForgeValidationError(`Nobody knows how to do "${kind}".`)
@@ -854,6 +856,13 @@ export class NyxForgeService extends BaseNyxService {
 
   unresolvedDelivery(sessionId: string, callId?: string): boolean {
     return this.store.delivery.unresolved(sessionId, callId)
+  }
+
+  retryableDelivery(step: DeliveryStep): boolean { return this.store.delivery.retryable(step) }
+
+  private retryOrigin({ sessionId, callId, tool }: DeliveryStep): DeliveryStep | undefined {
+    return this.kernelRef?.get<NyxService & { retryOrigin(session: string, call: string, tool: string): DeliveryStep | undefined }>('goals')
+      ?.retryOrigin?.(sessionId, callId, tool)
   }
 
   /** Called by recovery, never exposed as a tool. Fresh reads need the same still-enabled connection and permission. */

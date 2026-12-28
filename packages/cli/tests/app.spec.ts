@@ -315,7 +315,8 @@ describe('the app', { timeout: 15_000 }, () => {
     expect(heard.map(item => [item.path, item.auth])).toEqual([['/v1/audio/transcriptions', undefined], ['/v1/audio/speech', undefined]])
     expect(heard[0]?.body).toContain('voice.wav')
 
-    const { runId } = await post('/api/messages', { text: 'What is next?', sessionId: 's', spoken: true })
+    const { voice } = await post('/api/voice/access', { start: true })
+    const { runId } = await post('/api/messages', { text: 'What is next?', sessionId: 's', spoken: true, revision: voice.taskRevision })
     await until('she answers', () => os.agent.getRun(runId)?.status === 'done')
     expect(String(standin?.requests[0]?.messages[0]?.content)).toContain('Your answer is read aloud')
   })

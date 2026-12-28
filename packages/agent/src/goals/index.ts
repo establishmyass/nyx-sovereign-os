@@ -4,6 +4,8 @@
  */
 
 import type { FileChangeGuard } from '@nyx-os/workspace'
+import type { ToolPreExecuteRequest, ToolPreExecuteDecision } from '@nyx-os/kernel'
+import type { Resolution } from './reviews.ts'
 import { BaseNyxService, offerAbility, type AbilityRegistry, type Disposer, type NyxKernel, type NyxService, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
@@ -72,6 +74,11 @@ export class NyxGoalsService extends BaseNyxService {
     }
 
     this.disposers.push(
+      kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (req, next) => {
+        const decision = await next(req)
+        if (!decision.allow || work.allowStep(req.ctx.sessionId, req.ctx.callId, req.toolName, decision.args)) return decision
+        return { allow: false, args: decision.args, reason: 'An interrupted operation is protected. Do not repeat it or try another tool to carry it out.' }
+      }),
       // The setting of the owner still has the name from before.
       offerAbility(kernel, { id: 'projects', order: 85, name: 'Goals', about: 'Works on something bigger in the background until it is done, looks it over at the end, and tells you.', tools: /^goal_/, words: /\b(?:goals?|projects?|background|long job)\b|目标|项目|后台/ }),
       kernel.on<{ sessionId?: string, costUsd: number }>('router:usage', ({ sessionId, costUsd }) => { this.noteCost(sessionId, costUsd) }),
@@ -159,7 +166,11 @@ export class NyxGoalsService extends BaseNyxService {
   pause(id: string): Goal { return this.changed(this.on.work.pause(id)) }
   drop(id: string): Goal { return this.changed(this.on.work.drop(id)) }
   finish(id: string): Goal { return this.changed(this.on.work.finish(id)) }
-  checked(id: string, revision: number, words: string): Goal { return this.changed(this.on.work.checked(id, revision, words)) }
+  checked(id: string, revision: number, words: string, resolution?: Resolution): Goal { return this.changed(this.on.work.checked(id, revision, words, resolution)) }
+  canRetry(id: string): boolean { return this.on.work.canRetry(id) }
+  retryOrigin(session: string, call: string, tool: string): { sessionId: string, callId: string, tool: string } | undefined {
+    return this.on.store.reviews.origin(session, call, tool)
+  }
   setLimit(id: string, limitUsd: number, revision: number, limitTurns?: number): Goal {
     const held = this.kernelRef?.get<NyxRouterService>('router')?.goalSpend?.(id).heldUsd ?? 0
     return this.changed(this.on.work.setLimit(id, limitUsd, revision, limitTurns, held))

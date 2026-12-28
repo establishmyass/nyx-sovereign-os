@@ -22,14 +22,18 @@ describe('goals among everything else that she does', () => {
   let asked: { sessionId: string, toolName: string, code: string, expiresAt: number }[]
   const headers = { authorization: 'Bearer goal-token-0123456789' }
 
-  beforeEach(async () => {
-    folder = mkdtempSync(join(tmpdir(), 'nyx-goal-'))
-    model = await startDeepSeekStandin({ replies: request => answer(request) })
+  async function openHome(): Promise<void> {
     os = await createNyxOs({
       homeDir: join(folder, 'home'), workspaceRoot: join(folder, 'work'), port: 0, authToken: 'goal-token-0123456789',
       env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
     })
     await os.listen()
+  }
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-goal-'))
+    model = await startDeepSeekStandin({ replies: request => answer(request) })
+    await openHome()
     asked = []
     os.kernel.on<(typeof asked)[number]>('sentinel:approval-requested', (question) => { asked.push(question) })
   })
@@ -330,6 +334,80 @@ describe('goals among everything else that she does', () => {
     } finally { await Promise.all([smtp.close(), imap.close()]) }
   })
 
+  it.each(['applied', 'retry', 'permission revoked', 'changed arguments', 'lost twice'] as const)(
+    'requires a bound receipt after reviewing lost SMTP acceptance (%s)', async mode => {
+      const options: { acceptance: string | null } = { acceptance: null }
+      const smtp = await startSmtpStandin(options)
+      const imap = await startImapStandin()
+      try {
+        await os.forge.accounts.add({ provider: 'other', address: 'owner@example.invalid', password: 'app-pass',
+          imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}` })
+        const policy = os.kernel.require<SettingsStore>('settings')
+        policy.set('policy', { messages: 'allow' })
+        const { id } = os.goals.begin({ title: 'Delivery', wish: 'Send the itinerary to test@example.invalid' })
+        const mail = { to: 'test@example.invalid', text: 'One itinerary.' }
+        answer = () => use('mail_draft', mail)
+        expect((await os.goals.workOnce(id)).outcome).toBe('went-on')
+        expect(() => os.goals.finish(id)).toThrow()
+        expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+        expect(os.goals.canRetry(id)).toBe(true)
+        expect(os.goals.checked(id, os.goals.need(id).revision, 'Go on')).toMatchObject({ status: 'asking', question: 'delivery' })
+        expect((await os.goals.workOnce(id)).outcome).toBe('nothing-to-do')
+        expect(smtp.mails).toHaveLength(1)
+        if (mode !== 'lost twice') options.acceptance = '250 Kept'
+        os.goals.checked(id, os.goals.need(id).revision, '', mode === 'applied' ? 'applied' : 'retry')
+        if (mode === 'retry') {
+          await os.shutdown()
+          await openHome()
+        }
+        if (mode === 'permission revoked') policy.set('policy', { messages: 'ask' })
+        answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: done.' }
+          : steps(request) < 2 ? use('mail_draft', mode === 'changed arguments' ? { ...mail, text: 'Different text.' } : mail)
+            : steps(request) === 2 ? use('goal_update', { state: 'done', text: 'All sent.' }) : { content: 'Ready.' }
+        const result = await os.goals.workOnce(id)
+        if (mode === 'lost twice') {
+          expect(result.outcome).toBe('went-on')
+          expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+          expect(os.goals.canRetry(id)).toBe(false)
+          expect(() => os.goals.checked(id, os.goals.need(id).revision, '', 'retry')).toThrow()
+        } else if (mode === 'retry' || mode === 'applied') {
+          expect(result.outcome).toBe('done')
+          expect(os.forge.listDrafts('pending')).toHaveLength(0)
+        } else {
+          expect(result.outcome).toBe('asks')
+          expect(os.goals.need(id)).toMatchObject({ status: 'asking', question: 'delivery' })
+          expect(os.forge.listDrafts('pending')).toHaveLength(mode === 'permission revoked' ? 1 : 0)
+        }
+        expect(smtp.mails).toHaveLength(mode === 'retry' || mode === 'lost twice' ? 2 : 1)
+      } finally { await Promise.all([smtp.close(), imap.close()]) }
+    })
+
+  it.each(['applied', 'retry'] as const)('enforces the owner’s schedule decision after a restart (%s)', async resolution => {
+    const { id } = os.goals.begin({ title: 'Plan', wish: 'Schedule one daily stock check.' })
+    const args = { op: 'create', title: 'Stock check', prompt: 'Review stock units.', scheduleKind: 'interval', intervalMinutes: 1440 }
+    const chat = vi.spyOn(os.agent, 'chat').mockRejectedValueOnce(new Error('Nyx is shutting down.'))
+    expect((await os.goals.workOnce(id)).outcome).toBe('cut-off')
+    chat.mockRestore()
+    if (resolution === 'applied') {
+      expect((await os.tools.invoke('schedule_manage', args, { sessionId: 'talk', actor: 'web-app:me' })).ok).toBe(true)
+    }
+    const interrupted = vi.spyOn(os.agent, 'listMessages').mockReturnValue([{
+      id: 1, sessionId: `goal:${id}:turn:1`, role: 'assistant', content: '', thinking: '', createdAt: Date.now(),
+      toolCalls: [{ id: 'schedule', name: 'schedule_manage', arguments: args }],
+    }])
+    try { expect((await os.goals.workOnce(id)).outcome).toBe('asks') } finally { interrupted.mockRestore() }
+    expect(os.goals.canRetry(id)).toBe(true)
+    os.goals.checked(id, os.goals.need(id).revision, '', resolution)
+    await os.shutdown()
+    await openHome()
+    answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: done.' }
+      : steps(request) === 0 ? use('schedule_manage', args)
+        : steps(request) === 1 ? use('schedule_manage', { ...args, title: 'Changed title' })
+          : steps(request) === 2 ? use('goal_update', { state: 'done', text: 'Done.' }) : { content: 'Ready.' }
+    expect((await os.goals.workOnce(id)).outcome).toBe('done')
+    expect(os.agent.listScheduledTasks()).toMatchObject([{ title: 'Stock check' }])
+  })
+
   it.each(['lost reply', 'review shutdown', 'external replacement', 'no read permission', 'restored original', 'separate receipt'] as const)(
     'pins private file changes through %s without trusting a second assertion of success', async mode => {
       const file = join(folder, 'work', 'notes.dat')
@@ -389,7 +467,7 @@ describe('goals among everything else that she does', () => {
             const waiting = os.goals.need(id)
             expect(waiting.why).toContain('channel_send')
             expect(waiting.why).not.toContain('fs_edit')
-            os.goals.checked(id, waiting.revision, 'I checked the message. Continue without sending it again.')
+            os.goals.checked(id, waiting.revision, 'I checked the message. Continue without sending it again.', 'applied')
           } finally { extra.mockRestore() }
         }
         const result = await os.goals.workOnce(id)
@@ -443,7 +521,14 @@ describe('goals among everything else that she does', () => {
       expect(os.goals.answer(id).status).toBe('asking')
       expect((await os.goals.workOnce(id)).outcome).toBe('nothing-to-do')
       expect(model.requests).toHaveLength(0)
-      const confirm = { decision: 'checked', answer: 'Already delivered. Do not resend.', revision: blocked.revision }
+      expect((await act({ decision: 'done', revision: os.goals.need(id).revision })).status).toBe(400)
+      expect((await act({ decision: 'resolve-receipt', resolution: true, revision: os.goals.need(id).revision })).status).toBe(400)
+      expect(await (await act({ decision: 'resolve-receipt', resolution: 'hold', revision: os.goals.need(id).revision })).json()).toMatchObject({ status: 'asking', question: 'delivery' })
+      expect(await (await act({ decision: 'checked', answer: '继续', revision: os.goals.need(id).revision })).json()).toMatchObject({ status: 'asking', question: 'delivery' })
+      expect((await act({ decision: 'checked', resolution: 'retry', revision: os.goals.need(id).revision })).status).toBe(400)
+      expect((await os.goals.workOnce(id)).outcome).toBe('nothing-to-do')
+      expect(model.requests).toHaveLength(0)
+      const confirm = { decision: 'resolve-receipt', resolution: 'applied', answer: 'Already delivered. Do not resend.', revision: blocked.revision }
       expect((await act(confirm)).status).toBe(409)
       confirm.revision = os.goals.need(id).revision
       expect((await act(confirm)).status).toBe(200)

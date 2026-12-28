@@ -79,6 +79,7 @@ describe('voice task lifetime', () => {
       if (path === '/api/computers') return { isAllowed: true, computers: [{ id: 'pc', name: 'Test', isOnline: true }] }
       if (path === '/api/voice/access') return body && 'watch' in body && body.watch ? watch.promise : accepted
       if (path === '/api/voice/transcribe') return recording.promise
+      if (path === '/api/messages') return { ok: true, runId: 'test' }
       throw new Error('Unexpected request.')
     })
   })
@@ -153,6 +154,17 @@ describe('voice task lifetime', () => {
     recording.resolve({ text: 'first request' })
     await vi.waitFor(() => { expect(stop).toHaveBeenCalledOnce() })
     expect(calls.mock.calls.some(([path]) => path === '/api/messages')).toBe(false)
+  })
+
+  it('sends a recognized yes as a revision-bound message, never as an approval', async () => {
+    vi.stubGlobal('EventSource', class extends EventTarget { close() {} })
+    await startCall('one', 'pc')
+    for (let index = 0; index < 36; index++) port.onmessage?.({ data: new Float32Array(512).fill(index < 12 ? 0.2 : 0) })
+    recording.resolve({ text: 'yes' })
+    await vi.waitFor(() => {
+      expect(calls).toHaveBeenCalledWith('/api/messages', expect.objectContaining({ text: 'yes', revision, sessionId: 'one', computerId: 'pc', spoken: true }), expect.any(AbortSignal))
+    })
+    expect(calls.mock.calls.some(([path]) => path.includes('/approvals/') || path.includes('/drafts/'))).toBe(false)
   })
 
   it.each(['audio-capture', 'network', 'not-allowed'])('does not reopen browser recognition after %s', async error => {

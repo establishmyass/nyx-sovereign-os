@@ -27,6 +27,7 @@ export interface DeliveryAttempt {
   readonly marker: string
   readonly bind: (token: string) => void
   readonly prepareMail: (evidence: MailEvidence) => void
+  readonly checkSender?: (tag: (nonce: string) => string) => void
   readonly record: (proof: DeliveryProof) => void
 }
 
@@ -120,16 +121,30 @@ export class DeliveryJournal {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS delivery_by_goal ON delivery_steps(goal, kind, intent);
     `)
+    if (!db.prepare('PRAGMA table_info(delivery_steps)').all().some(row => row.name === 'sender')) {
+      db.exec("ALTER TABLE delivery_steps ADD COLUMN sender TEXT NOT NULL DEFAULT ''")
+    }
+  }
+
+  /** Legacy receipts and unbound accounts are never sufficient to authorize another SMTP attempt. */
+  retryable(step: DeliveryStep): boolean {
+    return step.tool === 'mail_draft' && !!this.db.prepare(`SELECT 1 FROM delivery_steps d JOIN action_drafts a ON a.id=d.draft
+      WHERE d.session=? AND d.call_id=? AND d.tool=? AND d.kind='mail:send' AND d.proof='' AND d.sender<>''
+      AND a.kind=d.kind AND a.status='failed'`).get(step.sessionId, step.callId, step.tool)
   }
 
   /** A prior matching or uncertain write is never automatically repeated inside the same goal. */
-  previous(sessionId: string, kind: string, payload: Record<string, unknown>): 'same' | 'unknown' | undefined {
+  previous(sessionId: string, kind: string, payload: Record<string, unknown>, retry?: DeliveryStep, preparing = ''): 'same' | 'unknown' | undefined {
     const goal = goalOf(sessionId)
     if (!goal || !SUPPORTED.has(kind)) return undefined
+    const digest = intent(kind, payload)
+    if (retry && (goalOf(retry.sessionId) !== goal || !this.retryable(retry))) return 'unknown'
     const row = this.db.prepare(`SELECT d.proof FROM delivery_steps d JOIN action_drafts a ON a.id=d.draft
       WHERE d.goal=? AND d.kind=? AND (d.intent=? OR d.proof='') AND a.status NOT IN ('pending','rejected')
       AND (a.status<>'failed' OR d.credential<>'' OR d.kind='mail:send')
-      ORDER BY d.proof='' DESC LIMIT 1`).get(goal, kind, intent(kind, payload))
+      AND NOT (d.session=? AND d.call_id=? AND d.tool=? AND d.intent=? AND d.proof='' AND a.status='failed')
+      AND d.marker<>?
+      ORDER BY d.proof='' DESC LIMIT 1`).get(goal, kind, digest, retry?.sessionId ?? '', retry?.callId ?? '', retry?.tool ?? '', digest, preparing)
     return !row ? undefined : row.proof === '' ? 'unknown' : 'same'
   }
 
@@ -142,7 +157,7 @@ export class DeliveryJournal {
   }
 
   /** Called after permission checks and the unique claim, before any outbound write. */
-  start(step: DeliveryStep | undefined, draft: string, kind: string, payload: Record<string, unknown>, vault?: CredentialsVault): DeliveryAttempt | undefined {
+  start(step: DeliveryStep | undefined, draft: string, kind: string, payload: Record<string, unknown>, vault?: CredentialsVault, retry?: DeliveryStep): DeliveryAttempt | undefined {
     const goal = step && goalOf(step.sessionId)
     if (!step || !goal || !SUPPORTED.has(kind) || !/^[1-9]\d*:\d+$/.test(step.callId)) return undefined
     const marker = randomUUID().replaceAll('-', '')
@@ -150,6 +165,22 @@ export class DeliveryJournal {
       .run(step.sessionId, step.callId, step.tool, goal, draft, kind, intent(kind, payload), marker)
     return {
       marker,
+      checkSender: tag => {
+        const purpose = 'delivery-sender:v1:'
+        const identity = tag(marker)
+        if (retry) {
+          const old = this.db.prepare(`SELECT marker,sender,draft FROM delivery_steps WHERE session=? AND call_id=? AND tool=? AND goal=? AND kind='mail:send' AND intent=? AND proof=''`)
+            .get(retry.sessionId, retry.callId, retry.tool, goal, intent(kind, payload))
+          if (!identity || !old || !vault || this.previous(step.sessionId, kind, payload, retry, marker) ||
+            vault.unseal(String(old.sender), purpose + mailPurpose(retry, String(old.draft), String(old.marker))) !== tag(String(old.marker))) {
+            throw new Error('The original sender or delivery changed. No retry sent.')
+          }
+        }
+        if (vault && kind === 'mail:send' && identity) {
+          const sender = vault.seal(identity, purpose + mailPurpose(step, draft, marker))
+          this.db.prepare("UPDATE delivery_steps SET sender=? WHERE marker=? AND proof=''").run(sender, marker)
+        }
+      },
       bind: token => { this.db.prepare("UPDATE delivery_steps SET credential=? WHERE marker=? AND credential=''").run(boundTo(marker, token), marker) },
       prepareMail: ({ accountId, messageId, sha256 }) => {
         if (!vault || kind !== 'mail:send') throw new Error('Missing mail evidence store.')
@@ -170,7 +201,7 @@ export class DeliveryJournal {
     atOnce(this.db, () => {
       // A lookup can race deletion, reassignment or a new receipt in another process.
       // Only the exact record that was examined may be upgraded from unknown.
-      const recorded = this.db.prepare(`UPDATE delivery_steps SET proof=?, observed_at=?, credential=''
+      const recorded = this.db.prepare(`UPDATE delivery_steps SET proof=?, observed_at=?, credential='', sender=''
         WHERE marker=? AND draft=? AND session=? AND call_id=? AND tool=? AND proof='' AND (? IS NULL OR credential=?)`)
         .run(proof, Date.now(), marker, draft, step.sessionId, step.callId, step.tool, reference ?? null, reference ?? null)
       if (recorded.changes !== 1) {

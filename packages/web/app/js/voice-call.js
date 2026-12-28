@@ -168,7 +168,7 @@ async function prepareCall(sessionId, computerId, opening) {
     try { await checkAccess(ACCESS, expected, lifetime.signal) }
     catch { fail(); return }
     if (isOver || mine !== turn) return
-    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone(), ...(computerId ? { computerId } : {}) }, lifetime.signal)
+    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, revision, timeZone: timeZone(), ...(computerId ? { computerId } : {}) }, lifetime.signal)
     // A newer turn may already be in flight.
     if (mine !== turn || isOver) return
     runId = run.runId

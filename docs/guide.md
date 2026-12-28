@@ -147,7 +147,9 @@ Goal, schedule and draft tools show each bot its own work. Switching bots or men
 
 Changing a request does not raise the approved amount. Changing the spending limit leaves a paused goal paused. Review the current version before resuming. If an external action lost its receipt, check what happened before asking for another attempt.
 
-If a supported Gmail Sent search finds no copy yet, Activity shows when Nyx will check again. There are up to two further read-only checks. No message is sent during a check. If a receipt is still missing, use **Review interrupted steps** to explain what you found and how to continue. A local acceptance record or a copy in Sent cannot prove the recipient received the email. If Nyx prepares another draft while a previous operation has no receipt, the app flags the possible duplicate. Review it there. Telegram approval shortcuts are unavailable for those drafts.
+If a supported Gmail Sent search finds no copy yet, Activity shows when Nyx will check again. There are up to two further read-only checks. No message is sent during a check. A local acceptance record or a copy in Sent cannot prove the recipient received the email.
+
+If a receipt is still missing, check the destination and any pending drafts. Open **Review interrupted steps** and choose the outcome. The default keeps the goal paused. If all steps took effect, continue without repeating them. For a single eligible SMTP submission or schedule creation, confirm it did not take effect only after checking. That authorizes one identical retry under current permissions. A note alone cannot authorize a retry. Review any flagged duplicate draft in the app. Telegram approval shortcuts are unavailable for those drafts.
 
 A verified file link records its size and hash. If the file changes, Nyx declines to present the new content as the verified version. Keep backups if you need the original contents.
 
@@ -219,6 +221,10 @@ For **GitHub and custom incoming webhooks**, Nyx records an identical body only 
 **Connect a model** shows the destination and listed rates. Choose a provider or an OpenAI-compatible address reachable from the Nyx server. Paste a key when needed. **Verify and start** sends one small test with no private history. It can cost money. After a reply, Nyx saves the credentials, assigns that model to every role and opens a conversation. **Later** leaves you free to explore. Return through **Settings → AI model**.
 
 A single-model choice has no fallback. DeepSeek Flash starts at Max. Gemini 4 Neon uses its native extra-high setting. If you change providers, future requests can include earlier chat turns, relevant memories and attachments. Use a fresh conversation and review memory access before switching to a service with different privacy terms. Providers can retain data under their own policies.
+
+To lock an existing installation to one model, open **All providers and models → One model for everything** and select it again. This covers pictures and background inference. Confirm **No fallback** on the work rows. Transcription, voice services, search, coding agents and plugins use separate connections. For stricter limits on model requests, set the allowed origins in **Privacy center**.
+
+Changing a role or replacing a provider address or key can stop pending retries and unfinished turns. Review any completed actions before continuing. A request that has already left your server cannot be recalled.
 
 **Usage and memory** lists recent turns, reasoning levels, estimated costs, model request destinations and still-available memory references. Credentials and URL paths are omitted. Older turns may have no recorded destination. These records cover model requests. Other services can also receive data when you use tools.
 

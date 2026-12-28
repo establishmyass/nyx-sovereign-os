@@ -10,7 +10,11 @@ Switching bots, leaving the tab, signing out, losing microphone access or going 
 
 Voice tasks check the server session and any selected computer even during silence. The client renews access about every three seconds, waits at most seven seconds per renewal and checks again before submitting recognized text. If the computer disconnects or loses permission, the next check ends the call. Browser speech recognition can use the browser vendor's service if no transcription service is configured. Configure a trusted transcription endpoint to control where recordings go.
 
-Each voice task uses the transcription and synthesis settings selected at the start. Changing those settings in Nyx interrupts current requests, including prefetched speech. Start another call to use a new service. These checks apply to the current client. Older clients and standalone dictation or playback requests can still use the single-request API without a call revision. A service can retain data it already received.
+Each voice task uses the transcription and synthesis settings selected at the start. Changing those settings in Nyx interrupts current requests, including prefetched speech. A service can retain data it already received.
+
+The server requires each spoken message to carry the current speech settings revision. It rechecks the signed-in device, the selected computer's pairing and permissions, and the revision after looking up that computer. If the revision is missing or expired, refresh the app and start a new call. Regular text, standalone dictation and playback still work without a revision.
+
+Saying “yes” during a voice task sends a message to the selected bot. In the text composer, Nyx and browser dictation fill in a draft. If a dictated “yes” or “no” would decide a request or send a prepared draft, Nyx stops dictation and focuses the review card. Choose an action on the card yourself. This also applies to restored drafts and partial transcripts. Clear the field and type an answer to use the written shortcut. Regular dictated messages still send normally.
 
 ## Set up a direct call
 
@@ -57,8 +61,8 @@ The browser posts its offer to the authenticated Nyx server. Nyx removes device 
 
 ## Verification
 
-Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/realtime-lifecycle.spec.ts packages/web/tests/voice-routes.spec.ts packages/web/tests/voice-lifecycle.spec.ts packages/web/tests/voice-playback.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions, bot changes, mid-call service changes, permission withdrawal, late image grants and event parsing.
+Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/realtime-lifecycle.spec.ts packages/web/tests/voice-routes.spec.ts packages/web/tests/voice-messages.spec.ts packages/web/tests/voice-lifecycle.spec.ts packages/web/tests/voice-playback.spec.ts packages/web/tests/dictation.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions, bot changes, mid-call service changes, permission withdrawal, late image grants, dictation and event parsing.
 
-After building the server, run `node scripts/check-screens/check.mjs chromium /tmp/nyx-voice 33-voice,34-realtime,79-voice-task` for browser coverage. It uses a local speech server, generated sound and screen patterns, native browser SDP and a simulated data channel. This verifies the interface and signaling on systems without working ICE. It does not certify provider connectivity, speech quality or hardware support.
+After building the server, run `node scripts/check-screens/check.mjs chromium /tmp/nyx-voice 31-dictation,33-voice,34-realtime,79-voice-task` for browser coverage. It uses a local speech server, generated sound and screen patterns, native browser SDP and a simulated data channel. This verifies the interface and signaling on systems without working ICE. It does not certify provider connectivity, speech quality or hardware support.
 
 For a real local WebRTC connection on Linux, install the desktop dependencies and run `xvfb-run -a apps/desktop/node_modules/electron/dist/electron apps/desktop/tests/realtime.mjs`. The isolated desktop test uses a pair of native peers on loopback, verifies nonzero received audio energy on both ends, sends a JPEG over SCTP and checks that peer loss, offline status and a stopped Nyx server each end capture. It uses generated tones and images without an external model or STUN service.

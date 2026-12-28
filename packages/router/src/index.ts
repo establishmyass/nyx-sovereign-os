@@ -441,6 +441,14 @@ export class NyxRouterService extends BaseNyxService {
     }
   }
 
+  /** A single recipient across every role. Explicit speech services and connection probes
+   * use their own endpoints and still pass the independent inference privacy policy. */
+  private fixedRoute(roles: readonly RoleRouteEntry[]): string | undefined {
+    const route = roles[0]?.primaryRoute
+    return roles.length === MODEL_ROLE_IDS.length && roles.every(role =>
+      role.isByHand && role.primaryRoute === route && role.fallbackRoute === route) ? route : undefined
+  }
+
   private interceptStream(
     req: LlmStreamRequest,
     next: (override?: LlmStreamRequest) => Promise<AsyncIterable<LlmStreamEvent>>,
@@ -451,7 +459,7 @@ export class NyxRouterService extends BaseNyxService {
     const { provider, model } = splitRoute(req.route)
     const isFree = isLocalTrial || this.isFree(provider, model)
 
-    const isBackground = req.purpose === 'auxiliary'
+    const isBackground = req.purpose === 'auxiliary' || req.purpose === 'transcription'
     const dailyLimit = this.opts.hardStopOverBudget || isBackground ? this.opts.dailyBudgetUsd : 0
     const id = /^goal:([^:]+):/.exec(req.sessionId ?? '')?.[1]
     const goal = id === undefined ? undefined : this.kernelRef?.get<BaseNyxService & { get(id: string): GoalAllowance | undefined }>('goals')?.get(id)
@@ -499,9 +507,19 @@ export class NyxRouterService extends BaseNyxService {
     const cooldownMs = this.opts.cooldownDefaultMs
     const kernelRef = this.kernelRef
     const book = this.kept?.book
-    // Her notes and other small questions of her own need no long thought.
+    // A previous role plan can outlive its destination. Read the current pin again at
+    // dispatch, including when a driver retries after the owner changed settings.
     const roles = ledger.listRoleRoutes()
-    const pinned = roles[0] && roles.every(role => role.isByHand && role.primaryRoute === req.route && role.fallbackRoute === req.route) ? roles[0] : undefined
+    if (!isTrial && req.purpose !== 'transcription') {
+      request = { ...request, mayDispatch: () => {
+        const current = this.fixedRoute(ledger.listRoleRoutes())
+        return (current === undefined || current === req.route) && req.mayDispatch?.() !== false
+      } }
+    }
+    const pinned = this.fixedRoute(roles) === req.route ? roles[0] : undefined
+    if (req.fallbackRoute === req.route && roles.some(role => role.isByHand && role.primaryRoute === req.route && role.fallbackRoute === req.route)) {
+      request = { ...request, exactModel: true }
+    }
     const asked = pinned ? { ...request, exactModel: true, ...(pinned.effort && roles.every(role => role.effort === pinned.effort) ? { reasoningEffort: pinned.effort } : {}) }
       : isBackground && req.reasoningEffort === undefined ? { ...request, reasoningEffort: USUAL_EFFORT.notes } : request
     const markCooldown = (reason: string): void => {
@@ -714,13 +732,18 @@ export class NyxRouterService extends BaseNyxService {
   /** A verified single-model selection, including background and vision work. */
   useOnly(route: string, effort: ReasoningEffort | ''): void {
     this.ledger.useOnly(route, effort)
+    this.llm?.invalidateRoutes()
   }
 
   setRoleRoute(role: ModelRoleId, patch: RoleRoutePatch): RoleRouteEntry {
     if (!MODEL_ROLE_IDS.includes(role)) {
       throw new NyxError(`Unknown model role "${role}".`, 'MODEL_ROUTER_VALIDATION')
     }
-    return this.ledger.upsertRoleRoute(role, patch)
+    const primary = patch.primaryRoute?.trim()
+    const fixed = primary && !patch.fallbackRoute?.trim() && patch.isByHand !== false
+    const entry = this.ledger.upsertRoleRoute(role, fixed ? { ...patch, fallbackRoute: primary } : patch)
+    if (primary || patch.fallbackRoute || patch.isByHand !== undefined) this.llm?.invalidateRoutes()
+    return entry
   }
 
   /**
@@ -746,6 +769,16 @@ export class NyxRouterService extends BaseNyxService {
     }
     const configured = this.listConfiguredProviders()
     const isPrimaryUsable = this.isRouteUsable(primaryDefault, configured)
+    // A manual pair also defines the complete recipient list. An unavailable
+    // alternate must never recruit a third provider from automatic routing.
+    if (entry?.isByHand) {
+      const canSubstitute = this.isRouteUsable(fallbackDefault, configured)
+      const primaryRoute = !isPrimaryUsable && canSubstitute ? fallbackDefault : primaryDefault
+      return {
+        role, primaryRoute, fallbackRoute: canSubstitute ? fallbackDefault : primaryRoute,
+        priority, cooledDownFallback: primaryRoute !== primaryDefault,
+      }
+    }
     if (!isPrimaryUsable) {
       const promotedPrimary = this.isRouteUsable(fallbackDefault, configured)
         ? fallbackDefault
@@ -894,7 +927,9 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   applyRoutingProfile(id: string): { profile: RoutingProfileRecord; roles: RoleRouteEntry[] } {
-    return this.ledger.applyRoutingProfile(id)
+    const result = this.ledger.applyRoutingProfile(id)
+    this.llm?.invalidateRoutes()
+    return result
   }
 
   saveCurrentRoutingProfile(input: { readonly id?: string; readonly name: string; readonly description?: string }): RoutingProfileRecord {

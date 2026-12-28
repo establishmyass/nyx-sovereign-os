@@ -237,6 +237,8 @@ describe('@nyx-os/router', () => {
 
     const updated = router.setRoleRoute('coder', { primaryRoute: 'google/gemini-4-neon' })
     expect(updated.primaryRoute).toBe('google/gemini-4-neon')
+    expect(updated.fallbackRoute).toBe(updated.primaryRoute)
+    expect(router.resolveRolePlan('coder').fallbackRoute).toBe(updated.primaryRoute)
     expect(router.resolveRolePlan('vision-gui').cooledDownFallback).toBe(true)
     expect(router.resolveRolePlan('vision-gui').primaryRoute).toBe('google/gemini-4-neon')
   })
@@ -281,6 +283,10 @@ describe('@nyx-os/router', () => {
     router.markRouteCooldown('anthropic', 60_000, '429')
     router.markRouteCooldown('google', 60_000, '429')
 
+    expect(router.resolveRolePlan('architect')).toMatchObject({
+      primaryRoute: 'anthropic/claude-opus-5-5', fallbackRoute: 'anthropic/claude-opus-5-5',
+    })
+    router.setRoleRoute('architect', { isByHand: false })
     const plan = router.resolveRolePlan('architect')
     expect(plan.cooledDownFallback).toBe(true)
     expect(plan.primaryRoute.startsWith('anthropic/')).toBe(false)

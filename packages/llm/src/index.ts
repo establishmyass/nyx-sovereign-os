@@ -4,6 +4,7 @@
  * @module @nyx-os/llm
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import { BaseNyxService, NyxError, type SettingsStore, type CredentialsVault, type NyxToolSchema } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
@@ -104,6 +105,7 @@ export type DynamicEndpointResolver = (model: string) => Promise<ResolvedEndpoin
 export type StreamDriver = (endpoint: ResolvedEndpoint, req: LlmStreamRequest) => AsyncGenerator<LlmStreamEvent, void>
 /** Talks to the AI models. They run on API keys. A personal plan works only inside the company's own programs, so none is used here. */
 export class NyxLlmService extends BaseNyxService {
+  private routingRevision = 0
   private readonly endpointOverrides = new Map<string, DynamicEndpointResolver>()
   private readonly customDrivers = new Map<string, StreamDriver>()
   private readonly customProviders = new Map<string, CustomProviderRecord>()
@@ -188,6 +190,26 @@ export class NyxLlmService extends BaseNyxService {
       const resolved = await dynamic(model)
       if (resolved !== undefined) return resolved
     }
+    return this.configuredEndpoint(provider, model)
+  }
+
+  /** Invalidate decisions made before a change to the role matrix, including pending fallbacks. */
+  invalidateRoutes(): void { this.routingRevision++ }
+
+  /** Capture only in memory. A provider can change addresses or accounts without changing its ID.
+   * Never resolve a dynamic endpoint again as a side effect of checking a retry. */
+  guardRecipients(plan: Pick<LlmStreamRequest, 'route' | 'fallbackRoute' | 'purpose'>): () => boolean {
+    const revision = this.routingRevision
+    const saved = [...new Set([plan.route, plan.fallbackRoute ?? plan.route])].map(route => {
+      const { provider, model } = splitRoute(route)
+      const resolver = this.endpointOverrides.get(provider)
+      const config = this.configuredEndpoint(provider, model)
+      return () => resolver === this.endpointOverrides.get(provider) && isDeepStrictEqual(config, this.configuredEndpoint(provider, model))
+    })
+    return () => (plan.purpose === 'transcription' || revision === this.routingRevision) && saved.every(check => check())
+  }
+
+  private configuredEndpoint(provider: string, model: string): ResolvedEndpoint {
     const custom = this.customProviders.get(provider)
     if (custom !== undefined) {
       const apiKey = custom.apiKeyEnv ? this.resolveSecret(custom.apiKeyEnv) : undefined
@@ -599,7 +621,9 @@ export class NyxLlmService extends BaseNyxService {
    * with automatic pre-token failover to `fallbackRoute` if the primary provider fails before emitting.
    */
   async* stream(req: LlmStreamRequest): AsyncGenerator<LlmStreamEvent, void> {
-    const invokeSingle = async (targetReq: LlmStreamRequest): Promise<AsyncIterable<LlmStreamEvent>> => {
+    const current = this.guardRecipients(req)
+    const invokeSingle = async (target: LlmStreamRequest): Promise<AsyncIterable<LlmStreamEvent>> => {
+      const targetReq = { ...target, mayDispatch: () => current() && target.mayDispatch?.() !== false }
       if (this.kernelRef === undefined) {
         return this.openDriverStream(this.seesPictures(targetReq.route) ? targetReq : withoutPictures(targetReq))
       }

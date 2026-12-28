@@ -6,19 +6,20 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { NyxAgentService } from '@nyx-os/agent'
 import { qrSvg } from '@nyx-os/auth'
 import { TelegramProblem, parseTelegramAllowlist, type NyxChannelsService, type TelegramPairing } from '@nyx-os/channels'
 import type { AccountBook, NyxForgeService } from '@nyx-os/forge'
 import { Slot, chosenDomain, publicAddress, type AbilityRegistry, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
-import { LASTING_PROBLEMS, splitRoute, type NyxLlmService } from '@nyx-os/llm'
+import { LASTING_PROBLEMS, findProviderPreset, splitRoute, type NyxLlmService } from '@nyx-os/llm'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxRouterService } from '@nyx-os/router'
 import { SEARCH_SLOT, searchChoices, trySearch, trySearchKey, type SearchMaker, type SearchTrial } from '@nyx-os/slots'
 import { connectModel, modelOptions } from './first-model.ts'
 import { testDomain } from './app-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, pinnedModel, dayCost, keyPage, readModelChoice, tiersOf, type ModelChoiceId } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, pinnedModel, dayCost, keyPage, readModelChoice, selectionEffort, tiersOf, type ModelChoiceId } from './model-choice.ts'
 import { STEP_IDS, SetupRecord, judgeSearch, ownersAccounts, telegramMark, telegramWorks, tryAccounts, type CheckResult, type StepId } from './setup-record.ts'
 
 /** `untried`: it is set, and nobody has tried it. `missing`: it isn't set up. */
@@ -226,6 +227,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     get('/api/setup', readSetup),
     get('/api/setup/models', async () => ({
       providers: modelOptions(llm()), active: await answeringRoute(),
+      keyProviders: Object.fromEntries(PROVIDER_TIERS.filter(item => item.key).map(item => [item.key, item.provider])),
       first: !record.isOlder && record.read().isFinished !== true && await agent().isKeyMissing(),
     })),
     post('/api/setup/connect', async body => {
@@ -278,23 +280,56 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       if (name.endsWith('_URL') && !/^https?:\/\/[^\s/]+/.test(value)) throw new RequestError('An address starts with http:// or https://.')
 
       if (pair !== undefined) {
+        const preset = findProviderPreset(pair.provider)
+        if (!preset) throw new RequestError('Unknown provider.')
+        const names = [...preset.apiKeyEnvs, ...(preset.baseUrlEnv ? [preset.baseUrlEnv] : [])]
+        const snapshot = () => ({
+          roles: router().listRoleRoutes(),
+          credentials: names.map(key => [vault().listVaultKeys().includes(key), vault().resolve(key)]),
+          configured: llm().listProviderStatuses().filter(item => item.configured).map(item => item.id),
+        })
+        const before = snapshot()
+        const unchanged = (): void => {
+          if (connecting || !isDeepStrictEqual(before, snapshot())) throw new RequestError('The destination changed. Refresh and check it again.', 409)
+        }
+        // Only a first connection via the legacy setup page can pick a preset. Settings
+        // and key rotations must not overwrite a custom mix, even on an older client.
+        const first = body.saveOnly !== true && !record.isOlder && !record.read().isFinished &&
+          !before.configured.length && !before.roles.some(role => role.isByHand)
         const pinned = pinnedModel(router())
         const current = pinned && splitRoute(pinned.route).provider === pair.provider
-        const trial = await llm().tryRoute(current ? pinned.route : pair.fast, { apiKey: value })
-        if (!trial.works && (trial.problem.kind === 'budget' || trial.problem.kind === 'refused-key' || trial.problem.kind === 'not-allowed')) throw new RequestError(trial.problem.kind === 'refused-key' ? `${pair.label} refused the key. It may be mistyped, switched off, or from another provider.` : trial.problem.words)
-        if (pinned !== undefined) {
-          if (!trial.works) throw new RequestError('No reply. Check the address and model ID.')
-          if (pinnedModel(router())?.route !== pinned.route) throw new RequestError('The destination changed. Refresh and check it again.', 409)
-          vault().setSecret(name, value)
-          const words = `${pair.label} answers, and your key works.`
-          return { step: current ? { ...keep('model', { state: 'works', words }, pinned.route), said: trial.text } : { state: 'works', words } }
+        const route = current ? pinned.route : pair.fast
+        const endpoint = await llm().resolveEndpoint(route, true)
+        unchanged()
+        if (body.recipient !== undefined && (text(body.recipient) === '' || URL.parse(endpoint.baseUrl)?.origin !== text(body.recipient))) {
+          throw new RequestError('The destination changed. Refresh and check it again.', 409)
         }
+        const effort = selectionEffort(route)
+        const trial = await llm().tryRoute(route, { endpoint: { ...endpoint, apiKey: value }, ...(effort ? { effort } : {}) })
+        if (!isDeepStrictEqual(endpoint, await llm().resolveEndpoint(route, true))) throw new RequestError('The destination changed. Refresh and check it again.', 409)
+        unchanged()
+        const clean = (words: string): string => vault().redact(words).replaceAll(value, '…')
+        if (!trial.works && trial.problem.kind === 'refused-key') throw new RequestError(`${pair.label} refused the key. It may be mistyped, switched off, or from another provider.`)
+        if (!trial.works && trial.problem.kind === 'other') {
+          // Never echo arbitrary provider diagnostics. A project without tool access
+          // can be identified on the first setup screen without saving a broken key.
+          if (first && /may not use function calling/i.test(trial.problem.words)) {
+            return { step: { state: 'broken', words: 'This project may not use function calling. Choose a project with tool access.' } }
+          }
+          throw new RequestError('No reply. Check the address and model ID.')
+        }
+        if (!trial.works && (!first || trial.problem.kind === 'budget' || trial.problem.kind === 'not-allowed')) throw new RequestError(clean(trial.problem.words))
         vault().setSecret(name, value)
-        const choice = readModelChoice(router())
-        chooseModels(router(), pair, CHOICE_IDS.includes(choice as ModelChoiceId) ? choice as ModelChoiceId : 'mixed')
-        return { step: trial.works
-          ? { ...keep('model', { state: 'works', words: `${pair.label} answers, and your key works.` }, await answeringRoute()), said: trial.text }
-          : keep('model', { state: 'broken', words: trial.problem.words }, await answeringRoute()) }
+        if (first) {
+          const choice = readModelChoice(router())
+          chooseModels(router(), pair, CHOICE_IDS.includes(choice as ModelChoiceId) ? choice as ModelChoiceId : 'mixed')
+        }
+        const active = router().resolveRolePlan('coordinator').primaryRoute
+        if (!trial.works) return { step: keep('model', { state: 'broken', words: clean(trial.problem.words) }, active) }
+        const words = `${pair.label} answers, and your key works.`
+        return { step: first || active === route
+          ? { ...keep('model', { state: 'works', words }, active), said: clean(trial.text) }
+          : { state: 'works', words } }
       }
       const trial = await trySearchKey(searchSlot().makers, name, value)
       const isBusy = trial.problems.some(problem => /too many searches/.test(problem))

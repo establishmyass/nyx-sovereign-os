@@ -56,7 +56,7 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
     sentinel.startMarked(`project:${goalId}`, sessionId, words)
     const onEvent = (event: AgentChatEvent): void => {
       if (event.type !== 'tool-end') return
-      const unknownDelivery = JOURNALED.has(event.call.name) && forge.unresolvedDelivery(sessionId)
+      const unknownDelivery = JOURNALED.has(event.call.name) && forge.unresolvedDelivery(sessionId, event.callId)
       const uncertainChange = event.goesOn === true && ['fs_write', 'fs_edit'].includes(event.call.name)
       onStep({ ...(event.callId ? { callId: event.callId } : {}), ...(uncertainChange ? { uncertainChange } : {}), tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok, unknownDelivery })
     }
@@ -84,7 +84,14 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
 
   tell: ({ id, chat, helper }, words) => agent.tellInChat(chat, words, { fromWork: id, helperId: helper, marks: `project:${id}` }),
 
-  async reconcile(goal, sessionId, { callId, tool }, signal, mode) {
+  retryable: step => forge.retryableDelivery(step),
+
+  async reconcile(goal, sessionId, { callId, tool, ok, output }, signal, mode) {
+    if (mode === 'local' && tool === 'schedule_manage' && ok && callId && sessionId.startsWith(`goal:${goal.id}:turn:`)) {
+      // Require both a successful synchronous create and its row in the scheduler.
+      const { id } = JSON.parse(output) as { id?: string }
+      if (id && agent.listScheduledTasks().some(task => task.id === id && (task.helperId ?? '') === goal.helper)) return 'confirmed'
+    }
     if (!callId || !sessionId.startsWith(`goal:${goal.id}:turn:`) || !JOURNALED.has(tool)) return undefined
     // Searching the original mailbox needs both read permissions, even when sending was allowed.
     const required = tool === 'mail_draft' ? [tool, 'mail_read', 'mail_search'] : [tool]
