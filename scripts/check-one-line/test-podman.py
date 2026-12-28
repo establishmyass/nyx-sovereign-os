@@ -141,7 +141,12 @@ class Runtime(unittest.TestCase):
             if name == 'desktop':
                 self.assertIn('--network=none', flags)
             if name == 'sovereign':
-                self.assertIn('/run/nyx-claim:size=64k,uid=10001,gid=10001,mode=0700,noexec,nosuid,nodev', flags)
+                self.assertIn('/run/nyx-claim:size=64k,U,mode=0700,noexec,nosuid,nodev', flags)
+                self.assertEqual(sum(',U,' in arg for arg in flags), 1)
+                self.assertNotIn('uid=10001', str(flags))
+                wrong = {**data, 'tmpfs': ['/run/nyx-claim:size=64k,mode=0755']}
+                with self.assertRaises(SystemExit):
+                    pod.options(name, wrong, {})
                 self.assertNotIn('--cap-add=', str(flags))
             if 'image' in data:
                 self.assertRegex(pod.image(data), '^docker.io/[^:@]+@sha256:[a-f0-9]{64}$')

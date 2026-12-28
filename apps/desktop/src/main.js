@@ -197,7 +197,9 @@ async function changeServer(server) {
     await computer?.disconnect()
     settings.set({ server: '' })
     for (const alert of alerts) { alerts.delete(alert); alert.close() }
-    if (win && !isConnectPage(win.webContents.getURL())) await showConnectPage()
+    // Unload the previous origin before clearing storage. A live form here would allow
+    // a fast reconnect to race the still-pending clearData() on Windows.
+    if (win && !isConnectPage(win.webContents.getURL())) await win.loadURL('about:blank')
     const nyx = session.fromPartition(PARTITION)
     await nyx.closeAllConnections()
     await nyx.clearAuthCache()
@@ -300,7 +302,14 @@ function registerCalls() {
   })
   handle('nyx:computer-disconnect', isServerPage, async () => await computer?.disconnect() ?? '')
   handle('nyx:disconnect', isServerPage, async () => {
-    await changeServer('')
+    try {
+      await changeServer('')
+    } catch {
+      await showConnectPage('Could not clear the previous session. Restart Nyx and try again.')
+      return
+    }
+    await showConnectPage()
+    win?.webContents.navigationHistory.clear()
   })
 }
 

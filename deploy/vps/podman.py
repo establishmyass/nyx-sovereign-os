@@ -128,6 +128,12 @@ def options(name, service, env):
     if service.get('read_only'):
         args.append('--read-only')
     for mount in service.get('tmpfs', []):
+        if name == 'sovereign' and mount.startswith('/run/nyx-claim:'):
+            # Podman 4 and early 5 reject literal uid/gid on tmpfs. U takes the
+            # runtime image's USER (10001:10001). Never apply U to a bind mount.
+            if mount != '/run/nyx-claim:size=64k,uid=10001,gid=10001,mode=0700,noexec,nosuid,nodev':
+                raise SystemExit('Unexpected claim mount options.')
+            mount = mount.replace('uid=10001,gid=10001', 'U')
         args.extend(['--tmpfs', mount])
     for key, flag in [('mem_limit', '--memory'), ('pids_limit', '--pids-limit'), ('cpu_shares', '--cpu-shares'),
                       ('oom_score_adj', '--oom-score-adj'), ('shm_size', '--shm-size'), ('hostname', '--hostname')]:

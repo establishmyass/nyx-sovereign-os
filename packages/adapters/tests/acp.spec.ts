@@ -282,7 +282,10 @@ describe('the Agent Client Protocol', () => {
     writeFileSync(join(folder, 'antigravity'), '#!/bin/sh\necho "$* auto-update-disabled=$AGY_CLI_DISABLE_AUTO_UPDATE"\n', { mode: 0o700 })
     execFileSync('tar', ['-czf', 'fixture.tgz', 'antigravity'], { cwd: folder })
     const digest = createHash('sha256').update(readFileSync(join(folder, 'fixture.tgz'))).digest('hex')
-    const run = () => spawnSync(program.command, ['-c', `curl() { test -z "$(printenv GEMINI_API_KEY)" && cp "$HOME/fixture.tgz" "$tmp"; }\n${script.replaceAll(/hash=[0-9a-f]{64}/g, 'hash=' + digest)}`, ...program.args.slice(2)], {
+    // Some sha256sum implementations print failures even with --status.
+    const run = () => spawnSync(program.command, ['-c', `sha256sum() { command sha256sum "$@" || { echo 'FAILED open or read'; return 1; }; }
+curl() { test -z "$(printenv GEMINI_API_KEY)" && cp "$HOME/fixture.tgz" "$tmp"; }
+${script.replaceAll(/hash=[0-9a-f]{64}/g, 'hash=' + digest)}`, ...program.args.slice(2)], {
       cwd: folder, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: folder, GEMINI_API_KEY: 'test-token' },
     })
     expect(run().stdout).toBe('acp --process-per-session auto-update-disabled=true\n')

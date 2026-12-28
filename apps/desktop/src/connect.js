@@ -20,6 +20,7 @@ address.addEventListener('paste', event => {
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
+  if (button.disabled) return
   button.disabled = true
   problem.textContent = ''
   try {
@@ -31,3 +32,4 @@ form.addEventListener('submit', async (event) => {
     button.disabled = false
   }
 })
+button.disabled = false
