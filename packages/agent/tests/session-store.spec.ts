@@ -10,6 +10,65 @@ describe('conversations from before', () => {
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-store-')) })
   afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
 
+  it('commits a plan and its goal receipt together and rejects reused or mismatched identities', () => {
+    const path = join(folder, 'agent.sqlite')
+    const store = new AgentSessionStore(path)
+    const db = new DatabaseSync(path)
+    const session = 'goal:goal_inventory:turn:1'
+    const helper = 'shop'
+    const plan = { sessionId: 'job:inventory', helperId: helper, prompt: 'Review inventory.', allowedTools: ['fs_read'] }
+    const args = { op: 'create', prompt: plan.prompt, intervalMinutes: 60 }
+    const input = JSON.stringify(args)
+    try {
+      store.ensureSession({ id: session })
+      const { id } = store.appendMessage(session, { role: 'assistant', helperId: helper, content: '',
+        toolCalls: [{ id: 'repeated', name: 'schedule_manage', arguments: args }] })
+      const call = `${id}:0`
+      const make = () => store.scheduleForGoal(plan, session, call, args)
+      db.exec("CREATE TRIGGER fail_receipt BEFORE INSERT ON goal_schedule_receipts BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+      expect(make).toThrow(/write failed/)
+      expect(store.listScheduledTasks()).toEqual([])
+      db.exec('DROP TRIGGER fail_receipt')
+      expect(() => store.scheduleForGoal({ ...plan, helperId: 'other' }, session, call, args)).toThrow()
+      expect(() => store.scheduleForGoal(plan, session, call, { ...args, intervalMinutes: 10 })).toThrow()
+      const saved = make()
+      expect(make).toThrow()
+      expect(store.listScheduledTasks()).toEqual([saved])
+      expect(store.confirmsSchedule(session, call, helper, input)).toBe(true)
+      expect(store.confirmsSchedule(session, call, '', input)).toBe(false)
+      expect(store.confirmsSchedule(session, call, helper, '{}')).toBe(false)
+      expect(store.confirmsSchedule(session, call, helper, '{')).toBe(false)
+      expect(store.confirmsSchedule(session, `${id}:1`, helper, input)).toBe(false)
+      expect(store.confirmsSchedule(session + '0', call, helper, input)).toBe(false)
+      expect(JSON.stringify(db.prepare('SELECT * FROM goal_schedule_receipts').get())).not.toContain(plan.prompt)
+      store.setTaskEnabled(saved.id, false)
+      store.setTaskEnabled(saved.id, true, saved.createdAt)
+      expect(store.confirmsSchedule(session, call, helper, input)).toBe(false)
+      store.deleteScheduledTask(saved.id)
+      expect(make).toThrow()
+      expect(store.listScheduledTasks()).toEqual([])
+    } finally { db.close(); store.close() }
+  })
+
+  it('never infers a receipt from a matching legacy plan', () => {
+    const path = join(folder, 'agent.sqlite')
+    const session = 'goal:goal_legacy:turn:1'
+    const store = new AgentSessionStore(path)
+    store.ensureSession({ id: session })
+    const args = { op: 'create', prompt: 'Review inventory.' }
+    const { id } = store.appendMessage(session, { role: 'assistant', content: '', toolCalls: [{ id: '1', name: 'schedule_manage', arguments: args }] })
+    const old = store.scheduleTask({ sessionId: 'job:old', prompt: args.prompt })
+    store.close()
+    const legacy = new DatabaseSync(path)
+    legacy.exec('DROP TRIGGER goal_schedule_removed; DROP TRIGGER goal_schedule_updated; DROP TABLE goal_schedule_receipts')
+    legacy.close()
+    const upgraded = new AgentSessionStore(path)
+    try {
+      expect(upgraded.listScheduledTasks()).toEqual([old])
+      expect(upgraded.confirmsSchedule(session, `${id}:0`, '', JSON.stringify(args))).toBe(false)
+    } finally { upgraded.close() }
+  })
+
   it('preserves old conversations without learning from unknown turns, including after a rollback', () => {
     const path = join(folder, 'agent.sqlite')
     const before = new AgentSessionStore(path)

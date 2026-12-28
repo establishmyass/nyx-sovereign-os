@@ -266,7 +266,10 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
             ...(kind === 'cron' ? { cronExpr } : {}),
             ...(kind === 'once' ? { runAt } : {}),
           }
-          const saved = old === undefined ? store.scheduleTask(plan) : store.updateTask(old.id, plan)
+          const saved = old !== undefined ? store.updateTask(old.id, plan)
+            : /^goal:[^:]+:turn:\d+$/.test(callCtx.sessionId)
+              ? store.scheduleForGoal(plan, callCtx.sessionId, callCtx.callId ?? '', args)
+              : store.scheduleTask(plan)
           return saved === undefined ? {} : show(saved)
         }
         if (op === 'pause' || op === 'resume') return { changed: store.setTaskEnabled(String(args.id), op === 'resume') }

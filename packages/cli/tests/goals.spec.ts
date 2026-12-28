@@ -382,6 +382,52 @@ describe('goals among everything else that she does', () => {
       } finally { await Promise.all([smtp.close(), imap.close()]) }
     })
 
+  it.each(['unchanged', 'bot', 'after reply', 'changed', 'deleted'] as const)('recovers a committed plan after an interrupted turn (%s)', async mode => {
+    if (mode === 'bot') os.agent.upsertTeammate({ id: 'stock', name: 'Stock', role: 'companion', personaPrompt: 'Review stock.', allowedTools: ['schedule_manage'] })
+    const { id } = os.goals.begin({ title: 'Plan', wish: 'Create one inventory schedule.', tools: new Set(['schedule_manage']), helper: mode === 'bot' ? 'stock' : '' })
+    const args = { op: 'create', title: 'Stock check', prompt: 'Review stock units.', scheduleKind: 'interval', intervalMinutes: 1440 }
+    answer = request => steps(request) ? { content: 'Saved.' } : use('schedule_manage', args)
+    const chat = os.agent.chat.bind(os.agent)
+    const interrupt = vi.spyOn(os.agent, 'chat').mockImplementation(async request => {
+      const reply = await chat(request)
+      if (mode === 'after reply') throw new Error('Nyx is shutting down.')
+      return reply
+    })
+    const stop = os.kernel.intercept<ToolPostExecuteEvent, ToolPostExecuteEvent>('tools:post-execute', async (event, next) => {
+      if (mode !== 'after reply' && event.toolName === 'schedule_manage' && event.ok) throw new Error('Nyx is shutting down.')
+      return next(event)
+    })
+    try { expect((await os.goals.workOnce(id)).outcome).toBe('cut-off') } finally { stop(); interrupt.mockRestore() }
+    const [saved] = os.agent.listScheduledTasks()
+    expect(saved?.title).toBe(args.title)
+    expect(os.agent.listMessages(`goal:${id}:turn:1`).some(row => row.role === 'tool')).toBe(mode === 'after reply')
+    if (mode === 'changed') os.agent.updateScheduledTask(saved!.id, { sessionId: saved!.sessionId, title: 'Revised', prompt: 'New instructions.' })
+    if (mode === 'deleted') os.agent.deleteScheduledTask(saved!.id)
+    await os.shutdown()
+    await openHome()
+    answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: done.' }
+      : steps(request) === 0 ? use('schedule_manage', args)
+        : steps(request) === 1 ? use('schedule_manage', { ...args, title: 'Try another name' })
+          : steps(request) === 2 ? use('goal_update', { state: 'done', text: 'Ready.' }) : { content: 'Ready.' }
+    const result = await os.goals.workOnce(id)
+    if (mode === 'changed' || mode === 'deleted') {
+      expect(result.outcome).toBe('asks')
+      expect(os.goals.need(id).question).toBe('delivery')
+      expect(model.requests).toHaveLength(1)
+      expect(os.agent.listScheduledTasks()).toMatchObject(mode === 'changed' ? [{ title: 'Revised' }] : [])
+      return
+    }
+    expect(result.outcome).toBe('done')
+    expect(os.goals.events(id).filter(e => e.kind === 'delivery')).toMatchObject([{ text: expect.stringMatching(/schedule_manage: scheduled$/) }])
+    expect(model.requests.some(req => wordsOf(req).includes('local scheduler verified'))).toBe(true)
+    expect(os.agent.listScheduledTasks()).toEqual([saved])
+    await os.shutdown()
+    await openHome()
+    const replay = await os.tools.invoke('schedule_manage', args, { sessionId: `goal:${id}:turn:3`, callId: '50:0', actor: 'goal' })
+    expect(replay).toMatchObject({ ok: false, blocked: true })
+    expect(os.agent.listScheduledTasks()).toEqual([saved])
+  })
+
   it.each(['applied', 'retry'] as const)('enforces the owner’s schedule decision after a restart (%s)', async resolution => {
     const { id } = os.goals.begin({ title: 'Plan', wish: 'Schedule one daily stock check.' })
     const args = { op: 'create', title: 'Stock check', prompt: 'Review stock units.', scheduleKind: 'interval', intervalMinutes: 1440 }

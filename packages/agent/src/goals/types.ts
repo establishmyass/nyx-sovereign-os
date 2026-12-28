@@ -150,7 +150,7 @@ export interface GoalWorker {
   /** Only the original service can say whether it has a durable identity to compare on retry. */
   retryable?(step: { sessionId: string, callId: string, tool: string }): boolean
   /** Inspect only an already-authorized operation. After an owner review, consult the local journal only. */
-  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal, mode: 'local' | 'probe'): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | 'pending' | undefined>
+  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal, mode: 'local' | 'probe'): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | 'scheduled' | 'pending' | undefined>
   /** Resolve a prepared operation without sending its contents back to the model. */
   inspectChange?(goal: Goal, step: GoalStep, plan: FileChange, signal: AbortSignal): Promise<FileChangeState>
   /** Check the actual output through the workspace. */

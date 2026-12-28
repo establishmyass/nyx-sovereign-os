@@ -39,6 +39,7 @@ const VERIFIED = {
   'sent-copy': 'The original mail account has a matching provider-side sent copy. Do not repeat the send. This does not establish delivery to the recipient.',
   sent: 'The provider confirmed this exact send. Do not send again.',
   confirmed: 'The provider confirmed this exact event. Do not create it again.',
+  scheduled: 'The local scheduler verified the original saved plan. Do not create it again.',
 } as const
 
 export type GoalOutcome = 'went-on' | 'waits' | 'asks' | 'done' | 'broke-off' | 'cut-off' | 'let-go'
@@ -172,6 +173,15 @@ export class GoalWork {
     const recovered: GoalStep[] = []
     const proofs = new Map<string, string>()
     const interrupted: InterruptedStep[] = cutOff.flatMap(({ n, text }) => worker.takeUp(goalId, text).map(step => ({ step, sessionId: text, checked: n <= checked })))
+    // A cut after the tool reply but before the turn commits can replay a successful create too.
+    // Treat the reply as a hint, then verify the original task in the local scheduler.
+    for (const item of interrupted) {
+      if (item.checked || !item.step.ok || item.step.tool !== 'schedule_manage') continue
+      try {
+        if ((JSON.parse(item.step.input) as { op?: unknown }).op !== 'create') continue
+      } catch { /* A damaged call provides no proof of what ran. */ }
+      item.step = { ...item.step, ok: false, unknownDelivery: true, output: 'Check the saved plan.' }
+    }
     const previous = store.changes.attach(goalId, cutOff, checked, interrupted)
     // Hold the worker slot, but neither spend a model turn nor summon a model to interpret uncertain delivery.
     if (interrupted.some(item => item.plan || item.step.unknownDelivery) || store.reviews.pending(goalId)) {
@@ -221,6 +231,7 @@ export class GoalWork {
           const proof = !signal.aborted && result && result !== 'pending' && Object.hasOwn(VERIFIED, result) ? result : undefined
           if (!item.checked) store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? (pending.has(item) ? 'pending' : 'unknown')}`)
           if (proof !== undefined) {
+            if (proof === 'scheduled') store.reviews.remember(goalId, [item])
             if (step.callId) store.reviews.verified(goalId, sessionId, step.callId, step.tool)
             item.step = { ...step, ok: true, unknownDelivery: false, output: VERIFIED[proof] }
             recovered.push(item.step)
