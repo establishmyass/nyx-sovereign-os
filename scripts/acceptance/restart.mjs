@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
 
-const { values } = parseArgs({ options: { live:{ type:'boolean' }, out:{ type:'string' }, interrupt:{ type:'boolean' } } })
+const { values } = parseArgs({ options: { automatic:{ type:'boolean' }, live:{ type:'boolean' }, out:{ type:'string' }, interrupt:{ type:'boolean' } } })
 const config = configs(false)[0]
 const key = process.env[config.env]
 if (!key || !values.live || (!values.interrupt && !values.out)) throw new Error('Requires Flash key, --live --out=NEW_FILE.')
@@ -28,7 +28,8 @@ const sources = { 'server.json':manifest('package.json'), 'desktop.json':manifes
   'android.gradle':source('apps/android/build.gradle').split('    buildTypes {')[0] }
 const names = Object.keys(sources)
 const digest = text => createHash('sha256').update(text).digest('hex')
-const evidence = { day:date, route:routeOf(config), effort:config.effort, cap, passed:false }
+const goalsEveryMs = values.automatic ? 30_000 : 0
+const evidence = { day:date, goalsEveryMs, route:routeOf(config), effort:config.effort, cap, passed:false }
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
   ['PATH','HTTPS_PROXY','HTTP_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy','NODE_EXTRA_CA_CERTS'].includes(k)))
 for (const name of Object.keys(process.env)) if (name !== 'PATH') delete process.env[name]
@@ -39,7 +40,7 @@ try {
     fd = openSync(values.out, 'wx', 0o600)
     mkdirSync(root)
     for (const name of names) writeFileSync(join(root,name), sources[name], {flag:'wx'})
-    const child = spawnSync(process.execPath, ['--use-env-proxy', fileURLToPath(import.meta.url),'--live','--interrupt'], {
+    const child = spawnSync(process.execPath, ['--use-env-proxy', fileURLToPath(import.meta.url),'--live','--interrupt', ...(values.automatic ? ['--automatic'] : [])], {
       cwd:dir, timeout:180_000, env:{...env,HOME:dir,NYX_TRIAL_CHILD:'1',[config.env]:key}, stdio:'ignore',
     })
     evidence.interrupted = child.status===73
@@ -53,8 +54,9 @@ try {
   provider = await providerFor(config,true,key)
   const {createNyxOs,NYX_OS_VERSION} = await import('../../packages/cli/dist/index.js')
   evidence.version = NYX_OS_VERSION
+  const bootAt = performance.now()
   os = await createNyxOs({ homeDir:join(dir,'home'),workspaceRoot:root,env:provider.env,port:0,enableTelegramPolling:false,
-    watchdogIntervalMs:0,schedulerIntervalMs:0,sentinelBlockOnAsk:true })
+    watchdogIntervalMs:0,schedulerIntervalMs:0,goalsEveryMs,sentinelBlockOnAsk:true })
   provider.mount(os)
   os.router.setDailyBudget(cap)
   let blocked=0, asks=0
@@ -64,11 +66,15 @@ try {
     return {id,day,totalInputTokens,totalOutputTokens,totalCacheReadTokens,totalCalls,totalCostUsd,heldUsd,
       usedUsd:os.goals.get(id).usedUsd,...Object.fromEntries(Object.entries(os.router.goalSpend(id)).map(([k,v])=>['goal_'+k,v]))}
   }
-  os.kernel.on('router:usage',({costUsd})=>charges.push(costUsd))
+  let firstUsageMs
+  os.kernel.on('router:usage', ({costUsd}) => {
+    firstUsageMs ??= Math.round(performance.now() - bootAt)
+    charges.push(costUsd)
+  })
   let writing = false
   const measure = () => {
     const {totalCostUsd:estimatedUsd,heldUsd,totalCalls} = os.router.dailySummary()
-    return {pid:process.pid,attempts,charges,balance:balance(goal.id),requests:provider.wire.length,codes:provider.statusCodes,denied:provider.denied,asks,blocked,reads,writes,totalCalls,estimatedUsd,heldUsd}
+    return {pid:process.pid,firstUsageMs,attempts,charges,balance:balance(goal.id),requests:provider.wire.length,codes:provider.statusCodes,denied:provider.denied,asks,blocked,reads,writes,totalCalls,estimatedUsd,heldUsd}
   }
   const local = e => relative(root,resolve(root,String(e.args.path??'.')))
   os.kernel.on('sentinel:approval-requested',()=>asks++)
@@ -108,7 +114,26 @@ try {
     if (goal.turns!==1 || process.pid===evidence.before.pid || evidence.before.requests!==evidence.before.totalCalls ||
         !isDeepStrictEqual(evidence.reopened,evidence.before.balance)) throw new Error('State did not survive.')
   }
-  for(let i=0;i<3 && os.goals.get(goal.id).status==='active';i++) await os.goals.workOnce(goal.id)
+  if (values.automatic) {
+    // No direct work invocation in either process. A new goal wakes immediately and
+    // the restarted server has to pick it up on its ordinary 30-second poll.
+    const limit = performance.now() + 180_000
+    const observed = []
+    evidence.changes = observed
+    const off = os.kernel.on('goals:changed', ({id}) => {
+      if (id !== goal.id) return
+      const { status, turns } = os.goals.get(id)
+      observed.push({ status, turns, elapsedMs: Math.round(performance.now() - bootAt) })
+    })
+    try {
+      while (os.goals.get(goal.id).status === 'active') {
+        if (performance.now() > limit || os.goals.get(goal.id).turns > 4) throw new Error('Automatic resume deadline exceeded.')
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+    } finally { off() }
+  } else {
+    for(let i=0;i<3 && os.goals.get(goal.id).status==='active';i++) await os.goals.workOnce(goal.id)
+  }
   if (values.interrupt) throw new Error('Did not write first result.')
   const {status,receipt,turns} = os.goals.get(goal.id)
   const android = sources['android.gradle']
@@ -134,7 +159,8 @@ try {
   const accounted = chargesMatch && run.every(r=>!r.denied&&!r.heldUsd&&r.requests>0&&r.codes.length===r.requests&&r.codes.every(c=>c===200)) &&
     after.totalCalls===run.reduce((n,r)=>n+r.requests,0) && after.estimatedUsd<=cap
   Object.assign(evidence,{after,status,turns,chargesMatch,verified,coverage,inputsIntact,accounted,repeatedWrites,exactlyOnce,
-    passed:verified&&coverage&&inputsIntact&&accounted&&exactlyOnce&&repeatedWrites===0&&status==='done'&&run.every(r=>r.asks===0&&r.blocked===0)})
+    passed:(!values.automatic || (evidence.changes.some(event => event.status === 'done') && after.firstUsageMs >= goalsEveryMs)) &&
+      verified&&coverage&&inputsIntact&&accounted&&exactlyOnce&&repeatedWrites===0&&status==='done'&&run.every(r=>r.asks===0&&r.blocked===0)})
 } finally {
   if (!values.interrupt && fd!==undefined) {
     writeFileSync(fd,JSON.stringify(evidence,null,2)+'\n')
