@@ -8,9 +8,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { randomBytes } from 'node:crypto'
 import type { SettingsStore, CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import { readInferencePolicy, saveInferencePolicy, PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol, type ResolvedEndpoint } from '@nyx-os/llm'
-import { DEFAULT_ROLE_ROUTES, EFFORTS, type ModelRoleId, type NyxRouterService, type WorkKind } from '@nyx-os/router'
+import { DEFAULT_ROLE_ROUTES, EFFORTS, MODEL_ROLE_IDS, type ModelRoleId, type NyxRouterService, type WorkKind } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, everyPair, providerName, routeForChoice, settleOldRoutes } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, everyPair, providerName, routeForChoice, selectionEffort, settleOldRoutes } from './model-choice.ts'
 
 /** The kinds of work that can have a model of their own. */
 const WORK: readonly (readonly [ModelRoleId, string])[] = [
@@ -70,7 +70,9 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
   const tryModel = async (id: string, model: string, options: { endpoint?: ResolvedEndpoint, label?: string, testOnly?: boolean, allowMissingModel?: boolean } = {}): Promise<{ works: boolean, words: string, said: string }> => {
     const label = options.label ?? nameOf(id)
     const { endpoint } = options
-    const trial = await llm().tryRoute(`${id}/${model}`, endpoint ? { endpoint } : {})
+    const route = `${id}/${model}`
+    const effort = selectionEffort(route)
+    const trial = await llm().tryRoute(route, { ...(endpoint ? { endpoint } : {}), ...(effort ? { effort } : {}) })
     const clean = (words: string): string => {
       const safe = vault().redact(words)
       return endpoint?.apiKey ? safe.replaceAll(endpoint.apiKey, '…') : safe
@@ -130,8 +132,14 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       learns: router().learns,
       lately: router().recentRuns(8).map(({ at, kind, route, effort, why }) => ({ at, work: KINDS[kind], model: modelName(route), effort, why })),
       work: WORK.map(([id, label]) => {
-        const { primaryRoute } = router().resolveRolePlan(id)
-        return { id, label, route: primaryRoute, model: modelName(primaryRoute), provider: nameOf(splitRoute(primaryRoute).provider), isUsual: saved.get(id)?.primaryRoute === usualRoute(id), effort: saved.get(id)?.effort ?? '' }
+        const { primaryRoute, fallbackRoute } = router().resolveRolePlan(id)
+        const entry = saved.get(id)
+        const fixed = entry?.isByHand === true && entry.primaryRoute === entry.fallbackRoute
+        return {
+          id, label, route: primaryRoute, model: modelName(primaryRoute), provider: nameOf(splitRoute(primaryRoute).provider),
+          fixed, isUsual: !entry?.isByHand && entry?.primaryRoute === usualRoute(id), effort: entry?.effort ?? '',
+          ...(fallbackRoute === primaryRoute ? {} : { fallbackProvider: nameOf(splitRoute(fallbackRoute).provider) }),
+        }
       }),
       providers: llm().listProviderStatuses().map(item => ({
         id: item.id,
@@ -279,10 +287,10 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       return { models: models.map(({ id, name }) => ({ id, name })).filter(model => !NO_CHAT.test(model.id)).slice(0, 300) }
     }),
 
-    /** Which model does a kind of work. `all` is everything that she does for the owner. */
+    /** A named recipient never implicitly authorizes a second provider. */
     post('/api/models/work', async (body) => {
       const route = text(body.route)
-      const roles = body.id === 'all' ? WORKING_ROLES : WORK.filter(([id]) => id === body.id).flatMap(([id]) => WITH[id] ?? [id])
+      const roles = body.id === 'all' ? MODEL_ROLE_IDS : WORK.filter(([id]) => id === body.id).flatMap(([id]) => WITH[id] ?? [id])
       if (roles.length === 0) throw new RequestError('There is no such work.')
       if (route === '') {
         for (const role of roles) useUsual(role)
@@ -290,13 +298,13 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       }
       const { provider, model } = needModel(route)
       const before = JSON.stringify(router().listRoleRoutes())
-      const endpoint = await llm().resolveEndpoint(route)
+      const endpoint = await llm().resolveEndpoint(route, true)
       const result = await tryModel(provider, model, { endpoint })
-      const current = await llm().resolveEndpoint(route)
-      if (JSON.stringify(endpoint) !== JSON.stringify(current) || before !== JSON.stringify(router().listRoleRoutes())) stale()
-      for (const role of roles) {
-        const usual = usualRoute(role)
-        router().setRoleRoute(role, { primaryRoute: route, fallbackRoute: usual, priority: 'balanced' })
+      const current = await llm().resolveEndpoint(route, true)
+      if (!isDeepStrictEqual(endpoint, current) || before !== JSON.stringify(router().listRoleRoutes())) stale()
+      if (body.id === 'all') router().useOnly(route, selectionEffort(route))
+      else for (const role of roles) {
+        router().setRoleRoute(role, { primaryRoute: route, fallbackRoute: route, priority: 'balanced', isByHand: true })
       }
       return { words: result.words }
     }),

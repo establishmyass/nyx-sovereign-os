@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { NyxError } from '@nyx-os/kernel'
 import type { FileChange, FileChangeGuard } from '@nyx-os/workspace'
 import type { InterruptedStep } from './changes.ts'
+import type { Resolution } from './reviews.ts'
 import { checkFiles, writes } from './evidence.ts'
 import type { GoalStore } from './store.ts'
 import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
@@ -28,6 +29,10 @@ const GOES_OFF = /Nyx is shutting down/
 /** Steps that say nothing about how far the work is. */
 const NO_PROGRESS = /^(?:goal_|tool_search$|skill_read$|context_fold$)/
 const toolLabel = (name: string): string => /^[a-zA-Z0-9_-]{1,80}$/.test(name) ? name : 'tool'
+const REVIEWED = {
+  applied: 'The owner verified that the interrupted operations took effect. Do not repeat them.',
+  retry: 'The owner verified that the operation did not take effect. Try that identical operation once, subject to current permissions.',
+}
 
 const VERIFIED = {
   accepted: 'The outgoing transport accepted this submission. This is not proof of receipt by the recipient. Do not repeat it.',
@@ -95,6 +100,40 @@ export class GoalWork {
   }
 
   isWorkingOn(goalId: string): boolean { return this.open.has(goalId) || this.checking.has(goalId) }
+  canRetry(id: string): boolean {
+    const step = this.store.reviews.retryable(id)
+    return !!step && (step.tool === 'schedule_manage' || this.worker?.retryable?.(step) === true)
+  }
+
+  allowStep(session: string, call: string | undefined, tool: string, args: Record<string, unknown>): boolean {
+    const id = goalOf(session)
+    if (!id) return true
+    const open = this.open.get(id)
+    const active = open?.sessionId === session && !open.controller.signal.aborted && this.store.need(id).status === 'active'
+    return this.store.reviews.allow(id, session, active ? call : undefined, tool, args)
+  }
+
+  /** A successfully staged draft is not a successful delivery. Only consider the exact retry's durable result. */
+  private async checkRetry(goal: Goal, session: string, step: GoalStep, signal: AbortSignal): Promise<void> {
+    if (signal.aborted || !step.callId || !this.store.reviews.origin(session, step.callId, step.tool)) return
+    const limit = AbortSignal.any([signal, AbortSignal.timeout(8000)])
+    const deadline = Promise.withResolvers<undefined>()
+    limit.addEventListener('abort', () => deadline.resolve(undefined), { once: true })
+    let proof
+    try {
+      proof = await Promise.race([this.worker?.reconcile?.(goal, session, step, limit, 'local'), deadline.promise])
+    } catch { /* Unavailable evidence must keep the goal open. */ }
+    if (limit.aborted || this.isStopping || !proof || proof === 'pending' || !Object.hasOwn(VERIFIED, proof)) return
+    this.store.reviews.verified(goal.id, session, step.callId, step.tool)
+    this.store.note(goal.id, 'delivery', `${session} ${step.callId} ${toolLabel(step.tool)}: ${proof}`)
+  }
+
+  private askRetry(goal: Goal, now: number): Promise<GoalOutcome> {
+    const why = /\p{Script=Han}/u.test(goal.wish)
+      ? '仍未核实操作结果。请检查目标端和待审批的草稿。不会自动重试。'
+      : 'The operation is still unverified. Check the destination and any pending drafts. No automatic retry.'
+    return this.ask(goal.id, 'delivery', why, now)
+  }
   stop(): void {
     this.isStopping = true
     for (const control of this.checking.values()) control.abort()
@@ -126,7 +165,8 @@ export class GoalWork {
     const unsaid = whole === undefined ? [] : afterNotes(worker.takeUp(goalId, whole.text))
     // Several in a row can be cut off, and the last of them may not have got to anything.
     const unfinished = store.unfinished(goalId)
-    const checked = unfinished.findLast(event => event.kind === 'checked')?.n ?? 0
+    // A legacy "checked" was just an arbitrary note, never an instruction to replay or accept.
+    const checked = unfinished.findLast(event => event.kind === 'resolution')?.n ?? 0
     const cutOff = unfinished.filter(event => event.kind === 'began')
     const pending = new Set<InterruptedStep>()
     const recovered: GoalStep[] = []
@@ -134,7 +174,7 @@ export class GoalWork {
     const interrupted: InterruptedStep[] = cutOff.flatMap(({ n, text }) => worker.takeUp(goalId, text).map(step => ({ step, sessionId: text, checked: n <= checked })))
     const previous = store.changes.attach(goalId, cutOff, checked, interrupted)
     // Hold the worker slot, but neither spend a model turn nor summon a model to interpret uncertain delivery.
-    if (interrupted.some(item => item.plan || item.step.unknownDelivery)) {
+    if (interrupted.some(item => item.plan || item.step.unknownDelivery) || store.reviews.pending(goalId)) {
       const controller = new AbortController()
       this.checking.set(goalId, controller)
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
@@ -158,13 +198,18 @@ export class GoalWork {
             item.step = { ...step, input: JSON.stringify({ path: item.plan.path }), ok: applied, unknownDelivery: !applied && !untouched, output }
             store.changes.inspected(item.plan, !applied && !untouched, applied)
             if (applied) {
+              if (step.callId) store.reviews.verified(goalId, sessionId, step.callId, step.tool)
               proofs.set(item.plan.path, item.plan.after)
               recovered.push(item.step)
             }
             store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${applied ? 'file-verified' : untouched ? 'file-unchanged' : 'unknown'}`)
             continue
           }
-          if (!step.unknownDelivery) continue
+          if (!step.unknownDelivery) {
+            await this.checkRetry(before, sessionId, step, signal)
+            if (controller.signal.aborted || store.need(goalId).revision !== before.revision) return 'let-go'
+            continue
+          }
           let result
           try {
             if (!signal.aborted) result = await Promise.race([worker.reconcile?.(before, sessionId, step, signal, item.checked ? 'local' : 'probe'), deadline.promise])
@@ -176,6 +221,7 @@ export class GoalWork {
           const proof = !signal.aborted && result && result !== 'pending' && Object.hasOwn(VERIFIED, result) ? result : undefined
           if (!item.checked) store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? (pending.has(item) ? 'pending' : 'unknown')}`)
           if (proof !== undefined) {
+            if (step.callId) store.reviews.verified(goalId, sessionId, step.callId, step.tool)
             item.step = { ...step, ok: true, unknownDelivery: false, output: VERIFIED[proof] }
             recovered.push(item.step)
           }
@@ -209,11 +255,13 @@ export class GoalWork {
         }
       }
       const names = unresolved.slice(0, 10).map(item => toolLabel(item.step.tool)).join(', ')
+      store.reviews.remember(goalId, unresolved)
       const why = /\p{Script=Han}/u.test(before.wish)
         ? `中断后无法核实 ${unresolved.length} 项操作（${names}）。操作可能已经生效，未重复执行。请检查目标端，再告诉我下一步。`
         : `No confirmed receipt for ${unresolved.length} step(s) after interruption (${names}). Nothing was repeated. Check the destination first and tell me how to continue.`
       return this.ask(goalId, 'delivery', why, now)
     }
+    if (store.reviews.wait(goalId)) return this.askRetry(before, now)
     const message = turnMessage(known)
     const about = aboutTurn(known)
     // After a verified write, reverting to its preimage is a new external change.
@@ -237,6 +285,7 @@ export class GoalWork {
       }
       steps.push(plan ? { ...step, input: JSON.stringify({ path: plan.path }) } : step)
       if (step.unknownDelivery || step.uncertainChange || (plan && !step.ok)) {
+        if (step.unknownDelivery && step.callId) store.reviews.remember(goalId, [{ sessionId: open.sessionId, step, checked: false }])
         // A live transport can also lose its final ACK. Leave the turn open in the journal so the
         // same reconciliation runs on the next tick, before the model can respond to the error.
         uncertain = true
@@ -252,6 +301,12 @@ export class GoalWork {
       if (open.report === undefined && !open.controller.signal.aborted) said = await ask(NO_REPORT, 6) || said
       if (this.isStopping) return 'cut-off'
       if (uncertain || open.pending.size) return 'went-on'
+      if (store.reviews.pending(goalId)) {
+        for (const step of steps.slice(recovered.length)) await this.checkRetry(before, open.sessionId, step, open.controller.signal)
+        if (this.isStopping) return 'cut-off'
+        if (open.controller.signal.aborted || store.need(goalId).status !== 'active') return 'let-go'
+        if (store.reviews.wait(goalId, true)) return this.askRetry(before, Date.now())
+      }
       store.changes.stage(goalId, [...writes(steps), ...(open.report?.files ?? [])], proofs)
       const now2 = Date.now()
       const goal = store.need(goalId)
@@ -449,16 +504,30 @@ export class GoalWork {
     return updated
   }
 
-  checked(id: string, revision: number, words: string): Goal {
-    if (!words.trim()) throw new Error('Say what you found and how to continue.')
+  checked(id: string, revision: number, words: string, resolution: Resolution = 'hold'): Goal {
     return this.store.decide(id, revision, goal => {
       if (goal.status !== 'asking' || goal.question !== 'delivery') throw new Error('There is no missing receipt to review.')
+      if (resolution !== 'applied' && resolution !== 'retry') {
+        if (words.trim()) this.store.note(id, 'answer', words)
+        return this.store.change(id, {})
+      }
+      // Before structured decisions there was no review table. Reconstruct the original pending calls,
+      // never a retry grant, before accepting an explicit confirmation on a pre-upgrade goal.
+      if (!this.store.reviews.pending(id)) {
+        if (resolution === 'retry') throw new Error('This operation cannot be safely retried.')
+        const items = this.store.unfinished(id).filter(event => event.kind === 'began').flatMap(({ text }) =>
+          (this.worker?.takeUp(id, text) ?? []).filter(step => step.unknownDelivery || step.uncertainChange).map(step => ({ sessionId: text, step, checked: false })))
+        if (!items.length) throw new Error('Cannot identify the interrupted steps. Leave this goal paused.')
+        this.store.reviews.remember(id, items)
+      }
+      if (resolution === 'retry' && !this.canRetry(id)) throw new Error('This operation cannot be safely retried.')
       const blocked = isOver(goal)
+      this.store.reviews.resolve(id, resolution)
       this.store.changes.releaseUnconfirmed(id)
-      this.store.note(id, 'checked', 'Owner checked the destination.')
-      this.store.note(id, 'answer', words)
+      this.store.note(id, 'resolution', resolution)
+      if (words.trim()) this.store.note(id, 'answer', words)
       return this.store.change(id, {
-        wish: `${goal.wish}\nThe owner checked the destination: ${words}`,
+        wish: `${goal.wish}\n${REVIEWED[resolution]}${words.trim() ? '\nThe owner added: ' + words : ''}`,
         status: blocked ? 'asking' : 'active', question: blocked ? 'limit' : '', why: blocked ? overWords(goal) : '',
         waitUntil: 0, failures: 0, idle: 0,
       })
@@ -514,6 +583,8 @@ export class GoalWork {
   private end(goalId: string, status: 'paused' | 'dropped' | 'done', why: string): Goal {
     const known = this.store.need(goalId)
     if (known.status === 'done') throw new Error('This goal is done.')
+    if (status === 'paused' && known.question === 'delivery') return known
+    if (status === 'done' && (known.question === 'delivery' || this.store.reviews.pending(goalId))) throw new Error('Resolve the interrupted steps first.')
     const goal = this.store.change(goalId, { status, question: '', why: '', ...(status === 'done' ? { acceptedAt: Date.now() } : {}), ...(status === 'done' && known.result === '' ? { result: known.why || known.notes.slice(0, 600) } : {}) })
     this.store.note(goalId, 'status', `${status}: ${why}`)
     this.open.get(goalId)?.controller.abort(new Error('Stopped by the owner.'))

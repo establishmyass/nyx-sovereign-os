@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { MODEL_ROLE_IDS } from '@nyx-os/router'
 import { readModelChoice, settleOldRoutes } from '../../web/src/model-choice.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 import { ApartWorkspace } from './support/apart.ts'
@@ -71,9 +72,112 @@ describe('the pages for more providers, saved keys and the log', () => {
     expect((await get('/api/nyx')).models).toMatchObject({ choice: 'custom', thinksWith: 'At home' })
     await os.agent.chat({ message: 'Hi', sessionId: 's' })
     expect(standin.requests.at(-1)?.model).toBe('deepseek-flash')
-    expect(await post('/api/models/remove', { id: 'own-at-home' })).toMatchObject({ ok: true, changed: 5 })
+    expect(await post('/api/models/remove', { id: 'own-at-home' })).toMatchObject({ ok: true, changed: MODEL_ROLE_IDS.length })
     expect(os.vault.listVaultKeys()).toEqual([])
     expect((await get('/api/nyx')).models).toMatchObject({ choice: 'mixed', thinksWith: 'DeepSeek' })
+  })
+
+  it('keeps a global model choice on one recipient even on failure, cooldown and restart', async () => {
+    let refuse = false
+    const selected = await startDeepSeekStandin({ replies: () => refuse ? { status: 403 } : { content: 'Ready.' } })
+    try {
+      const route = 'own-private/deepseek-flash'
+      os.router.useOnly('deepseek/deepseek-flash', 'max')
+      expect(await post('/api/models/own', { name: 'Private', address: selected.baseUrl, key: 'standin-key', model: 'deepseek-flash' })).toMatchObject({ ok: true })
+      expect(await post('/api/models/work', { id: 'all', route })).toMatchObject({ ok: true })
+      const assertPinned = async (): Promise<void> => {
+        expect((await get('/api/nyx')).models.pinned.route).toBe(route)
+        for (const role of MODEL_ROLE_IDS) {
+          expect(os.router.resolveRolePlan(role)).toMatchObject({ primaryRoute: route, fallbackRoute: route, cooledDownFallback: false })
+        }
+      }
+      await assertPinned()
+      await os.agent.chat({ sessionId: 'private', message: 'Keep this history here.' })
+      const before = standin.requests.length
+      refuse = true
+      const plan = os.router.resolveRolePlan('coordinator')
+      await expect(os.llm.complete({ route: plan.primaryRoute, fallbackRoute: plan.fallbackRoute, messages: [{ role: 'user', content: 'Private record.' }] })).rejects.toThrow()
+      expect(JSON.stringify(selected.requests.at(-1))).toContain('Private record.')
+      expect(standin.requests).toHaveLength(before)
+      os.router.markRouteCooldown('own-private', 60_000, 'rate limit')
+      await assertPinned()
+      await os.shutdown()
+      os = await createNyxOs({
+        homeDir: join(folder, 'home'), workspace: new ApartWorkspace(join(folder, 'work')), port: 0, authToken: 'app-token-0123456789',
+        env: { DEEPSEEK_BASE_URL: standin.baseUrl, DEEPSEEK_API_KEY: 'standin-key' },
+        enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
+      })
+      await os.listen()
+      await assertPinned()
+      const saved = os.router.listRoleRoutes()
+      expect((await post('/api/models/work', { id: 'all', route })).ok).toBe(false)
+      expect(os.router.listRoleRoutes()).toEqual(saved)
+      expect(standin.requests).toHaveLength(before)
+      expect((await post('/api/models/work', { id: 'all', route: '' })).ok).toBe(true)
+      expect(os.router.listRoleRoutes().every(role => !role.isByHand)).toBe(true)
+    } finally { await selected.close() }
+  })
+
+  it('rechecks a queued request, an old fallback and a retry when the owner pins another recipient', async () => {
+    const previous = 'deepseek/deepseek-flash'
+    const next = 'own-next/deepseek-flash'
+    const messages = [{ role: 'user' as const, content: 'Only this destination should get my record.' }]
+    const selected = await startDeepSeekStandin({ replies: [{ content: 'Ready.' }, { status: 403 }] })
+    try {
+      os.router.upsertCustomProvider({ id: 'own-next', name: 'Next', protocol: 'openai', baseUrl: selected.baseUrl, models: ['deepseek-flash'], apiKeyEnv: 'DEEPSEEK_API_KEY' })
+      os.router.useOnly(previous, 'max')
+      const baseline = standin.requests.length
+      // Switch while the old recipient processes a request. The first send cannot be revoked.
+      replies.push({ status: 503, delayMs: 200 })
+      const pending = os.llm.complete({ route: previous, messages, maxRetries: 1, sessionId: 'switch' })
+      const refused = expect(pending).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+      await vi.waitFor(() => expect(standin.requests).toHaveLength(baseline + 1))
+      os.router.useOnly(next, '')
+      await refused
+      await expect(os.llm.complete({ route: previous, messages, sessionId: 'stale' })).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+      // A deliberate provider test can still use the old endpoint but never includes history.
+      expect((await os.llm.tryRoute(previous)).works).toBe(true)
+      expect(JSON.stringify(standin.requests.at(-1))).not.toContain(messages[0]?.content)
+      expect(standin.requests).toHaveLength(baseline + 2)
+      await os.llm.complete({ route: next, messages })
+      await expect(os.llm.complete({ route: next, fallbackRoute: previous, messages })).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+      expect(standin.requests).toHaveLength(baseline + 2)
+      expect(selected.requests).toHaveLength(2)
+    } finally { await selected.close() }
+  })
+
+  it.each(['address', 'role', 'key'])('invalidates an in-flight retry after a change to the %s', async change => {
+    const provider = { id: 'own-stable', name: 'Stable', protocol: 'openai' as const, baseUrl: standin.baseUrl, models: ['deepseek-flash'], apiKeyEnv: 'OWN_STABLE_KEY' }
+    os.vault.setSecret(provider.apiKeyEnv, 'standin-key')
+    os.router.upsertCustomProvider(provider)
+    const route = 'own-stable/deepseek-flash'
+    os.router.setRoleRoute('architect', { primaryRoute: route, fallbackRoute: route })
+    const baseline = standin.requests.length
+    replies.push({ status: 503, delayMs: 200 })
+    const pending = os.llm.complete({ route, messages: [{ role: 'user', content: 'Private' }], maxRetries: 1 })
+    const outcome = pending.catch((error: unknown) => error)
+    await vi.waitFor(() => expect(standin.requests).toHaveLength(baseline + 1))
+    if (change === 'address') os.router.upsertCustomProvider({ ...provider, baseUrl: standin.baseUrl + '/different' })
+    if (change === 'role') os.router.setRoleRoute('architect', { primaryRoute: 'deepseek/deepseek-flash' })
+    if (change === 'key') os.vault.setSecret(provider.apiKeyEnv, 'replaced-key')
+    expect(await outcome).toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+    expect(standin.requests).toHaveLength(baseline + 1)
+  })
+
+  it('keeps explicit role choices private without changing the other roles', async () => {
+    const prior = os.router.listRoleRoutes()
+    const route = 'deepseek/deepseek-flash'
+    expect((await post('/api/models/work', { id: 'architect', route })).ok).toBe(true)
+    const remaining = (item: { role: string }): boolean => !['architect', 'researcher'].includes(item.role)
+    expect(os.router.listRoleRoutes().filter(remaining)).toEqual(prior.filter(remaining))
+    for (const role of ['architect', 'researcher'] as const) {
+      expect(os.router.resolveRolePlan(role)).toMatchObject({ primaryRoute: route, fallbackRoute: route })
+    }
+    expect(await workOf('architect')).toMatchObject({ fixed: true, isUsual: false })
+    expect((await post('/api/models/work', { id: 'all', route })).ok).toBe(true)
+    expect((await get('/api/nyx')).models.pinned).toEqual({ route, effort: 'max' })
+    expect(await workOf('coordinator')).toMatchObject({ fixed: true, isUsual: false })
+    expect(standin.requests.at(-1)).toMatchObject({ model: 'deepseek-flash', reasoning_effort: 'max' })
   })
 
   it('says which model did her last work and why, how long she thinks, and whether she learns', async () => {

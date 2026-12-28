@@ -268,7 +268,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   if (serverDesktop !== undefined) kernel.provide('serverDesktop', serverDesktop)
   computer.connect(computers)
   const writeDown = async ({ mimeType, bytes }: Recording, signal: AbortSignal): Promise<string> => (await llm.complete({
-    route: llm.geminiTranscriptionRoute(), exactModel: true, purpose: 'auxiliary', signal,
+    route: llm.geminiTranscriptionRoute(), exactModel: true, purpose: 'transcription', signal,
     messages: [{ role: 'user', content: 'Transcribe this audio verbatim. Output only the spoken words.', attachments: [{ kind: 'audio', mimeType, dataBase64: bytes.toString('base64') }] }],
   })).text
   for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)

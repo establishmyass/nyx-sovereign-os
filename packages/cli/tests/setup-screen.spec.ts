@@ -127,6 +127,52 @@ describe('setting her up in the app', () => {
     expect((await get('/api/nyx')).models.pinned).toEqual({ route, effort: 'custom' })
   })
 
+  it('saves a settings key without selecting a preset, even on a fresh install', async () => {
+    await boot()
+    const before = os.router.listRoleRoutes()
+    const { providers, keyProviders } = await get('/api/setup/models')
+    const name = 'DEEPSEEK_API_KEY'
+    const { recipient } = providers.find((item: { id: string }) => item.id === keyProviders[name])
+    const candidate = { saveOnly: true, name, value: 'standin-key', recipient }
+    expect(await post('/api/setup/key', { ...candidate, recipient: 'https://stale.invalid' })).toMatchObject({ ok: false })
+    expect(standin.requests).toHaveLength(0)
+    expect(await post('/api/setup/key', candidate)).toMatchObject({ ok: true })
+    expect(os.router.listRoleRoutes()).toEqual(before)
+    expect(os.vault.resolve(name)).toBe('standin-key')
+    expect(standin.requests).toHaveLength(1)
+  })
+
+  it.each(['address', 'key', 'roles'])('rejects the candidate when another device changes the %s during the test', async (change) => {
+    await boot()
+    const name = 'DEEPSEEK_API_KEY'
+    replies.push({ content: 'Ready.', delayMs: 250 })
+    const pending = post('/api/setup/key', { name, value: 'standin-key' })
+    await vi.waitFor(() => expect(standin.requests).toHaveLength(1))
+    if (change === 'address') os.vault.setSecret('DEEPSEEK_BASE_URL', standin.baseUrl + '/another')
+    if (change === 'key') os.vault.setSecret(name, 'newer-key')
+    if (change === 'roles') os.router.useOnly('openai/gpt-6-luna', '')
+    const after = os.router.listRoleRoutes()
+    const answer = await pending
+    expect(answer).toMatchObject({ ok: false, error: expect.stringContaining('destination changed') })
+    expect(JSON.stringify(answer)).not.toMatch(/standin-key|newer-key/)
+    expect(os.vault.resolve(name)).toBe(change === 'key' ? 'newer-key' : undefined)
+    expect(os.router.listRoleRoutes()).toEqual(after)
+    expect(standin.requests).toHaveLength(1)
+  })
+
+  it('keeps the previous key on a failed settings probe and redacts a reflected candidate', async () => {
+    await boot({ DEEPSEEK_API_KEY: 'previous' })
+    const name = 'DEEPSEEK_API_KEY'
+    const candidate = { name, value: 'standin-key', saveOnly: true }
+    replies.push({ status: 402, errorMessage: 'Insufficient Balance' }, { content: 'Ready, standin-key.' })
+    expect(await post('/api/setup/key', candidate)).toMatchObject({ ok: false })
+    expect(os.vault.resolve(name)).toBe('previous')
+    os.router.useOnly('deepseek/deepseek-flash', 'max')
+    const answer = await post('/api/setup/key', candidate)
+    expect(answer).toMatchObject({ ok: true })
+    expect(JSON.stringify(answer)).not.toContain(candidate.value)
+  })
+
   it('counts a model only after it said something, and never keeps a key that was refused', async () => {
     await boot()
     expect((await get('/api/setup/notice')).notice).toMatchObject({ step: 'model', kind: 'missing' })
@@ -146,7 +192,6 @@ describe('setting her up in the app', () => {
     expect(await stepOf('model')).toMatchObject({ state: 'works', words: 'DeepSeek answers, and your key works.' })
     expect(JSON.stringify(await get('/api/setup'))).not.toContain('standin-key')
 
-    // A key from another provider makes that one answer.
     expect((await post('/api/setup/key', { name: 'PATH', value: 'x' })).ok).toBe(false)
     expect((await post('/api/setup/key', { name: 'DEEPSEEK_API_KEY', value: 'with a space' })).ok).toBe(false)
   })

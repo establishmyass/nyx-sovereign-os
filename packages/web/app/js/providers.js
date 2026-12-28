@@ -50,7 +50,9 @@ export function providersPage(isClosed, privacyOnly = false) {
     void call('/api/models/look', { id: provider.id }).then(({ models }) => { if (models.length > 0) fill(models) }, () => undefined)
     const done = await ask({
       title: provider.name,
-      about: 'Nyx asks it something short first. If it doesn\'t answer, nothing changes.',
+      about: work === 'all'
+        ? 'One short test may cost money. No chats or memories are sent. This model will handle all roles without fallback.'
+        : 'Nyx tests this model first. If it answers, this role will use it without automatic fallback.',
       fields: [list, h('div', {}, other, h('input', { id: 'other', type: 'text', name: 'other', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }))],
       action: 'Use it',
       submit: async (form) => {
@@ -145,6 +147,14 @@ export function providersPage(isClosed, privacyOnly = false) {
     return row({ title: named(item.route), value: average, sub: h('small', {}, item.kind, ' · ', item.effort, ' · ', item.successful + '/' + item.judged, ' · ', item.avgMs + ' ms') })
   }
 
+  /** @param {any} work */
+  function assignment(work) {
+    const labels = [work.provider]
+    if (work.fixed) labels.push(t('No fallback'))
+    else if (work.fallbackProvider && work.fallbackProvider !== work.provider) labels.push(t('Backup provider'), work.fallbackProvider)
+    return row({ title: work.label, sub: h('small', { dir: 'auto' }, labels.join(' · ')), value: named(work.model), onclick: () => chooseProvider(work) })
+  }
+
   function show() {
     if (privacyOnly) {
       body.replaceChildren(
@@ -178,11 +188,11 @@ export function providersPage(isClosed, privacyOnly = false) {
     }
     const added = data.providers.filter((/** @type {any} */ item) => item.configured && !item.isUsual)
     body.replaceChildren(
-      data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'After too many requests, or when an account is empty, Nyx leaves a provider alone for a while and uses another one.' }),
+      data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'Only automatic routes can switch providers during a cooldown.' }),
       group('A model for each kind of work', [
-        ...data.work.map((/** @type {any} */ work) => row({ title: work.label, sub: h('small', { dir: 'auto' }, work.provider), value: named(work.model), onclick: () => chooseProvider(work) })),
+        ...data.work.map(assignment),
         row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
-      ], { note: 'Fast, Mixed and Best on the page before set these for you. A change here counts for one kind of work.' }),
+      ], { note: 'Choosing one model for everything includes pictures and background work. A backup provider can receive the same conversation if the first provider fails.' }),
       group('Model privacy', [row({ title:'Privacy center', href:'/settings?page=privacy' })]),
       group('Which model is enough', [
         data.activity?.models.length ? h('details.model-audit', {}, h('summary', {}, 'Estimated cost per successful run'), h('p.note', {}, 'Includes failed attempts. Success is inferred from reviews and user feedback over 30 days.'), data.activity.models.map(modelStats)) : '',

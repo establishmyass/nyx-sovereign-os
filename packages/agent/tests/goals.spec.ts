@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { AbilityRegistry, NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
+import { AbilityRegistry, defineTool, NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry } from '@nyx-os/kernel'
 import { NyxPulseService } from '@nyx-os/pulse'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NyxGoalsService, type GoalStep, type GoalTurn, type GoalWorker, type NyxGoalsOptions } from '../src/goals/index.ts'
@@ -294,12 +294,74 @@ describe('goals', () => {
       },
     })
     expect((await goals.workOnce()).outcome).toBe('asks')
-    goals.checked(id, goals.need(id).revision, 'Leave the other one alone.')
+    goals.checked(id, goals.need(id).revision, 'Leave the other one alone.', 'applied')
     await goals.workOnce()
     expect(modes).toEqual(['probe', 'probe', 'local', 'local'])
     expect(prompts[0]).toContain('outgoing transport accepted')
     expect(prompts[0]).toContain('UNCONFIRMED')
     expect(prompts[0]).not.toContain('DID NOT WORK')
+  })
+
+  it('keeps a legacy free-text review paused and never renews a spent permit after a second crash', async () => {
+    const id = begin()
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    await kernel.shutdown()
+    const legacy = new DatabaseSync(join(folder, 'goals.sqlite'))
+    legacy.exec('DROP TABLE goal_reviews')
+    legacy.prepare("INSERT INTO goal_events(goal_id,n,at,kind,text) VALUES (?,100,?,'checked','Owner checked the destination.')").run(id, Date.now())
+    legacy.close()
+    await boot()
+    const args = { op: 'create', prompt: 'Check stock' }
+    const takeUp = (_goal: string, session: string): GoalStep[] => session.endsWith(':1')
+      ? [{ ...step('', 'schedule_manage', false), callId: '1:0', unknownDelivery: true, input: JSON.stringify(args) }] : []
+    let writes = 0
+    tools.register(defineTool({ name: 'schedule_manage', description: '', parameters: {}, execute: () => ++writes }))
+    goals.setWorker({ takeUp, turn: async turn => {
+      // The first identical call wins. A process exit before the tool result is recorded cannot refund it.
+      await Promise.all(['2:0', '2:1'].map(callId => tools.invoke('schedule_manage', { prompt: args.prompt, op: 'create' },
+        { sessionId: turn.sessionId, actor: 'goal', callId })))
+      throw new Error('Nyx is shutting down.')
+    } })
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(writes).toBe(0)
+    goals.checked(id, goals.need(id).revision, '', 'retry')
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    expect(writes).toBe(1)
+    await kernel.shutdown()
+    await boot()
+    goals.setWorker({ takeUp, turn: async () => { throw new Error('Must not run') } })
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.need(id)).toMatchObject({ status: 'asking', question: 'delivery' })
+    expect(goals.canRetry(id)).toBe(false)
+    expect(() => goals.checked(id, goals.need(id).revision, '', 'retry')).toThrow()
+    expect(() => goals.finish(id)).toThrow()
+    expect(writes).toBe(1)
+  })
+
+  it('never grants a batch retry or substitutes another draft tool after review', async () => {
+    const id = begin()
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    let writes = 0
+    const aliases = ['mail_draft', 'draft_stage', 'connector_execute', 'draft_decide']
+    for (const name of aliases) tools.register(defineTool({ name, description: '', parameters: {}, execute: () => ++writes }))
+    goals.setWorker({
+      retryable: () => true,
+      takeUp: () => ['9:0', '9:1'].map(callId => ({ ...step('', 'mail_draft', false), callId, unknownDelivery: true })),
+      turn: async ({ sessionId }) => {
+        for (const [i, name] of aliases.entries()) await tools.invoke(name, {}, { sessionId, actor: 'goal', callId: `10:${i}` })
+        return 'Continuing.'
+      },
+    })
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.canRetry(id)).toBe(false)
+    expect(() => goals.checked(id, goals.need(id).revision, '', 'retry')).toThrow()
+    goals.checked(id, goals.need(id).revision, '', 'applied')
+    await goals.workOnce()
+    expect(writes).toBe(0)
+    expect((await tools.invoke('mail_draft', {}, { sessionId: 'ordinary', actor: 'web-app:me' })).ok).toBe(true)
+    expect(writes).toBe(1)
   })
 
   it('bounds empty Sent searches across reboots even when another goal is ready', async () => {

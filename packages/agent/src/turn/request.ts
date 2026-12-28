@@ -43,6 +43,7 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   return {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
     route: seeing,
+    ...(turn.route.mayDispatch === undefined ? {} : { mayDispatch: turn.route.mayDispatch }),
     sourceKinds: turn.reading.sentKinds,
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(effort === undefined ? {} : { reasoningEffort: effort }),

@@ -108,9 +108,10 @@ export function installRoutes(os, main, transport, report, {limit, maxCalls, max
   // This temporary, isolated home must fit that reservation. The smaller per-run limit
   // is checked again on EVERY serialized payload below, before the only transport.
   os.router.setDailyBudget(5)
-  // Only the main chat gets a Neon override. Every child role remains Flash even on "strong".
+  // Declare both recipients. The separate session check below limits Neon to the main turn.
   for (const {role} of os.router.listRoleRoutes()) {
-    os.router.setRoleRoute(role,{primaryRoute:route(worker),fallbackRoute:route(worker),isByHand:true,effort:'max'})
+    const selected = route(role === 'coordinator' ? lead : worker)
+    os.router.setRoleRoute(role,{primaryRoute:selected,fallbackRoute:selected,isByHand:true,effort:'max'})
   }
   for (const p of [lead,worker]) {
     os.llm.setDynamicEndpointResolver(p.provider, model => {

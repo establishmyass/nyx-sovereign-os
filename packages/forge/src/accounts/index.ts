@@ -639,7 +639,7 @@ export class AccountBook {
   }
 
   /** Send what the owner said yes to, or what they let her send by herself. */
-  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void, onPrepared?: (evidence: SentEvidence) => void): Promise<Record<string, unknown>> {
+  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void, onPrepared?: (evidence: SentEvidence) => void, checkSender?: (tag: (nonce: string) => string) => void): Promise<Record<string, unknown>> {
     const account = this.mailAccount(parseRecipients(payload.from)[0]?.address)
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
@@ -665,6 +665,8 @@ export class AccountBook {
       const sha256 = sentDigest(raw, messageId)
       if (sha256) onPrepared({ messageId, sha256, accountId: senderTag(account, who.password, messageId) })
     }
+    checkSender?.(nonce => who.password && way.id === 'imap'
+      ? senderTag(account, who.password, JSON.stringify([nonce, account.address, account.smtp, way.id])) : '')
     let recorded = false
     const accepted = (): void => {
       if (recorded) return

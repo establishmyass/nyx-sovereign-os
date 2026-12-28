@@ -52,7 +52,7 @@ export function inferenceAttempt(policy: InferencePolicy, destination: string, r
     // A text-only adapter may inline a document before it reaches the gateway.
     if (message.content.includes('[Attached Document: ')) kinds.add('document')
   }
-  const blocked = (policy.restricted && (!origin || !policy.origins.includes(origin))) ||
+  const blocked = req.mayDispatch?.() === false || (policy.restricted && (!origin || !policy.origins.includes(origin))) ||
     (policy.noAttachments && ['document', 'image', 'audio'].some(kind => kinds.has(kind))) ||
     (policy.noToolResults && kinds.has('tool'))
   return { origin, kinds: [...kinds].sort(), blocked }

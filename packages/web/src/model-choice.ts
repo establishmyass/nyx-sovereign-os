@@ -6,8 +6,11 @@
 import { findProviderPreset, splitRoute, type NyxLlmService } from '@nyx-os/llm'
 import { estimateUsageCostUsd, familyOf, resolveModelPricing, type ModelRoleId, type NyxRouterService } from '@nyx-os/router'
 
-/** The roles that talk with the owner or work for them. Background jobs always use the cheapest model. */
+/** The Fast / Mixed / Best presets apply to conversation and reasoning work. */
 export const WORKING_ROLES: readonly ModelRoleId[] = ['coordinator', 'architect', 'coder', 'researcher', 'companion']
+
+export const selectionEffort = (route: string): 'max' | '' =>
+  route === 'deepseek/deepseek-flash' || route === 'google/gemini-4-neon' ? 'max' : ''
 
 export type ModelChoiceId = 'fast' | 'mixed' | 'best'
 export const CHOICE_IDS: readonly ModelChoiceId[] = ['fast', 'mixed', 'best']

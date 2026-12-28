@@ -73,7 +73,12 @@ export function chatScreen() {
     rows: 1,
     placeholder: `Message ${helper || herName()}`,
     'aria-label': `Message ${helper || herName()}`,
-    oninput: () => { resize(); offerNames() },
+    oninput: (/** @type {InputEvent} */ event) => {
+      // Undo can restore a transcript even after the field was cleared.
+      if (hadDictation && (event.inputType === 'historyUndo' || event.inputType === 'historyRedo')) dictated = true
+      resize()
+      offerNames()
+    },
     onkeydown: (/** @type {KeyboardEvent} */ event) => {
       // On a phone, Enter makes a new line and the button sends.
       if (event.key !== 'Enter' || event.shiftKey || event.isComposing || !matchMedia('(pointer: fine)').matches) return
@@ -128,12 +133,26 @@ export function chatScreen() {
   }
   const draftId = `nyx.draft.${sessionId}`
   const prefillId = `nyx.prefill.${sessionId}`
+  // Keep the source with the draft, per bot and per slot. Do not save another
+  // copy of the transcript or send the flag to the model.
+  let dictated = false
+  let hadDictation = false
+  function readDraft(/** @type {string} */ key) {
+    input.value = sessionStorage.getItem(key) ?? ''
+    dictated = sessionStorage.getItem(`nyx.dictation.${key}`) === '1'
+    hadDictation ||= dictated
+  }
+  function clearPrefill() {
+    sessionStorage.removeItem(prefillId)
+    sessionStorage.removeItem(`nyx.dictation.${prefillId}`)
+  }
   let temporaryDraft = !!sessionStorage.getItem(prefillId) && !!sessionStorage.getItem(draftId)
   const restoreDraft = () => {
-    sessionStorage.removeItem(prefillId)
+    cancelDictation()
+    clearPrefill()
     temporaryDraft = false
     restore.hidden = true
-    input.value = sessionStorage.getItem(draftId) ?? ''
+    readDraft(draftId)
     resize()
   }
   const restore = h('button.small.plain', { type: 'button', hidden: !temporaryDraft, onclick: restoreDraft }, 'Restore my draft')
@@ -178,7 +197,13 @@ export function chatScreen() {
   function resize() {
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, innerHeight * 0.38)}px`
-    if (!closed) sessionStorage.setItem(temporaryDraft ? prefillId : draftId, input.value)
+    if (!input.value.trim()) dictated = false
+    if (!closed) {
+      const key = temporaryDraft ? prefillId : draftId
+      if (dictated) sessionStorage.setItem(`nyx.dictation.${key}`, '1')
+      sessionStorage.setItem(key, input.value)
+      if (!dictated) sessionStorage.removeItem(`nyx.dictation.${key}`)
+    }
     showState()
   }
 
@@ -507,6 +532,16 @@ export function chatScreen() {
     const last = [...scroller.querySelectorAll('.hers')].at(-1)
     const asksInWords = card.classList.contains('draft') && [...last?.querySelectorAll('.md') ?? []].at(-1)?.textContent?.trim().endsWith('?') === true
     if (last === undefined || !last.contains(card) || asksInWords) return false
+    // Recognition (including interim results) can be wrong. Only a written
+    // shortcut may decide a request. Focus the group, never an action button.
+    if (dictated) {
+      cancelDictation()
+      card.tabIndex = -1
+      card.scrollIntoView({ block: 'center' })
+      card.focus({ preventScroll: true })
+      toast('Review the pending request first.')
+      return true
+    }
     const place = card.getBoundingClientRect()
     const view = scroller.getBoundingClientRect()
     const isSeen = place.bottom > view.top + 40 && place.top < view.bottom - 40 && Date.now() - card.shownAt > 1500
@@ -568,6 +603,13 @@ export function chatScreen() {
   let stopDictation
   /** @type {AbortController | undefined} */
   let dictation
+  function putTranscript(/** @type {string} */ base, /** @type {string} */ text) {
+    if (!text.trim() && input.value.trim() === base) return
+    // An empty interim result can also restore an earlier dictated prefix.
+    dictated = hadDictation = true
+    input.value = [base, text.trim()].filter(Boolean).join(' ')
+    resize()
+  }
   const cancelDictation = () => {
     dictation?.abort()
     stopDictation?.()
@@ -615,8 +657,7 @@ export function chatScreen() {
           if (item?.isFinal) committed += part
           else interim += part
         }
-        input.value = [base, (committed + interim).trim()].filter(Boolean).join(' ')
-        resize()
+        putTranscript(base, committed + interim)
       }
       rec.onerror = () => finish()
       rec.onend = () => finish()
@@ -659,8 +700,7 @@ export function chatScreen() {
       try {
         const { text } = await call('/api/voice/transcribe', { audio: toWav(blocks), mimeType: 'audio/wav' }, attempt.signal)
         if (!cancelled()) {
-          input.value = [input.value.trim(), text].filter(Boolean).join(' ')
-          resize()
+          putTranscript(input.value.trim(), text)
           input.focus()
         }
       } catch (error) {
@@ -696,8 +736,8 @@ export function chatScreen() {
       showState()
     }),
   )
-  input.value = sessionStorage.getItem(prefillId) ?? sessionStorage.getItem(draftId) ?? ''
-  if (!temporaryDraft) sessionStorage.removeItem(prefillId)
+  readDraft(sessionStorage.getItem(prefillId) ? prefillId : draftId)
+  if (!temporaryDraft) clearPrefill()
   if (archived) { box.replaceWith(past); phone.hidden = true }
   offs.push(onHome(showName), () => computer.close())
   void refresh()
@@ -718,6 +758,7 @@ export function chatScreen() {
       if (shared) {
         temporaryDraft = !!sessionStorage.getItem(draftId)
         restore.hidden = !temporaryDraft
+        dictated = false
         input.value = shared
       }
       await addFiles(items.flatMap(item => item.files))

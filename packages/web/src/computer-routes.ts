@@ -31,11 +31,15 @@ export async function checkVoiceComputer(kernel: NyxKernel, sessionId: string, i
     throw new RequestError('Select a paired computer first.')
   }
   const service = kernel.get<Computers>('computer')
-  const enabled = kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') === true
-  const paired = kernel.get<NyxMeshService>('mesh')?.listNodes().some(node => node.id === id) === true
-  const target = enabled && paired ? (await service?.connected().catch(() => []))?.find(pc => pc.id === id) : undefined
+  const pairing = () => kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') === true
+    ? kernel.get<NyxMeshService>('mesh')?.listNodes().find(node => node.id === id) : undefined
+  const before = pairing()
+  const target = before ? (await service?.connected().catch(() => []))?.find(pc => pc.id === id) : undefined
+  // A lookup can finish after the capability was disabled or this ID was paired anew.
+  const after = pairing()
   const use = service?.status(id)
-  if (target === undefined || target.missing !== undefined || (use !== undefined && use.sessionId !== sessionId)) {
+  if (!before || !after || before.createdAt !== after.createdAt || before.secretRef !== after.secretRef ||
+    target === undefined || target.missing !== undefined || (use !== undefined && use.sessionId !== sessionId)) {
     throw new RequestError('The selected computer is offline or unavailable.', 409)
   }
   return id

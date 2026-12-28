@@ -26,6 +26,7 @@ import type { NyxAgentOptions } from './types.ts'
 export interface Route {
   readonly route: string
   readonly fallbackRoute?: string
+  readonly mayDispatch?: () => boolean
   /** How hard it thinks. It stays the same for the whole turn. */
   readonly effort?: ReasoningEffort
 }

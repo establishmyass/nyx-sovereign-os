@@ -79,7 +79,7 @@ export interface Goal {
   readonly workedAt: number
 }
 
-export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked' | 'delivery' | 'receipt-wait'
+export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked' | 'resolution' | 'delivery' | 'receipt-wait'
 
 /** Something that happened with a goal. These are only ever added. */
 export interface GoalEvent {
@@ -147,6 +147,8 @@ export interface GoalTurn {
 
 /** Whoever does the work. The goals know nothing about models and conversations. */
 export interface GoalWorker {
+  /** Only the original service can say whether it has a durable identity to compare on retry. */
+  retryable?(step: { sessionId: string, callId: string, tool: string }): boolean
   /** Inspect only an already-authorized operation. After an owner review, consult the local journal only. */
   reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal, mode: 'local' | 'probe'): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | 'pending' | undefined>
   /** Resolve a prepared operation without sending its contents back to the model. */

@@ -29,7 +29,7 @@ function goalDetails(kernel: NyxKernel, goals: NyxGoalsService, goal: Goal): obj
   return {
     id, title, chat, helper, tools, wish, doneWhen, status, question, why: withoutSources(why), waitUntil, notes, limitUsd, usedUsd: Math.max(spend?.chargedUsd ?? 0, usedUsd),
     limitTurns, turns, revision, acceptedAt, archivedAt, result: withoutSources(result), receipt, previousReceipts: goals.previousReceipts(id), updatedAt, files,
-    heldUsd: spend?.heldUsd ?? 0, isWorking: goals.isWorkingOn(id),
+    heldUsd: spend?.heldUsd ?? 0, isWorking: goals.isWorkingOn(id), canRetry: question === 'delivery' && goals.canRetry(id),
     happened: goals.events(id, 40).filter(event => ['turn', 'refused', 'answer', 'limits'].includes(event.kind)).slice(-6).map(({ at, kind, text: words }) => ({ at, kind, text: withoutSources(words).slice(0, 600) })),
   }
 }
@@ -67,7 +67,12 @@ export function decideGoal(goals: NyxGoalsService, body: JsonBody): object {
     }
     if (typeof revision !== 'number') throw new RequestError('Refresh this goal before confirming.', 409)
     switch (body.decision) {
-      case 'checked': return saved(goals.checked(id, revision, words))
+      case 'resolve-receipt':
+      case 'checked': {
+        const result = body.resolution
+        if (result !== undefined && result !== 'hold' && result !== 'applied' && result !== 'retry') throw new RequestError('Choose a review outcome.')
+        return saved(goals.checked(id, revision, words, result))
+      }
       case 'limit': {
         const usd = typeof body.limitUsd === 'number' ? body.limitUsd : Number(text(body.limitUsd).replace(',', '.'))
         const turns = body.limitTurns === undefined ? undefined : Number(body.limitTurns)

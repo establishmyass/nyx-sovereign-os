@@ -20,6 +20,7 @@ import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
 import { checkVoiceComputer } from './computer-routes.ts'
+import { checkSpokenRequest } from './voice-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const HEARTBEAT_MS = 20_000
@@ -96,7 +97,9 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       // Her own work would break off, and nobody there would read it.
       if (MACHINE_CHATS.test(sessionId)) throw new RequestError('Nobody reads along here. Open Activity to view goals and respond.')
       if (body.computerId !== undefined && body.spoken !== true) throw new RequestError('Start a voice task first.')
+      if (body.spoken === true) checkSpokenRequest(kernel, http, req, body)
       const computerId = body.computerId === undefined ? undefined : await checkVoiceComputer(kernel, sessionId, body.computerId)
+      if (computerId !== undefined) checkSpokenRequest(kernel, http, req, body)
       const clientKey = text(body.clientKey)
       const helper = helperOf(sessionId)
       // A stale shortcut or queued message must never fall through to the main bot with broader permissions.

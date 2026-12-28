@@ -4,7 +4,7 @@ import type { CredentialsVault } from '@nyx-os/kernel'
 import { findCatalogModel, splitRoute, type NyxLlmService, type ResolvedEndpoint } from '@nyx-os/llm'
 import { ratesForInput, type NyxRouterService } from '@nyx-os/router'
 import { RequestError, text, type JsonBody } from './json-route.ts'
-import { PROVIDER_TIERS } from './model-choice.ts'
+import { PROVIDER_TIERS, selectionEffort } from './model-choice.ts'
 
 /** No credentials, query strings or private paths in the recipient label. */
 function origin(address: string): string {
@@ -65,7 +65,7 @@ export async function connectModel(body: JsonBody, llm: NyxLlmService, vault: Cr
     if (!key && !current.apiKey) throw new RequestError('Paste the key first.')
     endpoint = key ? { ...current, apiKey: key } : current
   }
-  const effort = route === 'deepseek/deepseek-flash' || route === 'google/gemini-4-neon' ? 'max' : ''
+  const effort = selectionEffort(route)
   const result = await llm.tryRoute(route, { endpoint, ...(effort ? { effort } : {}) })
   if (!result.works) {
     // A third-party response can contain reflected secrets. Never echo raw diagnostics.
