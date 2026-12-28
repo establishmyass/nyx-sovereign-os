@@ -25,7 +25,7 @@ export function tellGoal(goal, decision = 'amend') {
           h('option', { value: 'hold' }, label('Still uncertain · Keep paused', '尚不确定，保持暂停')),
           h('option', { value: 'applied' }, label('All took effect · Continue without repeating', '已核实全部生效，继续且不重做')),
           goal.canRetry ? h('option', { value: 'retry' }, label('Did not take effect · Allow one identical retry', '已确认未执行，允许按原参数重试一次')) : ''),
-        h('p.note', {}, label('Check the destination and pending drafts first. Existing permissions still apply.', '请先检查目标端和待审批的草稿。仍需通过现有权限检查。')))] : []),
+        h('p.note', {}, label('Check the destination and pending drafts first. No confirmation may still mean it went through. If unsure, leave this paused to avoid duplicates. Existing permissions still apply.', '请先检查目标端和待审批的草稿。即使没有收到回执，操作也可能已经生效。无法确认时请保持暂停，以免重复执行。仍需通过现有权限检查。')))] : []),
       h('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: !resume && !checked, 'aria-label': 'Your answer', placeholder: checked ? label('Optional note', '备注（可选）') : resume ? 'Your answer, or leave it empty to let Nyx try again' : 'Anything to add?' }),
     ],
     submit: async form => {
