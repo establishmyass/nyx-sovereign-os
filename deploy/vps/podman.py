@@ -191,6 +191,10 @@ Wants=network-online.target
 User={ACCOUNT}
 Group={ACCOUNT}
 Environment=HOME={HOME} PATH={PATH} XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
+# Let the user's restart units bring up the shared rootless network first.
+# A socket-activated Caddy must not own the lifetime of the network helper.
+# A degraded user manager can still have successfully restored the app.
+ExecStartPre=-/usr/bin/systemctl --user is-system-running --wait
 ExecStart=/usr/bin/podman run --replace --rm --name sovereign-caddy {' '.join(map(quote, args))}
 ExecStop=-/usr/bin/podman stop --ignore sovereign-caddy
 Restart=on-failure

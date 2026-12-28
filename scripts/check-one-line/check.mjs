@@ -409,11 +409,30 @@ try {
   await call('/api/nyx/her', { agentName: 'Stella' })
   check((await call('/api/nyx/daily-limit', { usd: 6 })).data.ok, 'the app changes the daily limit')
 
+  // A working incoming connection does not verify the shared rootless network's outbound link.
+  function checkModelConnection(when) {
+    if (kind === 'older') return
+    const result = runInside(`import { connect } from 'node:net'
+      if (process.env.DEEPSEEK_BASE_URL !== '${here}:4010/v1') { console.log('changed endpoint'); process.exit(0) }
+      const socket = connect(4010, '${new URL(here).hostname}')
+      socket.once('connect', () => { console.log('connected'); socket.destroy() })
+      socket.once('error', err => console.log(err.code))
+      socket.setTimeout(4000, () => { console.log('timeout'); socket.destroy() })`).trim()
+    if (result !== 'connected') {
+      // This test process hosts the model and is waiting on SSH. Only check the TCP handshake.
+      console.log(run(`timeout 4 bash -c 'exec 3<>/dev/tcp/${new URL(here).hostname}/4010' && echo 'guest connected' || echo 'guest unavailable'
+        ps -eo pid,cgroup:130,comm | grep -E 'slirp4netns|aardvark|pasta' || true
+        engine exec sovereign-agent cat /proc/net/route`))
+    }
+    check(result === 'connected', `the app reaches the test model ${when}`, result)
+  }
+
   // ── The server restarts ──
   execFileSync('docker', ['restart', 'nyx-check-server'])
   await until('The server', () => run('echo ready').includes('ready'), 60)
   await until('Her return', async () => (await call('/api/health')).status === 200, 120)
   check(await remembers(), 'after a restart of the server she is back by herself, with the chat and the sign-in')
+  checkModelConnection('after reboot')
   await checkPorts('after the restart', 80, 443)
 
   // ── The same line again ──
@@ -430,6 +449,7 @@ try {
   const { data: kept } = await call('/api/nyx')
   check(await remembers(), 'the existing conversation survives the update')
   check(kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6, 'the updated name and budget survive')
+  checkModelConnection('after the update')
   const sentBefore = model.requests.length
   const followUp = await say('Still there?')
   check(followUp.problem === '', 'the conversation continues after the update', {
