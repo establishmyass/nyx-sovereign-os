@@ -64,6 +64,51 @@ describe('runs', () => {
   const command = (text: string): StandinReply => ({ reasoning: 'Run it.', toolCalls: [{ name: 'bash_exec', arguments: { command: text } }] })
   const lines = (name: string): number => existsSync(join(folder, name)) ? readFileSync(join(folder, name), 'utf8').trim().split('\n').length : 0
 
+  it.each([0, 2])('commits the answer and every run before publishing done (%i messages taken up)', async extra => {
+    const gate = Promise.withResolvers<void>()
+    const answer = 'One complete answer.'
+    standin = await startDeepSeekStandin({ replies: async (_request, index) => {
+      // Register the subscriber and queue follow-ups before the model can finish.
+      await gate.promise
+      if (extra && index === 0) return { toolCalls: [{ name: 'fs_read', arguments: { list: true } }] }
+      return { content: answer }
+    } })
+    const os = await boot()
+    const inputs = Array.from({ length: 1 + extra }, (_, i) => ({ text: `Question ${i}`, sessionId: 's', clientKey: `key-${i}` }))
+    const sent: Record<string, unknown>[] = []
+    const snapshots: unknown[] = []
+    const reader = new DatabaseSync(join(home, 'state', 'agent.sqlite'), { readOnly: true })
+    try {
+      for (const input of inputs) sent.push(await post(os, '/api/messages', input))
+      let ended = false
+      os.agent.followRun(String(sent[0]?.runId), 0, ({ event }) => {
+        if (event.type !== 'done') return
+        // No await here. Even one microtask could hide a write made after the event.
+        snapshots.push({
+          answer: event.text,
+          runs: reader.prepare(`SELECT id,client_key,status,ended_at>0 AS ended,message_saved FROM runs
+            WHERE session_id=? ORDER BY rowid`).all('s'),
+          messages: reader.prepare(`SELECT role,content FROM messages WHERE session_id=?
+            AND (role='user' OR (role='assistant' AND content<>'')) ORDER BY id`).all('s'),
+        })
+      }, () => { ended = true })
+      gate.resolve()
+      await until('the observed run ends', () => ended)
+    } finally { gate.resolve(); reader.close() }
+    expect(snapshots).toEqual([{
+      answer,
+      runs: inputs.map(({ clientKey }, i) => ({ id: sent[i]?.runId, client_key: clientKey, status: 'done', ended: 1, message_saved: 1 })),
+      messages: [...inputs.map(({ text }) => ({ role: 'user', content: text })), { role: 'assistant', content: answer }],
+    }])
+    const history = os.agent.listMessages('s')
+    await os.shutdown()
+    const after = await boot()
+    for (const [i, input] of inputs.entries()) expect(await post(after, '/api/messages', input)).toEqual(sent[i])
+    expect(after.agent.listRuns({ sessionId: 's' }).map(run => run.status)).toEqual(inputs.map(() => 'done'))
+    expect(after.agent.listMessages('s')).toEqual(history)
+    expect(standin.requests).toHaveLength(extra ? 2 : 1)
+  })
+
   it('goes on when the page closes, and any device can join from the start or from where it stopped', async () => {
     await script([{ content: 'One two three four five six seven eight nine ten.', chunkSize: 4, chunkDelayMs: 15 }])
     const os = await boot()

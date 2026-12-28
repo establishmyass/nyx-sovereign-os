@@ -1,13 +1,58 @@
 /** What stays: through a restart, a power cut, a backup, and from one chat to the next. */
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Outside, allWords, command, lastWords, until, use, wait, type Reply } from './support/nyx.ts'
+import { Outside, allWords, command, lastWords, readEvents, until, use, wait, type Reply } from './support/nyx.ts'
 
 describe('what stays, from outside', () => {
   let nyx: Outside
   beforeEach(async () => { nyx = new Outside(); await nyx.start() })
   afterEach(async () => { await nyx.end() })
   const inOrder = (...replies: Reply[]): void => { let next = 0; nyx.answer = () => replies[next++] }
+
+  it('keeps one answer when a device retries its clientKey after SIGKILL at the SSE done event', async () => {
+    // Make sure the device is already listening when the model replies.
+    const ready = Promise.withResolvers<void>()
+    const body = { sessionId: 'restart', text: 'Which station?', clientKey: 'device-request-1' }
+    const reply = 'Union Station.'
+    nyx.answer = async () => { await ready.promise; return { content: reply, chunkSize: 3 } }
+    const sent = await nyx.post('/api/messages', body)
+    expect(sent).toMatchObject({ ok: true, sessionId: body.sessionId, runId: expect.any(String) })
+    const stream = await nyx.call(`/api/runs/stream?id=${sent.runId}`, { signal: AbortSignal.timeout(8000) })
+    const reader = stream.body!.getReader()
+    ready.resolve()
+    const decoder = new TextDecoder()
+    let seen = '', boundary = -1
+    while (boundary < 0) {
+      const chunk = await reader.read()
+      if (chunk.done) throw new Error('The stream closed without a complete done event.')
+      seen += decoder.decode(chunk.value, { stream: true })
+      const at = seen.indexOf('event: done\n')
+      if (at >= 0) boundary = seen.indexOf('\n\n', at)
+    }
+    // Kill immediately. No wait for the later end event, stream close or run status.
+    await nyx.stop('SIGKILL')
+    await reader.cancel().catch(() => {})
+    const events = readEvents(seen.slice(0, boundary))
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { sessionId: body.sessionId, text: reply } })
+    expect(events.filter(event => event.type === 'text-delta').map(event => event.data.delta).join('')).toBe(reply)
+    expect(nyx.requests).toHaveLength(1)
+
+    // The same paired device returns. The model stand-in spans both processes.
+    await nyx.start()
+    const path = '/api/runs?sessionId=' + body.sessionId
+    expect((await nyx.call(path, { token: '' })).status).toBe(401)
+    const history = async (): Promise<number[]> => {
+      expect((await nyx.get(path)).runs).toMatchObject([{ id: sent.runId, sessionId: body.sessionId, status: 'done' }])
+      const messages = await nyx.messages(body.sessionId)
+      expect(messages.map(({ role, content }) => [role, content])).toEqual([['user', body.text], ['assistant', reply]])
+      expect(nyx.requests).toHaveLength(1)
+      expect(nyx.ai.refusals).toHaveLength(0)
+      return messages.map(message => message.id)
+    }
+    const original = await history()
+    expect(await nyx.post('/api/messages', body)).toEqual(sent)
+    expect(await history()).toEqual(original)
+  })
 
   it('goes on with an answer after an update, and gives it once', async () => {
     nyx.answer = () => ({ content: 'The answer is a rather long one, word for word.', chunkSize: 4, chunkDelayMs: 40 })

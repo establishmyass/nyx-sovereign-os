@@ -55,6 +55,7 @@ export class RunStore {
     this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 3000;
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
@@ -144,6 +145,19 @@ export class RunStore {
   setStatus(id: string, status: RunStatus, error: string = '', now: number = Date.now()): void {
     const ended = OPEN_RUN_STATUSES.includes(status) ? 0 : now
     this.db.prepare('UPDATE runs SET status = ?, error = ?, updated_at = ?, ended_at = ? WHERE id = ?').run(status, error.slice(0, 1000), now, ended, id)
+  }
+
+  /** Finish the whole group together. FULL also syncs prior answer frames in the same WAL.
+   * Never finish a subset if a run disappeared or has already been closed. */
+  complete(ids: readonly string[], now: number = Date.now()): void {
+    if (!ids.length) return
+    const completed = this.db.prepare(`
+      WITH batch AS (SELECT value AS id FROM json_each(?)),
+        active AS MATERIALIZED (SELECT id FROM runs WHERE id IN batch AND status IN ('running', 'waiting'))
+      UPDATE runs SET status = 'done', error = '', updated_at = ?, ended_at = ?
+      WHERE id IN active AND (SELECT count(*) FROM active) = ?
+    `).run(JSON.stringify(ids), now, now, ids.length)
+    if (completed.changes !== ids.length) throw new Error('The runs for this answer are no longer active.')
   }
 
   /** The message is in the conversation now, so its attachments needn't be kept twice. */
