@@ -67,6 +67,9 @@ export function modelPage({ models }, refresh) {
     group('', [
       pinned ? row({ title: 'Reasoning', href: '/settings?page=providers', value: pinned.effort === 'custom' ? 'My own mix' : pinned.effort === 'max' ? 'Max' : pinned.effort,
         sub: h('small', {}, h('span', { dir: 'auto' }, pinned.route), h('br'), 'All roles use this model. No fallback.') }) : '',
+      models.backupProviders?.length ? row({ title: 'Saved backup providers', href: '/settings?page=providers',
+        sub: h('small', {}, h('bdi', {}, models.backupProviders.join(', ')), h('br'),
+          'A backup can receive earlier messages and memories. Select one model for everything to remove backups.') }) : '',
       row({ title: 'Connect a model', href: '/what-works?step=model', sub: 'Choose a single model for all work' }),
       providers.length > 1 && !pinned ? selectRow({ title: 'Provider', options: providers.map(item => [item.id, item.label]), value: active, change: async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() } }) : '',
       // Without a key nothing is chosen yet.

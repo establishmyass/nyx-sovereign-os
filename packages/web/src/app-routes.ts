@@ -32,7 +32,7 @@ import { registerVoiceRoutes, voiceStatus } from './voice-routes.ts'
 import { completedWork, decideGoal, goalRows } from './goal-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
-import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, pinnedModel, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
+import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, savedBackupProviders, pinnedModel, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
 
 /** Keys that the app may set. The other keys have pages of their own. */
 const APP_KEYS: Readonly<Record<string, string>> = {
@@ -174,6 +174,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         models: {
           choice: readModelChoice(router()),
           pinned: pinnedModel(router()),
+          backupProviders: savedBackupProviders(router()),
           activeProvider: active.provider,
           thinksWith: thinksWith(router(), llm),
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
