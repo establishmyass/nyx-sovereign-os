@@ -29,6 +29,8 @@ export interface NyxToolCallContext {
   readonly callId?: string
   /** The run goes on after a restart, so a question to the owner may wait for a long time. */
   readonly durable?: boolean
+  /** On recovery only the registered read tool may look up a receipt for this exact call. Never a model argument. */
+  readonly receiptFor?: 'server_change'
   /** When set, only these tools may run in this call, whatever the model asks for. */
   readonly allowedTools?: ReadonlySet<string>
   /** An owner-selected resource restricts this call. It never grants permission. */

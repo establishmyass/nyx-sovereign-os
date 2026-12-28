@@ -261,19 +261,21 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
 
   it('installs only the updates that the owner saw', async () => {
     await connectDevice()
-    const step = async (change: () => void): Promise<string> => {
+    const step = async (change: () => void, success: boolean): Promise<string> => {
       const result = use('server_change', { action: 'install_updates' })
       const question = await nextQuestion()
       expect(question.detail).toContain('- openssl 3.0.1 → 3.0.2, security\n- nano 8.1 → 8.2')
       change()
       await sayYes(question)
-      return (await result).output
+      const reply = await result
+      expect(reply.ok).toBe(success)
+      return reply.output
     }
     const before = readFileSync(at('updates'), 'utf8')
-    expect(await step(() => { writeFileSync(at('updates'), before.replaceAll('8.2', '9.9')) })).toContain('changed since your yes')
+    expect(await step(() => { writeFileSync(at('updates'), before.replaceAll('8.2', '9.9')) }, false)).toContain('changed since your yes')
     expect(done()).toEqual([])
     writeFileSync(at('updates'), before)
-    expect(await step(() => undefined)).toContain('Installed.')
+    expect(await step(() => undefined, true)).toContain('Installed.')
     expect(done()).toEqual([expect.stringMatching(/^apt-get -y .*--force-confold .*upgrade$/)])
   })
 
@@ -317,6 +319,37 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
       await os.agent.chat({ sessionId: `x-${audience}`, audience, message: 'Restart the server' })
     }
   })
+
+  it.each([0, 1])('reads only the signed job after an in-flight restart (exit %i)', async code => {
+    await connectDevice()
+    // The helper outlives the Nyx process. Hold its test command until the original caller is gone.
+    const bin = at('bin/systemctl')
+    const start = 'restart) echo "systemctl $*" >> "$D/done"; for i in {1..400}; do test -f "$D/resume" && break; sleep .05; done; exit ' + code + ';;'
+    writeFileSync(bin, readFileSync(bin, 'utf8').replace('is-active)', start + '\nis-active)'))
+    const sessionId = 'app-signed'
+    script = req => req.messages.at(-1).role === 'tool'
+      ? { content: 'Checked the job.' }
+      : { toolCalls: [{ name: 'server_change', arguments: { action: 'restart_service', name: 'nginx' } }] }
+    await post('/api/messages', { text: 'Restart nginx', sessionId })
+    const question = await nextQuestion()
+    expect(await sayYes(question)).toMatchObject({ decided: true })
+    await until(() => done().length === 1)
+    await os.shutdown()
+    writeFileSync(at('resume'), 'ok')
+    await until(() => /Done: Restart|Did not work: Restart/.test(log()))
+    await boot()
+    await until(() => os.agent.listMessages(sessionId).some(m => m.content === 'Checked the job.'))
+    const results = os.agent.listMessages(sessionId).filter(m => m.role === 'tool')
+    expect(results).toHaveLength(1)
+    expect(results[0]?.toolName).toBe('server_change')
+    expect(results[0]?.content).toContain('origin="server_look"')
+    expect(results[0]?.content).toContain('"recovered":true')
+    expect(results[0]?.content).toContain(code ? '"state":"failed"' : '"state":"done"')
+    expect(results[0]?.toolFailure).toBe(code ? 'failed' : undefined)
+    expect(questions).toEqual([])
+    expect(done()).toEqual(['systemctl restart -- nginx.service'])
+    expect(log().match(/Yes from /g)).toHaveLength(1)
+  }, 35_000)
 
   it('asks the same question again after a restart of Nyx, and starts the step once', async () => {
     await connectDevice()

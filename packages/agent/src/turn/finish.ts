@@ -127,10 +127,10 @@ const runSteps = (ctx: TurnContext, turn: Turn, steps: readonly OpenStep[]): Pro
 })
 
 /** `callId` stays the same after a restart, unlike the ids of some models, which repeat within a run. */
-function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string, known?: StepOutcome): OpenStep {
+function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string, known?: StepOutcome, readReceipt = false): OpenStep {
   const step: OpenStep = { id: stepName(callId), call, callId, controller: new AbortController(), done: Promise.resolve(), outcome: known, isOver: known !== undefined, isBeside: false }
   if (known !== undefined) return step
-  step.done = runTool(ctx, turn, step).then((outcome) => {
+  step.done = runTool(ctx, turn, step, readReceipt).then((outcome) => {
     step.outcome = outcome
     if (outcome === undefined || step.isBeside) return
     ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ...(turn.req.actor === 'goal' ? { callId } : {}), ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
@@ -143,15 +143,16 @@ function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: stri
 }
 
 /** @returns nothing when the step goes on after a restart. */
-async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller }: OpenStep): Promise<StepOutcome | undefined> {
+async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller }: OpenStep, readReceipt: boolean): Promise<StepOutcome | undefined> {
   const { parts } = ctx
   const { run, req } = turn
   if (parts.tools === undefined) return undefined
   ctx.publish(run, req, { type: 'tool-start', call })
-  const unseen = call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
+  const unseen = !readReceipt && call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
   const result = call.argumentsError !== undefined || unseen !== undefined
     ? { ok: false, output: unseen ?? `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
-    : await parts.tools.invoke(call.name, call.arguments, {
+    : await parts.tools.invoke(readReceipt ? 'server_look' : call.name, readReceipt ? { what: 'changes' } : call.arguments, {
+      ...(readReceipt ? { receiptFor: 'server_change' as const } : {}),
       sessionId: turn.session.id,
       actor: turn.actor,
       signal: AbortSignal.any([turn.signal, controller.signal]),
@@ -167,6 +168,14 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
   if (parts.isStopping && run.durable) return undefined
   if (/^memory_(?:remember|supersede)$/.test(parts.tools.stepOf(call.name, call.arguments).name)) turn.hasRemembered = true
   if (call.name === 'memory_learn' && result.ok) turn.hasLearned = true
+  // Inability to read the job does not establish that the original command failed.
+  if (readReceipt) {
+    const job = result.raw as { recovered?: boolean, state?: string } | undefined
+    if (!result.ok || job?.recovered !== true || (job.state !== 'done' && job.state !== 'failed')) {
+      return { ok: false, isBlocked: false, output: RESTARTED_DURING_STEP, files: [] }
+    }
+    return { ok: job.state === 'done', isBlocked: false, output: result.output, files: [] }
+  }
   const output = result.output + turn.repeated.note(call.name, call.arguments, result.output)
   return { ok: result.ok, isBlocked: result.blocked === true, output, files: filesOf(result.raw) }
 }
@@ -178,7 +187,13 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
 export async function endOpenSteps(ctx: TurnContext, turn: Turn): Promise<boolean> {
   const { parts } = ctx
   const again = (call: LlmToolCall, callId: string): OpenStep => {
-    const status = parts.sentinel?.approvalForCall(turn.run.id, callId)?.status
+    const approval = parts.sentinel?.approvalForCall(turn.run.id, callId)
+    const status = approval?.status
+    // A signed server job may already have run. Only the read tool can run in its place.
+    if (call.name === 'server_change' && approval?.toolName === call.name && approval.sessionId === turn.session.id &&
+        (status === 'started' || status === 'finished') && turn.allowedTools?.has(call.name) !== false) {
+      return startStep(ctx, turn, call, callId, undefined, true)
+    }
     return startStep(ctx, turn, call, callId, status === 'pending' || status === 'approved' ? undefined
       : { ok: false, isBlocked: true, output: status === undefined || status === 'started' || status === 'finished' ? RESTARTED_DURING_STEP : NOT_APPROVED, files: [] })
   }
@@ -196,7 +211,11 @@ export async function endOpenSteps(ctx: TurnContext, turn: Turn): Promise<boolea
   }
   const finished = new Set(tail.slice(lastAnswer + 1).map(message => message.toolCallId))
   const steps = answer.toolCalls.flatMap((call, index) => finished.has(call.id) ? [] : [again(call, `${answer.id}:${index}`)])
-  for (const { call, outcome } of steps) if (outcome !== undefined) keepResult(ctx, turn, call, outcome.output)
+  for (const { call, callId, outcome } of steps) if (outcome !== undefined) {
+    ctx.publish(turn.run, turn.req, { type: 'tool-start', call })
+    ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ...(turn.req.actor === 'goal' ? { callId } : {}), ok: false, blocked: true, output: outcome.output })
+    keepResult(ctx, turn, call, outcome.output, [], 'blocked')
+  }
   await runSteps(ctx, turn, steps)
   return false
 }
