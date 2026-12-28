@@ -13,7 +13,9 @@ export function demoPass(report) {
 }
 
 // No session, config, or credential is taken from a regular Nyx home.
-export async function run(task, transport, demo=false) {
+export async function run(task, transport, demo=false, comparison) {
+  check(comparison === undefined || (!demo && ['solo', 'pair'].includes(comparison)), 'Unknown experiment')
+  const solo = comparison === 'solo'
   check(task.trim().length > 0 && task.length <= 12000,'Provide 1 to 12000 characters')
   const root = resolve(import.meta.dirname, '../../..')
   const {createNyxOs,NYX_OS_VERSION} = await import(pathToFileURL(join(root,'packages/cli/dist/index.js')))
@@ -28,18 +30,28 @@ export async function run(task, transport, demo=false) {
       port:0,enableTelegramPolling:false,enableDiscordGateway:false,enableFeishuWs:false,enableQq:false,
       modelsEveryMs:0,watchdogIntervalMs:0,schedulerIntervalMs:0,goalsEveryMs:0,backupIntervalMs:0})
     const sessionId = 'nyx-se'
-    const signal = installRoutes(os,sessionId,transport,report,demo?
-      {limit:2048, maxCalls:3, maxDelegations:1}:{limit:4096, maxCalls:5, maxDelegations:2})
+    const limits = demo ? { limit: 2048, maxCalls: 3, maxDelegations: 1 }
+      : comparison ? { comparison, limit: 3072, maxCalls: solo ? 1 : 3, maxDelegations: solo ? 0 : 1 }
+        : { limit: 4096, maxCalls: 5, maxDelegations: 2 }
+    const primary = route(solo ? worker : lead)
+    const signal = installRoutes(os,sessionId,transport,report,limits)
     const result = await os.agent.chat({message:task,sessionId,role:'coordinator',
-      routeOverride:route(lead),reasoningEffort:'max',maxSteps:demo?2:3,
-      allowedTools:new Set([delegation]),exactTools:true,signal:AbortSignal.any([signal,AbortSignal.timeout(150000)]),
+      routeOverride:primary,reasoningEffort:'max',
+      // A last-step prose reminder would bias the paired JSON task. The transport
+      // still permits exactly three requests, and the final call has no tools.
+      maxSteps:comparison==='pair' ? 3 : limits.maxDelegations+1,
+      allowedTools:new Set(solo ? [] : [delegation]),exactTools:true,signal:AbortSignal.any([signal,AbortSignal.timeout(150000)]),
       onEvent(event) {
         if(event.type==='tool-end' && event.call.name===delegation && event.ok &&
           event.output.includes(route(worker))) report.verifiedHandoffs++
       }})
     signal.throwIfAborted()
-    check(result.routeUsed===route(lead) && !result.saidNothing && result.text.trim(),'Missing final answer')
+    check(result.routeUsed===primary && !result.saidNothing && result.text.trim(),'Missing final answer')
     check(report.verifiedHandoffs === report.delegated && report.blocked===0,'Unverified delegation')
+    const balance = os.router.dailySummary()
+    report.settledCalls = balance.totalCalls
+    report.heldUsd = balance.heldUsd
+    check(balance.totalCalls === report.calls.length && balance.heldUsd === 0, 'Unsettled inference')
     report.answer=result.text
     report.estimatedUsd=Number(report.calls.reduce((n,r)=>n+r.usdEstimate,0).toFixed(8))
     if(demo) check(demoPass(report),'Demo did not satisfy the independent check')
@@ -52,7 +64,7 @@ export async function run(task, transport, demo=false) {
   }
 }
 
-function remote() {
+export function remote() {
   const credentials = new Map([lead,worker].map(p=>[p,process.env[p.key]]))
   for (const [p,key] of credentials) {
     check(key,'Missing '+p.key)

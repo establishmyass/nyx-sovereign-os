@@ -51,9 +51,9 @@ jobs:
           sudo apt-get install -y ./apps/desktop/out/*.deb xvfb xauth openbox dbus dbus-daemon gnome-keyring libsecret-tools at-spi2-core xdotool python3-gi gir1.2-gtk-3.0 > /dev/null
           xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- sh -c 'openbox & exec node apps/desktop/tests/linux-desktop.mjs'
           xvfb-run -a -s '-screen 0 1280x900x24' apps/desktop/tests/with-keyring.sh sh -c 'openbox & exec node apps/desktop/tests/installed.mjs /usr/bin/nyx-desktop pictures'
-      - name: Verify duplex WebRTC audio, screen consent and offline shutdown
+      - name: Verify duplex WebRTC audio, device isolation, screen sharing limits and offline shutdown
         if: matrix.name == 'linux'
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           # The installed package supplies the matching root-owned sandbox on Ubuntu.
           runtime="$(mktemp -d "$RUNNER_TEMP/nyx-rtc.XXXXXXXX")"
@@ -62,6 +62,8 @@ jobs:
           cmp "$runtime/chrome-sandbox" /opt/Nyx/chrome-sandbox
           ln -sf /opt/Nyx/chrome-sandbox "$runtime/chrome-sandbox"
           xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- "$runtime/electron" apps/desktop/tests/realtime.mjs
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- "$runtime/electron" apps/desktop/tests/realtime-devices.mjs
+          xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- "$runtime/electron" apps/desktop/tests/realtime.mjs --share-limit
       - name: Run the portable AppImage without a FUSE mount
         if: matrix.name == 'linux'
         run: |
