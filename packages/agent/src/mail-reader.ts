@@ -34,7 +34,8 @@ export async function takeDownMail(parts: AgentParts, sessionId: string, mails: 
     let answer: string | undefined
     try {
       const { speaksToAi, ...fields } = await quarantineUntrustedContent(parts.hideKeys(sessionId, `From: ${mail.from}\nSubject: ${mail.subject}\n\n${mail.text}`), MAIL, async ({ system, user }) => {
-        ;({ text: answer } = await parts.llm.complete({ ...parts.routeFor('heartbeat-daemon'), systemPrompt: system, messages: [{ role: 'user', content: user }], maxTokens: 1500, purpose: 'auxiliary', sessionId }))
+        // The quarantine reader formats the raw mail_search result as a user message.
+        ;({ text: answer } = await parts.llm.complete({ ...parts.routeFor('heartbeat-daemon'), systemPrompt: system, sourceKinds: ['tool'], messages: [{ role: 'user', content: user }], maxTokens: 1500, purpose: 'auxiliary', sessionId }))
         return answer
       })
       if (speaksToAi === true) parts.sentinel?.noteOrders(sessionId, 'mail_search')

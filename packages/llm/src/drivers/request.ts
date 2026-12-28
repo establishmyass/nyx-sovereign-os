@@ -4,6 +4,7 @@
  * @module @nyx-os/llm/drivers/request
  */
 
+import { InferenceBlocked } from '../data-policy.ts'
 import { fetchWithRetry, movedTo } from '../retry.ts'
 import { iterateSseData } from '../sse.ts'
 import { LlmHttpError, type LlmStreamRequest, type LlmUsage, type ResolvedEndpoint } from '../types.ts'
@@ -59,6 +60,7 @@ export async function openStream(endpoint: ResolvedEndpoint, req: LlmStreamReque
   }
   const signal = req.signal === undefined ? quiet.signal : AbortSignal.any([req.signal, quiet.signal])
   const explain = (error: unknown, status: number): unknown => {
+    if (error instanceof InferenceBlocked) return error
     if (quiet.signal.aborted && req.signal?.aborted !== true) return quiet.signal.reason
     return req.signal?.aborted === true || error instanceof LlmHttpError ? error : new LlmHttpError(provider, model, status, reasonOf(error))
   }

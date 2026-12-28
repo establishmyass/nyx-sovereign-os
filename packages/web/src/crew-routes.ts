@@ -3,7 +3,7 @@
  * @module @nyx-os/web/crew-routes
  */
 
-import { parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
+import { DEFAULT_BOT_TOOLS, parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
 import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
 import { mailTemplate } from './mail-template.ts'
@@ -13,7 +13,7 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 const WEB = ['web_search', 'web_fetch']
 const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit', 'attached_file', 'file_show', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look', 'memory_recall']
 /** What a helper may use at most. Her rules for each step hold for a helper too. */
-const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB, browser: ['browser'] }
+const REACH: Readonly<Record<string, readonly string[]>> = { private: DEFAULT_BOT_TOOLS, all: [], files: FILES, web: WEB, browser: ['browser'] }
 
 /** A helper's face. One that nobody chose comes from its id, so that it stays the same and helpers look different. */
 export function lookOf(memory: NyxMemoryService, id: string): BotAvatarProfile {
@@ -101,7 +101,9 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       if (agent().listTeammates().some(helper => helper.id !== id && helper.name.toLowerCase() === name.toLowerCase())) throw new RequestError('A bot with this name already exists.')
       const budget = Number(body.budget)
       if (!Number.isFinite(budget) || budget < 0) throw new RequestError('Write the limit as a number, or 0 for none.')
-      const reach = REACH[text(body.reach)]
+      const choice = text(body.reach)
+      if (choice && choice !== 'own' && !Object.hasOwn(REACH, choice)) throw new RequestError('Choose a tool set.')
+      const reach = REACH[choice] ?? (old ? undefined : DEFAULT_BOT_TOOLS)
       const thinks = readThinks(body.thinks)
       const saved = agent().upsertTeammate({
         ...(old === undefined ? {} : { id }), name, personaPrompt: job, dailyBudgetUsd: budget,

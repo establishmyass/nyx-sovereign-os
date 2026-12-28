@@ -1,3 +1,5 @@
+import { discardTransfer } from './transfer.js'
+
 /** Only a reading copy goes to disk. Online replies can include tools, approvals and private context. */
 
 /** @param {string} path @param {any} data */
@@ -33,6 +35,7 @@ export async function keepChats(enabled) {
 }
 
 export function clearTab() {
+  discardTransfer()
   try {
     for (const key of Object.keys(sessionStorage)) if (key.startsWith('nyx.')) sessionStorage.removeItem(key)
   } catch { /* Storage can be disabled on a shared computer. */ }

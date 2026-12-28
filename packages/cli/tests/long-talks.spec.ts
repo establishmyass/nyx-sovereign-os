@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { LlmAttachment } from '@nyx-os/llm'
+import type { SettingsStore } from '@nyx-os/kernel'
+import { saveInferencePolicy, type LlmAttachment } from '@nyx-os/llm'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
@@ -83,6 +84,18 @@ describe('long conversations', () => {
     expect(os.sentinel.hasOutsideText('s')).toBe(false)
   })
 
+  it('keeps the attachment heading on a later page and search excerpts of an old document', async () => {
+    await boot(() => ({ content: 'Read.' }))
+    await say('Read', [{ kind: 'document', mimeType: 'text/plain', filename: 'note.txt', dataBase64: Buffer.from('words '.repeat(2400) + 'marigold').toString('base64') }])
+    const number = os.agent.listMessages('s')[0]?.id
+    await say('Next')
+    for (const args of [{ number, part: 2 }, { where: 'chats', query: 'marigold' }]) {
+      const { output } = await os.tools.invoke('memory_recall', args, { sessionId: 's', actor: 'owner' })
+      expect(output).toContain('marigold')
+      expect(output).toContain('[Attached Document: conversation excerpt]')
+    }
+  })
+
   it('looks into the work on a goal from the chat where it began, and from no other', async () => {
     let goal = false
     await boot((_, index) => index === 0 ? { toolCalls: [{ name: 'goal_start', arguments: { title: 'Roof', wish: 'Find a roofer' } }] } : { content: goal ? 'The roofer Lindqvist takes 8,450.' : 'It runs.' })
@@ -100,6 +113,32 @@ describe('long conversations', () => {
     await boot(req => String(req.messages[0]?.content).startsWith('You are taking notes') ? { status: 400, errorMessage: 'No.' } : { content: 'Fine.' })
     for (let i = 0; i < 5; i += 1) await say(`Part ${i} ${'lorem ipsum '.repeat(8000)}`)
     expect(wordsOf(standin.requests.at(-1))).toContain('- #1 Owner: Part 0 lorem')
+  })
+
+  it.each(['tool', 'document'])('keeps private %s text out of both automatic compaction and the following turn', async kind => {
+    await boot(() => ({ content: 'Fine.' }))
+    const store = (os.agent as unknown as { parts: { store: { ensureSession(input: object): void, appendMessage(id: string, message: object): void } } }).parts.store
+    store.ensureSession({ id: 's' })
+    if (kind === 'tool') {
+      store.appendMessage('s', { role: 'user', content: 'Read the notes.' })
+      store.appendMessage('s', { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'fs_read', arguments: { path: 'notes.txt' } }] })
+      store.appendMessage('s', { role: 'tool', content: 'private-fixture', toolCallId: 'c1', toolName: 'fs_read' })
+    } else {
+      // The text reaches the tail of the rendered row, but the heading falls in the middle cut.
+      store.appendMessage('s', { role: 'user', content: 'words '.repeat(2200) + '\n\n[Attached Document: notes.txt]\n' + 'private-fixture '.repeat(400) })
+    }
+    store.appendMessage('s', { role: 'assistant', content: 'Done.' })
+    for (let i = 0; i < 4; i += 1) {
+      store.appendMessage('s', { role: 'user', content: `Part ${i} ${'lorem ipsum '.repeat(8000)}` })
+      store.appendMessage('s', { role: 'assistant', content: 'Noted.' })
+    }
+    saveInferencePolicy(os.kernel.require<SettingsStore>('settings'), {
+      restricted: false, origins: [], noAttachments: kind === 'document', noToolResults: kind === 'tool',
+    })
+    expect((await say(`Part 4 ${'lorem ipsum '.repeat(8000)}`)).text).toBe('Fine.')
+    expect(os.router.modelActivity().attempts.some(attempt => attempt.blocked && attempt.kinds.includes(kind))).toBe(true)
+    expect(wordsOf(standin.requests.at(-1))).toContain('Part 4')
+    expect(JSON.stringify(standin.requests)).not.toMatch(/private-fixture|sourceKinds/)
   })
 
   it('thinks of what belongs to a message, and lets the shield know that private things are in the chat', async () => {

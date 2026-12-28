@@ -77,7 +77,7 @@ export interface Goal {
   readonly workedAt: number
 }
 
-export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked'
+export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked' | 'delivery'
 
 /** Something that happened with a goal. These are only ever added. */
 export interface GoalEvent {
@@ -113,6 +113,8 @@ export interface GoalReport {
 export interface GoalStep {
   /** A restart lost the outcome of a step that may have affected the outside world. */
   readonly unknownDelivery?: boolean
+  /** Nyx's local assistant row and index. Model-generated identifiers can repeat. */
+  readonly callId?: string
   readonly tool: string
   readonly input: string
   readonly output: string
@@ -142,8 +144,10 @@ export interface GoalTurn {
 
 /** Whoever does the work. The goals know nothing about models and conversations. */
 export interface GoalWorker {
+  /** Inspect only an already-authorized operation. No execution and no provider-supplied text. */
+  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal): Promise<'accepted' | 'sent' | 'confirmed' | undefined>
   /** Check the actual file through the owner's workspace. */
-  inspect?(path: string): Promise<GoalFile | undefined>
+  inspect?(path: string, goal: Goal): Promise<GoalFile | undefined>
   /** @returns what she said at the end. It throws when the turn broke off. */
   turn(turn: GoalTurn): Promise<string>
   /** What a turn did that was cut off. What the shield knows about the text in it goes on with the goal. */

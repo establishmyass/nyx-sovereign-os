@@ -31,8 +31,45 @@ describe('who of the family knows what', () => {
   })
   afterEach(async () => { await kernel.shutdown(); rmSync(folder, { recursive: true, force: true }) })
 
-  it('shares what nobody keeps apart, and shows the rest only to whom it is for', async () => {
-    await use('scout', 'memory_remember', { content: 'The owner lives in Hue', category: 'identity' })
+  it('defaults new memories to the writing bot, even when several bots choose the same key', async () => {
+    for (const helper of [undefined, 'scout', 'editor']) {
+      const { id } = await use(helper, 'memory_remember', { content: 'Private project for ' + (helper ?? 'Nyx'), key: 'project', category: 'project' })
+      expect(memory.read(id)?.scope).toBe('private:' + (helper ?? 'primary'))
+    }
+    for (const helper of [undefined, 'scout', 'editor']) {
+      expect((await use(helper, 'memory_recall', { address: 'project', full: true })).text).toBe('Private project for ' + (helper ?? 'Nyx'))
+      expect((await use(helper, 'memory_recall', { query: 'Private project' })).found).toHaveLength(1)
+    }
+  })
+
+  it('isolates commitments and relation history for identical names and hides unrelated names', async () => {
+    const promise = await use('scout', 'memory_remember', { content: 'Send the itinerary', kind: 'promise', dueAt: Date.now() })
+    const ref = memory.otherReference(promise.id)!
+    expect(memory.resolveReference(ref, 'scout')).toBeDefined()
+    expect(memory.resolveReference(ref, 'primary')).toBeUndefined()
+    expect(await use('editor', 'memory_recall', { where: 'promises' })).toEqual([])
+    expect(await use(undefined, 'memory_forget', { idOrKey: promise.id, isKeptPromise: true })).toMatchObject({ updated: false })
+    expect(await use('scout', 'memory_recall', { where: 'promises' })).toMatchObject([{ title: 'Send the itinerary' }])
+    expect(prompts.assemble().runtimeContext).not.toContain('Send the itinerary')
+    const link = { from: 'Anna', relation: 'works for', to: 'Ben' }
+    const scout = await use('scout', 'memory_remember', { ...link, content: 'secret directory' })
+    expect(await use(undefined, 'memory_recall', { about: 'Anna' })).toBe(null)
+    expect(await use('editor', 'memory_forget', link)).toMatchObject({ invalidated: false })
+    await use('editor', 'memory_remember', { ...link, content: 'draft directory' })
+    expect((await use('scout', 'memory_recall', { about: 'Anna' })).relations).toMatchObject([{ id: scout.id, note: 'secret directory' }])
+    expect(await use('scout', 'memory_forget', link)).toMatchObject({ invalidated: true })
+    await use('scout', 'memory_remember', { ...link, content: 'current directory' })
+    expect((await use('editor', 'memory_recall', { about: 'Anna', includeSuperseded: true })).relations).toMatchObject([{ note: 'draft directory' }])
+    expect((await use('scout', 'memory_recall', { about: 'Anna', includeSuperseded: true })).relations).toHaveLength(2)
+    expect(memory.items('primary')).toHaveLength(0)
+    expect(memory.items('scout')).toHaveLength(3)
+    expect(memory.items('editor')).toHaveLength(1)
+    expect(await use('scout', 'memory_forget', { idOrKey: promise.id, isKeptPromise: true })).toMatchObject({ updated: true })
+    expect(memory.resolveReference(ref, 'scout')).toBeUndefined()
+  })
+
+  it('preserves shared records and shows the rest only to whom it is for', async () => {
+    memory.remember({ content: 'The owner lives in Hue', category: 'identity', scope: 'shared' })
     const own = await use('scout', 'memory_remember', { content: 'The secret spring lies behind the old mill in Hue', category: 'knowledge', onlyFor: 'me', key: 'spring', pinned: true })
     await use(undefined, 'memory_remember', { content: 'The surprise party in Hue is on Friday', category: 'episodic', onlyFor: 'me, Editor' })
     const finds = async (helper?: string): Promise<string[]> => (await use(helper, 'memory_recall', { query: 'Hue' })).found.map((line: string) => /secret|surprise|lives/.exec(line)?.[0]).sort()
@@ -90,22 +127,22 @@ describe('who of the family knows what', () => {
     const long = `The garden plan. ${'Roses stand by the wall. '.repeat(60)}`.trim()
     const { id } = await use(undefined, 'memory_remember', { content: long, category: 'project', key: 'garden' })
     const { found: [line] } = await use(undefined, 'memory_recall', { query: 'garden plan' })
-    expect(line).toContain(`nyx://project/${id} The garden plan.`)
+    expect(line).toContain(`nyx://bots/primary/project/${id} The garden plan.`)
     expect(line.length).toBeLessThan(230)
-    const short = await use(undefined, 'memory_recall', { address: `nyx://project/${id}` })
-    expect(short).toMatchObject({ address: `nyx://project/${id}`, name: 'garden', note: expect.stringContaining('full: true') })
+    const short = await use(undefined, 'memory_recall', { address: `nyx://bots/primary/project/${id}` })
+    expect(short).toMatchObject({ address: `nyx://bots/primary/project/${id}`, name: 'garden', note: expect.stringContaining('full: true') })
     expect(short.text.length).toBeLessThanOrEqual(400)
-    expect((await use(undefined, 'memory_recall', { address: `nyx://project/${id}`, full: true })).text).toBe(long)
-    expect(await use(undefined, 'memory_recall', { address: 'nyx://' })).toEqual({ folders: ['nyx://project (1)'] })
-    expect((await use(undefined, 'memory_recall', { address: 'nyx://project/' })).found).toEqual([line])
+    expect((await use(undefined, 'memory_recall', { address: `nyx://bots/primary/project/${id}`, full: true })).text).toBe(long)
+    expect(await use(undefined, 'memory_recall', { address: 'nyx://' })).toEqual({ folders: ['nyx://bots/primary/project (1)'] })
+    expect((await use(undefined, 'memory_recall', { address: 'nyx://bots/primary/project/' })).found).toEqual([line])
   })
 
   it('hands back what a new memory may contradict, and takes its place in the same turn', async () => {
     const { id: old } = await use(undefined, 'memory_remember', { content: 'The owner lives in Berlin', category: 'identity' })
     await use(undefined, 'memory_remember', { content: 'Rides a bike to work', category: 'routine' })
     const next = await use(undefined, 'memory_remember', { content: 'The owner lives in Lisbon', category: 'identity' })
-    expect(next.close).toEqual([expect.stringContaining(`nyx://identity/${old} The owner lives in Berlin`)])
-    const saved = await use(undefined, 'memory_remember', { content: 'The owner lives in Lisbon', category: 'identity', replaces: `nyx://identity/${old}` })
+    expect(next.close).toEqual([expect.stringContaining(`nyx://bots/primary/identity/${old} The owner lives in Berlin`)])
+    const saved = await use(undefined, 'memory_remember', { content: 'The owner lives in Lisbon', category: 'identity', replaces: `nyx://bots/primary/identity/${old}` })
     // It is the one that she wrote down a moment ago, and not a third.
     expect(saved.id).toBe(next.id)
     expect(memory.read(old)?.supersededBy).toBe(next.id)

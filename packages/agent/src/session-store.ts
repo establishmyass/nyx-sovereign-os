@@ -52,6 +52,8 @@ export interface StoredMessageRecord {
   readonly toolCalls: readonly LlmToolCall[]
   readonly toolCallId?: string
   readonly toolName?: string
+  /** Recorded by the runtime. Tool text alone cannot identify a failure or denial. */
+  readonly toolFailure?: 'failed' | 'blocked'
   readonly routeUsed?: string
   /** The lasting helper that wrote it. Without one it is Nyx. */
   readonly helperId?: string
@@ -200,6 +202,7 @@ function toMessage(row: SqlRow): StoredMessageRecord {
     toolCalls: parseToolCalls(asStr(row.tool_calls_json)),
     ...(typeof row.tool_call_id === 'string' ? { toolCallId: row.tool_call_id } : {}),
     ...(typeof row.tool_name === 'string' ? { toolName: row.tool_name } : {}),
+    ...(row.tool_failure === 'failed' || row.tool_failure === 'blocked' ? { toolFailure: row.tool_failure } : {}),
     ...(typeof row.route_used === 'string' ? { routeUsed: row.route_used } : {}),
     ...(asStr(row.helper_id) === '' ? {} : { helperId: asStr(row.helper_id) }),
     ...(asStr(row.from_work) === '' ? {} : { fromWork: asStr(row.from_work) }),
@@ -304,7 +307,7 @@ export class AgentSessionStore {
     if (!msgCols.some(c => c.name === 'context')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
     }
-    for (const column of ['provider_parts', 'helper_id', 'from_work']) {
+    for (const column of ['provider_parts', 'helper_id', 'from_work', 'tool_failure']) {
       if (!msgCols.some(c => c.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
     }
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
@@ -460,12 +463,12 @@ export class AgentSessionStore {
     if (removed !== undefined) leaveNothing(this.db)
     return removed
   }
-  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'helperId' | 'fromWork'>): StoredMessageRecord {
+  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'helperId' | 'fromWork' | 'toolFailure'>): StoredMessageRecord {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, provider_parts, helper_id, from_work, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, provider_parts, helper_id, from_work, tool_failure, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -481,6 +484,7 @@ export class AgentSessionStore {
         msg.providerParts === undefined ? '' : JSON.stringify(msg.providerParts),
         msg.helperId ?? '',
         msg.fromWork ?? '',
+        msg.toolFailure ?? '',
         now,
       )
       // A new turn begins. What the provider sealed was only for the one before.
@@ -508,6 +512,7 @@ export class AgentSessionStore {
       toolCalls: msg.toolCalls ?? [],
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),
       ...(msg.toolName === undefined ? {} : { toolName: msg.toolName }),
+      ...(msg.toolFailure ? { toolFailure: msg.toolFailure } : {}),
       ...(msg.routeUsed === undefined ? {} : { routeUsed: msg.routeUsed }),
       ...(msg.helperId ? { helperId: msg.helperId } : {}),
       ...(msg.fromWork ? { fromWork: msg.fromWork } : {}),
@@ -614,7 +619,7 @@ export class AgentSessionStore {
     return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : chatsOf(id))] }
   }
 
-  searchMessages(query: string, limit: number = 15, reach: Reach = { chats: true, work: [] }): ChatHit[] {
+  searchMessages(query: string, limit: number = 15, reach: Reach = { chats: true, work: [], owner: true }): ChatHit[] {
     return searchChats(this.db, query, limit, reach)
   }
 

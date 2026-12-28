@@ -9,11 +9,18 @@
 import { BaseNyxService, Slot, type CredentialsVault, type Disposer } from '@nyx-os/kernel'
 import { isSpeechEndpoint, VOICE_SLOT, type Recording, type SpeechStream, type VoiceMaker, type VoiceWay } from '@nyx-os/slots'
 
+import { audioAnswer, audioOffer } from './realtime.ts'
+
+export const validVoiceId = (id: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(id)
+
 /** Where the owner's own servers stand in the vault. The names are older than this package. */
 export const OWN_SERVER = { hear: 'SOVEREIGN_PC_STT_URL', speak: 'SOVEREIGN_TTS_URL' } as const
 export const SPEECH_MODEL = { hear: 'SOVEREIGN_STT_MODEL', speak: 'SOVEREIGN_TTS_MODEL' } as const
 export const SPEECH_VOICE = 'NYX_TTS_VOICE'
 export const SPEECH_KEY = { hear: 'NYX_STT_API_KEY', speak: 'NYX_TTS_API_KEY' } as const
+export const REALTIME = {
+  address: 'NYX_REALTIME_URL', model: 'NYX_REALTIME_MODEL', voice: 'NYX_REALTIME_VOICE', key: 'NYX_REALTIME_API_KEY',
+} as const
 type Sense = keyof typeof OWN_SERVER
 type Playback = { readonly voice?: string, readonly signal?: AbortSignal }
 /** Google's key goes by two names. */
@@ -22,11 +29,15 @@ const TO_ANSWER_MS = 60_000
 
 const NOBODY: Readonly<Record<Sense, string>> = { hear: 'Nothing is set up that turns speech into text.', speak: 'Nothing is set up that makes a voice.' }
 
-/** Apply the same transport policy to credentials from the vault and the server environment. */
-export function acceptsSpeechKey(address: string, token: string): boolean {
-  if (!isSpeechEndpoint(address) || !/^[!-~]{1,4096}$/.test(token)) return false
+function secureSpeechTransport(address: string): boolean {
+  if (!isSpeechEndpoint(address)) return false
   const { protocol, hostname } = new URL(address)
   return protocol === 'https:' || (protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(hostname))
+}
+
+/** Apply the same transport policy to credentials from the vault and the server environment. */
+export function acceptsSpeechKey(address: string, token: string): boolean {
+  return secureSpeechTransport(address) && /^[!-~]{1,4096}$/.test(token)
 }
 
 export class NyxVoiceService extends BaseNyxService {
@@ -69,8 +80,8 @@ export class NyxVoiceService extends BaseNyxService {
   }
 
   /** The transcription and synthesis keys are independent. Changing either URL cannot forward an old credential. */
-  private keyFor(sense: Sense, address: string): string {
-    const name = SPEECH_KEY[sense]
+  private keyFor(sense: Sense | 'realtime', address: string): string {
+    const name = sense === 'realtime' ? REALTIME.key : SPEECH_KEY[sense]
     const binding = name + '_URL'
     const vault = this.kernelRef?.get<CredentialsVault>('vault')
     if (!vault || address === '' || this.setting(binding) !== address) return ''
@@ -82,6 +93,34 @@ export class NyxVoiceService extends BaseNyxService {
   }
 
   hasKey(sense: Sense): boolean { return this.keyFor(sense, this.setting(OWN_SERVER[sense]) ?? '') !== '' }
+
+  knowsRealtime(address: string): boolean {
+    return secureSpeechTransport(address) &&
+      this.slot.makers.some(item => item.negotiate && item.takes?.(address))
+  }
+
+  /** The browser must preview the recipient. Invalid or incomplete settings never activate direct media. */
+  realtime(): { readonly address: string, readonly model: string, readonly voice: string, readonly hasKey: boolean } | undefined {
+    const address = this.setting(REALTIME.address) ?? ''
+    const model = this.setting(REALTIME.model) ?? ''
+    const voice = this.setting(REALTIME.voice) ?? ''
+    if (!this.knowsRealtime(address) || !validVoiceId(model) || !validVoiceId(voice)) return undefined
+    return { address, model, voice, hasKey: this.keyFor('realtime', address) !== '' }
+  }
+
+  async negotiate(offer: string, signal: AbortSignal): Promise<string> {
+    const config = this.realtime()
+    if (!config) throw new Error('Realtime voice is not configured.')
+    const { address, model, voice } = config
+    const maker = this.slot.makers.find(item => item.negotiate && item.takes?.(address))
+    if (!maker?.negotiate) throw new Error('Missing realtime adapter.')
+    const key = this.keyFor('realtime', address)
+    // Only pass the dedicated credential. No unrelated settings, history, tools, storage or prompts.
+    const answer = await maker.negotiate(audioOffer(offer), { model, voice }, {
+      address, key, setting: () => undefined, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    })
+    return audioAnswer(answer, address, key)
+  }
 
   private way(sense: Sense, address: string, maker: VoiceMaker, signal: AbortSignal | undefined): VoiceWay {
     const limit = AbortSignal.timeout(TO_ANSWER_MS)

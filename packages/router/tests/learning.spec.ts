@@ -48,6 +48,18 @@ function play(usual: Arm, usable: readonly Arm[], quality: (arm: Arm, isLate: bo
 
 // It plays thousands of runs, which takes a while on a busy machine.
 describe('learning which model is enough', { timeout: 60_000 }, () => {
+  it('counts failed attempts in the cost of delivering a successful task', () => {
+    const cheaper = { route: FAST, effort: 'high' } as const
+    const runs: Judged[] = Array.from({length:200}, (_,i)=>[
+      {...cheaper, isGood:i%10!==0,costUsd:0.096,at:1000},
+      {...strongest,isGood:true,costUsd:0.10,at:1000},
+    ]).flat()
+    const ask = (history:Judged[]) => chooseArm({usual:cheaper,strongest,arms:[cheaper,strongest],runs:history,
+      priceOf:()=>1,mayTry:false,now:1000,random:()=>0.5})
+    expect(ask(runs).arm).toEqual(strongest)
+    expect(ask(runs.map(r=>({...r,isGood:true}))).arm).toEqual(cheaper)
+  })
+
   it('knows how probable it is that an arm keeps the floor', () => {
     // After twenty good runs and none that failed it is 1 - 0.8^21.
     expect(chanceToKeepFloor({ good: 20, bad: 0 })).toBeCloseTo(1 - 0.8 ** 21, 8)

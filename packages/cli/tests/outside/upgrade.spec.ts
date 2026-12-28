@@ -5,6 +5,7 @@
  *
  * GitHub runs it for every change, with `main` as the other version.
  */
+import { cpSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BIN, Outside, allWords, command, use, until, type Json, type Reply } from './support/nyx.ts'
@@ -58,6 +59,20 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     await live()
     const before = await look()
     expect(before).toMatchObject({ messages: ['Which bike did we choose?', 'The blue bike.'], rules: ['Never book anything before 10 in the morning.'], file: 'Buy paint.' })
+    expect(before.page).toContain('Bring good shoes.')
+
+    // A 4.x server has no per-bot access checks for a 5.x library. Model the supported downgrade:
+    // the prior executable takes an encrypted copy before migration, then restores its own snapshot.
+    const legacy = nyx.run('version').out.startsWith('Nyx OS v4.')
+    const snapshot = join(nyx.folder, 'before-upgrade.nyxbak')
+    const oldWork = join(nyx.folder, 'before-upgrade-work')
+    if (legacy) {
+      await nyx.stop()
+      const backup = nyx.run('backup', '--out', snapshot, '--passphrase', 'local test recovery key')
+      expect(backup.code, backup.out).toBe(0)
+      // This fixture uses an external workspace volume, which the VPS snapshots separately.
+      cpSync(nyx.work, oldWork, { recursive: true })
+    }
 
     await startAs(BIN)
     expect(await look()).toEqual(before)
@@ -66,11 +81,43 @@ describe.skipIf(OLD === '')('from the other version to this one, and back', () =
     expect(allWords(nyx.requests.at(-1)!)).toContain('The blue bike.')
     await nyx.post('/api/memories/save', { content: 'The owner has a new helmet.', category: 'knowledge' })
 
-    await startAs(OLD)
+    if (legacy) {
+      await nyx.stop()
+      const upgraded = nyx.home
+      writeFileSync(join(nyx.work, 'private-after-upgrade.txt'), 'Never expose this to an older server.')
+      const current = nyx
+      nyx = new Outside()
+      try {
+        nyx.bin = OLD
+        cpSync(oldWork, nyx.work, { recursive: true })
+        const restore = nyx.run('restore', snapshot, '--passphrase', 'local test recovery key')
+        expect(restore.code, restore.out).toBe(0)
+        await nyx.start()
+        expect(await look()).toEqual(before)
+        expect(nyx.file('private-after-upgrade.txt')).toBeUndefined()
+        nyx.answer = () => ({ content: 'With the old one.' })
+        expect(await nyx.talk('Still there?')).toBe('With the old one.')
+        expect(allWords(nyx.requests.at(-1)!)).toContain('The blue bike.')
+        expect(allWords(nyx.requests.at(-1)!)).not.toContain('With the new one.')
+      } finally {
+        await nyx.end()
+        nyx = current
+      }
+
+      // A later recovery of the upgraded installation keeps all new messages, memory and files.
+      expect(nyx.home).toBe(upgraded)
+      await startAs(BIN)
+      expect(nyx.file('private-after-upgrade.txt')).toBe('Never expose this to an older server.')
+    } else {
+      // Preserve the direct backwards-compatibility check for format-compatible versions.
+      await startAs(OLD)
+    }
     const back = await look()
     expect(back).toEqual({ ...before, messages: [...before.messages, 'And now?', 'With the new one.'], memories: [...before.memories, 'The owner has a new helmet.'].sort() })
-    nyx.answer = () => ({ content: 'With the old one.' })
-    expect(await nyx.talk('Still there?')).toBe('With the old one.')
+    if (!legacy) {
+      nyx.answer = () => ({ content: 'With the old one.' })
+      expect(await nyx.talk('Still there?')).toBe('With the old one.')
+    }
   }, 60_000)
 
   it('goes on as goals with what the other version called projects, and shows it there what came out', async () => {

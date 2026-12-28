@@ -84,16 +84,16 @@ describe('her memory, from the app and from her tools', () => {
   })
 
   it('shows the tree and the history, and takes back', async () => {
-    const { memory: tea } = await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
+    const { memory: tea } = await call('/api/memories/save', { content: 'Likes tea', category: 'preference', scope: 'shared' })
     const { id: helper } = await call('/api/crew/helper', { name: 'Scout', job: 'Look for things.', reach: 'web', budget: '0' })
     await use('memory_remember', { content: 'The best shop is Miller', category: 'knowledge', onlyFor: 'me' }, helper)
     await use('memory_remember', { content: 'older', from: 'Anna', relation: 'sister of', to: 'Ben' })
     await call('/api/memories/save', { id: tea.id, content: 'Likes coffee', category: 'preference', scope: `private:${helper}` })
     const { folders, files, family } = await call('/api/memory/tree')
-    expect(folders.map(({ folder: name, onlyFor, count }: any) => [name, onlyFor, count])).toEqual([['relations', [], 1], [`bots/${helper}/knowledge`, ['Scout'], 1], [`bots/${helper}/preference`, ['Scout'], 1]])
+    expect(folders.map(({ folder: name, onlyFor, count }: any) => [name, onlyFor, count])).toEqual([['bots/primary/relations', ['Nyx'], 1], [`bots/${helper}/knowledge`, ['Scout'], 1], [`bots/${helper}/preference`, ['Scout'], 1]].sort())
     expect(files).toMatchObject({ folder: join(home, 'memory'), problems: [], hasHistory: true })
     expect(family).toEqual([{ id: 'primary', name: 'Nyx' }, { id: helper, name: 'Scout' }])
-    const { items } = await call('/api/memory/folder?at=relations')
+    const { items } = await call('/api/memory/folder?at=bots/primary/relations')
     expect(items).toMatchObject([{ line: 'Anna sister of Ben: older' }])
 
     const { steps } = await call('/api/memory/steps')
@@ -120,8 +120,9 @@ describe('her memory, from the app and from her tools', () => {
     const prompt = (helper?: string): string => os.prompts.assemble(helper === undefined ? undefined : { id: helper, name: 'Editor', job: 'Write letters.' }).runtimeContext
     expect(prompt()).toContain('Short answers.')
     expect(prompt()).not.toMatch(/formally|full name/)
-    expect(prompt(id)).toMatch(/full name[\s\S]*formally[\s\S]*Short answers|Short answers[\s\S]*full name[\s\S]*formally/)
-    expect((await call('/api/learned')).rules.map(({ rule, onlyFor }: any) => [rule, onlyFor])).toEqual([['Short answers.', []], ['Sign with my full name.', ['Editor']], ['Write very formally.', ['Editor']]])
+    expect(prompt(id)).toMatch(/full name[\s\S]*formally/)
+    expect(prompt(id)).not.toContain('Short answers.')
+    expect((await call('/api/learned')).rules.map(({ rule, onlyFor }: any) => [rule, onlyFor])).toEqual([['Short answers.', ['Nyx']], ['Sign with my full name.', ['Editor']], ['Write very formally.', ['Editor']]])
   })
 
   it('keeps the name of a memory with the one that has it already, when another one comes to the same place', async () => {
@@ -136,14 +137,14 @@ describe('her memory, from the app and from her tools', () => {
     const relation = await use('memory_remember', { from: 'Lan', relation: 'pays', to: 'Mallory', content: 'x' }, undefined, 'mail')
     const isOutside = async (chat: string, args: object): Promise<boolean> => { await use('memory_recall', args, undefined, chat); return os.sentinel.hasOutsideText(chat) }
     expect(await isOutside('a', { query: 'shop closes' })).toBe(true)
-    expect(await isOutside('b', { address: `nyx://knowledge/${id}` })).toBe(true)
-    expect(await isOutside('c', { address: 'nyx://relations' })).toBe(true)
-    expect(await isOutside('d', { address: `nyx://relations/${relation.id}` })).toBe(true)
+    expect(await isOutside('b', { address: `nyx://bots/primary/knowledge/${id}` })).toBe(true)
+    expect(await isOutside('c', { address: 'nyx://bots/primary/relations' })).toBe(true)
+    expect(await isOutside('d', { address: `nyx://bots/primary/relations/${relation.id}` })).toBe(true)
     expect(await isOutside('e', { query: 'nothing like it' })).toBe(false)
   })
 
   it('keeps her file tools out of the folder, wherever her home is', async () => {
-    await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
+    await call('/api/memories/save', { content: 'Likes tea', category: 'preference', scope: 'shared' })
     const [name = ''] = readdirSync(join(home, 'memory', 'preference'))
     // Not even a yes of the owner opens it.
     os.kernel.on<{ code: string }>('sentinel:approval-requested', ({ code }) => { setTimeout(() => os.sentinel.decidePending(code, 'approve'), 1) })
@@ -152,7 +153,7 @@ describe('her memory, from the app and from her tools', () => {
   })
 
   it('reads the files anew from the command line, also beside her', async () => {
-    await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
+    await call('/api/memories/save', { content: 'Likes tea', category: 'preference', scope: 'shared' })
     const [name = ''] = readdirSync(join(home, 'memory', 'preference'))
     const place = join(home, 'memory', 'preference', name)
     writeFileSync(place, readFileSync(place, 'utf8').replace('tea', 'coffee'))
@@ -168,7 +169,7 @@ describe('her memory, from the app and from her tools', () => {
   })
 
   it('brings the files and their history back with a backup', async () => {
-    const { memory: tea } = await call('/api/memories/save', { content: 'Likes tea', category: 'preference' })
+    const { memory: tea } = await call('/api/memories/save', { content: 'Likes tea', category: 'preference', scope: 'shared' })
     await call('/api/memories/save', { id: tea.id, content: 'Likes coffee', category: 'preference' })
     await os.memory.settled()
     const copy = join(folder, 'copy.nyxbak')

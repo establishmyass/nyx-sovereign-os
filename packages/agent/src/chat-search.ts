@@ -17,6 +17,8 @@ export interface Reach {
   readonly work: readonly string[]
   /** The chats with the owner too. Not where only some tools are allowed. */
   readonly chats: boolean
+  /** Only an authenticated owner search can read every bot transcript. */
+  readonly owner?: true
   /** Exact bot conversations. Their delegated threads may belong to another bot. */
   readonly exact?: readonly string[]
   /** The message that is being answered. It holds the words that are looked for, and says nothing new. */
@@ -28,8 +30,8 @@ const HERS = ['tm', 'grp', 'mission', 'goal', 'event', 'job']
 export const IN_A_CHAT = [...HERS.map(start => `${start}:*`), '*:sub:*'].map(start => `session_id NOT GLOB '${start}'`).join(' AND ')
 const isChat = (sessionId: string): boolean => !HERS.some(start => sessionId.startsWith(`${start}:`)) && !sessionId.includes(':sub:')
 
-export const reaches = ({ work, chats, exact }: Reach, sessionId: string): boolean =>
-  exact?.includes(sessionId) === true || (chats && isChat(sessionId)) || work.some(root => sessionId === root || sessionId.startsWith(`${root}:`))
+export const reaches = ({ work, chats, exact, owner }: Reach, sessionId: string): boolean =>
+  exact?.includes(sessionId) === true || (chats && isChat(sessionId) && (owner === true || !sessionId.startsWith('app-with-'))) || work.some(root => sessionId === root || sessionId.startsWith(`${root}:`))
 
 /** Words that stand in nearly every message, so they say nothing about what is looked for. */
 const FILLERS = new Set('a an the this that these those and or but of to in on at for from with by about as is are was were be been am do does did have has had can could will would shall should may might i me my you your we us our he him his she her it its they them their what which who when where why how there here then than so if not no yes just please tell say said'.split(' '))
@@ -37,9 +39,10 @@ const MOST_WORDS = 16
 /** Chinese, Japanese and Korean are written without spaces, so the index holds whole sentences as one word. */
 const SIGNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu
 
-export function searchChats(db: DatabaseSync, query: string, limit: number, { work, chats, exact, asked = 0 }: Reach): ChatHit[] {
+export function searchChats(db: DatabaseSync, query: string, limit: number, { work, chats, exact, owner, asked = 0 }: Reach): ChatHit[] {
   const most = Math.max(1, Math.min(50, limit))
-  const places = [...(chats ? [`(${IN_A_CHAT})`] : []), ...work.map(() => '(session_id = ? OR substr(session_id, 1, length(?) + 1) = ? || \':\')')]
+  const visible = owner ? IN_A_CHAT : IN_A_CHAT + " AND session_id NOT GLOB 'app-with-*'"
+  const places = [...(chats ? [`(${visible})`] : []), ...work.map(() => '(session_id = ? OR substr(session_id, 1, length(?) + 1) = ? || \':\')')]
   if (exact?.length) places.push('session_id IN (SELECT value FROM json_each(?))')
   if (places.length === 0) return []
   // What an earlier search brought is only a copy.

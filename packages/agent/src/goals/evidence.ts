@@ -34,10 +34,14 @@ function writes(steps: readonly GoalStep[]): string[] {
 
 export async function checkFiles(worker: GoalWorker, goal: Goal, report: GoalReport, review: string, steps: readonly GoalStep[]): Promise<GoalReceipt> {
   const declared = [...goal.files, ...report.files ?? []]
-  const names = [goal.wish, goal.doneWhen, report.text, review].flatMap(namedIn)
+  // The owner can specify an explicit list of deliverables. Review prose may
+  // cite other filenames (e.g. a checksum manifest inside a source document).
+  // Never let an agent-supplied list suppress checks from the original request.
+  const commentary = goal.files.length ? [] : [report.text, review]
+  const names = [goal.wish, goal.doneWhen, ...commentary].flatMap(namedIn)
     .filter(name => !declared.some(file => file.endsWith(` ${name}`)))
   const checked = goal.notes.split('\n').filter(line => /^\s*[-*]\s+\[[xX]\]/.test(line)).flatMap(namedIn)
-  const paths = new Set([...declared, ...names, ...checked, ...(declared.length ? [] : writes(steps))].map(p => p.replace(/^\.\//, '')))
+  const paths = new Set([...declared, ...names, ...checked, ...writes(steps)].map(p => p.replace(/^\.\//, '')))
   const files: GoalFile[] = []
   const missing: string[] = []
   for (const path of paths) {
@@ -46,7 +50,8 @@ export async function checkFiles(worker: GoalWorker, goal: Goal, report: GoalRep
       break
     }
     const safe = !path.includes('\\') && !path.includes(':') && path.split('/').every(part => part !== '' && !part.startsWith('.'))
-    const file = safe ? await worker.inspect?.(path).catch(() => undefined) : undefined
+    const mayRead = !goal.tools || goal.tools.split(',').includes('fs_read')
+    const file = safe && mayRead ? await worker.inspect?.(path, goal).catch(() => undefined) : undefined
     if (file === undefined || file.size <= 0) missing.push(path)
     else files.push(file)
   }

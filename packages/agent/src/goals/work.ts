@@ -23,6 +23,13 @@ const KEPT_STEPS = 12
 const GOES_OFF = /Nyx is shutting down/
 /** Steps that say nothing about how far the work is. */
 const NO_PROGRESS = /^(?:goal_|tool_search$|skill_read$|context_fold$)/
+const toolLabel = (name: string): string => /^[a-zA-Z0-9_-]{1,80}$/.test(name) ? name : 'tool'
+
+const VERIFIED = {
+  accepted: 'The outgoing transport accepted this submission. This is not proof of receipt by the recipient. Do not repeat it.',
+  sent: 'The provider confirmed this exact send. Do not send again.',
+  confirmed: 'The provider confirmed this exact event. Do not create it again.',
+} as const
 
 export type GoalOutcome = 'went-on' | 'waits' | 'asks' | 'done' | 'broke-off' | 'cut-off' | 'let-go'
 
@@ -57,22 +64,27 @@ export class GoalWork {
   private readonly store: GoalStore
   private readonly options: GoalWorkOptions
   private readonly open = new Map<string, OpenTurn>()
+  private readonly checking = new Map<string, AbortController>()
 
   constructor(options: GoalWorkOptions) {
     this.options = options
     this.store = options.store
   }
 
-  isWorkingOn(goalId: string): boolean { return this.open.has(goalId) }
+  isWorkingOn(goalId: string): boolean { return this.open.has(goalId) || this.checking.has(goalId) }
+  stop(): void {
+    this.isStopping = true
+    for (const control of this.checking.values()) control.abort()
+  }
   /** False while the money for today is used up. That is no fault of a goal, and passes by itself. */
   private get isReady(): boolean { return this.worker?.isReady?.() !== false }
 
   /** The most important goal that can go on now. Among equals, the one that waited longest. */
   next(now: number): Goal | undefined {
-    const mayStart = [...this.open.values()].filter(turn => turn.questions.size === 0).length < MOST_AT_ONCE
+    const mayStart = this.checking.size + [...this.open.values()].filter(turn => turn.questions.size === 0).length < MOST_AT_ONCE
     if (!mayStart || this.worker === undefined || this.isStopping || !this.isReady) return undefined
     return this.store.list()
-      .filter(goal => (goal.status === 'active' || goal.status === 'waiting') && goal.waitUntil <= now && !this.open.has(goal.id))
+      .filter(goal => (goal.status === 'active' || goal.status === 'waiting') && goal.waitUntil <= now && !this.isWorkingOn(goal.id))
       .sort((a, b) => b.priority - a.priority || a.workedAt - b.workedAt || a.createdAt - b.createdAt)[0]
   }
 
@@ -81,27 +93,61 @@ export class GoalWork {
     const { worker, store } = this
     if (worker === undefined) throw new Error('Nobody is there to work on goals.')
     const before = store.need(goalId)
-    if (this.open.has(goalId) || (before.status !== 'active' && before.status !== 'waiting')) return 'let-go'
+    if (this.isWorkingOn(goalId) || (before.status !== 'active' && before.status !== 'waiting')) return 'let-go'
     if (isOver(before)) return this.ask(goalId, 'limit', overWords(before), now)
 
     const events = store.events(goalId, 60)
     const since = sinceLastTurn(events)
     const isRepair = before.idle > 0 || since.some(event => event.kind === 'refused')
-    // Several in a row can be cut off, and the last of them may not have got to anything.
-    const cutOff = since.filter(event => event.kind === 'began')
     const whole = events.slice(0, events.length - since.length).findLast(event => event.kind === 'began')
+    const unsaid = whole === undefined ? [] : afterNotes(worker.takeUp(goalId, whole.text))
+    // Several in a row can be cut off, and the last of them may not have got to anything.
+    const unfinished = store.unfinished(goalId)
+    const checked = unfinished.findLast(event => event.kind === 'checked')?.n ?? 0
+    const cutOff = unfinished.filter(event => event.kind === 'began')
+    const recovered: GoalStep[] = []
+    const interrupted = cutOff.flatMap(({ n, text }) => worker.takeUp(goalId, text).map(step => ({ step, sessionId: text, checked: n <= checked })))
+    // Hold the worker slot, but neither spend a model turn nor summon a model to interpret uncertain delivery.
+    if (interrupted.some(item => !item.checked && item.step.unknownDelivery)) {
+      const controller = new AbortController()
+      this.checking.set(goalId, controller)
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+      // An adapter may ignore cancellation. It must never hold a worker slot indefinitely.
+      const deadline = Promise.withResolvers<undefined>()
+      signal.addEventListener('abort', () => deadline.resolve(undefined), { once: true })
+      try {
+        for (const item of interrupted) {
+          const { step, sessionId } = item
+          if (!step.unknownDelivery || item.checked) continue
+          let result
+          try {
+            if (!signal.aborted) result = await Promise.race([worker.reconcile?.(before, sessionId, step, signal), deadline.promise])
+          } catch { /* No authoritative evidence. */ }
+          if (this.isStopping) return 'cut-off'
+          if (controller.signal.aborted || store.need(goalId).revision !== before.revision) return 'let-go'
+          const proof = !signal.aborted && result && Object.hasOwn(VERIFIED, result) ? result : undefined
+          store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? 'unknown'}`)
+          if (proof !== undefined) {
+            item.step = { ...step, ok: true, unknownDelivery: false, output: VERIFIED[proof] }
+            recovered.push(item.step)
+          }
+        }
+      } finally {
+        this.checking.delete(goalId)
+      }
+    }
     const known = {
-      goal: before, events,
-      unsaid: whole === undefined ? [] : afterNotes(worker.takeUp(goalId, whole.text)),
-      cutOff: cutOff.length === 0 ? undefined : cutOff.flatMap(({ text }) => worker.takeUp(goalId, text)),
+      goal: before, events, unsaid,
+      cutOff: cutOff.length === 0 ? undefined : interrupted.map(item => item.step),
     }
     // An interrupted send is not a failed send. Do not give another model a chance to
     // repeat it until the owner checks the destination and confirms this exact version.
-    const unconfirmed = known.cutOff?.find(step => step.unknownDelivery)
-    if (unconfirmed && since.findLastIndex(event => event.kind === 'began') > since.findLastIndex(event => event.kind === 'checked')) {
+    const unresolved = interrupted.filter(item => !item.checked && item.step.unknownDelivery)
+    if (unresolved.length > 0) {
+      const names = unresolved.slice(0, 10).map(item => toolLabel(item.step.tool)).join(', ')
       const why = /\p{Script=Han}/u.test(before.wish)
-        ? `上次中断时没有收到 ${unconfirmed.tool} 的执行回执。操作可能已生效。我已暂停，请先检查对方是否收到，再告诉我下一步。`
-        : `There is no receipt for ${unconfirmed.tool} after the interruption. It may already have worked. I paused. Check the destination first and tell me how to continue.`
+        ? `中断后无法核实 ${unresolved.length} 项操作（${names}）。操作可能已经生效，未重复执行。请检查目标端，再告诉我下一步。`
+        : `No confirmed receipt for ${unresolved.length} step(s) after interruption (${names}). Nothing was repeated. Check the destination first and tell me how to continue.`
       return this.ask(goalId, 'delivery', why, now)
     }
     const message = turnMessage(known)
@@ -111,10 +157,18 @@ export class GoalWork {
     store.note(goalId, 'began', open.sessionId, now)
     store.change(goalId, { status: 'active', why: '', waitUntil: 0, turns: before.turns + 1, workedAt: now }, now)
 
-    const steps: GoalStep[] = []
+    const steps: GoalStep[] = [...recovered]
     let hasNew = false
+    let uncertain = false
     const onStep = (step: GoalStep): void => {
       steps.push(step)
+      if (step.unknownDelivery) {
+        // A live transport can also lose its final ACK. Leave the turn open in the journal so the
+        // same reconciliation runs on the next tick, before the model can respond to the error.
+        uncertain = true
+        open.controller.abort(new Error('Waiting for a delivery receipt.'))
+        return
+      }
       if (step.ok && !NO_PROGRESS.test(step.tool) && store.isNew(goalId, fingerprint(step))) hasNew = true
       if (open.report === undefined) this.stopWhenOver(goalId)
     }
@@ -123,6 +177,7 @@ export class GoalWork {
       let said = await ask(message, TURN_STEPS)
       if (open.report === undefined && !open.controller.signal.aborted) said = await ask(NO_REPORT, 6) || said
       if (this.isStopping) return 'cut-off'
+      if (uncertain) return 'went-on'
       store.note(goalId, 'ended', '')
       const now2 = Date.now()
       const goal = store.need(goalId)
@@ -136,6 +191,7 @@ export class GoalWork {
     } catch (error) {
       // It starts again with the next start of Nyx, and hears what was cut off.
       if (this.isStopping || GOES_OFF.test(String(error))) return 'cut-off'
+      if (uncertain) return 'went-on'
       return await this.brokeOff(open, error instanceof Error ? error : new Error(String(error)), hasNew)
     } finally {
       this.open.delete(goalId)
@@ -302,6 +358,7 @@ export class GoalWork {
         ...(words === '' ? {} : { wish: `${goal.wish}\nThe owner added: ${words}` }),
       })
     })
+    this.checking.get(goalId)?.abort()
     if (open !== undefined && goal.status === 'active' && words !== '' && !open.controller.signal.aborted) {
       if (open.questions.size > 0) {
         // A pending approval belongs to the old instructions. Abort also withdraws it from other devices.
@@ -381,6 +438,7 @@ export class GoalWork {
     const goal = this.store.change(goalId, { status, question: '', why: '', ...(status === 'done' ? { acceptedAt: Date.now() } : {}), ...(status === 'done' && known.result === '' ? { result: known.why || known.notes.slice(0, 600) } : {}) })
     this.store.note(goalId, 'status', `${status}: ${why}`)
     this.open.get(goalId)?.controller.abort(new Error('Stopped by the owner.'))
+    this.checking.get(goalId)?.abort()
     if (status !== 'paused') this.options.ended(goal)
     return goal
   }

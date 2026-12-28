@@ -4,13 +4,13 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { MACHINE_CHATS, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, helperOfChat, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { NyxGoalsService } from '../goals/index.ts'
 import { needOwner } from '../goals/tools.ts'
 import type { Helpers } from '../helpers.ts'
 import type { LiveRuns } from '../live-runs.ts'
 import type { AgentParts } from '../parts.ts'
-import { toolsOfHelper, type TeammateRecord, type UpsertTeammateInput } from '../teammates.ts'
+import { DEFAULT_BOT_TOOLS, toolsOfHelper, type TeammateRecord, type UpsertTeammateInput } from '../teammates.ts'
 import { THINKS, readThinks, thinksOf, workFor } from '../thinking.ts'
 
 const HOW_WELL = '"strong" for hard work, which costs more.'
@@ -23,7 +23,7 @@ type Caller = Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'helperId'>
 /** What the owner reads before a helper that stays is made or gets more. Each part is one line, so that no job can write a limit of its own below it. */
 const describeHelper = (args: Readonly<Record<string, unknown>>, old: TeammateRecord | undefined): string => {
   const line = (value: string): string => value.replace(/\s+/g, ' ')
-  const tools = Array.isArray(args.allowedTools) ? args.allowedTools.map(String) : old?.allowedTools ?? []
+  const tools = Array.isArray(args.allowedTools) ? args.allowedTools.map(String) : old?.allowedTools ?? DEFAULT_BOT_TOOLS
   const budget = typeof args.dailyBudgetUsd === 'number' ? args.dailyBudgetUsd : old?.dailyBudgetUsd ?? USUAL_BUDGET
   return [
     `Name: ${line(words(args.name) || old?.name || 'Helper')}`,
@@ -113,7 +113,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
         name: { type: 'string' },
         personaPrompt: { type: 'string', description: 'Its job, in full sentences to it. Nothing else says what it is.' },
         thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
-        allowedTools: { type: 'array', items: { type: 'string' }, description: 'Tool names, e.g. ["web_search", "web_fetch"] for research. Omitted or empty grants all tools subject to existing permissions.' },
+        allowedTools: { type: 'array', items: { type: 'string' }, description: 'Tool names, e.g. ["web_search", "web_fetch"] for research. New bots default to web, their library and memory, without workspace access. An explicit empty list grants all tools including shared workspace access.' },
         dailyBudgetUsd: { type: 'number', description: 'Dollars that it may use in a day. 5 without it, and 0 is no limit.' },
         handoffTargets: { type: 'array', items: { type: 'string' }, description: 'Ids of the helpers to which it may hand work on. Without it, all.' },
       },
@@ -125,7 +125,14 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
       execute: (args, ctx) => {
         const problem = invalid(args, ctx)
         if (problem) throw new Error(problem)
-        if (args.op === 'list') return { teammates: parts.teammates.list().map(show) }
+        if (args.op === 'list') {
+          const bot = ctx.helperId ?? helperOfChat(ctx.sessionId)
+          if (bot === undefined) return { teammates: parts.teammates.list().map(show) }
+          const from = parts.teammates.get(bot)
+          if (!from) throw new Error('This bot is no longer available.')
+          return { teammates: parts.teammates.list().filter(item => item.id === bot || !from.handoffTargets.length || from.handoffTargets.includes(item.id))
+            .map(item => item.id === bot ? show(item) : { id: item.id, name: item.name }) }
+        }
         if (args.op === 'delete') return { deleted: deleteHelper(words(args.id)) }
         const old = args.op === 'update' ? find(args) : undefined
         const saved = saveHelper({
@@ -133,7 +140,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
           name: botName(args.name ?? old?.name),
           role: readThinks(args.thinks) === undefined ? old?.role ?? workFor('usual') : workFor(readThinks(args.thinks) ?? 'usual'),
           personaPrompt: String(args.personaPrompt ?? old?.personaPrompt ?? ''),
-          ...(Array.isArray(args.allowedTools) ? { allowedTools: args.allowedTools.map(String) } : {}),
+          ...(Array.isArray(args.allowedTools) ? { allowedTools: args.allowedTools.map(String) } : old ? {} : { allowedTools: DEFAULT_BOT_TOOLS }),
           ...(typeof args.dailyBudgetUsd === 'number' ? { dailyBudgetUsd: args.dailyBudgetUsd } : {}),
           ...(Array.isArray(args.handoffTargets) ? { handoffTargets: args.handoffTargets.map(String) } : {}),
         })
@@ -151,7 +158,8 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
       },
       execute: async (args, callCtx) => {
         const context = words(args.context)
-        const from = callCtx.helperId === undefined ? {} : { fromTeammateId: callCtx.helperId }
+        const caller = callCtx.helperId ?? helperOfChat(callCtx.sessionId)
+        const from = caller === undefined ? {} : { fromTeammateId: caller }
         if (args.background === true) return beginBeside([String(args.task ?? ''), context].filter(Boolean).join('\n\n'), helpers.needTarget(String(args.toTeammateId ?? ''), from.fromTeammateId), callCtx)
         const result = await helpers.handOver({
           ...from,

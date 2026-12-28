@@ -13,7 +13,7 @@ const DAY = 86_400_000
 const WHICH = 'One mailbox: "own" for your own, "owner" or an address for one of the owner\'s.'
 
 /** Carry a step out when the owner lets her, and otherwise put it before them. `people` are the addresses that it reaches. */
-export type Prepare = (draft: StageDraftInput, what: string, sessionId: string, people?: readonly string[]) => Promise<object>
+export type Prepare = (draft: StageDraftInput, what: string, sessionId: string, people?: readonly string[], callId?: string) => Promise<object>
 
 export function createAccountTools(book: AccountBook, zone: () => string, prepare: Prepare): NyxTool[] {
   const mail = { missing: () => book.missing('mail'), worksWith: () => book.connected('mail') }
@@ -73,14 +73,14 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         files: { type: 'array', items: { type: 'string' }, description: 'Paths of files in your workspace, at most 15 MB each.' },
         account: { type: 'string', description: `${WHICH} Default: for an answer the one where the mail came in, and otherwise the owner's.` },
       },
-      execute: async (args, { sessionId }) => {
+      execute: async (args, { sessionId, callId }) => {
         const [subject, answers, account] = [args.subject, args.answers, args.account].map(text)
         const { people, from, ...draft } = await book.prepareMail({
           to: args.to, cc: args.cc, bcc: args.bcc, text: String(args.text ?? ''),
           ...(subject === undefined ? {} : { subject }), ...(answers === undefined ? {} : { answers }), ...(account === undefined ? {} : { account }),
           ...(Array.isArray(args.files) ? { files: args.files.map(String) } : {}),
         })
-        return { from, ...await prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', sessionId, people) }
+        return { from, ...await prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', sessionId, people, callId) }
       },
     }),
     defineTool({

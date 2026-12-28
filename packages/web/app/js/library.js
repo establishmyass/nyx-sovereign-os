@@ -2,6 +2,7 @@
 
 import { OfflineError, call, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, iconButton, shortWhen, toast, when } from './dom.js'
+import { resultsScreen } from './results.js'
 import { startChat } from './home.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
@@ -70,6 +71,7 @@ async function leaveTo(url) {
 }
 
 export function libraryScreen() {
+  if (new URLSearchParams(location.search).has('results')) return resultsScreen()
   const id = new URLSearchParams(location.search).get('open')
   return id === null ? shelf() : detail(id)
 }
@@ -83,7 +85,7 @@ function shelf() {
   const list = h('div.stack')
   const search = h('label.search', { hidden: true }, icon('search'), h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search the library', oninput: (/** @type {any} */ event) => { words = event.target.value.trim().toLowerCase(); show() } }))
   const add = async () => { try { const made = await newTracker(); if (made !== undefined) go(`/library?open=${encodeURIComponent(made)}`) } catch (error) { problem(error) } }
-  const view = page({ title: 'Library', about: 'Pages Nyx made, trackers you both keep, and Nyx files.', back: '/', right: iconButton('plus', 'New tracker', add, '.round') }, search, list)
+  const view = page({ title: 'Library', about: 'Pages Nyx made, trackers you both keep, and Nyx files.', back: '/', right: iconButton('plus', 'New tracker', add, '.round') }, h('div.card', {}, row({ title: 'Completed work', href: '/library?results', sub: 'Find results, check files or request a revision', lead: icon('check') })), search, list)
 
   function show() {
     const fits = (/** @type {string} */ name) => name.toLowerCase().includes(words)
@@ -97,7 +99,7 @@ function shelf() {
         : h('div.shelf', {}, items.map((/** @type {any} */ item) => {
           const [image, name] = KINDS[item.kind] ?? ['page', 'Page']
           return h('a.card', { href: `/library?open=${encodeURIComponent(item.id)}`, data: { nav: '1' } }, h('span.mark', {}, icon(image)), h('b.short', { dir: 'auto' }, item.title),
-            h('small', {}, [item.kind === 'tracker' ? t(`${item.rowCount} ${item.rowCount === 1 ? 'row' : 'rows'}`) : t(name), shortWhen(item.updatedAt), item.sharedUntil > 0 ? t('Shared') : ''].filter(Boolean).join(' · ')))
+            h('small', {}, [item.kind === 'tracker' ? t(`${item.rowCount} ${item.rowCount === 1 ? 'row' : 'rows'}`) : t(name), shortWhen(item.updatedAt), item.ownerBot && item.ownerBot !== 'primary' ? item.ownerBot : '', item.sharedUntil > 0 ? t('Shared') : ''].filter(Boolean).join(' · ')))
         })),
       files.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Workspace files')), h('div.card', {}, shownFiles.map((/** @type {any} */ file) => fileRow(file)),
         files.length > shownFiles.length ? row({ title: 'Show more', onclick: () => { allFiles = true; show() } }) : '')),
@@ -185,7 +187,7 @@ function detail(id) {
     data = next
     const [, name] = KINDS[next.item.kind] ?? ['page', 'Page']
     title.textContent = next.item.title
-    about.textContent = [t(name), when(next.item.updatedAt), next.item.sharedUntil > 0 ? t('Shared') : ''].filter(Boolean).join(' · ')
+    about.textContent = [t(name), when(next.item.updatedAt), next.item.ownerBot && next.item.ownerBot !== 'primary' ? next.item.ownerBot : '', next.item.sharedUntil > 0 ? t('Shared') : ''].filter(Boolean).join(' · ')
     moreButton.hidden = false
     if (next.item.kind === 'tracker') {
       table ??= trackerView(id, refresh)

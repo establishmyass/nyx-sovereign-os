@@ -155,4 +155,103 @@ describe('voice service settings and playback', () => {
     handle = res => { res.end() }
     expect((await speak()).status).toBe(422)
   })
+
+  const configure = (address = url, key = 'rt-only-key') =>
+    submit('/api/nyx/realtime', { address, voice: 'marin', model: 'speech-test', key })
+  const config = () => (voiceStatus(kernel) as { realtime: object }).realtime
+  const sdp = [
+    'v=0', 'o=- 8755 2 IN IP4 127.0.0.1', 's=-', 't=0 0',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'c=IN IP4 0.0.0.0',
+    'a=fingerprint:sha-256 ' + Array.from({ length: 32 }, () => 'AB').join(':'),
+    'a=candidate:1 1 udp 123 127.0.0.1 33445 typ host',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', '',
+  ].join('\r\n')
+  const offer = (body: object = {}) => submit('/api/voice/realtime', { direct: true, ...config(), offer: sdp, ...body })
+
+  it('binds a direct call to an explicit service and model, without history, credentials or tools in the client', async () => {
+    vault.setSecret('OPENAI_API_KEY', 'private-openai-key')
+    vault.setSecret('NYX_TTS_API_KEY', 'other-speech-key')
+    for (const endpoint of ['/api/nyx/realtime', '/api/voice/realtime']) {
+      expect((await fetch(http.baseUrl + endpoint, { method: 'POST' })).status).toBe(401)
+    }
+    expect((await offer()).status).toBe(409)
+    expect((await configure()).status).toBe(200)
+    expect(config()).toMatchObject({ address: url, voice: 'marin', model: 'speech-test', hasKey: true })
+    expect(JSON.stringify(voiceStatus(kernel))).not.toMatch(/rt-only-key|private-openai-key|other-speech-key/)
+    expect((await offer({ check: true })).status).toBe(200)
+    expect((await offer({ direct: false })).status).toBe(409)
+    expect((await offer({ model: 'another' })).status).toBe(409)
+    expect((await offer({ offer: sdp.replace('m=audio', 'm=video') })).status).toBe(422)
+    expect((await offer({ offer: ' '.repeat(65537) })).status).toBe(400)
+    expect(requests).toHaveLength(0)
+    handle = res => { res.writeHead(201, { 'content-type': 'application/sdp' }); res.end(sdp) }
+    const result = await offer({
+      tools: [{ name: 'pay' }], history: 'private notes', model: 'speech-test',
+      offer: sdp.replace('c=IN IP4 0.0.0.0', 'c=IN IP6 fd00::42\r\na=rtcp:9 IN IP4 192.168.1.11'),
+    })
+    expect(result.headers.get('cache-control')).toBe('no-store')
+    expect(await result.json()).toEqual({ ok: true, answer: sdp })
+    expect(requests[0]).toMatchObject({ path: '/v1/realtime/calls', bearer: 'Bearer rt-only-key' })
+    expect(requests[0]?.body).toContain('"interrupt_response":true')
+    expect(requests[0]?.body).toContain('"tools":[]')
+    expect(requests[0]?.body).toContain('"voice":"marin"')
+    expect(requests[0]?.body).not.toMatch(/private|pay|other-speech|candidate:|127\.0\.0\.1|fd00::42|192\.168|rt-only-key/)
+    const old = config()
+    expect((await configure(url + '/new', '')).status).toBe(200)
+    expect((await offer(old)).status).toBe(409)
+    expect((await offer()).status).toBe(200)
+    expect(requests[1]?.bearer).toBeUndefined()
+    const latest = config()
+    expect((await configure('', '')).status).toBe(200)
+    expect(config()).toBeUndefined()
+    expect((await offer({ ...latest, check: true })).status).toBe(409)
+  })
+
+  it('refuses unsafe endpoints, rebinding, redirects and malformed or untrusted realtime answers', async () => {
+    for (const service of ['http://192.168.0.3/v1', 'https://169.254.169.254', 'https://user:pass@voice.test', 'https://voice.test?x=1', 'tcp://127.0.0.1:9000']) {
+      expect((await configure(service)).status).toBe(400)
+    }
+    expect((await configure(url, 'bad\nkey')).status).toBe(400)
+    expect(vault.listVaultKeys()).toEqual([])
+    expect((await configure()).status).toBe(200)
+    for (const invalid of [
+      sdp.replace('127.0.0.1 33445', '169.254.169.254 33445'),
+      sdp.replace('127.0.0.1 33445', '192.168.0.2 33445'),
+      sdp.replace('127.0.0.1 33445', 'unknown.invalid 33445'),
+      sdp.replace('127.0.0.1 33445', '::ffff:127.0.0.1 33445'),
+      sdp.replace('s=-', 's=rt-only-key'), sdp + 'a=ice-pwd:' + 'a'.repeat(66_000), 'not SDP',
+    ]) {
+      handle = res => { res.writeHead(200, { 'content-type': 'application/sdp' }); res.end(invalid) }
+      const rejected = await offer()
+      expect(rejected.status).toBe(422)
+      expect(await rejected.text()).not.toContain('rt-only-key')
+    }
+    handle = res => { res.writeHead(307, { location: '/other' }); res.end('rt-only-key') }
+    const response = await offer()
+    expect(response.status).toBe(422)
+    expect(await response.text()).not.toContain('rt-only-key')
+    expect(requests.every(request => request.path === '/v1/realtime/calls')).toBe(true)
+    env.NYX_REALTIME_API_KEY_URL = url
+    vault.deleteSecret('NYX_REALTIME_API_KEY_URL')
+    expect((await configure()).status).toBe(400)
+    expect(config()).toMatchObject({ hasKey: false })
+  })
+
+  it('rejects paid unmetered calls under a hard cap and a stale answer after changing settings', async () => {
+    expect((await configure()).status).toBe(200)
+    const router = { hasHardLimit: () => true }
+    kernel.provide('router', router)
+    expect((await offer()).status).toBe(409)
+    expect(requests).toHaveLength(0)
+    router.hasHardLimit = () => false
+    let pending: ServerResponse | undefined
+    handle = res => { pending = res }
+    const first = offer()
+    await vi.waitFor(() => expect(pending).toBeDefined())
+    expect((await offer()).status).toBe(409)
+    expect((await configure(url, 'replacement-key')).status).toBe(200)
+    pending!.writeHead(200, { 'content-type': 'application/sdp' })
+    pending!.end(sdp)
+    expect((await first).status).toBe(422)
+  })
 })

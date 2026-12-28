@@ -4,7 +4,8 @@
  */
 
 import { relative, resolve } from 'node:path'
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { MAIN_BOT } from '@nyx-os/memory'
+import { defineTool, helperOfChat, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import { COLUMN_TYPES, PAGE_KINDS, type ArtifactKind, type LibraryStore } from '../library.ts'
 import { around, type OpenFile } from '@nyx-os/workspace'
 
@@ -30,6 +31,16 @@ const COLUMNS_HINT = `[{"name", "type": ${COLUMN_TYPES.map(type => `"${type}"`).
 
 export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
   const { library } = ctx
+  type Caller = Pick<NyxToolCallContext, 'sessionId' | 'helperId'>
+  const owner = (ctx?: Caller): string => ctx?.helperId ?? helperOfChat(ctx?.sessionId ?? '') ?? MAIN_BOT
+  // Before previews, sharing questions and permission checks. Repeat in every operation.
+  const missing = (args?: Readonly<Record<string, unknown>>, caller?: Caller): string | undefined => {
+    const id = String(args?.id ?? '').trim()
+    if (!id) return undefined
+    const bot = owner(caller)
+    if (!library.getTracker(id, bot) && !library.getPage(id, bot)) return 'This item is unavailable.'
+    return undefined
+  }
   const linkOf = (id: string): string => `/library?open=${id}`
   /** Changing something that others can open puts it before their eyes at once. */
   const seenByOthers = (args: Readonly<Record<string, unknown>>): string | undefined => {
@@ -39,10 +50,10 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
     return shown[0] === undefined ? undefined : `Everybody who has the link to "${titleOf(shown[0])}" sees this change at once.`
   }
   const titleOf = (id: string): string => library.getPage(id)?.title ?? library.getTracker(id)?.title ?? id
-  const whole = (id: string): Record<string, unknown> => {
-    const tracker = library.getTracker(id)
-    if (tracker !== undefined) return { id, title: tracker.title, columns: tracker.columns, rows: library.rowsOf(id).slice(-500), ...(tracker.rowCount > 500 ? { note: `Only the last 500 of ${tracker.rowCount} rows.` } : {}) }
-    const page = library.getPage(id)
+  const whole = (id: string, bot: string): Record<string, unknown> => {
+    const tracker = library.getTracker(id, bot)
+    if (tracker !== undefined) return { id, title: tracker.title, columns: tracker.columns, rows: library.rowsOf(id, bot).slice(-500), ...(tracker.rowCount > 500 ? { note: `Only the last 500 of ${tracker.rowCount} rows.` } : {}) }
+    const page = library.getPage(id, bot)
     if (page === undefined) throw new Error(`There is nothing "${id}" in the library.`)
     return { id, title: page.title, kind: page.kind, uses: page.uses, content: library.readPage(page).slice(0, 100_000) }
   }
@@ -59,19 +70,20 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         replace: { type: 'string' },
         uses: { type: 'array', items: { type: 'string' }, description: 'Ids of trackers that an HTML page shows. Their rows are always fresh in window.nyx.trackers["Title"].rows, a list of {"Column": value}.' },
       },
-      seenByOthers,
-      execute: (args) => {
+      missing, seenByOthers,
+      execute: (args, caller) => {
+        const bot = owner(caller)
         const id = String(args.id ?? '').trim()
         const uses = list(args.uses)?.map(String)
         let now: string | undefined
         const title = typeof args.title === 'string' ? args.title : undefined
         let content = typeof args.content === 'string' && args.content !== '' ? args.content : undefined
         if (id === '') {
-          const { id: made } = library.addPage({ title: title ?? '', kind: String(args.kind ?? '') as ArtifactKind, content: content ?? '', ...(uses === undefined ? {} : { uses }) })
+          const { id: made } = library.addPage({ title: title ?? '', kind: String(args.kind ?? '') as ArtifactKind, content: content ?? '', ...(uses === undefined ? {} : { uses }) }, bot)
           ctx.changed(made)
           return { id: made, link: linkOf(made), say: 'The owner sees it as a card below your answer, and in the Library. Say in a line what it holds. Don\'t repeat it.' }
         }
-        const page = library.getPage(id)
+        const page = library.getPage(id, bot)
         if (page === undefined) throw new Error(`There is no page "${id}". Look with library_look.`)
         if (content === undefined && typeof args.find === 'string' && args.find !== '') {
           const old = library.readPage(page)
@@ -80,7 +92,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
           content = parts.join(String(args.replace ?? ''))
           now = around(content, (parts[0] ?? '').length, String(args.replace ?? '').length)
         }
-        const next = library.changePage(id, { ...(title === undefined ? {} : { title }), ...(content === undefined ? {} : { content }), ...(uses === undefined ? {} : { uses }) })
+        const next = library.changePage(id, { ...(title === undefined ? {} : { title }), ...(content === undefined ? {} : { content }), ...(uses === undefined ? {} : { uses }) }, bot)
         ctx.changed(id)
         return { id, link: linkOf(id), version: next.version, ...(now === undefined ? {} : { now }) }
       },
@@ -93,8 +105,8 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         columns: { type: 'array', required: true, items: { type: 'object' }, description: COLUMNS_HINT },
         rows: { type: 'array', items: { type: 'object' }, description: 'The first rows, each like {"Column": value}. Days like 2026-12-24.' },
       },
-      execute: (args) => {
-        const { id, rowCount } = library.addTracker({ title: String(args.title ?? ''), columns: list(args.columns) ?? [], rows: list(args.rows) ?? [] })
+      execute: (args, caller) => {
+        const { id, rowCount } = library.addTracker({ title: String(args.title ?? ''), columns: list(args.columns) ?? [], rows: list(args.rows) ?? [] }, owner(caller))
         ctx.changed(id)
         return { id, link: linkOf(id), rows: rowCount, say: 'The owner sees it as a card below your answer, and in the Library.' }
       },
@@ -111,14 +123,15 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         columns: { type: 'array', items: { type: 'object' }, description: `All columns as they should be. To rename one, add "was" with its old name. A column that is missing goes away with what it holds. ${COLUMNS_HINT}` },
         loseCells: { type: 'boolean', description: 'Only after the owner said that what stands in a column may go.' },
       },
-      seenByOthers,
-      execute: (args) => {
+      missing, seenByOthers,
+      execute: (args, caller) => {
+        const bot = owner(caller)
         const id = String(args.id ?? '')
         const [columns, add, change, remove] = [args.columns, args.add, args.change, args.remove].map(list)
         const { tracker, added, changed, removed } = library.changeTracker(id, {
           ...(typeof args.title === 'string' ? { title: args.title } : {}), ...(columns === undefined ? {} : { columns }),
           ...(add === undefined ? {} : { add }), ...(change === undefined ? {} : { change }), ...(remove === undefined ? {} : { remove }), ...(args.loseCells === true ? { loseCells: true } : {}),
-        })
+        }, bot)
         ctx.changed(id)
         return { id, title: tracker.title, added, changed, removed, rows: tracker.rowCount }
       },
@@ -140,11 +153,13 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       name: 'library_look',
       description: 'List the owner\'s pages and trackers in the library, or with an id read one of them. Files of your workspace are in fs_list.',
       parameters: { id: { type: 'string' } },
-      execute: (args) => {
-        if (typeof args.id === 'string' && args.id.trim() !== '') return whole(args.id.trim())
+      missing,
+      execute: (args, caller) => {
+        const bot = owner(caller)
+        if (typeof args.id === 'string' && args.id.trim() !== '') return whole(args.id.trim(), bot)
         return {
-          trackers: library.listTrackers().slice(0, 100).map(({ id, title, columns, rowCount }) => ({ id, title, columns: columns.map(column => column.name), rows: rowCount })),
-          pages: library.listPages(100).map(({ id, title, kind, updatedAt }) => ({ id, title, kind, changed: ctx.showTime(updatedAt) })),
+          trackers: library.listTrackers(bot).slice(0, 100).map(({ id, title, columns, rowCount }) => ({ id, title, columns: columns.map(column => column.name), rows: rowCount })),
+          pages: library.listPages(100, bot).map(({ id, title, kind, updatedAt }) => ({ id, title, kind, changed: ctx.showTime(updatedAt) })),
         }
       },
     }),
@@ -153,11 +168,13 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       description: 'Make a link to a page or tracker that anybody who has it can open, without a sign-in, until it ends. Only when the owner wants to show it to others. The owner opens their own pages without a link.',
       worksWith: () => ctx.address() ?? 'no address of the server that others can open. The owner sets one in the app under Settings, Server address',
       parameters: { id: { type: 'string', required: true, description: 'From library_look.' }, hours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' } },
+      missing,
       describe: args => `"${titleOf(String(args.id ?? ''))}"\nFor ${typeof args.hours === 'number' ? args.hours : 72} hours.${(library.getPage(String(args.id ?? ''))?.uses ?? []).map(id => `\nIt also shows "${titleOf(id)}".`).join('')}`,
-      execute: (args) => {
+      execute: (args, caller) => {
+        const bot = owner(caller)
         const id = String(args.id ?? '')
-        if (library.getPage(id) === undefined && library.getTracker(id) === undefined) throw new Error(`There is nothing "${id}" in the library.`)
-        const { path, until } = library.share(id, typeof args.hours === 'number' ? args.hours : 72, ctx.secret())
+        if (library.getPage(id, bot) === undefined && library.getTracker(id, bot) === undefined) throw new Error(`There is nothing "${id}" in the library.`)
+        const { path, until } = library.share(id, typeof args.hours === 'number' ? args.hours : 72, ctx.secret(), bot)
         ctx.changed(id)
         const address = ctx.address()
         return {

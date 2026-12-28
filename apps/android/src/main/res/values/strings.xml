@@ -54,6 +54,8 @@
     <string name="server_change_about">This phone is signed out there, and what the app kept on it is deleted. Everything stays on your server.</string>
     <string name="leave">Leave</string>
     <string name="cancel">Cancel</string>
+    <string name="voice_browser">Open in browser</string>
+    <string name="voice_browser_about">Open %1$s in your browser? Sign in there to start a separate voice call. Your app session stays here.</string>
     <string name="version">Version %1$s\n%2$s</string>
     <string name="version_about">The screens come from your server and are always current. The app itself gets newer only when you install a newer file.</string>
     <string name="choose_file">Choose a file</string>

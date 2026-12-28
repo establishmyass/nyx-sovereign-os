@@ -9,7 +9,7 @@ import type { LlmStreamRequest, ModelProfile } from '@nyx-os/llm'
 import { MAIN_BOT, type MemoryReference } from '@nyx-os/memory'
 import { MemoryView, sourcesOf } from './remembered.ts'
 import type { ContextNote } from '../context-notes.ts'
-import { KEPT_SHARE, cap, chooseCaps, chooseOldNotes, chooseParts, chooseShort, endsOf, notesPrompt, renderForNotes, renderOldNotes, roomFor, roughNotes, shorten, showPart, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../context.ts'
+import { KEPT_SHARE, cap, chooseCaps, chooseOldNotes, chooseParts, chooseShort, endsOf, notesPrompt, renderForNotes, renderOldNotes, roomFor, roughNotes, shorten, showPart, sourceKindsOf, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../context.ts'
 import { ownerTime } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
 import type { Turn } from './turn.ts'
@@ -110,7 +110,7 @@ async function takeNotes(reader: Reader, rows: readonly ContextRow[], part: read
   const [from, upTo] = endsOf(part)
   const before = rows.findLast(({ id, note }) => note !== undefined && id < from)?.note
   const about = { from, upTo, parts: [[from, upTo] as const], contextRefs: sourcesOf(before === undefined ? part : [...part, before]) }
-  const text = await ask(reader, notesPrompt(wordsFor(reader), { canOpen: opener !== undefined }), renderForNotes(part, before, at => ownerTime(at, timeZone ?? 'UTC')))
+  const text = await ask(reader, notesPrompt(wordsFor(reader), { canOpen: opener !== undefined }), renderForNotes(part, before, at => ownerTime(at, timeZone ?? 'UTC')), sourceKindsOf(part))
   if (text !== undefined) store.notes.put(session.id, { ...about, text })
   // Better rough notes than none. They aren't kept.
   else reading.rough.push({ ...about, text: roughNotes(part) })
@@ -130,8 +130,8 @@ async function foldNotes(reader: Reader, old: readonly ContextNote[]): Promise<v
 const wordsFor = ({ room }: Reader): number => Math.max(120, Math.min(MOST_WORDS, Math.round(room / 20)))
 
 /** The notes go through the same model as the conversation, so a private one never reaches another provider. */
-async function ask({ parts: { llm }, turn: { session, signal, route: { route } } }: Reader, systemPrompt: string, content: string): Promise<string | undefined> {
-  const request: LlmStreamRequest = { route, systemPrompt, messages: [{ role: 'user', content }], maxTokens: 6000, purpose: 'auxiliary', sessionId: session.id, signal }
+async function ask({ parts: { llm }, turn: { session, signal, route: { route } } }: Reader, systemPrompt: string, content: string, sourceKinds: LlmStreamRequest['sourceKinds'] = []): Promise<string | undefined> {
+  const request: LlmStreamRequest = { route, systemPrompt, sourceKinds, messages: [{ role: 'user', content }], maxTokens: 6000, purpose: 'auxiliary', sessionId: session.id, signal }
   try {
     return (await llm.complete(request)).text.trim() || undefined
   } catch (error) {

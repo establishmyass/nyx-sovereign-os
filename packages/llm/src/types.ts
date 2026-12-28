@@ -72,6 +72,8 @@ export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max'
 
 export interface LlmStreamRequest {
   readonly route: string
+  /** Internal provenance retained across prompt formatting, compaction and fallback. Never serialized to providers. */
+  readonly sourceKinds?: readonly ('tool' | LlmAttachment['kind'])[]
   /** An explicit single-model selection never probes alternative model names. */
   readonly exactModel?: boolean
   readonly fallbackRoute?: string

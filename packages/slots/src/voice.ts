@@ -45,6 +45,8 @@ export interface VoiceMaker extends SlotMaker {
   readonly takes?: (address: string) => boolean
   /** The words in a recording. An empty text means that nobody said anything. */
   readonly hear?: (recording: Recording, about: { readonly language?: string }, way: VoiceWay) => Promise<string>
+  /** A server-side SDP exchange only. The microphone and remote audio use a peer connection. */
+  readonly negotiate?: (offer: string, about: { readonly model: string, readonly voice: string }, way: VoiceWay) => Promise<string>
   readonly speak?: (words: string, about: { readonly voice?: string }, way: VoiceWay) => Promise<Recording | SpeechStream>
 }
 

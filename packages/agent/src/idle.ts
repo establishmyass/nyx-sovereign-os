@@ -4,8 +4,8 @@
  * @module @nyx-os/agent/idle
  */
 
-import { isOwnerActor } from '@nyx-os/kernel'
-import { MAIN_BOT } from '@nyx-os/memory'
+import { helperOfChat, isOwnerActor } from '@nyx-os/kernel'
+import { canSee, MAIN_BOT } from '@nyx-os/memory'
 import { MemoryView } from './turn/remembered.ts'
 import type { LiveRuns } from './live-runs.ts'
 import { LOOK_BACK_PROMPT, SKILL_PROMPT, readLookBack, readSkill, renderLookBack, renderWork, type FinishedWork, type LookBackInput } from './learning.ts'
@@ -67,11 +67,11 @@ export class IdleWork {
       earlier: store.listOwnerMessages({ before: messages[0]?.id ?? 0, limit: 80 }).filter(message => now - message.at < 30 * DAY_MS),
       // The words of a step can come from a mail or a page. Then they teach nothing.
       refused: [
-        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && item.decidedAt > since && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
+        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && helperOfChat(item.sessionId) === undefined && item.decidedAt > since && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
         ...(mail?.listDrafts?.('rejected') ?? []).filter(item => (item.decidedAt ?? 0) > since).map(item => `Draft: ${item.title}`),
       ].map(line => line.replace(/\s+/g, ' ').slice(0, 200)).slice(0, 20),
-      learned: memory.learned.list(),
-      plans: store.listScheduledTasks().filter(plan => plan.enabled).map(plan => (plan.title || plan.prompt).slice(0, 120)).slice(0, 40),
+      learned: memory.learned.list().filter(item => memory.learned.active(item) && canSee(item.scope, MAIN_BOT)),
+      plans: store.listScheduledTasks().filter(plan => plan.enabled && !plan.helperId).map(plan => (plan.title || plan.prompt).slice(0, 120)).slice(0, 40),
       showTime: at => ownerTime(at, this.parts.ownerTimeZone()),
     }
     const { text } = await llm.complete({
@@ -112,7 +112,7 @@ export class IdleWork {
     if (now - last.at < QUIET_MS.afterOffer || now - last.refusedAt < QUIET_MS.afterNo) return []
     const view = new MemoryView(this.parts.memory, MAIN_BOT)
     return runs.list({ limit: 200 })
-      .filter(run => run.status === 'done' && run.createdAt > since && run.toolCalls >= LONG_WORK && run.parentId === '' && isOwnerActor(run.actor))
+      .filter(run => run.status === 'done' && run.createdAt > since && run.toolCalls >= LONG_WORK && run.parentId === '' && helperOfChat(run.sessionId) === undefined && isOwnerActor(run.actor))
       .filter(run => store.getSession(run.sessionId)?.audience === 'private' && skills.mayOffer(BY_HERSELF, run.title.replace(/\s+/g, ' ').slice(0, 200)))
       .sort((a, b) => b.toolCalls - a.toolCalls).slice(0, 3)
       .map(({ title, sessionId, createdAt, endedAt }) => ({

@@ -4,6 +4,8 @@
  * @module @nyx-os/llm/retry
  */
 
+import { InferenceBlocked } from './data-policy.ts'
+
 export const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504, 529])
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
@@ -78,6 +80,7 @@ export async function fetchWithRetry(
       const backoff = retryAfterMs ?? Math.min(4_000, baseDelayMs * (2 ** attempt) + Math.floor(Math.random() * 100))
       await sleepWithSignal(backoff, signal)
     } catch (error) {
+      if (error instanceof InferenceBlocked) throw error
       lastError = error
       if (signal?.aborted || attempt === maxRetries) {
         throw error

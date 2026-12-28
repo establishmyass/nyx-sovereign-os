@@ -18,6 +18,44 @@ describe('what she learned, and who she is', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('expires decisions at read time, retains their evidence, and renews only the current version', () => {
+    const { learned } = store
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    try {
+      const { record } = learned.keep({ from: 'decision', quote: 'Use UTC for reports.', rule: 'Write dates in UTC.', sessionId: 'app-main' })
+      expect(record.scope).toBe('private:primary')
+      expect(record.validUntil).toBe(now + 90 * 86_400_000)
+      expect(learned.always('scout')).toEqual([])
+      const revision = learned.revision(record.id)
+      clock.mockReturnValue(record.validUntil!)
+      expect(learned.always()).toEqual([])
+      expect(learned.get(record.id)).toMatchObject({ quote: 'Use UTC for reports.', sessionId: 'app-main' })
+      expect(() => learned.switch(record.id, true)).toThrow(/Review/)
+      learned.review(record.id, revision, 'renew')
+      expect(learned.always()).toHaveLength(1)
+      expect(() => learned.review(record.id, revision, 'renew')).toThrow(/latest/)
+      expect(() => learned.keep({ rule: 'No retroactive dates.', from: 'said', validUntil: now })).toThrow(/future/)
+    } finally { clock.mockRestore() }
+  })
+
+  it('keeps an armed lesson private after restart and consumes the trial at most once', () => {
+    const { id } = store.learned.propose({ rule: 'Check totals twice.', from: 'mistake', quote: 'sum was off', fits: '账单核算', sessionId: 'app-with-editor--main' })
+    store.learned.review(id, store.learned.revision(id), 'try', '核算账单', '统计来宾')
+    const reopen = () => { store.close(); store = new PersonalMemoryStore(join(folder, 'memory.sqlite'), 8192) }
+    reopen()
+    expect(store.learned.claimTrial('核算账单', 'primary', 'app-main')).toBeUndefined()
+    expect(store.learned.claimTrial('统计来宾', 'editor', 'app-with-editor--main')).toBeUndefined()
+    const trial = store.learned.claimTrial('核算账单', 'editor', 'app-with-editor--main')
+    expect(trial?.()).toBe('Check totals twice.')
+    expect(store.learned.claimTrial('核算账单', 'editor', 'app-with-editor--main')).toBeUndefined()
+    store.learned.review(id, store.learned.revision(id), 'discard')
+    expect(trial?.()).toBe('')
+    reopen()
+    expect(store.learned.get(id)).toMatchObject({ isOn: false, trial: 'declined', uses: 1 })
+    expect(() => store.learned.bringBack(id, store.learned.earlier(id)[0]!.n, { by: 'owner' })).toThrow(/cannot be restored/)
+  })
+
   it('keeps the same rule once, and changes the one that is meant', () => {
     const { learned } = store
     const first = learned.keep({ rule: 'Keep answers under ten lines.', from: 'corrected', quote: 'too long' })
@@ -33,7 +71,7 @@ describe('what she learned, and who she is', () => {
     const hers = store.learned.keep({ rule: 'Short answers.', from: 'said', quote: 'short answers', sessionId: 'app-1' }).record
     store.close()
     const db = new DatabaseSync(join(folder, 'memory.sqlite'))
-    db.exec('ALTER TABLE learned DROP COLUMN scope')
+    db.exec('DROP INDEX armed_lessons; ALTER TABLE learned DROP COLUMN valid_until; ALTER TABLE learned DROP COLUMN trial; ALTER TABLE learned DROP COLUMN scope')
     db.close()
     // Also when the first start was cut off in the middle of it.
     const prepare = DatabaseSync.prototype.prepare

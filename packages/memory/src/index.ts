@@ -84,7 +84,7 @@ export { keywords, pickWhatMatters } from './what-matters.ts'
 export { MemoryValidationError } from './errors.ts'
 export type { FileProblem } from './files.ts'
 export type { GitRunner } from './history.ts'
-export { MAIN_BOT, membersOf, toScope } from './scopes.ts'
+export { MAIN_BOT, membersOf, privateTo, canSee, toScope } from './scopes.ts'
 export { PersonalMemoryStore, computeRecencyWeight, type MeaningService } from './store.ts'
 
 export interface NyxMemoryOptions {
@@ -229,12 +229,23 @@ export class NyxMemoryService extends BaseNyxService {
     return { kind, id: item.id, version: this.store.revision(kind, item.id), scope: item.scope }
   }
 
+  /** Track the exact audience and version even when a prompt contains only a promise or a relation. */
+  otherReference(id: string): MemoryReference | undefined {
+    const kind = id.startsWith('cmt_') ? 'promise' : 'relation'
+    const item = (kind === 'promise' ? this.store.promises : this.store.relations).now(id)
+    return item && { kind, id, version: this.store.revision(kind, id), scope: item.state.scope ?? 'shared' }
+  }
+
   /** A restored or edited item is a new version. Never put its new words under an old question. */
-  resolveReference({ kind, id, version, scope }: MemoryReference, bot?: string): MemoryRecord | LearnedRecord | undefined {
+  resolveReference({ kind, id, version, scope }: MemoryReference, bot?: string): MemoryRecord | LearnedRecord | { readonly content: string } | undefined {
     if (!canSee(scope, bot) || version <= 0 || this.store.revision(kind, id) !== version) return undefined
+    if (kind === 'promise' || kind === 'relation') {
+      const ref = this.otherReference(id)
+      return ref?.kind === kind && ref.scope === scope ? { content: this.lineOf(id) } : undefined
+    }
     if (kind === 'rule') {
       const item = this.learned.get(id)
-      return item?.isOn === true && item.scope === scope ? item : undefined
+      return item !== undefined && this.learned.active(item) && item.scope === scope ? item : undefined
     }
     const item = this.read(id)
     return item?.scope === scope && item.supersededBy === undefined ? item : undefined
@@ -257,11 +268,11 @@ export class NyxMemoryService extends BaseNyxService {
   listPinned(bot?: string): MemoryRecord[] { return this.store.listPinned(bot) }
   listRecent(limit: number = 50): MemoryRecord[] { return this.store.listRecent(limit) }
   addCommitment(input: CommitmentInput): CommitmentRecord { return this.store.promises.add(input) }
-  completeCommitment(id: string, by?: 'nyx' | 'owner'): boolean { return this.store.promises.keep(id, by) }
-  listCommitments(status?: CommitmentStatus): CommitmentRecord[] { return this.store.promises.list(status) }
-  linkEntities(fromName: string, relation: string, toName: string, note?: string, validFrom?: number): EntityRelationRecord { return this.store.relations.link(fromName, relation, toName, note, validFrom) }
-  invalidateEntityRelation(fromName: string, relation: string, toName: string, endedAt?: number): boolean { return this.store.relations.end(fromName, relation, toName, endedAt) }
-  getEntityGraph(entityName: string, includeHistorical?: boolean): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined { return this.store.relations.about(entityName, includeHistorical) }
+  completeCommitment(id: string, by?: 'nyx' | 'owner', bot?: string): boolean { return this.store.promises.keep(id, by, bot) }
+  listCommitments(status?: CommitmentStatus, bot?: string): CommitmentRecord[] { return this.store.promises.list(status, bot) }
+  linkEntities(fromName: string, relation: string, toName: string, note?: string, validFrom?: number, scope?: MemoryScope): EntityRelationRecord { return this.store.relations.link(fromName, relation, toName, note, validFrom, scope) }
+  invalidateEntityRelation(fromName: string, relation: string, toName: string, endedAt?: number, scope?: MemoryScope): boolean { return this.store.relations.end(fromName, relation, toName, endedAt, scope) }
+  getEntityGraph(entityName: string, includeHistorical?: boolean, bot?: string): { entity: EntityRecord; relations: EntityRelationRecord[] } | undefined { return this.store.relations.about(entityName, includeHistorical, bot) }
 
   // ── The tree ───────────────────────────────────────────────────────────────
 
@@ -271,6 +282,10 @@ export class NyxMemoryService extends BaseNyxService {
       const now = shelf.now(id)
       const scope = (now?.state as { readonly scope?: MemoryScope } | undefined)?.scope ?? 'shared'
       if (now === undefined || !canSee(scope, bot)) return []
+      if (bot !== undefined && id.startsWith('lrn_')) {
+        const item = this.learned.get(id)
+        if (!item || !this.learned.active(item)) return []
+      }
       const { folder } = shelf.page(now.state)
       return [{ id, folder, address: `nyx://${folder}/${id}`, line: shelf.line(now.state), scope, updated: now.updated }]
     })).sort((a, b) => a.folder < b.folder ? -1 : a.folder > b.folder ? 1 : b.updated - a.updated)
@@ -440,7 +455,7 @@ export class NyxMemoryService extends BaseNyxService {
     // What was deleted is only for the owner to see.
     const [memory, rule] = [this.store.get(id), this.learned.get(id)]
     const it = memory ?? rule
-    if (it === undefined || !canSee(it.scope, bot)) return []
+    if (it === undefined || !canSee(it.scope, bot) || (rule && !this.learned.active(rule))) return []
     const now = memory?.supersededBy === undefined ? memory?.content ?? rule?.rule : undefined
     return [
       ...this.store.earlier(id).map(({ id: item, n, at, state }) => ({ id: item, n, at, text: state.content, scope: state.scope, from: this.store })),
@@ -456,7 +471,7 @@ export class NyxMemoryService extends BaseNyxService {
       const sees = (state: { readonly scope?: MemoryScope } | undefined): boolean => canSee(state?.scope ?? 'shared', bot)
       const changes = [
         ...this.store.latestChanges(15).filter(({ state }) => sees(state)).map(({ id: item, at, state }) => ({ id: item, at, memory: state?.content })),
-        ...this.learned.latestChanges(15).filter(({ state }) => sees(state)).map(({ id: item, at, state }) => ({ id: item, at, rule: state?.rule })),
+        ...this.learned.latestChanges(15).filter(({ state, id }) => sees(state) && this.learned.active(this.learned.get(id))).map(({ id: item, at, state }) => ({ id: item, at, rule: state?.rule })),
       ]
       return { yourChanges: changes.sort((a, b) => b.at - a.at).slice(0, 15).map(change => ({ ...change, at: new Date(change.at).toISOString(), before: this.wayBack(change.id, bot).slice(0, 1).map(show)[0] ?? 'It is new.' })) }
     }
@@ -502,7 +517,7 @@ export class NyxMemoryService extends BaseNyxService {
   /** A helper brings up only what belongs to its job. The others are hers. */
   private renderDuePromises(reader?: PromptReader, now: number = Date.now()): string {
     const isFromOutside = (id: string): boolean => this.kernelRef?.get<NyxService & { isFromOutside?(id: string): boolean }>('sentinel')?.isFromOutside?.(id) === true
-    const open = this.listCommitments('open').filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000)
+    const open = this.listCommitments('open', reader?.id ?? MAIN_BOT).filter(item => item.dueAt !== undefined && item.dueAt - now <= 12 * 3_600_000)
     const due = (reader === undefined ? open : pickWhatMatters(`${reader.name} ${reader.job}`, open.map(item => ({ ...item, content: item.title, tags: [], importance: 0 })), open.length)).slice(0, 8)
     // Words that came out of a mail or a page stay out of the prompt. That the promise is due does not.
     return due.length === 0 ? '' : `## Promises that are due\nBring one up when it fits, and note it as kept with memory_forget.\n${due.map(item => `- [${item.id}] ${isFromOutside(item.id) ? 'something that you wrote down from a mail or a page, see memory_recall with where: promises' : item.title}: ${(item.dueAt ?? 0) < now ? 'overdue' : 'due within 12 hours'}`).join('\n')}`

@@ -2,7 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebPushHub } from '@nyx-os/web'
+import type { SettingsStore } from '@nyx-os/kernel'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startImapStandin } from '../../forge/tests/support/imap-standin.ts'
+import { startSmtpStandin } from '../../forge/tests/support/smtp-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
 import { ONLY_READ } from '../src/goal-work.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
@@ -84,7 +87,7 @@ describe('goals among everything else that she does', () => {
     expect((await os.goals.workOnce()).outcome).toBe('done')
     const turn = model.requests.find(isTurn)
     expect(String(turn?.messages[0]?.content)).toContain('You are Scout, a helper')
-    expect(turn?.tools?.map(tool => tool.function.name).sort()).toEqual(['bash_exec', 'context_fold', 'goal_update', 'session_recall', 'tool_search', 'web_search'])
+    expect(turn?.tools?.map(tool => tool.function.name).sort()).toEqual(['bash_exec', 'goal_update', 'tool_search', 'web_search'])
     expect(os.agent.listMessages('talk').at(-1)).toMatchObject({ role: 'assistant', content: '**Done: Find a flight**\n\nThe cheapest flight is 312 euros.', helperId: 'scout', fromWork: os.goals.list()[0]?.id })
     expect(alerts).toEqual([['goal', 'done', 'chat:talk']])
 
@@ -236,6 +239,23 @@ describe('goals among everything else that she does', () => {
     expect((await os.goals.workOnce()).outcome).toBe('went-on')
   })
 
+  it('checks declared outputs, not filenames cited by a reviewer, and respects the file boundary', async () => {
+    writeFileSync(join(folder, 'work', 'answer.json'), '{"answer":1}')
+    answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: The calculation includes SHA256SUMS.txt.' }
+      : steps(request) === 0 ? use('goal_update', { state: 'done', text: 'Calculation finished.' }) : { content: 'Ready.' }
+    const spec = { title: 'Audit', wish: 'Check the sum', files: ['answer.json'] }
+    const ok = os.goals.begin(spec)
+    expect((await os.goals.workOnce(ok.id)).outcome).toBe('done')
+    expect(os.goals.need(ok.id).receipt).toMatchObject({files:[{path:'answer.json'}],missing:[]})
+    const restricted = os.goals.begin({...spec,tools:new Set(['web_search'])})
+    expect((await os.goals.workOnce(restricted.id)).outcome).toBe('asks')
+    expect(os.goals.need(restricted.id).receipt).toMatchObject({files:[],missing:['answer.json']})
+    os.agent.upsertTeammate({id:'reader',name:'Reader',role:'companion',personaPrompt:'Review reports.',allowedTools:['web_search']})
+    const delegated = os.goals.begin({...spec,helper:'reader'})
+    expect((await os.goals.workOnce(delegated.id)).outcome).toBe('asks')
+    expect(os.goals.need(delegated.id).receipt).toMatchObject({files:[],missing:['answer.json']})
+  })
+
   it('keeps a partial receipt when both models claim a missing deliverable, and checks the bytes when opened', async () => {
     const { id } = os.goals.begin({ title: 'Dinner', wish: 'Make a menu and a shopping list for 85', chat: 'work', files: ['menu.md', 'list.csv'] })
     answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: both files are ready' }
@@ -285,6 +305,44 @@ describe('goals among everything else that she does', () => {
         goals: [{ id, receipt: null, previousReceipts: [{ revision: archived.revision, files: [{ path: 'report.md', sha256: sha }], review: 'I read report.md' }] }],
       })
     } finally { vi.useRealTimers() }
+  })
+
+  it.each([null, '251 Unrelated status', '250not-a-receipt', '250-continue\r\n550 rejected'])('stops a live goal when the final SMTP receipt is uncertain (%j)', async acceptance => {
+    const smtp = await startSmtpStandin({ acceptance })
+    const imap = await startImapStandin()
+    try {
+      await os.forge.accounts.add({ provider: 'other', address: 'owner@example.invalid', password: 'app-pass',
+        imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}` })
+      os.kernel.require<SettingsStore>('settings').set('policy', { messages: 'allow' })
+      const { id } = os.goals.begin({ title: 'Delivery', wish: 'Send the itinerary to test@example.invalid' })
+      answer = () => use('mail_draft', { to: 'test@example.invalid', text: 'One itinerary.' })
+      expect((await os.goals.workOnce(id)).outcome).toBe('went-on')
+      expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+      expect(os.goals.need(id)).toMatchObject({ status: 'asking', question: 'delivery', turns: 1 })
+      expect(os.goals.events(id).filter(e => e.kind === 'delivery')).toMatchObject([{ text: expect.stringMatching(/mail_draft: unknown$/) }])
+      expect(model.requests).toHaveLength(1)
+      expect(smtp.mails).toHaveLength(1)
+      expect(os.forge.listDrafts()).toMatchObject([{ status: 'failed' }])
+    } finally { await Promise.all([smtp.close(), imap.close()]) }
+  })
+
+  it('does not confuse a repeated model call id with an earlier success', async () => {
+    const { id } = os.goals.begin({ title: 'Delivery', wish: 'Send one itinerary.' })
+    const chat = vi.spyOn(os.agent, 'chat').mockRejectedValueOnce(new Error('Nyx is shutting down.'))
+    expect((await os.goals.workOnce(id)).outcome).toBe('cut-off')
+    chat.mockRestore()
+    const row = { sessionId: `goal:${id}:turn:1`, role: 'assistant' as const, content: '', thinking: '', createdAt: Date.now(),
+      toolCalls: [{ id: 'same', name: 'mail_draft', arguments: { to: 'test@example.invalid', text: 'Agenda' } }] }
+    const history = vi.spyOn(os.agent, 'listMessages').mockReturnValue([
+      { ...row, id: 1 },
+      { ...row, id: 2, role: 'tool', toolName: 'mail_draft', toolCalls: [], toolCallId: 'same', content: 'Done' },
+      { ...row, id: 3 },
+    ])
+    try {
+      expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+      expect(os.goals.events(id).filter(e => e.kind === 'delivery')).toMatchObject([{ text: expect.stringMatching(/ 3:0 mail_draft: unknown$/) }])
+      expect(model.requests).toHaveLength(0)
+    } finally { history.mockRestore() }
   })
 
   it('does not replay an interrupted send until the owner checks the destination for this version', async () => {

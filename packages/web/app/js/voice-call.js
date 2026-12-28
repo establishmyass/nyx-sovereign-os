@@ -3,22 +3,42 @@
 import { call, newKey, timeZone } from './api.js'
 import { botOf, helperOf } from './chats.js'
 import { computerStrip } from './computers.js'
-import { h, iconButton, toast } from './dom.js'
+import { chooseFrom, h, iconButton, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
 import { BLOCK_MS, SpeechDetector, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { isHandOver, questionCard } from './questions.js'
+import { startRealtime } from './realtime.js'
 import { backupVoice, Speaker, stopReading } from './speaker.js'
 
 /** @param {string} sessionId @param {string} [computerId] */
 export async function startCall(sessionId, computerId = '') {
   const at = location.href
   const [{ voice }, paired] = await Promise.all([call('/api/nyx'), computerId ? call('/api/computers') : undefined])
-  if (at !== location.href || document.querySelector('dialog.call[open]')) return
+  if (document.hidden || at !== location.href || document.querySelector('dialog.call[open]')) return
   const target = paired?.computers.find((/** @type {any} */ pc) => pc.id === computerId)
   if (computerId && (!/^[a-z0-9_-]{1,64}$/.test(computerId) || !paired.isAllowed || !target?.isOnline || target.missing || (target.use && target.use.sessionId !== sessionId))) {
     toast('The selected computer is offline or unavailable.')
     return
+  }
+  if (!computerId && voice.realtime) {
+    let choice = ''
+    const config = voice.realtime
+    const browser = window.nyxDesktop?.openInBrowser ?? window.openNyxInBrowser
+    await chooseFrom({
+      title: 'Voice call',
+      about: h('div', {}, h('p', { dir: 'auto' }, config.address + ' · ' + config.model),
+        h('p', {}, 'Direct calls share your device IP and audio with this service. The server proxy and chat provider rules do not apply. Separate charges may apply. Screen sharing is optional.')),
+      options: [
+        ['mic', 'Voice task', () => { choice = 'task' }, { sub: 'Use this bot and its tools in the current conversation.' }],
+        ['phone', 'Direct call', () => { choice = 'direct' }, { sub: 'Talk to the speech model for up to 15 minutes. No tools or chat history.' }],
+        browser ? ['globe', 'Open in browser', async () => {
+          try { await browser() } catch { toast('Check your default browser and try again.') }
+        }, { sub: 'For screen sharing, sign in and start a direct call in a supported desktop browser.' }] : undefined,
+      ],
+    })
+    if (!choice || document.hidden || at !== location.href || document.querySelector('dialog.call[open]')) return
+    if (choice === 'direct') { stopReading(); return startRealtime(config) }
   }
   stopReading()
   const SpeechCtor = browserSpeechCtor()
@@ -258,7 +278,8 @@ export async function startCall(sessionId, computerId = '') {
     dialog.remove()
   }
 
-  for (const event of ['pagehide', 'popstate', 'nyx:go', 'nyx:signed-out']) addEventListener(event, hangUp, { signal: lifetime.signal })
+  for (const event of ['pagehide', 'popstate', 'nyx:go', 'nyx:signed-out', 'nyx:hidden']) addEventListener(event, hangUp, { signal: lifetime.signal })
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hangUp() }, { signal: lifetime.signal })
   document.body.append(dialog)
   dialog.showModal()
   try {

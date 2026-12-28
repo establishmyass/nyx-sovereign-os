@@ -8,10 +8,10 @@ import * as live from './live.js'
 import { nothing, row, switchRow } from './parts.js'
 import { earlierButton } from './versions.js'
 
-/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string }} Learned */
+/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string, revision: number, trial?: string, validUntil?: number }} Learned */
 
 /** @type {Record<string, string>} */
-const FROM = { said: 'You said', corrected: 'Your correction', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
+const FROM = { decision: 'Decision', said: 'You said', corrected: 'Your correction', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
 
 /** Why she does it, with the words that taught her. @param {Learned} item */
 const reason = ({ rule, from, quote }) => FROM[from] === undefined ? t('You wrote it') : quote === '' || quote === rule ? t(FROM[from]) : `${t(FROM[from])}: “${quote}”`
@@ -28,6 +28,9 @@ async function edit(item, done) {
     fields: [
       h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'Instructions', placeholder: 'For example: Put the total first when you sum up a bill.', value: item?.rule ?? '' }),
       h('input', { type: 'text', name: 'fits', maxlength: 120, 'aria-label': 'What it is for', placeholder: 'What it is for, or empty for everything', value: item?.fits ?? '' }),
+      item ? '' : h('label.check', {}, h('input', { name: 'decision', type: 'checkbox' }), h('span', {}, 'Decision · review in 90 days')),
+      item ? '' : h('label.check', {}, h('input', { name: 'share', type: 'checkbox' }), h('span', {}, 'Share with all bots')),
+      item?.validUntil ? h('small', {}, reviewDate(item)) : '',
       item === undefined ? '' : earlierButton('rule', item.id, done),
       item === undefined ? '' : h('button.plain.danger', { type: 'button', onclick: async (/** @type {any} */ event) => {
         const dialog = event.target.closest('dialog')
@@ -36,10 +39,51 @@ async function edit(item, done) {
       item?.chat ? h('a.button.plain', { href: `/?chat=${encodeURIComponent(item.chat)}`, data: { nav: '1' }, onclick: (/** @type {any} */ event) => { event.target.closest('dialog').close() } }, 'Open the chat') : '',
     ],
     action: 'Save',
-    submit: form => call('/api/learned/save', { id: item?.id, rule: form.get('rule'), fits: form.get('fits') }),
+    submit: form => call('/api/learned/save', { id: item?.id, rule: form.get('rule'), fits: form.get('fits'), decision: form.has('decision'), share: form.has('share') }),
   })
   if (isTakenBack) toast('Taken back. Nyx won\'t do it any more.')
   if (saved || isTakenBack) await done()
+}
+
+/** @param {Learned} item */
+const reviewDate = item => item.validUntil ? [t('Review by'), new Date(item.validUntil).toLocaleDateString()].join(' ') : ''
+
+/** Examples check task selection locally. A separate explicit decision authorizes a single turn.
+ * @param {Learned} item @param {() => unknown} done */
+function reviewCard(item, done) {
+  const { id, revision, trial, validUntil } = item
+  const expired = validUntil !== undefined && validUntil <= Date.now()
+  const canTest = trial === 'proposal' || (trial && expired)
+  /** @param {string} action @param {FormData} [form] */
+  const decide = (action, form) => call('/api/learned/review', { action, id, revision, positive: form?.get('positive'), negative: form?.get('negative') })
+  const test = async () => {
+    const result = h('p.note', { role: 'status' })
+    const changed = await ask({
+      title: 'Test a lesson', about: h('p', { dir: 'auto' }, item.rule), action: 'Try on one task',
+      fields: [
+        h('p.note', {}, 'Test two examples on this server. No AI call, action or saved examples.'),
+        h('label', {}, t('Should apply'), h('input', { type: 'text', name: 'positive', maxlength: 1000, required: true })),
+        h('label', {}, t('Should not apply'), h('input', { type: 'text', name: 'negative', maxlength: 1000, required: true })),
+        h('button.small', { type: 'button', onclick: async (/** @type {any} */ event) => {
+          try {
+            const report = await decide('evaluate', new FormData(event.currentTarget.form))
+            result.textContent = t(!report.matchesTask ? 'The first example did not match.' : !report.excludesOther ? 'Both examples matched. Narrow the scope.' : 'Only the intended example matched.')
+          } catch (error) { result.textContent = t(error instanceof Error ? error.message : String(error)) }
+        } }, 'Check examples'), result,
+        h('p.note', {}, 'Try once on the next matching private request within 7 days. The lesson then switches off. Permissions stay the same.'),
+      ], submit: form => decide('try', form),
+    })
+    if (changed) await done()
+  }
+  const state = !trial ? 'Expired' : canTest ? 'Suggested lesson' : trial === 'armed' ? 'Waiting for one matching task' : 'Trial used · now off'
+  return h('div.question', {}, h('small', {}, [t(state), ...item.onlyFor, reviewDate(item)].filter(Boolean).join(' · ')),
+    h('h3', { dir: 'auto' }, item.rule), h('p', { dir: 'auto' }, item.fits),
+    h('small', { dir: 'auto' }, reason(item)),
+    h('div.buttons', {},
+      item.chat ? h('a.button.plain', { href: `/?chat=${encodeURIComponent(item.chat)}`, data: { nav: '1' } }, 'Open the chat') : '',
+      canTest ? h('button.primary', { type: 'button', onclick: test }, 'Test a lesson') : '',
+      !trial || trial === 'review' && !expired ? h('button.primary', { type: 'button', onclick: () => decide(trial ? 'keep' : 'renew').then(done, say) }, 'Use for 90 days') : '',
+      h('button', { type: 'button', onclick: () => (trial ? decide('discard') : switchTo(id, false)).then(done, say) }, 'Dismiss')))
 }
 
 /** The part of her memory page about how they work together. */
@@ -51,8 +95,8 @@ export function learnedGroup() {
   const list = h('div.card')
   const more = h('div.card')
   /** @param {any} data */
-  const draw = ({ rules, offers: ideas, skills = [], takenBack, looksBack }) => {
-    offers.replaceChildren(...skills.map((/** @type {{ id: string, name: string, reason: string }} */ skill) => h('div.question', {},
+  const draw = ({ rules, review = [], offers: ideas, skills = [], takenBack, looksBack }) => {
+    offers.replaceChildren(...review.map((/** @type {Learned} */ item) => reviewCard(item, read)), ...skills.map((/** @type {{ id: string, name: string, reason: string }} */ skill) => h('div.question', {},
       h('h3', {}, icon('spark'), h('span', {}, `Shall I keep how I did this, as a skill "${skill.name}"?`)),
       h('small', { dir: 'auto' }, skill.reason),
       h('div.buttons', {}, h('a.button.primary', { href: '/connections?part=skills', data: { nav: '1' } }, 'Look at it'),
@@ -63,14 +107,16 @@ export function learnedGroup() {
         h('button.primary', { type: 'button', onclick: async () => { await switchTo(idea.id, false).catch(say); startChat(`${t('Yes, please do this from now on:')} ${idea.rule}`, { send: true }) } }, 'Yes, do it'),
         h('button', { type: 'button', onclick: () => switchTo(idea.id, false).then(read, say) }, 'No')))))
     const all = () => list.replaceChildren(
-      ...rules.slice(0, shown).map((/** @type {Learned} */ item) => row({ title: h('span', { dir: 'auto' }, item.rule), sub: h('small', { dir: 'auto' }, [reason(item), item.fits === '' ? '' : `${t('For')}: ${item.fits}`, item.onlyFor.length === 0 ? '' : t(`Only ${item.onlyFor.join(', ')}`)].filter(Boolean).join(' · ')), onclick: () => edit(item, read) })),
+      ...rules.slice(0, shown).map((/** @type {Learned} */ item) => row({ title: h('span', { dir: 'auto' }, item.rule), sub: h('small', { dir: 'auto' }, [reason(item), reviewDate(item), item.fits === '' ? '' : `${t('For')}: ${item.fits}`, item.onlyFor.length === 0 ? '' : t(`Only ${item.onlyFor.join(', ')}`)].filter(Boolean).join(' · ')), onclick: () => edit(item, read) })),
       rules.length === 0 ? nothing('Nothing yet. Tell Nyx when something should be different, and it will stand here.') : '',
       rules.length > shown ? h('button.row.more', { type: 'button', onclick: () => { shown += 40; all() } }, 'Show more') : '')
     all()
     const showTaken = () => more.replaceChildren(
       switchRow({ title: 'Look back once a day', sub: 'Nyx reads again what you wrote, and keeps what Nyx should do differently. It is one question to your AI model, or two after a longer job.', on: looksBack, change: on => call('/api/learned/look-back', { on }) }),
       takenBack.length === 0 ? '' : row({ title: 'What you took back', value: String(takenBack.length), onclick: () => { isOpen = !isOpen; showTaken() } }),
-      ...(isOpen ? takenBack.map((/** @type {Learned} */ item) => h('div.row', {}, h('span.main', { dir: 'auto' }, item.rule), h('button.small', { type: 'button', onclick: () => switchTo(item.id, true).then(read, say) }, 'Use it again'))) : []))
+      ...(isOpen ? takenBack.map((/** @type {Learned} */ item) => h('div.row', {}, h('span.main', { dir: 'auto' }, item.rule), h('button.small', { type: 'button', onclick: () => (item.validUntil && item.validUntil <= Date.now()
+        ? call('/api/learned/review', { id: item.id, action: 'renew', revision: item.revision }) : switchTo(item.id, true)).then(read, say) },
+      item.validUntil && item.validUntil <= Date.now() ? 'Use for 90 days' : 'Use it again'))) : []))
     showTaken()
   }
   const read = async () => {

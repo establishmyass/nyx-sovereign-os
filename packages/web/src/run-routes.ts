@@ -218,7 +218,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         openRuns,
         questions: questionsFor(sessionId),
         problem,
-        learned: (kernel.get<NyxMemoryService>('memory')?.learned.list() ?? []).filter(item => item.sessionId === sessionId && item.kind === 'rule').map(({ id, rule, isOn, updatedAt }) => ({ id, rule, isOn, at: updatedAt })),
+        learned: (kernel.get<NyxMemoryService>('memory')?.learned.list() ?? []).filter(item => item.sessionId === sessionId && item.kind === 'rule' && !item.trial && (item.validUntil === undefined || item.validUntil > Date.now())).map(({ id, rule, isOn, updatedAt }) => ({ id, rule, isOn, at: updatedAt })),
         isKeyMissing: await agent().isKeyMissing(),
         helper: helperOf(sessionId)?.name ?? '',
         isHersAlone: MACHINE_CHATS.test(sessionId),

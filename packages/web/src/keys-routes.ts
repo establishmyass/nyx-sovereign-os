@@ -15,7 +15,7 @@ const HERS: readonly (readonly [RegExp, string])[] = [
   [/^ACCOUNT_X_/, 'Your account at X'],
   [/^ACCOUNT_/, 'A mail or calendar account'],
   [/^PLUGIN_/, 'A plugin'],
-  [/^(?:NYX_(?:STT|TTS)_API_KEY(?:_URL)?|NYX_TTS_VOICE|SOVEREIGN_(?:STT_MODEL|TTS_MODEL|PC_STT_URL|TTS_URL))$/, 'Voice settings'],
+  [/^(?:NYX_(?:STT|TTS|REALTIME)_API_KEY(?:_URL)?|NYX_REALTIME_(?:URL|MODEL|VOICE)|NYX_TTS_VOICE|SOVEREIGN_(?:STT_MODEL|TTS_MODEL|PC_STT_URL|TTS_URL))$/, 'Voice settings'],
   [/^NYX_PC_KEY_/, 'A computer that you connected'],
   [/^(?:VAPID_|WEB_PUSH_)/, 'Alerts on your devices'],
   [/^NYX_SHARE_SECRET$/, 'Links to things that you shared'],

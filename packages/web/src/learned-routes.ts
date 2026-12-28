@@ -5,7 +5,7 @@
 
 import type { NyxAgentService } from '@nyx-os/agent'
 import { helperOfChat, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
-import type { LearnedRecord, NyxMemoryService, PersonaProfilePatch } from '@nyx-os/memory'
+import { privateTo, type LearnedRecord, type NyxMemoryService, type PersonaProfilePatch } from '@nyx-os/memory'
 import type { NyxRouterService } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { namesOf } from './memory-routes.ts'
@@ -29,7 +29,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     },
   })
   /** The chat stays out when the owner deleted it. A rule for one helper says for whom. */
-  const show = ({ sessionId, scope, ...item }: LearnedRecord): object => ({ ...item, onlyFor: namesOf(kernel, scope), chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' })
+  const show = ({ sessionId, scope, ...item }: LearnedRecord): object => ({ ...item, revision: memory().learned.revision(item.id), onlyFor: namesOf(kernel, scope), chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' })
   const written = (body: JsonBody): string => {
     const rule = text(body.rule)
     if (rule === '') throw new RequestError('Enter the task for Nyx.')
@@ -43,9 +43,10 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
         await sendJson(res, () => {
           const all = memory().learned.list()
           return {
-            rules: all.filter(item => item.isOn && item.kind === 'rule').map(show),
-            offers: all.filter(item => item.isOn && item.kind === 'offer').map(show),
-            takenBack: all.filter(item => !item.isOn).slice(0, 50).map(show),
+            rules: all.filter(item => memory().learned.active(item) && item.kind === 'rule').map(show),
+            review: all.filter(item => item.trial ? item.trial !== 'declined' : item.isOn && !memory().learned.active(item)).map(show),
+            offers: all.filter(item => memory().learned.active(item) && item.kind === 'offer').map(show),
+            takenBack: all.filter(item => !item.isOn && !item.trial).slice(0, 50).map(show),
             looksBack: settings().get('looksBack') !== false,
             // A skill that she would like to keep. The owner reads it where the skills are.
             skills: agent().listPendingSkillDiffs().filter(diff => diff.reason !== '').map(({ id, name, reason }) => ({ id, name, reason })),
@@ -57,9 +58,23 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const id = text(body.id)
       const input = { rule: written(body), fits: text(body.fits), from: 'written' as const }
       const old = memory().learned.get(id)
-      if (old === undefined) return { item: show(memory().learned.keep(input, OWNER).record) }
+      if (!old && id) throw new RequestError('This is gone.', 404)
+      if (!old) return { item: show(memory().learned.keep({
+        ...input, from: body.decision === true ? 'decision' : 'written', scope: body.share === true ? 'shared' : privateTo(),
+      }, OWNER).record) }
       // Another wording of the same rule keeps the words that taught her.
       return { item: show(memory().learned.change(id, { ...input, from: old.from, quote: old.quote }, OWNER)) }
+    }),
+    post('/api/learned/review', body => {
+      const { action } = body
+      const revision = Number(body.revision)
+      const id = text(body.id)
+      const [positive, negative] = [text(body.positive), text(body.negative)]
+      if (action === 'evaluate') return memory().learned.evaluate(id, revision, positive, negative)
+      if (action !== 'try' && action !== 'discard' && action !== 'keep' && action !== 'renew') throw new RequestError('Unknown action.')
+      const item = memory().learned.review(id, revision, action, positive, negative)
+      kernel.emit('agent:learned', { count: 1 })
+      return { item: show(item) }
     }),
     post('/api/learned/switch', (body) => {
       if (!memory().learned.switch(text(body.id), body.on === true, OWNER)) throw new RequestError('This is gone.', 404)
@@ -77,7 +92,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const about = body.always === true ? '' : (text(body.fits) || question).slice(0, 120).toWellFormed()
       if (body.always !== true && !about) throw new RequestError('What kind of task should this apply to?')
       const helper = target?.helper || helperOfChat(sessionId)
-      const item = memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId, scope: helper === undefined ? 'shared' : `private:${helper}` }, OWNER).record
+      const item = memory().learned.keep({ rule, from: 'corrected', quote: rule, fits: about, sessionId, scope: privateTo(helper) }, OWNER).record
       if (target?.newest === true) kernel.get<NyxRouterService>('router')?.noteVerdict(sessionId, 'corrected')
       return { item: show(item) }
     }),

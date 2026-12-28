@@ -4,21 +4,22 @@
  * @module @nyx-os/agent/turn/after
  */
 
+import { privateTo } from '@nyx-os/memory'
 import { extractCompanionSignals } from '../companion-extractor.ts'
 import { wishesIn } from '../learning.ts'
 import type { AgentParts } from '../parts.ts'
 import type { Turn } from './turn.ts'
 
-export function followUp({ memory, options }: AgentParts, { req, session, helper, isOwners, hasRemembered, hasLearned }: Turn): void {
+export function followUp({ memory, options }: AgentParts, { req, session, reader, isOwners, hasRemembered, hasLearned }: Turn): void {
   if (!isOwners || memory === undefined) return
   if (!hasRemembered && options.autoCaptureMemory !== false) {
     for (const item of extractCompanionSignals(req.message)) {
-      try { memory.remember({ ...item, trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }) } catch { /* It is too long, or holds a password. */ }
+      try { memory.remember({ ...item, scope: privateTo(reader), trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }) } catch { /* It is too long, or holds a password. */ }
     }
   }
-  if (!hasLearned && helper === undefined) {
+  if (!hasLearned) {
     for (const wish of wishesIn(req.message)) {
-      try { memory.learned.keep({ rule: wish, from: 'said', quote: wish, sessionId: session.id }) } catch { /* It holds a password, or it is no rule. */ }
+      try { memory.learned.keep({ rule: wish, scope: privateTo(reader), from: 'said', quote: wish, sessionId: session.id }) } catch { /* It holds a password, or it is no rule. */ }
     }
   }
 }

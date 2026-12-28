@@ -101,10 +101,10 @@ function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuc
   return true
 }
 
-function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: string, files: readonly LlmAttachment[] = []): void {
+function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: string, files: readonly LlmAttachment[] = [], failure?: 'blocked' | 'failed'): void {
   const extra = recallSources(ctx.parts, call.name, output)
   const contextRefs = extra.length === 0 ? turn.reading.sent : sourcesOf([{ contextRefs: turn.reading.sent }, { contextRefs: extra }])
-  ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, contextRefs, ...(files.length > 0 ? { attachments: files } : {}) })
+  ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, contextRefs, ...(turn.reader ? { helperId: turn.reader } : {}), ...(failure ? { toolFailure: failure } : {}), ...(files.length > 0 ? { attachments: files } : {}) })
 }
 
 /** She can know the name of a tool from an old conversation, without having seen how it works. A guess at that doesn't run. */
@@ -129,7 +129,7 @@ function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: stri
     step.outcome = outcome
     if (outcome === undefined || step.isBeside) return
     ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
-    keepResult(ctx, turn, call, outcome.output, outcome.files)
+    keepResult(ctx, turn, call, outcome.output, outcome.files, outcome.ok ? undefined : outcome.isBlocked ? 'blocked' : 'failed')
   }).catch((error: unknown) => {
     if (!step.isBeside) throw error
     step.outcome = { ok: false, isBlocked: false, output: error instanceof Error ? error.message : String(error), files: [] }

@@ -1,5 +1,5 @@
 /**
- * Who of the family knows something. They live in one home, so without another word all of them do.
+ * Memory visibility. Existing unscoped records keep their historic shared audience.
  * @module @nyx-os/memory/scopes
  */
 
@@ -9,6 +9,9 @@ export type MemoryScope = 'shared' | `private:${string}` | `team:${string}`
 
 /** Nyx herself. Her helpers go by their ids. */
 export const MAIN_BOT = 'primary'
+
+/** New assistant observations are local to the bot that heard them. Legacy parsing stays unchanged. */
+export const privateTo = (bot: string = MAIN_BOT): MemoryScope => toScope(`private:${bot}`)
 
 const SCOPE = /^(?:shared|private:[\w-]{1,64}|team:[\w-]{1,64}(?:\+[\w-]{1,64})*)$/
 

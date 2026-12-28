@@ -108,7 +108,9 @@ function learningTool(parts: AgentParts): NyxTool {
     wordsOf: sessionId => store.getSession(sessionId)?.audience === 'private' && !MACHINE_CHATS.test(sessionId)
       ? store.listMessages(sessionId, 200).filter(message => message.role === 'user' && !message.content.startsWith(PLAN_START)).map(message => ownWords(message.content))
       : [],
-    answersOf: sessionId => store.listMessages(sessionId, 100).filter(message => message.role === 'tool').map(message => message.content),
+    answersOf: (sessionId, kind, helper) => store.getSession(sessionId)?.audience !== 'private' ? [] :
+      store.listMessages(sessionId, 100).filter(message => message.role === 'tool' && message.toolName !== 'memory_learn'
+        && message.helperId === helper && message.toolFailure === (kind === 'mistake' ? 'failed' : 'blocked')).map(message => message.content),
     hasOutsideText: sessionId => parts.sentinel?.hasOutsideText(sessionId) ?? false,
     isInTheirWords: (sessionId, sentence) => parts.sentinel?.isOwnersOwn(sessionId, sentence) ?? false,
   })

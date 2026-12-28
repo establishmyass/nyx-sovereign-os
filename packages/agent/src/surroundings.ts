@@ -5,6 +5,7 @@
 
 import type { Disposer, SettingsStore } from '@nyx-os/kernel'
 import { readFolders, type Workspace } from '@nyx-os/workspace'
+import { MAIN_BOT } from '@nyx-os/memory'
 import { ownerTime } from './owner-time.ts'
 import type { AgentParts } from './parts.ts'
 
@@ -16,7 +17,7 @@ export function describeSurroundings(parts: AgentParts, hasBrowser: () => boolea
     prompts.registerSection({
       name: 'nyx:workspace',
       order: -900,
-      render: () => [
+      render: reader => reader ? '' : [
         '## What you have',
         workspace.isSeparate() && workspace.describe().kind === 'walls' ? behindWalls(workspace, parts.settings) : workspace.isSeparate()
           ? `- **A workspace:** the folder ${workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
@@ -25,7 +26,7 @@ export function describeSurroundings(parts: AgentParts, hasBrowser: () => boolea
       ].join('\n'),
     }),
     prompts.registerSection({ name: 'nyx:beside', order: -890, render: reader => renderBeside(parts, reader !== undefined) }),
-    prompts.registerContext({ name: 'nyx:trackers', order: 140, render: () => renderTrackers(parts) }),
+    prompts.registerContext({ name: 'nyx:trackers', order: 140, render: reader => renderTrackers(parts, reader?.id ?? MAIN_BOT) }),
     prompts.registerContext({ name: 'nyx:together', order: 120, render: () => renderTogether(parts) }),
   ]
 }
@@ -45,8 +46,8 @@ function behindWalls({ root }: Workspace, settings: SettingsStore | undefined): 
   return `- **A workspace:** the folder ${root} on the owner's own computer, behind walls and with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with pip or npm. There is no apt-get. The owner's memory, keys, accounts, home network and other files can't be reached from there${folders.length === 0 ? '' : `, except these folders: ${folders.map(({ path, mayChange }) => `${path} (${mayChange ? 'to read and change' : 'only to read'})`).join(', ')}`}. When you need another folder, the owner opens it in the app under Settings, Permissions. A page that a program of yours serves there can't be opened by them, so publish one with artifact_publish instead. What you make for the owner in it, they find in the app under Library.`
 }
 
-function renderTrackers({ library, sentinel }: AgentParts): string {
-  const trackers = library.listTrackers().slice(0, 20)
+function renderTrackers({ library, sentinel }: AgentParts, bot: string): string {
+  const trackers = library.listTrackers(bot).slice(0, 20)
   if (trackers.length === 0) return ''
   const lines = trackers.map(({ id, title, columns }) => sentinel?.isFromOutside(id) === true ? `- ${id}: see library_look for what it is about` : `- ${id} "${title.slice(0, 60)}": ${columns.map(column => column.name).join(', ').slice(0, 200)}`)
   return `Trackers that you keep with the owner. When they mention something that belongs into one, add it with tracker_change and say so in a few words.\n${lines.join('\n')}`

@@ -118,6 +118,10 @@ function createWindow() {
     },
   })
   win.webContents.setUserAgent(`${win.webContents.getUserAgent().replace(/ (nyx-desktop|Nyx|Electron)\/\S+/g, '')} NyxDesktop/${app.getVersion()}`)
+  // Background throttling is off for alerts, so visibilitychange alone may miss the tray.
+  const endCalls = () => win?.webContents.send('nyx:hidden')
+  win.on('hide', endCalls)
+  win.on('minimize', endCalls)
 
   const keepBounds = () => { if (win && !win.isMaximized() && !win.isFullScreen()) settings.set({ window: win.getBounds() }) }
   win.on('close', (event) => {
@@ -170,6 +174,7 @@ function setUpSession() {
   const may = (/** @type {string} */ permission, /** @type {string} */ url, /** @type {{ isMainFrame?: boolean, mediaTypes?: string[], mediaType?: string }} */ details) => {
     if (details?.isMainFrame === false || !isServerPage(url)) return false
     if (permission === 'media') {
+      if (!win?.isVisible() || win.isMinimized()) return false
       const types = details?.mediaTypes ?? (details?.mediaType ? [details.mediaType] : [])
       return types.length > 0 && types.every(type => type === 'audio')
     }
@@ -179,7 +184,8 @@ function setUpSession() {
     const isAllowed = contents === win?.webContents && isServerPage(contents.getURL())
       && may(permission, details.requestingUrl ?? contents.getURL(), /** @type {any} */ (details))
     // macOS asks the owner too, once.
-    if (isAllowed && isMac && permission === 'media') void systemPreferences.askForMediaAccess('microphone').then(answer, () => answer(false))
+    if (isAllowed && isMac && permission === 'media') void systemPreferences.askForMediaAccess('microphone')
+      .then(allowed => answer(allowed && !!win?.isVisible() && !win.isMinimized() && contents === win.webContents && isServerPage(contents.getURL())), () => answer(false))
     else answer(isAllowed)
   })
   nyx.setPermissionCheckHandler((contents, permission, origin, details) => contents === win?.webContents
@@ -251,6 +257,18 @@ function registerCalls() {
     return { version: app.getVersion(), server, shortcut, shortcutWorks, openAtLogin }
   }
   handle('nyx:settings', anyPage, state)
+  handle('nyx:voice-browser', isServerPage, async () => {
+    const origin = settings.get().server
+    if (!win?.isFocused() || !mayOpenOutside(origin)) return
+    const zh = app.getLocale().startsWith('zh')
+    const { response } = await dialog.showMessageBox(win, {
+      message: zh ? '在浏览器中打开 Nyx？' : 'Open Nyx in your browser?',
+      detail: origin + '\n' + (zh ? '在浏览器中登录后重新发起通话。应用登录状态不会转移。' : 'Sign in there to start a separate call. Your app session stays here.'),
+      buttons: zh ? ['取消', '打开'] : ['Cancel', 'Open'], cancelId: 0, defaultId: 0,
+    })
+    // Pass only the original server origin. No URL, credentials or task context from the renderer.
+    if (response === 1 && win?.isVisible() && !switching && origin === settings.get().server) await shell.openExternal(origin + '/')
+  })
   handle('nyx:change', isServerPage, (patch) => {
     const { shortcut, openAtLogin } = patch ?? {}
     const before = settings.get()

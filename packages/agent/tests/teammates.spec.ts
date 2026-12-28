@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AgentSessionStore } from '../src/session-store.ts'
 import { TeammateStore } from '../src/teammates.ts'
@@ -14,6 +15,16 @@ describe('bot identity', () => {
     path = join(folder, 'agent.sqlite')
   })
   afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
+
+  it('never interprets a damaged tool or handoff list as unrestricted', () => {
+    const bots = new TeammateStore(path, () => '2026-12-28')
+    const id = bots.upsert(scout).id
+    const db = new DatabaseSync(path)
+    try {
+      db.prepare('UPDATE teammates SET allowed_tools_json = ?, handoff_targets_json = ? WHERE id = ?').run('{broken', '[42]', id)
+      expect(bots.get(id)).toMatchObject({ allowedTools: ['(invalid)'], handoffTargets: ['(invalid)'] })
+    } finally { db.close(); bots.close() }
+  })
 
   it('reserves a deleted ID across restarts and gives a namesake a separate workspace', () => {
     const original = new TeammateStore(path, () => '2026-12-28')

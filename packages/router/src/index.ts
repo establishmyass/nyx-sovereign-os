@@ -16,6 +16,8 @@ import {
 } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
+  InferenceBlocked,
+  type InferenceAttempt,
   LlmAnswerError,
   LlmHttpError,
   explainLlmProblem,
@@ -221,7 +223,8 @@ export class NyxRouterService extends BaseNyxService {
     }
 
     this.disposers.push(
-      kernel.on<{ sessionId: string, origin: string }>('llm:destination', ({ sessionId, origin }) => { this.kept?.book.noteDestination(sessionId, origin) }),
+      kernel.on<InferenceAttempt>('llm:attempt', event => { if (this.recordOrigins) this.kept?.book.recordAttempt(event) }),
+      kernel.on<{ sessionId: string, origin: string }>('llm:destination', ({ sessionId, origin }) => { if (this.recordOrigins) this.kept?.book.noteDestination(sessionId, origin) }),
       kernel.on<DiscoveredModelsResult>('llm:models', ({ provider, fetchedAt, told = [] }) => { this.kept?.live.keep({ provider, at: fetchedAt, models: told }) }),
       offerAbility(kernel, {
         id: 'models', order: 170, name: 'AI models', about: 'Knows which model does which work, and what it costs.', tools: /^router_/, isFixed: true, words: /\b(?:models?|costs?|spent|spend|budget|limit|tokens?|provider)\b|模型|费用|花了|预算|额度/,
@@ -536,7 +539,7 @@ export class NyxRouterService extends BaseNyxService {
       } catch (error) {
         // A missing key or an explicit pre-stream authentication rejection cannot buy any
         // inference. Timeouts, ambiguous failures, and even a 401 after output keep the hold.
-        refusedKey = !began && ((error instanceof LlmAnswerError && error.kind === 'no-key')
+        refusedKey = !began && (error instanceof InferenceBlocked || (error instanceof LlmAnswerError && error.kind === 'no-key')
           || (error instanceof LlmHttpError && error.status === 401))
         if (!isTrial && isQuotaOrRateError(error)) {
           markCooldown('rate-limit-429')
@@ -694,6 +697,12 @@ export class NyxRouterService extends BaseNyxService {
   noteEnd(sessionId: string, end: { readonly ended: RunEnd, readonly route?: string, readonly steps: number, readonly ms: number, readonly verdict?: RunVerdict }): void { this.kept?.book.end(sessionId, end) }
   /** What the second look or the owner says about the newest work in a conversation. */
   noteVerdict(sessionId: string, verdict: RunVerdict): void { this.kept?.book.judge(sessionId, verdict) }
+  get recordOrigins(): boolean { return this.kernelRef?.get<SettingsStore>('settings')?.get('modelOriginHistory') !== false }
+  setOriginHistory(enabled: boolean): void { this.kernelRef?.require<SettingsStore>('settings').set('modelOriginHistory', enabled) }
+  clearOriginHistory(): void { this.on.book.clearAttempts() }
+
+  modelActivity(): ReturnType<RunBook['activity']> { return this.on.book.activity() }
+
   recentRuns(limit: number = 20, sessionId?: string): RunOutcome[] { return this.on.book.recent(limit, sessionId) }
 
   /** A verified single-model selection, including background and vision work. */

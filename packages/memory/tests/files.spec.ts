@@ -28,9 +28,25 @@ describe('a memory in files', () => {
   beforeEach(async () => { folder = mkdtempSync(join(tmpdir(), 'nyx-files-')); await start() })
   afterEach(async () => { await kernel.shutdown(); rmSync(folder, { recursive: true, force: true }) })
 
+  it('round-trips a trial but does not grant a second use when an archived file is restored', async () => {
+    const { id } = memory.learned.propose({ rule: 'Measure invoice totals.', quote: 'totals differ', fits: 'invoices', from: 'mistake', sessionId: 'app-main' })
+    memory.learned.review(id, memory.learned.revision(id), 'try', 'verify invoice', 'bake bread')
+    const path = fileOf(id)
+    const approved = readFileSync(path, 'utf8')
+    expect(approved).toContain('trial: armed')
+    expect(memory.about().problems).toEqual([])
+    await again()
+    expect(memory.learned.claimTrial('invoice', 'primary', 'app-main')?.()).toBe('Measure invoice totals.')
+    expect(readFileSync(path, 'utf8')).toContain('trial: review')
+    await again(() => writeFileSync(path, approved))
+    expect(memory.learned.get(id)).toMatchObject({ isOn: false, trial: 'proposal' })
+    expect(memory.learned.claimTrial('invoice', 'primary', 'app-main')).toBeUndefined()
+    expect(memory.about().problems).toEqual([])
+  })
+
   it('writes everything that she knows into a file that a person can read', () => {
     const tea = memory.remember({ content: 'Likes tea, black: no sugar', category: 'preference', key: 'owner.drink', pinned: true, tags: ['food'] })
-    const { record: rule } = memory.learned.keep({ rule: 'Put the total first.', from: 'corrected', quote: 'total "first" please', fits: 'bills' })
+    const { record: rule } = memory.learned.keep({ rule: 'Put the total first.', from: 'corrected', scope: 'shared', quote: 'total "first" please', fits: 'bills' })
     const promise = memory.addCommitment({ title: 'Send the photos', dueAt: Date.UTC(2027, 0, 2, 9) })
     const { id: relation } = memory.linkEntities('Anna', 'sister of', 'Ben', '', Date.UTC(2026, 0, 1))
     expect(Object.keys(files())).toEqual([`preference/likes-tea-black-no-sugar.${tea.id}.md`, `promises/send-the-photos.${promise.id}.md`, `relations/anna-sister-of-ben.${relation}.md`, `rules/put-the-total-first.${rule.id}.md`])

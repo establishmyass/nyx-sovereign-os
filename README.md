@@ -6,7 +6,7 @@ Nyx is a personal AI assistant that runs on your server. Use the web, a desktop 
 
 Your server stores chats, memory and credentials. There is no central Nyx account or built-in usage telemetry. Your choice of model, speech service, plugins and other connections determines which providers receive data. Run local services and review permissions before working with sensitive material.
 
-[Install](#install) · [Capabilities](#capabilities) · [Security](#security) · [Limits](#limits) · [Build](#build) · [Guide](docs/guide.md) · [Upgrading to 4.2](docs/4.2.md)
+[Install](#install) · [Capabilities](#capabilities) · [Security](#security) · [Limits](#limits) · [Build](#build) · [Guide](docs/guide.md) · [5.0 development and migration](docs/5.0.md) · [Upgrading to 4.2](docs/4.2.md)
 
 ## Install
 
@@ -27,7 +27,7 @@ The terminal guide shows the proposed changes. Fresh installs use **rootless Pod
 
 Open the link, check your domain, choose a password and connect your authenticator. Save the ten recovery codes privately. Connect an AI model to start chatting. You can add search, mail and other services later. On another device, use the public server address and sign in.
 
-Repeat the command or run `nyx update` to upgrade while retaining chats, memory and settings. To remove a default VPS installation, run [`nyx uninstall`](deploy/vps/README.md#uninstall) and choose full deletion or a verified backup first.
+For the first upgrade from 4.2 to 5.0, [back up first](docs/5.0.md#before-switching-from-42) and use the verified 5.0 installer. The old updater lacks the new rollback checks. For subsequent updates, repeat the command or run `nyx update`. To remove a default VPS installation, run [`nyx uninstall`](deploy/vps/README.md#uninstall) and choose full deletion or a verified backup first.
 
 Existing Docker installations keep their current engine and data on update. See [migration, backups and rollback](deploy/vps/README.md#updates-and-migration). Nyx also runs [on your computer](docs/guide.md#install) without a domain or [as a standalone systemd service](deploy/vps/README.md#3-without-docker-systemd).
 
@@ -42,7 +42,7 @@ Existing Docker installations keep their current engine and data on update. See 
 - **Computers.** Pair the desktop app, confirm access on that computer and select the apps and duration. Use the mouse to take over. Press Escape twice to stop.
 - **Code, plugins and skills.** Delegate work on a project copy to [Claude Code, Codex or Antigravity](docs/guide.md#coding-agents) in the isolated workspace. Connect MCP servers and define skills in plain language.
 - **Messaging.** Connect Telegram, Discord, Slack, WhatsApp, Feishu, QQ and SMS, or work with posts and messages on X.
-- **Voice.** Connect a local or hosted speech service under Settings → Voice. System speech is an optional fallback. You can interrupt playback and continue the conversation. A voice task started for a specific computer is restricted to that target.
+- **Voice.** Connect local or hosted speech services under Settings → Voice. A voice task can use bot tools or focus on a paired computer. Optional [direct calls](docs/realtime.md) support speech-to-speech conversations and approved screen images.
 
 The English and Chinese web app can be installed on a phone. See [desktop](apps/desktop/README.md) and [Android](apps/android/README.md) for native packages.
 
@@ -61,7 +61,7 @@ The English and Chinese web app can be installed on a phone. See [desktop](apps/
 - There is no integrated payment processor. Browser purchases still require approval.
 - WeChat and iMessage are unavailable. On iPhone, use the web app.
 - Wayland control is limited to GNOME without screenshots. Local workspace isolation requires Linux. Windows and macOS may warn about an unsigned desktop package.
-- Voice uses transcription, a text model and speech synthesis. The microphone can interrupt playback. Continuous screen streaming and native speech-to-speech models are outside this flow.
+- Voice tasks use transcription, chat and synthesis. A direct call shares the device IP and audio with a separately configured WebRTC service, outside chat routing and the server proxy. Screen sharing sends selected still images in supported desktop browsers. Direct calls have no bot tools or chat history.
 
 ## Build
 

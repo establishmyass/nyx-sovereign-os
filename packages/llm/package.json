@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/llm",
-  "version": "4.2.0",
+  "version": "5.0.0",
   "description": "Speaks with AI providers in the protocols of Anthropic, Google and OpenAI, and with addresses of the owner's own.",
   "type": "module",
   "license": "MIT",

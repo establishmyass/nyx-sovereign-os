@@ -68,6 +68,8 @@ public final class MainActivity extends Activity {
     /** Answers the page. It comes with the first message of each page. */
     private JavaScriptReplyProxy page;
     private boolean hasFailed;
+    private boolean visible;
+    private PermissionRequest pendingCapture;
     /** Runs after the owner decided about the microphone. */
     private java.util.function.Consumer<Boolean> afterMicrophone;
 
@@ -187,6 +189,17 @@ public final class MainActivity extends Activity {
             case "listened" -> ears.stop(message.optInt("id"), message.optBoolean("drop"));
             case "save" -> files.saveFromPage(message);
             case "settings" -> startActivity(new Intent(this, SettingsActivity.class));
+            case "voiceBrowser" -> {
+                // Never forward a session URL or a value supplied by a page to another app.
+                if (!visible || !isInFront || isFinishing()) return;
+                new AlertDialog.Builder(this)
+                    .setTitle(R.string.voice_browser)
+                    .setMessage(getString(R.string.voice_browser_about, server))
+                    .setNegativeButton(R.string.cancel, null)
+                    .setPositiveButton(R.string.voice_browser, (dialog, button) -> {
+                        if (visible && server.equals(prefs.server())) openOutside(server + "/");
+                    }).show();
+            }
             default -> { }
         }
     }
@@ -226,11 +239,14 @@ public final class MainActivity extends Activity {
     }
 
     private void withMicrophone(java.util.function.Consumer<Boolean> then) {
+        if (!visible || afterMicrophone != null || !Address.isOnServer(web.getUrl(), server)) {
+            then.accept(false);
+            return;
+        }
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             then.accept(true);
             return;
         }
-        if (afterMicrophone != null) afterMicrophone.accept(false);
         afterMicrophone = then;
         requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, ASK_MICROPHONE);
     }
@@ -249,7 +265,7 @@ public final class MainActivity extends Activity {
             if (!isAllowed && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO)) {
                 Toast.makeText(this, R.string.mic_denied, Toast.LENGTH_LONG).show();
             }
-            then.accept(isAllowed);
+            then.accept(isAllowed && visible && Address.isOnServer(web.getUrl(), server));
         }
     }
 
@@ -331,14 +347,22 @@ public final class MainActivity extends Activity {
         public void onPermissionRequest(PermissionRequest request) {
             boolean isMicrophone = request.getResources().length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
             String from = request.getOrigin().toString().replaceFirst("/$", "");
-            if (!isMicrophone || !server.equals(from)) {
+            if (!isMicrophone || !server.equals(from) || pendingCapture != null) {
                 request.deny();
                 return;
             }
+            pendingCapture = request;
             withMicrophone(isAllowed -> {
+                if (request != pendingCapture) return;
+                pendingCapture = null;
                 if (isAllowed) request.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE});
                 else request.deny();
             });
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (request == pendingCapture) pendingCapture = null;
         }
 
         @Override
@@ -368,6 +392,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        visible = true;
         if (web != null) web.onResume();
     }
 
@@ -387,7 +412,18 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        visible = false;
         if (web != null) {
+            if (afterMicrophone != null) {
+                java.util.function.Consumer<Boolean> then = afterMicrophone;
+                afterMicrophone = null;
+                then.accept(false);
+            }
+            ears.stopAll();
+            voice.stop();
+            if (Address.isOnServer(web.getUrl(), server)) {
+                web.evaluateJavascript("window.dispatchEvent(new Event('nyx:hidden'))", null);
+            }
             CookieManager.getInstance().flush();
             web.onPause();
         }

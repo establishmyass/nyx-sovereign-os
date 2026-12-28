@@ -15,6 +15,7 @@ export interface DocumentImport {
   readonly text: string
   readonly preview?: boolean
   readonly replaceId?: string
+  readonly allowSharedReplacement?: boolean
 }
 
 export interface DocumentResult {
@@ -23,7 +24,7 @@ export interface DocumentResult {
   readonly chunks: number
   readonly chunksStored: number
   readonly documentId?: string
-  readonly previous?: readonly { readonly documentId: string, readonly chunks: number, readonly beginning: string, readonly updatedAt: number }[]
+  readonly previous?: readonly { readonly documentId: string, readonly shared: boolean, readonly chunks: number, readonly beginning: string, readonly updatedAt: number }[]
 }
 
 export function splitDocument({ filename, text }: DocumentImport): { chars: number, chunks: string[] } {

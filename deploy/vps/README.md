@@ -27,7 +27,11 @@ Run `nyx link` to replace an expired link, or `nyx link --revoke` to invalidate 
 
 ### Updates and migration
 
-Run `nyx update` or repeat the one-line command. A running installation gets a [maintenance backup](#server-recovery) before an update. Save the recovery key separately. The installer tries to restore the earlier version when the new build or startup fails. Older installations that report local edits despite a clean checkout may need the one-line command once to update the installer itself. The service comes back after a reboot.
+Run `nyx update` or repeat the one-line command. **For the first upgrade from 4.2, use the current one-line command.** A local `nyx update` executes the installer already on your machine. The current installer checks for the data volume even if the app has stopped. It makes an encrypted [maintenance backup](#server-recovery) with the installed version and records the file's SHA-256 before changing the checkout. Keep the recovery key separately. Pause changes during the update.
+
+If startup fails after migration, the installer checks the pinned archive, stops writers and keeps a second encrypted copy of the newer state. It restores the pre-update data and workspace before restarting the earlier revision. The older app sees only the state at the first snapshot. Later changes belong to the second archive and require the newer version on a separate installation. If verification or recovery fails, the installer stops before running older code on migrated data. Check disk space and keep both archives.
+
+**Never point 4.2 at a 5.0 data directory.** Version 4.2 reads encrypted library files as ordinary text and lacks the new per-Bot access controls. For a manual downgrade, use the earlier version with its own pre-upgrade snapshot on an isolated installation. Keep the upgraded volumes private. Browser profiles, routing credentials and server-management pairing have separate recovery procedures.
 
 The one-line installer records `NYX_ENGINE=podman` on a fresh host. Existing Docker deployments, including unmarked `.env` files, continue using Docker. To request the legacy engine on a **new** VPS, set `NYX_ENGINE=docker` before `bash`. Changing the marker by hand can select an empty data store. There is no automatic in-place migration.
 
@@ -112,7 +116,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, workspace 
 
 ### Server recovery
 
-`nyx backup` and updates of a running server make encrypted maintenance archives in `deploy/vps/backups`. Manual Docker installs need `age` and `age-keygen` on the host. On Debian or Ubuntu run `sudo apt-get install age`. If the tools are missing the backup stops before pausing Nyx.
+`nyx backup` and updates of an existing data volume make encrypted maintenance archives in `deploy/vps/backups`. Manual Docker installs need `age` and `age-keygen` on the host. On Debian or Ubuntu run `sudo apt-get install age`. If the tools are missing the backup stops before pausing Nyx.
 
 - **Save the key separately.** The first backup creates `/root/.config/nyx/server.agekey` for a one-line install, including when you use `sudo`. A manual non-root `./sovereignctl backup` uses `~/.config/nyx/server.agekey` instead. Use the same account for maintenance. Store an offline copy of this key apart from the encrypted files. Losing the key means losing access to every archive it protects. An administrator with access to both can read the full archive.
 - **Keep the original.** The key directory has mode `700` and the file has mode `600`. The key stays outside the containers. The public recipient is recorded in `backups/.age-recipient`. If the key is missing or changed, new backups stop. Put the original key back before continuing.

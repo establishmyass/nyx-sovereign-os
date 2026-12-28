@@ -45,8 +45,8 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
   })
   const get = (path: string, handler: (url: URL, res: ServerResponse) => Promise<void> | void): Disposer => http.register({ kind: 'exact', method: 'GET', path, auth: 'required', handler: (_req, res, url) => handler(url, res) })
   const sharedUntil = (id: string): number => { const { until } = agent().library.shareOf(id); return until * 1000 > Date.now() ? until * 1000 : 0 }
-  const page = ({ id, title, kind, updatedAt, uses }: ArtifactRecord): object => ({ id, title, kind, updatedAt, uses, sharedUntil: sharedUntil(id) })
-  const tracker = ({ id, title, columns, updatedAt, rowCount }: TrackerRecord): object => ({ id, title, kind: 'tracker', columns, updatedAt, rowCount, sharedUntil: sharedUntil(id) })
+  const page = ({ id, title, kind, updatedAt, uses, ownerBot }: ArtifactRecord): object => ({ id, title, kind, updatedAt, uses, ownerBot, sharedUntil: sharedUntil(id) })
+  const tracker = ({ id, title, columns, updatedAt, rowCount, ownerBot }: TrackerRecord): object => ({ id, title, kind: 'tracker', columns, updatedAt, rowCount, ownerBot, sharedUntil: sharedUntil(id) })
   const known = (body: JsonBody): string => {
     const id = text(body.id)
     if (agent().library.getPage(id) === undefined && agent().library.getTracker(id) === undefined) throw new RequestError('This is gone.', 404)

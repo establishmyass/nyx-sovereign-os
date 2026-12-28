@@ -47,7 +47,17 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
 {
   echo "Apps for your own Nyx server. See the [desktop installation guide]($at/apps/desktop/README.md)."
   echo
-  if [ "$GITHUB_REF_NAME" = v4.2.0 ]; then
+  if [ "$GITHUB_REF_NAME" = v5.0.0 ]; then
+    echo '## What changed in 5.0'
+    echo
+    echo '- Review completed work, check file receipts, request revisions and recover interrupted jobs.'
+    echo '- Review bot-specific memories, expiring decisions and proposed lessons before keeping them.'
+    echo '- Set model destinations, inspect estimated costs per successful task and limit what is sent.'
+    echo '- Configure optional real-time audio with explicit, revocable screen sharing.'
+    echo
+    echo "Read the [migration and rollback notes]($at/docs/5.0.md) before switching versions."
+    echo
+  elif [ "$GITHUB_REF_NAME" = v4.2.0 ]; then
     echo '## What changed in 4.2'
     echo
     echo '- Open a bot in the sidebar to resume its conversation. Bots have separate browser profiles, saved logins and optional network routes.'
@@ -81,7 +91,12 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   echo 'The desktop packages have no publisher signatures. Your system may warn you or block installation.'
   echo 'To verify your downloads, save `SHA256SUMS.txt` in the same folder and run `sha256sum --check --ignore-missing SHA256SUMS.txt`.'
   echo
-  echo "You can also [build them yourself]($at/apps/desktop/README.md). Your server gets newer with \`nyx update\`."
+  echo "You can also [build them yourself]($at/apps/desktop/README.md)."
+  if [ "$GITHUB_REF_NAME" = v5.0.0 ]; then
+    echo 'Upgrading from 4.2 requires a backup and the new 5.0 installer. The old updater lacks the new rollback checks.'
+  else
+    echo 'Run `nyx update` to update your server.'
+  fi
 } > "$notes"
 
 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Nyx ${GITHUB_REF_NAME#v}" --notes-file "$notes" -- "${assets[@]}" SHA256SUMS.txt

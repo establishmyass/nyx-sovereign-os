@@ -52,11 +52,15 @@ async function saveDocument(file) {
         h('label.row', {}, h('input', { type: 'radio', name: 'replaceId', value: '', checked: true }), h('span.main', {}, 'Add a separate copy')),
         info.previous.map((/** @type {any} */ item) => h('label.row', {},
           h('input', { type: 'radio', name: 'replaceId', value: item.documentId }),
-          h('span.main', {}, h('b', {}, 'Replace this copy'), h('small', {}, when(item.updatedAt), ' · ', item.documentId.slice(0, 8)),
+          h('span.main', {}, h('b', {}, item.shared ? 'Replace and share with all bots' : 'Replace this copy'), h('small', {}, when(item.updatedAt), ' · ', item.documentId.slice(0, 8)),
             h('span', { dir: 'auto' }, item.beginning))))),
     ],
     action: 'Import',
-    submit: form => call('/api/memories/document', { ...data, replaceId: form.get('replaceId') }),
+    submit: form => {
+      const replaceId = form.get('replaceId')
+      const allowSharedReplacement = info.previous.some((/** @type {any} */ item) => item.documentId === replaceId && item.shared)
+      return call('/api/memories/document', { ...data, replaceId, allowSharedReplacement })
+    },
   })
 }
 
@@ -165,7 +169,7 @@ export function memorySide() {
 
   /** Who knows it, when there are helpers to choose from. @param {any} memory */
   const whoKnows = (memory) => {
-    const scope = memory?.scope ?? 'shared'
+    const scope = memory?.scope ?? 'private:primary'
     const options = [['shared', t('Everybody')], ...tree.family.map((/** @type {any} */ { id, name }) => [`private:${id}`, t(`Only ${name}`)])]
     if (!options.some(([id]) => id === scope)) options.push([scope, t(`Only ${scope.replace(/^\w+:/, '').split('+').map((/** @type {string} */ id) => tree.family.find((/** @type {any} */ one) => one.id === id)?.name ?? id).join(', ')}`)])
     return tree.family.length < 2 && scope === 'shared' ? '' : h('select', { name: 'scope', 'aria-label': 'Who knows it' }, options.map(([id, label]) => h('option', { value: id, selected: id === scope }, label)))

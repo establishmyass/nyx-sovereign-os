@@ -7,7 +7,7 @@
 import { MACHINE_CHATS, toolToJsonSchema, type NyxTool, type NyxToolSchema } from '@nyx-os/kernel'
 import { countText, type LlmMessage, type LlmStreamRequest } from '@nyx-os/llm'
 import { isFromPlugin } from '../abilities.ts'
-import type { ContextRow } from '../context.ts'
+import { sourceKindsOf, type ContextRow } from '../context.ts'
 import { assertWithinBudget } from '../helpers.ts'
 import { ownerTime } from '../owner-time.ts'
 import type { AgentParts, Route } from '../parts.ts'
@@ -40,6 +40,7 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   return {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
     route: seeing,
+    sourceKinds: sourceKindsOf(rows),
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(effort === undefined ? {} : { reasoningEffort: effort }),
     messages: withLastStepNote(turn, repairToolTranscript(toLlmMessages(rows, turn, whoWrote(parts, turn), parts.store.notes.told(turn.session.id).at))),

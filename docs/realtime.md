@@ -1,0 +1,54 @@
+# Direct voice calls
+
+A **Voice task** continues the current bot conversation. It uses transcription, the chat model and speech synthesis. It can use the bot's tools, ask for approval and work with a paired computer.
+
+A **Direct call** starts a separate speech-to-speech conversation over WebRTC. Use it to talk through an idea or ask about a screen you choose to share. The direct voice model has no Nyx tools, bot history or saved memory. It cannot operate your computer, approve actions or continue a running task. Choosing a paired computer always starts a voice task.
+
+## Set up a direct call
+
+1. Open **Settings → Voice → Direct call service**. Use a trusted self-hosted or hosted service compatible with the OpenAI Realtime calls API.
+2. Enter the **base URL** such as `https://voice.example.org/v1`. The server adds `/realtime/calls`. Use HTTPS. HTTP works only on loopback, and `localhost` on a VPS refers to the server environment. Your device must also be able to reach the service's WebRTC media endpoint.
+3. Enter the service's **model** and **voice ID**. For a service that offers them, example IDs are `gpt-realtime` and `marin`. Enter the dedicated **service key** separately if required. Changing the address clears its saved key. Clearing the address disables direct calls.
+4. Tap the phone in a chat. Check the displayed service and model, then choose **Direct call**. Each call needs a fresh choice. Use **Mute**, **Interrupt reply** or **Hang up** whenever needed. A provider with automatic turn detection can stop its reply when you speak over it.
+
+A direct call sends your device IP and microphone audio to the chosen service. The device connects directly, outside the server proxy and chat provider rules. This may incur separate charges. A hard spending limit blocks direct calls because Nyx cannot meter the peer connection. Use a voice task if you need chat routing, approvals or tools.
+
+Nyx keeps the captions only in the call window. It saves no recording, chat entry or screenshot from the call. Check the service's retention terms before sharing. A provider can retain content it has received.
+
+## Share an image
+
+In a supported desktop browser, choose **Preview screen**. Select a window or tab using the browser's picker. Hide anything private. The preview stays on the device. You can tap the preview to mark a point.
+
+- **Send one image** sends the current frame and stops capture. Ask your question aloud.
+- **Share every 4 seconds** sends up to 15 still images over one minute. Each image includes the entire selected area. A marker highlights a point and does not crop the image.
+- **Stop sharing** releases the capture. Muting the microphone leaves the separate image permission active. Ending the call stops both.
+
+Images require a service that accepts `input_image`. The client sends a resized JPEG, up to 1280 pixels on the long edge and within the negotiated message size. No display video or system audio track is added. A stopped or muted screen track ends sharing.
+
+The Android and desktop apps allow microphone access only. Choose **Open in browser** from the call menu and confirm the server address in the native prompt to use a separate browser session. The app opens the public server origin alone. Sign in there and start a new call. Screen capture support varies by browser and operating system.
+
+Leaving the tab, hiding the app, losing the connection or reaching 15 minutes ends the direct call. The client periodically checks its sign-in, destination and budget policy. Revocation takes effect on the next check, normally within 15 seconds plus the request timeout. This check and the time limit run in the client. Use service-side quotas and access controls for enforcement by the provider.
+
+## Server configuration
+
+The settings screen stores the service configuration in the vault. Alternatively, set the following together on the server. A server-managed configuration is read-only in the app.
+
+| Variable | Purpose |
+| --- | --- |
+| `NYX_REALTIME_URL` | Service base URL |
+| `NYX_REALTIME_MODEL` | Speech-to-speech model ID |
+| `NYX_REALTIME_VOICE` | Voice ID |
+| `NYX_REALTIME_API_KEY` | Optional, dedicated bearer credential |
+| `NYX_REALTIME_API_KEY_URL` | Exact copy of `NYX_REALTIME_URL` when using a key |
+
+Keep credentials out of URLs. Nyx sends the key only when its binding matches the destination and both settings come from the same source. It never substitutes the chat, transcription or synthesis key. Provider redirects are refused.
+
+The browser posts its offer to the authenticated Nyx server. Nyx removes device ICE candidates and interface addresses, then sends a multipart `sdp` and `session` request to the configured service. The service returns an `application/sdp` answer with DTLS audio and a data channel. It must include a reachable numeric ICE candidate. Private candidates need an explicitly matching IP in the configured URL. Some managed networks block peer traffic. Nyx adds no external STUN or TURN service. If negotiation fails, check the provider, protocol and network, or choose **Voice task**. Nyx never automatically transfers a direct call to another service.
+
+## Verification
+
+Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/voice-routes.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions and event parsing.
+
+After building the server, run `node scripts/check-screens/check.mjs chromium /tmp/nyx-voice 33-voice,34-realtime,79-voice-task` for browser coverage. It uses a local speech server, generated sound and screen patterns, native browser SDP and a simulated data channel. This verifies the interface and signaling on systems without working ICE. It does not certify provider connectivity, speech quality or hardware support.
+
+For a real local WebRTC connection on Linux, install the desktop dependencies and run `xvfb-run -a apps/desktop/node_modules/electron/dist/electron apps/desktop/tests/realtime.mjs`. The isolated desktop test uses a pair of native peers on loopback, verifies nonzero received audio energy on both ends, sends a JPEG over SCTP and checks that peer loss, offline status and a stopped Nyx server each end capture. It uses generated tones and images without an external model or STUN service.

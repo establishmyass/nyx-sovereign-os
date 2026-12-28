@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -115,14 +116,23 @@ describe('an update on the server', () => {
     writeFileSync(fakeCtl, `#!/usr/bin/env bash\necho "$*" >> "${logFile}"\n`)
     chmodSync(fakeCtl, 0o755)
 
-    const script = INSTALL.replace(/\nnyx_main\n$/, `\nset -euo pipefail\nnyx_rollback "${fakeCtl}" "${before}" "${backupFile}" yes\n`)
+    const digest = createHash('sha256').update('saved-data').digest('hex')
+    const script = INSTALL.replace(/\nnyx_main\n$/, `\nset -euo pipefail\nbackup_sha="${digest}"\nnyx_rollback "${fakeCtl}" "${before}" "${backupFile}" yes\n`)
+    // Do not start an old binary on 5.0 state if the pre-upgrade archive changed.
+    writeFileSync(backupFile, 'changed-data')
+    const rejected = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server } })
+    expect(rejected.status).not.toBe(0)
+    expect(rejected.stdout + rejected.stderr).toContain('missing or changed')
+    expect(existsSync(logFile)).toBe(false)
+    expect(isNewest()).toBe(true)
+    writeFileSync(backupFile, 'saved-data')
     const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server } })
     expect(status).not.toBe(0)
     expect(stdout + stderr).toContain('returned to the previous version')
     expect(git(server, 'rev-parse', 'HEAD')).toBe(before)
     expect(readFileSync(join(server, 'app.js'), 'utf8')).toBe('one\n')
     expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
-      `restore ${backupFile}`,
+      `restore-update ${backupFile} ${digest}`,
       'build',
       'start',
     ])

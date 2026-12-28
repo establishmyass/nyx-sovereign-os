@@ -136,7 +136,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     }),
     defineTool({
       name: 'data_query',
-      description: 'Ask a question in SQL about a SQLite, CSV or JSON file, or about rows that you pass. It only reads. An Excel file has to become a CSV file first.',
+      description: 'Ask a question in SQL about a SQLite, CSV or JSON file, or about rows that you pass. It only reads. For arithmetic, pass a SELECT expression without a table or file. An Excel file has to become a CSV file first.',
       parameters: {
         sql: { type: 'string', required: true, description: 'One SELECT. Any name of the table works, except for SQLite. In names of columns a space or sign becomes _.' },
         filePath: { type: 'string' },

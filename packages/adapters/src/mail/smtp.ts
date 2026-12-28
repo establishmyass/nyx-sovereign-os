@@ -18,10 +18,14 @@ export class SmtpError extends NotSentError {
 
 async function answer(wire: Wire): Promise<{ readonly code: number, readonly lines: readonly string[] }> {
   const lines: string[] = []
+  let code: number | undefined
   for (;;) {
     const line = (await wire.readLine()).toString('utf8')
+    if (!/^\d{3}(?:[ -]|$)/.test(line) || lines.length >= 256) throw new Error('Malformed SMTP response.')
+    code ??= Number(line.slice(0, 3))
+    if (Number(line.slice(0, 3)) !== code) throw new Error('Inconsistent SMTP status.')
     lines.push(line.slice(4))
-    if (line[3] !== '-') return { code: Number(line.slice(0, 3)), lines }
+    if (line[3] !== '-') return { code, lines }
   }
 }
 
@@ -89,7 +93,12 @@ export async function sendMail(address: ServerAddress, who: MailSignIn, mail: Ou
     // A wrong "it broke" would make the owner send it twice.
     wire.timeoutMs = FOR_A_WHOLE_MAIL
     wire.write(Buffer.from(body, 'latin1'))
-    await ask(wire, '\r\n.', 2).catch((error: unknown) => { throw error instanceof SmtpError ? error : new MaybeSentError(address.host) })
+    // Only an unambiguous final 250 acknowledges this DATA, never a continuation or malformed status.
+    wire.write('\r\n.\r\n')
+    const { code, lines } = await answer(wire).catch(() => { throw new MaybeSentError(address.host) })
+    if (code >= 400 && code < 600) throw new SmtpError(code, lines.join(' ').slice(0, 400))
+    if (code !== 250) throw new MaybeSentError(address.host)
+    mail.onAccepted?.()
     wire.timeoutMs = 5000
     await ask(wire, 'QUIT', 2).catch(() => undefined)
   } finally {

@@ -34,6 +34,8 @@ Web pages on Android get alerts through Google's push service. Android gives tha
 
 ## How it stays safe
 
+- The microphone needs Android permission and a visible page on the configured server. Hiding the app ends voice calls. For optional [direct voice calls](../../docs/realtime.md), **Open in browser** asks before opening only the server address. Sign in there separately. Screen preview requires a supported desktop browser.
+
 - Only the owner's own server opens in the app. Every other link opens in the browser, and only when you tap it.
 - Only the page of that one address gets what the app adds. Frames inside the page and other sites get nothing (`WebViewCompat.addWebMessageListener` with one allowed origin).
 - No connection without encryption, and only certificates that Android itself trusts (`res/xml/only_https.xml`).

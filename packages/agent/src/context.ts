@@ -8,7 +8,7 @@
  * @module @nyx-os/agent/context
  */
 
-import { countText, profileOf, type LlmAttachment, type LlmToolCall, type ModelProfile } from '@nyx-os/llm'
+import { countText, profileOf, type LlmAttachment, type LlmStreamRequest, type LlmToolCall, type ModelProfile } from '@nyx-os/llm'
 import type { ContextNote, Part } from './context-notes.ts'
 import type { StoredMessageRecord } from './session-store.ts'
 import { filePart, ownPart } from './turn/files.ts'
@@ -16,6 +16,19 @@ import { filePart, ownPart } from './turn/files.ts'
 /** A message as she reads it, or a note in the place of several. */
 export interface ContextRow extends StoredMessageRecord {
   readonly note?: ContextNote
+  /** A middle cut can remove the document heading while leaving the document's tail. */
+  readonly clippedDocument?: boolean
+}
+
+/** Preserve source types before turning a set of rows into a single prompt or repairing a tool transcript. */
+export function sourceKindsOf(rows: readonly ContextRow[]): NonNullable<LlmStreamRequest['sourceKinds']> {
+  const kinds = new Set<'tool' | LlmAttachment['kind']>()
+  for (const row of rows) {
+    if (row.role === 'tool') kinds.add('tool')
+    if (row.clippedDocument || row.content.includes('[Attached Document: ')) kinds.add('document')
+    for (const attachment of row.attachments ?? []) kinds.add(attachment.kind)
+  }
+  return [...kinds]
 }
 
 /** After making room, this share of it is still in use, so that the next time is far away. */
@@ -70,6 +83,12 @@ function cut(text: string, { head, tail }: { readonly head: number, readonly tai
   return `${text.slice(0, head)}\n[… ${text.length - head - tail} characters left out${id === undefined ? '' : `. #${id} has all of it`} …]\n${tail === 0 ? '' : text.slice(-tail)}`.toWellFormed()
 }
 
+function clipRow(row: ContextRow, size: { readonly head: number, readonly tail: number }, id?: number): ContextRow {
+  const content = cut(row.content, size, id)
+  if (content === row.content) return row
+  return { ...row, content, ...(row.content.includes('[Attached Document: ') && !content.includes('[Attached Document: ') ? { clippedDocument: true } : {}) }
+}
+
 /** The long texts in the arguments of a call. A list keeps its first items. */
 function cutArguments(value: unknown, size: { readonly head: number, readonly tail: number }, id?: number): unknown {
   if (typeof value === 'string') return cut(value, size, id)
@@ -121,7 +140,7 @@ export function trimOldTurns(rows: readonly ContextRow[], canOpen = false): Cont
     const seen = index >= (row.role === 'tool' ? framesFrom : picturesFrom) ? row : withoutPictures(row, canOpen)
     if (index >= current) return seen
     const id = canOpen ? row.id : undefined
-    if (seen.role === 'tool') return seen.content.length > OLD.head + OLD.tail + 1000 ? { ...seen, content: cut(seen.content, OLD, id) } : seen
+    if (seen.role === 'tool') return seen.content.length > OLD.head + OLD.tail + 1000 ? clipRow(seen, OLD, id) : seen
     return seen.toolCalls.length === 0 ? seen : { ...seen, toolCalls: cutCalls(seen.toolCalls, OLD, id) }
   })
 }
@@ -129,7 +148,7 @@ export function trimOldTurns(rows: readonly ContextRow[], canOpen = false): Cont
 /** The words of both sides stay. What goes is the middle of results, of arguments and of attached files, and old thinking. */
 function shorter(row: ContextRow, canOpen: boolean): ContextRow {
   const id = canOpen ? row.id : undefined
-  if (row.role === 'tool') return withoutPictures({ ...row, content: cut(row.content, SHORT, id) }, canOpen)
+  if (row.role === 'tool') return withoutPictures(clipRow(row, SHORT, id), canOpen)
   if (row.role === 'user') return { ...row, content: ownPart(row.content) + cut(filePart(row.content), SHORT, id), ...(row.context === undefined ? {} : { context: cut(row.context, SHORT) }) }
   // What a provider sealed in this turn belongs to the answer and its calls as they were. They go back unchanged, or as a whole into a note.
   return row.providerParts === undefined ? { ...row, thinking: '', toolCalls: cutCalls(row.toolCalls, SHORT, id) } : row
@@ -232,7 +251,7 @@ export function cap(row: ContextRow, chars: number | undefined, canOpen = false)
   if (chars === undefined) return row
   const size = { head: Math.floor(chars * 0.75), tail: Math.floor(chars * 0.25) }
   const id = canOpen ? row.id : undefined
-  return { ...row, content: cut(row.content, size, id), thinking: cut(row.thinking, size), toolCalls: cutCalls(row.toolCalls, size, id), ...(row.context === undefined ? {} : { context: cut(row.context, size) }) }
+  return { ...clipRow(row, size, id), thinking: cut(row.thinking, size), toolCalls: cutCalls(row.toolCalls, size, id), ...(row.context === undefined ? {} : { context: cut(row.context, size) }) }
 }
 
 /** How many characters of the longest messages she may read, so that everything takes no more than `goal`. */
@@ -300,8 +319,9 @@ export const renderOldNotes = (notes: readonly ContextNote[]): string => notes.m
 
 /** Notes without a model, for when it can't be reached: how each message began. */
 export function roughNotes(part: readonly ContextRow[]): string {
-  return part.filter(row => row.role !== 'tool' && row.content.trim() !== '').slice(-60)
-    .map(row => `- #${row.id} ${row.role === 'user' ? 'Owner' : 'You'}: ${row.content.replace(/\s+/g, ' ').trim().slice(0, 240).toWellFormed()}`).join('\n')
+  // Failure can mean the owner forbade this material. Avoid carrying it into a later request as plain text.
+  return part.filter(row => row.role !== 'tool' && !row.clippedDocument && ownPart(row.content).trim() !== '').slice(-60)
+    .map(row => `- #${row.id} ${row.role === 'user' ? 'Owner' : 'You'}: ${ownPart(row.content).replace(/\s+/g, ' ').trim().slice(0, 240).toWellFormed()}`).join('\n')
 }
 
 function presentNote({ parts, text }: ContextNote, opener: string | undefined): string {

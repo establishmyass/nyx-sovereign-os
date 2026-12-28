@@ -58,6 +58,55 @@ describe.skipIf(process.platform !== 'linux')('the one-line setup guide', () => 
     expect(readFileSync(envFile(), 'utf8')).toBe(saved)
   })
 
+  function updateFixture(): void {
+    writeFileSync(join(folder, 'deploy/vps/sovereignctl'), `set -eu
+echo "$1" >> steps
+case "$1" in
+  has-data) exit "\${PROBE:-0}" ;;
+  backup)
+    mkdir -p deploy/vps/backups
+    out="$NYX_DIR/deploy/vps/backups/sovereign-backup-sample.tar.gz.age"
+    (umask 077; echo saved > "$out")
+    if [ "\${BAD:-}" = yes ]; then chmod 644 "$out"; fi
+    echo "Backup created: $out" ;;
+  restore-update)
+    test "$3  -" = "$(sha256sum <"$2")"
+    exit "\${RESTORE:-0}" ;;
+esac`)
+  }
+  const update = `control="$NYX_DIR/deploy/vps/sovereignctl"
+prev_commit="previous"
+backup_file=""
+backup_sha=""
+docker() { [ "$1" = volume ] || return 2; echo sovereign_sovereign_data; }
+git() { echo reset >> steps; }
+nyx_checkpoint "$control"`
+  const rollback = 'nyx_rollback "$control" "$prev_commit" "$backup_file" yes'
+
+  it.each(['docker', 'podman'])('pins even a stopped %s volume, then restores it before switching revisions', engine => {
+    updateFixture()
+    const result = run(update + '\n' + rollback, { NYX_ENGINE: engine })
+    expect(result.status).toBe(1) // The attempted update failed. Service recovery succeeded.
+    expect(result.out).toContain('returned to the previous version')
+    expect(readFileSync(join(folder, 'steps'), 'utf8')).toBe(
+      (engine === 'podman' ? 'has-data\n' : '') + 'backup\nrestore-update\nreset\nbuild\nstart\n')
+  })
+
+  it.each([
+    { reason: 'an unsafe snapshot', bad: 'yes' },
+    { reason: 'changed bytes', replace: true },
+    { reason: 'a failed restore', restore: '1' },
+    { reason: 'an unreadable volume', probe: '2' },
+    { reason: 'no pre-upgrade data snapshot', probe: '1' },
+  ])('never boots the old binary when there is $reason', options => {
+    updateFixture()
+    const result = run([update, options.replace ? 'echo changed > "$backup_file"' : '', rollback].join('\n'), {
+      NYX_ENGINE: 'podman', BAD: options.bad ?? '', RESTORE: options.restore ?? '0', PROBE: options.probe ?? '0',
+    })
+    expect(result.status, result.out).toBe(1)
+    expect(readFileSync(join(folder, 'steps'), 'utf8')).not.toMatch(/reset|build|start/)
+  })
+
   it('keeps an unmarked Docker deployment intact, even if Podman is available', () => {
     writeFileSync(envFile(), 'SOVEREIGN_DOMAIN=existing.test\n')
     expect(run('nyx_runtime; nyx_make_env; echo "$NYX_ENGINE"')).toEqual({ status: 0, out: 'docker\n' })

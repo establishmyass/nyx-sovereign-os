@@ -216,27 +216,46 @@ export class CredentialsVault {
     return this.secrets.delete(name.trim())
   }
 
-  private sealingKey(purpose: string, key: Buffer = this.masterKey): Buffer {
+  private static sealingKey(purpose: string, key: Buffer): Buffer {
     return Buffer.from(hkdfSync('sha256', key, 'nyx-seal-v1', purpose, 32))
   }
 
   /** Encrypt a value that another store keeps. It opens only with this vault's key and the same purpose. */
   seal(value: string, purpose: string): string {
+    return this.sealBytes(Buffer.from(value, 'utf8'), purpose).toString('base64url')
+  }
+
+  /** The same authenticated envelope without base64 expansion for binary stores. */
+  sealBytes(value: Buffer, purpose: string): Buffer {
     const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', this.sealingKey(purpose), iv)
-    const body = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
-    return Buffer.concat([iv, cipher.getAuthTag(), body]).toString('base64url')
+    const cipher = createCipheriv('aes-256-gcm', CredentialsVault.sealingKey(purpose, this.masterKey), iv)
+    const body = Buffer.concat([cipher.update(value), cipher.final()])
+    return Buffer.concat([iv, cipher.getAuthTag(), body])
   }
 
   /** Open a value from `seal`. Returns `undefined` when the key or the purpose is another one. */
   unseal(sealed: string, purpose: string): string | undefined {
+    return CredentialsVault.unsealWith(sealed, purpose, [this.masterKey, ...this.otherKeys])
+  }
+
+  /** Verify portable backup fields without creating a vault or writing a key into either home. */
+  static unsealWith(sealed: string, purpose: string, keys: readonly Buffer[]): string | undefined {
     const raw = Buffer.from(sealed, 'base64url')
+    if (raw.toString('base64url') !== sealed) return undefined
+    return CredentialsVault.openBytes(raw, purpose, keys)?.toString('utf8')
+  }
+
+  unsealBytes(raw: Buffer, purpose: string): Buffer | undefined {
+    return CredentialsVault.openBytes(raw, purpose, [this.masterKey, ...this.otherKeys])
+  }
+
+  private static openBytes(raw: Buffer, purpose: string, keys: readonly Buffer[]): Buffer | undefined {
     if (raw.length < 28) return undefined
-    for (const key of [this.masterKey, ...this.otherKeys]) {
+    for (const key of keys) {
       try {
-        const decipher = createDecipheriv('aes-256-gcm', this.sealingKey(purpose, key), raw.subarray(0, 12))
+        const decipher = createDecipheriv('aes-256-gcm', CredentialsVault.sealingKey(purpose, key), raw.subarray(0, 12))
         decipher.setAuthTag(raw.subarray(12, 28))
-        return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8')
+        return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()])
       } catch { /* Maybe another key opens it. */ }
     }
     return undefined

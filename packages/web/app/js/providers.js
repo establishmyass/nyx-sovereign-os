@@ -16,7 +16,7 @@ const choice = (id, label, options, value) => h('div', {}, h('label', { for: id 
 const THINKS = { '': 'As usual', low: 'Short', medium: 'Medium', high: 'Long', max: 'Maximum' }
 
 /** @param {() => boolean} isClosed */
-export function providersPage(isClosed) {
+export function providersPage(isClosed, privacyOnly = false) {
   const body = h('div.stack')
   /** @type {any} */
   let data
@@ -117,7 +117,65 @@ export function providersPage(isClosed) {
     }, { danger: true }],
   ] })
 
+  async function privacy() {
+    const previous = data.privacy
+    const check = (/** @type {string} */ id, /** @type {string} */ title) => h('label', {},
+      h('input', { type: 'checkbox', name: id, checked: previous[id] }), ' ', title)
+    const saved = await ask({
+      title: 'Model privacy',
+      about: 'Covers requests through the model gateway, including fallback and Gemini transcription. Direct voice services, search, plugins and coding agents have separate connections.',
+      fields: [check('restricted', 'Allow only the following origins'),
+        h('label', { for: 'origins' }, 'One origin per line. An empty list in restricted mode stops inference.'),
+        h('textarea', { id: 'origins', name: 'origins', rows: 4, dir: 'ltr', spellcheck: 'false', placeholder: 'https://api.deepseek.com', value: previous.origins.join('\n') }),
+        check('noAttachments', 'Block requests with attached files'),
+        check('noToolResults', 'Block requests containing tool responses'),
+        h('p.note', {}, 'These filters use message types. Pasted text and summaries can still include private information.')],
+      action: 'Save',
+      submit: form => call('/api/models/privacy', { previous, policy: {
+        restricted: form.has('restricted'), noAttachments: form.has('noAttachments'), noToolResults: form.has('noToolResults'),
+        origins: String(form.get('origins')).split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+      } }),
+    })
+    if (saved) await refresh()
+  }
+
+  /** @param {any} item */
+  function modelStats(item) {
+    const average = item.successful ? '$' + (item.totalUsd / item.successful).toFixed(5) : '—'
+    return row({ title: named(item.route), value: average, sub: h('small', {}, item.kind, ' · ', item.effort, ' · ', item.successful + '/' + item.judged, ' · ', item.avgMs + ' ms') })
+  }
+
   function show() {
+    if (privacyOnly) {
+      body.replaceChildren(
+      group('Model privacy', [
+        row({ title: 'Allowed destinations and content', onclick: privacy, sub: data.privacy?.restricted ? 'Restricted' : 'Configured providers' }),
+        switchRow({title:'Keep model request history', on:data.recordOrigins, change:async enabled => {
+          await call('/api/models/history', {previous:data.recordOrigins, enabled})
+          await refresh()
+        }}),
+        data.activity?.attempts.length ? row({title:'Clear request history', onclick:async () => {
+          const cleared = await ask({ title:'Clear request history', about:'Clears this list and the model destination addresses in chat details. Security logs and cost records stay available.', action:'Clear', danger:true, submit:()=>call('/api/models/history',{clear:true}) })
+          if (cleared) await refresh()
+        }}) : '',
+        h('details.model-audit', {}, h('summary', {}, 'Request history'), data.activity?.attempts.length
+          ? data.activity.attempts.map((/** @type {any} */ item) => row({
+            title: named(item.origin), value: String(item.requests), sub: h('small', {}, item.blocked ? 'Blocked' : 'Attempted', ' · ', item.kinds.join(', '), ' · ', when(item.last)),
+          })) : nothing('No model requests yet.')),
+      ], { note: 'Up to 4,096 recent attempts over 30 days. No request text is kept here.' }),
+      group('Local data', [
+        row({title:'Saved keys',href:'/settings?page=keys'}),
+        row({title:'Memory',href:'/memory'}),
+        row({title:'Backups',href:'/settings?page=backups'}),
+      ], {note:'Vault encryption covers saved secrets, attachment originals and library page contents. Protect chat databases, workspace files and browser profiles with disk encryption.'}),
+      group('Other connections', [
+        row({title:'Voice',href:'/settings?page=voice'}),
+        row({title:'Connections',href:'/connections'}),
+        row({title:'Network and proxies',href:'/settings?page=way-out'}),
+        row({title:'Signed-in devices',href:'/settings?page=devices'}),
+      ]))
+      return
+    }
     const added = data.providers.filter((/** @type {any} */ item) => item.configured && !item.isUsual)
     body.replaceChildren(
       data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'After too many requests, or when an account is empty, Nyx leaves a provider alone for a while and uses another one.' }),
@@ -125,7 +183,9 @@ export function providersPage(isClosed) {
         ...data.work.map((/** @type {any} */ work) => row({ title: work.label, sub: h('small', { dir: 'auto' }, work.provider), value: named(work.model), onclick: () => chooseProvider(work) })),
         row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
       ], { note: 'Fast, Mixed and Best on the page before set these for you. A change here counts for one kind of work.' }),
+      group('Model privacy', [row({ title:'Privacy center', href:'/settings?page=privacy' })]),
       group('Which model is enough', [
+        data.activity?.models.length ? h('details.model-audit', {}, h('summary', {}, 'Estimated cost per successful run'), h('p.note', {}, 'Includes failed attempts. Success is inferred from reviews and user feedback over 30 days.'), data.activity.models.map(modelStats)) : '',
         switchRow({ title: 'Automatic routing', on: data.learns, change: on => call('/api/models/learns', { on }) }),
         ...data.lately.map((/** @type {any} */ item) => row({ title: item.work, sub: h('small', {}, named(item.model), ' · ', THINKS[item.effort] ?? item.effort, ' · ', when(item.at), h('br'), item.why) })),
       ], { note: 'Nyx sees how often a second look was content with the work. When a cheaper model or shorter thinking is good enough, Nyx uses that, and when one falls short, the strong model steps in. Nyx rarely tries something out, never with money, messages or a deadline, and never where you chose the model yourself.' }),

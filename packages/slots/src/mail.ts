@@ -80,6 +80,8 @@ export interface OutgoingMail {
   readonly from: string
   readonly to: readonly string[]
   readonly raw: Buffer
+  /** Trusted transport hook immediately after final acceptance, before logout or filing a copy. */
+  readonly onAccepted?: () => void
 }
 
 export interface MailWay extends SlotMaker {

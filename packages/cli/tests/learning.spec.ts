@@ -35,6 +35,56 @@ describe('learning from real work', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('requires a real failed tool step and the exact supporting text, and records decisions separately', async () => {
+    const proposal = (quote: string) => ({ name: 'memory_learn', arguments: { from: 'mistake', quote, fits: 'table export', rule: 'Check table names first.' } })
+    await boot([
+      { toolCalls: [{ name: 'memory_remember', arguments: { content: 'Report export failed' } }] },
+      { toolCalls: [proposal('Report export failed')] },
+      { toolCalls: [{ name: 'memory_remember', arguments: { content: 'Export the March table', category: 'knowledge', replaces: 'absent-table' } }] },
+      { toolCalls: [proposal('There is no memory "absent-table"')] },
+      { content: 'Could not find the prior table.' },
+      { toolCalls: [{ name: 'memory_learn', arguments: { from: 'decision', quote: 'monthly reports use UTC', rule: 'Use UTC for reports.' } }] },
+      { content: 'Noted.' },
+    ])
+    await say('app-1', 'Remember the report export failed. Check the previous table.')
+    expect(last(2)).toContain('No step in this chat says that')
+    expect(last(4)).toContain('"proposed":true')
+    expect((await get('/api/learned')).review).toMatchObject([{ trial: 'proposal', chat: 'app-1', quote: 'There is no memory "absent-table"' }])
+    await say('app-2', 'We have decided monthly reports use UTC')
+    expect((await get('/api/learned')).rules).toMatchObject([{ from: 'decision', quote: 'monthly reports use UTC', onlyFor: ['Nyx'], validUntil: expect.any(Number) }])
+  })
+
+  it('evaluates a failure locally, runs a single reviewed trial and requires a separate owner decision', async () => {
+    await boot([{ content: 'Done' }, { content: 'Ready' }, { content: 'Exported' }])
+    const rule = 'Measure column widths before export.'
+    const { id } = os.memory.learned.propose({ rule, from: 'mistake', quote: 'table overflow', fits: 'table layout', sessionId: 'app-0' })
+    const review = (action: string, revision: number, negative = 'prepare a meal'): Promise<any> =>
+      post('/api/learned/review', { id, revision, action, positive: 'check table layout', negative })
+    const { rules, review: [proposal] } = await get('/api/learned')
+    expect(rules).toEqual([])
+    expect(proposal).toMatchObject({ trial: 'proposal', isOn: false, quote: 'table overflow', onlyFor: ['Nyx'] })
+    expect(await post('/api/learned/switch', { id, on: true })).toMatchObject({ ok: false })
+    expect(await review('try', proposal.revision, 'another table layout')).toMatchObject({ ok: false })
+    expect(await review('evaluate', proposal.revision)).toMatchObject({ matchesTask: true, excludesOther: true })
+    const { item: trial } = await review('try', proposal.revision)
+    expect(trial).toMatchObject({ trial: 'armed' })
+    expect(await review('keep', trial.revision)).toMatchObject({ ok: false })
+    expect(await review('discard', proposal.revision)).toMatchObject({ ok: false })
+    expect(standin.requests).toHaveLength(0)
+    await say('app-1', 'What is the weather?')
+    expect(system(0)).not.toContain(rule)
+    await say('app-2', 'Check table layout')
+    expect(system(1)).toContain(rule)
+    await say('app-3', 'Check table layout')
+    expect(system(2)).not.toContain(rule)
+    const { review: [tried] } = await get('/api/learned')
+    expect(tried).toMatchObject({ trial: 'review', uses: 1 })
+    expect(await review('keep', tried.revision)).toMatchObject({ item: { isOn: true, from: 'mistake' } })
+    expect(os.memory.learned.fitting('table layout')).toMatchObject([{ rule }])
+    await post('/api/learned/switch', { id, on: false })
+    expect(os.memory.learned.fitting('table layout')).toEqual([])
+  })
+
   it('starts as nobody\'s partner, and says truly how long they know each other', async () => {
     // The old settings file came with this line, so nobody chose it.
     await boot([{ content: 'Hello.' }, { content: 'Hello again.' }], { SOVEREIGN_PERSONA_ARCHETYPE: 'hacker-girlfriend' })
