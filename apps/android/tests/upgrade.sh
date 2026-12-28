@@ -34,13 +34,27 @@ api=$("$adb" shell getprop ro.build.version.sdk | tr -d '\r')
 echo "Testing $app on API $api with versions $old → $current → $next"
 nonce=$(openssl rand -hex 16)
 
+# Keep the file transfer separate from the package service. A broken streaming pipe
+# can hide the installer's result just after boot, particularly on Android 17.
+install_apk() {
+  "$adb" install --no-streaming "$@"
+}
+diagnose() {
+  local status=$?
+  if (( status != 0 )); then
+    "$adb" logcat -d -b crash -t 60 || true
+    "$adb" logcat -d -t 80 PackageManager:W PackageInstaller:W AndroidRuntime:E '*:S' || true
+  fi
+}
+trap diagnose EXIT
+
 check() {
   local output
   echo "Checking $app version $1 ($2, $3)"
   output=$("$adb" shell am instrument -w -r -e class "$app.UpgradeTest" \
     -e version "$1" -e scheme "$2" -e state "$3" -e nonce "$nonce" \
     -e k0 "$k0" -e classical "$classical" -e pqc "$pqc" \
-    "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r')
+    "$app.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r') || { echo "$output" >&2; exit 1; }
   # am instrument can exit zero even when the test crashed or an assertion failed.
   if ! grep -qxF 'OK (1 test)' <<<"$output" || ! grep -qxF 'INSTRUMENTATION_CODE: -1' <<<"$output"; then
     echo "$output" >&2
@@ -53,12 +67,12 @@ remove_fixture() {
 }
 
 # Clean installation of the hybrid candidate.
-"$adb" install "$2"
-"$adb" install "$5"
+install_apk "$2"
+install_apk "$5"
 check "$current" hybrid fresh
 if (( api >= 37 )); then
   # The higher version rules out a version downgrade as the reason for refusal.
-  if reason=$("$adb" install -r "$9" 2>&1) || [[ $reason != *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]]; then
+  if reason=$(install_apk -r "$9" 2>&1) || [[ $reason != *INSTALL_FAILED_UPDATE_INCOMPATIBLE* ]]; then
     echo "Expected Android to reject an update signed only by K0. Received $reason" >&2
     exit 1
   fi
@@ -68,12 +82,12 @@ fi
 remove_fixture
 
 # Start from the original signer, then perform both upgrades without clearing data.
-"$adb" install "$1"
-"$adb" install "$4"
+install_apk "$1"
+install_apk "$4"
 check "$old" legacy fresh
-"$adb" install -r "$2"
-"$adb" install -r "$5"
+install_apk -r "$2"
+install_apk -r "$5"
 check "$current" hybrid upgraded
-"$adb" install -r "$3"
+install_apk -r "$3"
 check "$next" hybrid upgraded
 remove_fixture
