@@ -67,9 +67,9 @@ export async function call(path, body, signal) {
   return data
 }
 
-/** @param {string} text @param {AbortSignal} signal */
-export async function speechAudio(text, signal) {
-  const response = await request('/api/voice/speak', { text }, signal, 'audio/*')
+/** @param {string} text @param {AbortSignal} signal @param {string} [revision] */
+export async function speechAudio(text, signal, revision) {
+  const response = await request('/api/voice/speak', { text, revision }, signal, 'audio/*')
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
     throw new Error(data.error ?? 'The voice could not be played.')

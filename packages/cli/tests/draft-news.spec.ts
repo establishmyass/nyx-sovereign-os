@@ -40,6 +40,19 @@ describe('what the owner did with a draft', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('keeps a private draft and the reply it informed out of a different bot in the same chat', async () => {
+    os.agent.upsertTeammate({ id: 'ledger', name: 'Ledger', role: 'companion', personaPrompt: 'Review ledgers.', allowedTools: ['draft_list'] })
+    os.forge.stageDraft({ kind: 'review', title: 'Private-Invoice-919', target: 'owner', payload: {} }, 'app-with-ledger--main')
+    next = [{ toolCalls: [{ name: 'draft_list', arguments: {} }] }, { content: 'Derived-Answer-336.' }]
+    await os.agent.chat({ message: 'Check my drafts.', sessionId: 'talk', teammateId: 'ledger' })
+    expect(JSON.stringify(model.requests.at(-1)?.messages)).toContain('Private-Invoice-919')
+    expect(JSON.stringify(os.agent.listMessages('talk'))).toContain('Private-Invoice-919')
+    await say('What next?', 'talk')
+    expect(JSON.stringify(model.requests.at(-1)?.messages)).not.toMatch(/Private-Invoice-919|Derived-Answer-336/)
+    await os.agent.chat({ message: 'Continue.', sessionId: 'talk', teammateId: 'ledger' })
+    expect(JSON.stringify(model.requests.at(-1)?.messages)).toContain('Derived-Answer-336')
+  })
+
   it('reaches her with their next message in that chat, once', async () => {
     next = [mail('lan@example.com')]
     await say('Write an answer to the mail from Lan')

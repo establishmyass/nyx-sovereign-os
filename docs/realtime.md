@@ -4,6 +4,14 @@ A **Voice task** continues the current bot conversation. It uses transcription, 
 
 A **Direct call** starts a separate speech-to-speech conversation over WebRTC. Use it to talk through an idea or ask about a screen you choose to share. The direct voice model has no Nyx tools, bot history or saved memory. It cannot operate your computer, approve actions or continue a running task. Choosing a paired computer always starts a voice task.
 
+## When a call ends
+
+Switching bots, leaving the tab, signing out, losing microphone access or going offline ends both kinds of call. Returning to the conversation or restoring access leaves capture off. A new call needs a fresh start. Hanging up stops recording and playback. Work already submitted to the bot can continue. Use the task's stop control to cancel that work.
+
+Voice tasks check the server session and any selected computer even during silence. The client renews access about every three seconds, waits at most seven seconds per renewal and checks again before submitting recognized text. If the computer disconnects or loses permission, the next check ends the call. Browser speech recognition can use the browser vendor's service if no transcription service is configured. Configure a trusted transcription endpoint to control where recordings go.
+
+Each voice task uses the transcription and synthesis settings selected at the start. Changing those settings in Nyx interrupts current requests, including prefetched speech. Start another call to use a new service. These checks apply to the current client. Older clients and standalone dictation or playback requests can still use the single-request API without a call revision. A service can retain data it already received.
+
 ## Set up a direct call
 
 1. Open **Settings → Voice → Direct call service**. Use a trusted self-hosted or hosted service compatible with the OpenAI Realtime calls API.
@@ -49,7 +57,7 @@ The browser posts its offer to the authenticated Nyx server. Nyx removes device 
 
 ## Verification
 
-Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/realtime-lifecycle.spec.ts packages/web/tests/voice-routes.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions, permission withdrawal, late image grants and event parsing.
+Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/realtime-lifecycle.spec.ts packages/web/tests/voice-routes.spec.ts packages/web/tests/voice-lifecycle.spec.ts packages/web/tests/voice-playback.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions, bot changes, mid-call service changes, permission withdrawal, late image grants and event parsing.
 
 After building the server, run `node scripts/check-screens/check.mjs chromium /tmp/nyx-voice 33-voice,34-realtime,79-voice-task` for browser coverage. It uses a local speech server, generated sound and screen patterns, native browser SDP and a simulated data channel. This verifies the interface and signaling on systems without working ICE. It does not certify provider connectivity, speech quality or hardware support.
 

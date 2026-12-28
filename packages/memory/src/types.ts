@@ -10,7 +10,7 @@ export type { MemoryScope }
 
 /** A link into the append-only version log. Conversation data contains no copy of the source words. */
 export interface MemoryReference {
-  readonly kind: 'memory' | 'rule' | 'promise' | 'relation'
+  readonly kind: 'memory' | 'rule' | 'promise' | 'relation' | 'audience'
   readonly id: string
   readonly version: number
   readonly scope: MemoryScope

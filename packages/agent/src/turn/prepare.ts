@@ -179,7 +179,7 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, reade
   const context = [
     ...about,
     ...alreadyDone,
-    ...isOwners && isPrivate ? newsOfDrafts(parts, session.id) : [],
+    ...isOwners && isPrivate ? newsOfDrafts(parts, session.id, reader ?? '') : [],
     ...kept,
     ...isPrivate && toolLimit(req, session, helper)?.has('skill_read') !== false ? fittingSkills(parts, session.id, req.message) : [],
   ].join('\n')

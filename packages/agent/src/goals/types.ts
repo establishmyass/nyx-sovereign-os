@@ -79,7 +79,7 @@ export interface Goal {
   readonly workedAt: number
 }
 
-export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked' | 'delivery'
+export type GoalEventKind = 'began' | 'turn' | 'ended' | 'claimed' | 'answer' | 'refused' | 'limits' | 'status' | 'receipt' | 'checked' | 'delivery' | 'receipt-wait'
 
 /** Something that happened with a goal. These are only ever added. */
 export interface GoalEvent {
@@ -147,8 +147,8 @@ export interface GoalTurn {
 
 /** Whoever does the work. The goals know nothing about models and conversations. */
 export interface GoalWorker {
-  /** Inspect only an already-authorized operation. No execution and no provider-supplied text. */
-  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | undefined>
+  /** Inspect only an already-authorized operation. After an owner review, consult the local journal only. */
+  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal, mode: 'local' | 'probe'): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | 'pending' | undefined>
   /** Resolve a prepared operation without sending its contents back to the model. */
   inspectChange?(goal: Goal, step: GoalStep, plan: FileChange, signal: AbortSignal): Promise<FileChangeState>
   /** Check the actual output through the workspace. */

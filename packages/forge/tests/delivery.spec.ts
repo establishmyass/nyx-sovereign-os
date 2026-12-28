@@ -118,6 +118,22 @@ describe('durable receipts for automatic goal actions', () => {
     expect(forge.listDrafts()).toMatchObject([{ status: 'failed' }])
   })
 
+  it('distinguishes an empty Sent search from ambiguity without giving it proof status', async () => {
+    await expect(sendMail()).rejects.toThrow()
+    let empty = 0
+    const probe = async (): Promise<void> => {
+      expect(await forge.checkDelivery(step, signal, true, () => { empty++ })).toBeUndefined()
+    }
+    for (const body of [{}, { messages: [] }, [], null, 0, { messages: [], nextPageToken: 'page' },
+      { messages: [], snippet: 'malformed' }, { messages: [{}] }, { messages: null }]) {
+      reply = () => Response.json(body)
+      await probe()
+    }
+    expect(empty).toBe(2)
+    expect(forge.listDrafts()).toMatchObject([{ status: 'failed' }])
+    expect(requests.filter(r => r.init.method !== 'GET')).toHaveLength(1)
+  })
+
   it('ignores account content, duplicate hits, malformed or oversize evidence and ambiguous results', async () => {
     await expect(sendMail()).rejects.toThrow()
     for (const response of [
@@ -142,7 +158,13 @@ describe('durable receipts for automatic goal actions', () => {
       expect(await forge.checkDelivery(step, signal, true)).toBeUndefined()
     }
     expect(forge.listDrafts()).toMatchObject([{ status: 'failed' }])
-    expect(await forge.executeConnector('gmail', 'send_email', mail, 'goal:goal_trial:turn:2', '9:0')).toMatchObject({ status: 'waits for the owner' })
+    allowed = false
+    const retry = await forge.executeConnector('gmail', 'send_email', mail, 'goal:goal_trial:turn:2', '9:0') as { draftId: string }
+    expect(retry).toMatchObject({ status: 'waits for the owner' })
+    expect(forge.getDraft(retry.draftId)).toMatchObject({ status: 'pending', requiresReview: true })
+    await expect(forge.decideDraft({ id: retry.draftId, decision: 'approve', actor: 'telegram:owner' })).rejects.toThrow('possible duplicate')
+    expect(forge.getDraft(retry.draftId)?.status).toBe('pending')
+    expect((await forge.decideDraft({ id: retry.draftId, decision: 'reject' })).status).toBe('rejected')
     expect(requests.filter(r => r.init.method !== 'GET')).toHaveLength(1)
   })
 

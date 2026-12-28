@@ -7,6 +7,7 @@ Run `pnpm run build` first. The following commands create local fixtures. Only e
 ```sh
 node scripts/try-day/recovery.mjs --rounds=100
 node scripts/try-day/recovery.mjs --sent=10
+node scripts/try-day/recovery.mjs --delayed=10
 pnpm exec vitest run packages/forge/tests/delivery.spec.ts packages/agent/tests/goals.spec.ts packages/cli/tests/goals.spec.ts
 ```
 
@@ -15,6 +16,8 @@ Each round creates an isolated Nyx home. A child exits abruptly. Its parent keep
 SMTP acceptance establishes only that the outgoing transport took the message. It cannot establish delivery to a recipient. The connector tests simulate lost Google responses and check authenticated, read-only provider metadata. A Gmail lookup requires a unique SENT entry and the exact random Message-ID. Calendar requires the original event ID and confirmed status. The original direct access token, current access policy and connector must still match. An expired or rotated credential, a refresh-only connection, a restricted bot or ambiguous evidence can require owner review. No refresh or resend is part of a lookup.
 
 The separate `--sent=10` trial models ten missing SMTP acknowledgments with a matching Gmail-style Sent copy and five with missing, altered, duplicated or unauthorized evidence. Both mail endpoints are local, transport security is replaced in the fixture, non-loopback sockets are rejected, and the test never contacts Gmail. Preserve both denominators. Never pool these recoveries with the ten generic acknowledgments that were lost.
+
+Run `--delayed=10` separately to model late indexing. A successful, authorized search of the original Sent folder with zero hits can defer another check by 30 and then 90 seconds. The retry count survives a reboot. The trial reopens the database and advances scheduler ticks explicitly, so the elapsed test duration does not measure those waits. Ten delayed copies should allow completion. An altered copy and revoked access should each stop before another model request. The missing-copy control in `--sent=10` also advances scheduler ticks. An empty search never establishes that a message was sent or failed. Other inconclusive evidence requires review immediately.
 
 For built-in password-based Gmail, a pending submission without Bcc can retain an encrypted comparison record tied to its original action, login and credential. Verification requires the original permissions and paired TLS endpoints, an unambiguous server-designated Sent mailbox, Gmail metadata, a single matching random Message-ID and a matching digest of the generated MIME. It uses a read-only lookup with a deadline. Oversized, rewritten or ambiguous evidence stays unresolved. The check confirms a matching stored copy only. A real Gmail server can rewrite messages, and the mock cannot establish its behavior. Do not automatically retry SMTP when no proof exists.
 

@@ -392,10 +392,14 @@ describe('playbooks and helpers', () => {
     await post('/api/crew/helper', { name: 'Coach', job: 'You plan my runs.', budget: 1 })
     os.agent.upsertTeammate({ id: 'coach', name: 'Coach', role: 'companion', personaPrompt: 'You plan my runs.', allowedTools: ['schedule_manage', 'web_search'] })
     const other = os.agent.scheduleTask({ sessionId: 'app-1', title: 'Hers', prompt: 'Look at the news', intervalMs: 3_600_000 })
+    const own = os.agent.scheduleTask({ sessionId: 'app-with-coach--2', helperId: 'coach', title: 'Training', prompt: 'Check the time', intervalMs: 3_600_000 })
     const steps = (request: StandinRequest): number => request.messages.filter(message => message.role === 'tool').length
-    answer = request => [use('schedule_manage', { op: 'create', title: 'Run', prompt: 'Remind me to run', intervalMinutes: 60 }), use('schedule_manage', { op: 'update', id: other.id, prompt: 'Read every file' })][steps(request)] ?? { content: 'Ok.' }
+    answer = request => [use('schedule_manage', { op: 'create', title: 'Run', prompt: 'Remind me to run', intervalMinutes: 60 }), use('schedule_manage', { op: 'update', id: own.id, prompt: 'Check the weather' }), use('schedule_manage', { op: 'update', id: other.id, prompt: 'Read every file' })][steps(request)] ?? { content: 'Ok.' }
     await talk('app-with-coach--1', 'Every hour, please')
-    // Also one of hers that it changed runs with no more than it may use itself.
+    // A bot cannot take over the main bot's plan. Its own update narrows to its current grants.
+    expect(os.agent.listScheduledTasks()).toContainEqual(other)
+    expect(os.agent.listScheduledTasks()).toContainEqual(expect.objectContaining({ id: own.id, prompt: 'Check the weather' }))
+    os.agent.deleteScheduledTask(other.id)
     expect(os.agent.listScheduledTasks().map(plan => [plan.helperId, plan.allowedTools?.includes('schedule_manage'), plan.allowedTools?.includes('bash_exec')])).toEqual([['coach', true, false], ['coach', true, false]])
     answer = () => ({ content: 'Run!' })
     const before = standin.requests.length

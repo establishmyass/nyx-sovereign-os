@@ -18,7 +18,7 @@ export interface DeliveryStep {
 
 interface MailProbe {
   readonly vault: CredentialsVault
-  readonly verify: (data: MailEvidence, signal: AbortSignal, mayLook: () => boolean) => Promise<boolean>
+  readonly verify: (data: MailEvidence, signal: AbortSignal, mayLook: () => boolean, onEmpty?: () => void) => Promise<boolean>
 }
 
 export type DeliveryProof = 'mail-accepted' | 'mail-sent-copy' | 'gmail-sent' | 'calendar-confirmed'
@@ -59,7 +59,7 @@ interface Attempt {
 }
 
 /** No provider-supplied free text is proof. A lookup can never issue the original operation. */
-async function lookup(row: Attempt, calendar: string, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean): Promise<boolean> {
+async function lookup(row: Attempt, calendar: string, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean, onEmpty?: () => void): Promise<boolean> {
   if (!/^[0-9a-f]{32}$/.test(row.marker) || ![GMAIL, CALENDAR].includes(row.kind)) return false
   const tokenNow = (): string | undefined => (ctx.resolveSecret('GOOGLE_OAUTH_ACCESS_TOKEN') ??
     ctx.resolveSecret(row.kind === GMAIL ? 'GMAIL_ACCESS_TOKEN' : 'GCAL_ACCESS_TOKEN'))?.trim()
@@ -92,6 +92,13 @@ async function lookup(row: Attempt, calendar: string, ctx: ConnectorExecContext,
   const path = 'https://gmail.googleapis.com/gmail/v1/users/me/messages'
   const query = encodeURIComponent(`rfc822msgid:${row.marker}@nyx.invalid`)
   const hit = await read(`${path}?q=${query}&labelIds=SENT&maxResults=2&fields=messages(id),nextPageToken`)
+  // With Google's partial response, absent repeated fields can also produce {}.
+  // Empty is never proof, and errors, pagination and extra fields are not empty.
+  if (hit && typeof hit === 'object' && !Array.isArray(hit) &&
+    (Object.keys(hit).length === 0 || (Object.keys(hit).length === 1 && Array.isArray(hit.messages) && !hit.messages.length))) {
+    if (!signal.aborted && token === tokenNow() && mayLook(row.kind)) onEmpty?.()
+    return false
+  }
   if (!Array.isArray(hit.messages) || hit.messages.length !== 1 || hit.nextPageToken !== undefined) return false
   const id = (hit.messages[0] as { id?: unknown }).id
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return false
@@ -179,7 +186,7 @@ export class DeliveryJournal {
     })
   }
 
-  async check(step: DeliveryStep, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean, mail?: MailProbe): Promise<DeliveryProof | undefined> {
+  async check(step: DeliveryStep, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean, mail?: MailProbe, onEmpty?: () => void): Promise<DeliveryProof | undefined> {
     const row = this.db.prepare(`SELECT d.kind,d.marker,d.draft,d.proof,d.credential FROM delivery_steps d
       JOIN action_drafts a ON a.id=d.draft AND a.kind=d.kind
       WHERE session=? AND call_id=? AND tool=? AND ((d.proof<>'' AND a.status='executed') OR (d.proof='' AND a.status IN ('failed','approved')))`)
@@ -195,14 +202,14 @@ export class DeliveryJournal {
         const raw = mail.vault.unseal(row.credential, mailPurpose(step, row.draft, row.marker))
         if (!raw) return undefined
         const mayRead = (): boolean => !signal.aborted && mayLook(row.kind)
-        if (!await mail.verify(JSON.parse(raw) as MailEvidence, signal, mayRead) || !mayRead()) return undefined
+        if (!await mail.verify(JSON.parse(raw) as MailEvidence, signal, mayRead, onEmpty) || !mayRead()) return undefined
         this.confirm(step, row.marker, row.draft, 'mail-sent-copy', row.credential)
         return 'mail-sent-copy'
       }
       const draft = this.db.prepare('SELECT edited_payload_json, payload_json FROM action_drafts WHERE id=?').get(row.draft)
       if (!draft) return undefined
       const payload = JSON.parse(String(draft.edited_payload_json || draft.payload_json)) as { calendarId?: unknown }
-      if (!await lookup(row, typeof payload.calendarId === 'string' ? payload.calendarId : 'primary', ctx, signal, mayLook)) return undefined
+      if (!await lookup(row, typeof payload.calendarId === 'string' ? payload.calendarId : 'primary', ctx, signal, mayLook, onEmpty)) return undefined
       if (signal.aborted || !mayLook(row.kind)) return undefined
       this.confirm(step, row.marker, row.draft, proof, row.credential)
       return proof

@@ -739,6 +739,7 @@ export function chatScreen() {
     el,
     close() {
       closed = true
+      dispatchEvent(new Event('nyx:chat-closed'))
       leaveRun()
       cancelDictation()
       sizes.disconnect()

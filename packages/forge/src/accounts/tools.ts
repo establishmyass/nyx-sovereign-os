@@ -3,7 +3,7 @@
  * @module @nyx-os/forge/accounts/tools
  */
 
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { defineTool, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { StageDraftInput } from '../drafts.ts'
 import { wallTime } from './ical.ts'
 import { readTime, showTime, type AccountBook } from './index.ts'
@@ -13,7 +13,7 @@ const DAY = 86_400_000
 const WHICH = 'One mailbox: "own" for your own, "owner" or an address for one of the owner\'s.'
 
 /** Carry a step out when the owner lets her, and otherwise put it before them. `people` are the addresses that it reaches. */
-export type Prepare = (draft: StageDraftInput, what: string, sessionId: string, people?: readonly string[], callId?: string) => Promise<object>
+export type Prepare = (draft: StageDraftInput, what: string, ctx: NyxToolCallContext, people?: readonly string[]) => Promise<object>
 
 export function createAccountTools(book: AccountBook, zone: () => string, prepare: Prepare): NyxTool[] {
   const mail = { missing: () => book.missing('mail'), worksWith: () => book.connected('mail') }
@@ -73,14 +73,14 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         files: { type: 'array', items: { type: 'string' }, description: 'Paths of files in your workspace, at most 15 MB each.' },
         account: { type: 'string', description: `${WHICH} Default: for an answer the one where the mail came in, and otherwise the owner's.` },
       },
-      execute: async (args, { sessionId, callId }) => {
+      execute: async (args, ctx) => {
         const [subject, answers, account] = [args.subject, args.answers, args.account].map(text)
         const { people, from, ...draft } = await book.prepareMail({
           to: args.to, cc: args.cc, bcc: args.bcc, text: String(args.text ?? ''),
           ...(subject === undefined ? {} : { subject }), ...(answers === undefined ? {} : { answers }), ...(account === undefined ? {} : { account }),
           ...(Array.isArray(args.files) ? { files: args.files.map(String) } : {}),
         })
-        return { from, ...await prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', sessionId, people, callId) }
+        return { from, ...await prepare({ kind: 'mail:send', ...draft }, 'The mail is ready.', ctx, people) }
       },
     }),
     defineTool({
@@ -147,13 +147,13 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         remindBefore: { type: 'number', description: 'Minutes.' },
         calendar: { type: 'string', description: 'Its name. Default: the first one that takes events.' },
       },
-      execute: async (args, { sessionId }) => {
+      execute: async (args, ctx) => {
         const [location, notes, repeat, calendar] = [args.location, args.notes, args.repeat, args.calendar].map(text)
         return prepare({ kind: 'calendar:add', ...await book.prepareEvent({
           title: String(args.title ?? ''), start: args.start, end: args.end,
           ...(location === undefined ? {} : { location }), ...(notes === undefined ? {} : { notes }), ...(repeat === undefined ? {} : { repeat }), ...(calendar === undefined ? {} : { calendar }),
           ...(typeof args.remindBefore === 'number' ? { remindBefore: args.remindBefore } : {}),
-        }) }, 'The event is ready.', sessionId)
+        }) }, 'The event is ready.', ctx)
       },
     }),
     defineTool({
@@ -161,14 +161,14 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
       ...newEvents,
       description: 'Remove an event from the owner\'s calendar. Whether it waits for their yes is their choice, and the answer says which. A repeating event goes with all its days. An event can\'t be changed, only removed and put in anew.',
       parameters: { id: { type: 'string', required: true, description: 'From calendar_look. An event without an id can\'t be changed.' }, day: { type: 'string', required: true, description: 'The day on which it is, like 2026-12-24.' } },
-      execute: async (args, { sessionId }) => {
+      execute: async (args, ctx) => {
         const { at } = readTime(args.day, zone())
         const event = (await book.events(at - DAY, at + 2 * DAY)).events.find(item => item.id !== '' && item.id === args.id)
         if (event === undefined) throw new Error('There is no such event on that day.')
         return prepare({
           kind: 'calendar:remove', title: `Remove "${event.title}"`, target: event.calendar,
           payload: { event: event.title, when: event.isAllDay ? showTime(event.start, zone(), true) : showTime(event.start, zone()), ...(event.repeats ? { careful: 'This event repeats. All its days go.' } : {}), calendar: event.calendar, technical: { id: event.id, etag: event.etag } },
-        }, 'It is ready to be removed.', sessionId)
+        }, 'It is ready to be removed.', ctx)
       },
     }),
   ]

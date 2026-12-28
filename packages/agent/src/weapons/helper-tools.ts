@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { MACHINE_CHATS, defineTool, helperOfChat, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { MACHINE_CHATS, workBot, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { NyxGoalsService } from '../goals/index.ts'
 import { needOwner } from '../goals/tools.ts'
 import type { Helpers } from '../helpers.ts'
@@ -45,7 +45,8 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
     const limit = helper === undefined ? undefined : toolsOfHelper(helper)
     const own = limit === undefined ? undefined : new Set([...limit, 'tool_search'])
     const tools = own === undefined || ctx.allowedTools === undefined ? own ?? ctx.allowedTools : new Set([...own].filter(name => ctx.allowedTools?.has(name)))
-    const by = helper?.id ?? ctx.helperId
+    const caller = workBot(ctx)
+    const by = helper?.id ?? caller
     const title = task.replace(/\s+/g, ' ').slice(0, 80)
     const { id } = goals.begin({ title, wish: task, chat: ctx.sessionId, ...(by === undefined ? {} : { helper: by }), ...(tools === undefined ? {} : { tools }) })
     parts.sentinel?.passMarks(ctx.sessionId, `project:${id}`)
@@ -126,7 +127,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
         const problem = invalid(args, ctx)
         if (problem) throw new Error(problem)
         if (args.op === 'list') {
-          const bot = ctx.helperId ?? helperOfChat(ctx.sessionId)
+          const bot = workBot(ctx)
           if (bot === undefined) return { teammates: parts.teammates.list().map(show) }
           const from = parts.teammates.get(bot)
           if (!from) throw new Error('This bot is no longer available.')
@@ -158,7 +159,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
       },
       execute: async (args, callCtx) => {
         const context = words(args.context)
-        const caller = callCtx.helperId ?? helperOfChat(callCtx.sessionId)
+        const caller = workBot(callCtx)
         const from = caller === undefined ? {} : { fromTeammateId: caller }
         if (args.background === true) return beginBeside([String(args.task ?? ''), context].filter(Boolean).join('\n\n'), helpers.needTarget(String(args.toTeammateId ?? ''), from.fromTeammateId), callCtx)
         const result = await helpers.handOver({

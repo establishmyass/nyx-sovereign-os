@@ -7,6 +7,7 @@
  * @module @nyx-os/agent/live-runs
  */
 
+import { scopedWork, workReferences } from './turn/remembered.ts'
 import { randomUUID } from 'node:crypto'
 import { MACHINE_CHATS, helperOfChat, isOwnerActor } from '@nyx-os/kernel'
 import { explainLlmProblem } from '@nyx-os/llm'
@@ -164,7 +165,13 @@ export class LiveRuns implements TurnContext {
 
   keep(run: LiveRun, message: Parameters<AgentSessionStore['appendMessage']>[1]): StoredMessageRecord {
     if (run.isForgotten === true) throw new Error('The owner deleted this conversation.')
-    return this.parts.store.appendMessage(run.sessionId, message.role === 'assistant' && run.helperId !== '' ? { ...message, helperId: run.helperId } : message)
+    // The same session may host owner messages, @mentions and scheduled work. Only
+    // the live turn knows which ones can be used in the primary bot's daily review.
+    const direct = run.helperId === '' && run.parentId === '' && run.waitedForBy === '' &&
+      isOwnerActor(run.req.actor ?? '') && !MACHINE_CHATS.test(run.sessionId) && !/^(?:app-with-|job:)/.test(run.sessionId)
+    const row = message.role === 'assistant' && run.helperId !== '' ? { ...message, helperId: run.helperId } : message
+    const guarded = scopedWork(row) ? { ...row, contextRefs: workReferences(row.contextRefs, run.helperId) } : row
+    return this.parts.store.appendMessage(run.sessionId, guarded, direct ? run.id : undefined)
   }
 
   private setStatus(run: LiveRun, status: RunStatus, error: string = ''): void {

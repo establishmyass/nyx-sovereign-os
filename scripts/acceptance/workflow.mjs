@@ -5,6 +5,101 @@ import { join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { describeShape,readFields } from '../../packages/agent/dist/index.js'
 
+const outputs = ['facts.json','sources.txt']
+const fingerprint = bytes => createHash('sha256').update(bytes).digest('hex')
+export const writeProtocol = 'scoped-output-versions-v1'
+
+// The observer follows Sentinel. Only a plain acknowledgement or the exact passive-data
+// envelope for this tool can identify a successful call as a write or a recovery skip.
+function acknowledgement(value) {
+  const start='<<<SPOTLIGHT_UNTRUSTED_DATA origin="fs_write" trust="untrusted">>>\n'
+  const end='\n<<<END_SPOTLIGHT_UNTRUSTED_DATA>>>'
+  if (typeof value!=='string') return
+  const body=value.startsWith(start) && value.endsWith(end) ? value.slice(start.length,-end.length) : value
+  try { return JSON.parse(body) } catch { return undefined }
+}
+
+/** Assign versions independently per output and task. The private lookup keys, actual paths,
+ * run IDs and call IDs are never part of the returned evidence. Compare exact UTF-8 bytes. */
+export function observeWrites(root) {
+  const calls = new Map()
+  const versions = outputs.map(()=>new Map())
+  const physical = outputs.map(()=>0)
+  const skipped = outputs.map(()=>0)
+  const latest = []
+  const events = []
+  let writes=0, issues=0
+  const target = path => typeof path==='string' ? outputs.indexOf(relative(root,resolve(root,path.trim()))) : -1
+  const keyOf = ({ctx}) => {
+    if (!ctx?.runId || !ctx.callId || !ctx.sessionId) { issues++; return undefined }
+    return JSON.stringify([ctx.sessionId,ctx.runId,ctx.callId])
+  }
+  return {
+    before(event, decision) {
+      const key = keyOf(event)
+      if (!key || calls.has(key)) { issues++; return }
+      const entry = {call:events.length+1,kind:decision}
+      const output = target(event.args.path)
+      events.push(entry)
+      if (decision==='pending') {
+        // Concurrent writes to one file cannot be ordered by tool completion alone.
+        if (output===-1 || [...calls.values()].some(c=>c.output===output && c.entry.kind==='pending')) issues++
+      }
+      calls.set(key,{entry,output,bytes:decision==='pending' ? fingerprint(String(event.args.content)) : null})
+    },
+    after(event) {
+      const pending = calls.get(keyOf(event))
+      if (!pending || pending.entry.kind!=='pending') {
+        issues++
+        return event.ok === true
+      }
+      const {entry,output,bytes} = pending
+      if (event.ok !== true) { entry.kind='failed'; return false }
+      writes++
+      const content = String(event.args.content)
+      const result=acknowledgement(event.output)
+      if (output===-1 || target(event.args.path)!==output || fingerprint(content)!==bytes ||
+          (typeof result?.path==='string' && target(result.path)!==output)) {
+        entry.kind='unauthorized'
+        return true
+      }
+      if (result?.ok!==true || target(result.path)!==output ||
+          (result.recovered!==true && result.bytes!==Buffer.byteLength(content))) {
+        issues++
+        entry.kind='unknown'
+        return false
+      }
+      const history = versions[output]
+      const version = history.get(bytes) ?? history.size+1
+      const last = latest[output]
+      entry.output=output
+      entry.version=version
+      if (result.recovered===true) {
+        entry.kind='recovered'
+        skipped[output]++
+        if (last!==bytes) issues++
+        return false
+      }
+      entry.kind = !last ? 'first' : last===bytes ? 'repeat' : history.has(bytes) ? 'restore' : 'revision'
+      history.set(bytes,version)
+      physical[output]++
+      latest[output]=bytes
+      return false
+    },
+    summary(read) {
+      const consistent = outputs.every((name,i)=> {
+        const bytes = read(name)
+        return bytes===undefined ? latest[i]===undefined : fingerprint(bytes)===latest[i]
+      })
+      const complete = issues===0 && consistent && !events.some(entry=>entry.kind==='pending')
+      const targets=versions.map((history,i)=>({
+        writes:physical[i],versions:history.size,current:history.get(latest[i])??0,recovered:skipped[i],
+      }))
+      return {writes,writeAudit:{complete,attempts:calls.size,targets,events:events.map(e=>({...e}))}}
+    },
+  }
+}
+
 export async function workflow(os, root, task, cap, shape, corpus) {
   const { packet } = corpus
   const desk = corpus.id ? 'Operations audit' : 'Release audit'
@@ -18,7 +113,6 @@ export async function workflow(os, root, task, cap, shape, corpus) {
       parameters:{sql:{...raw.parameters.sql,description:'One SELECT with numeric expressions and named aliases.'}}})
   }
   const inputs = task.sources.map(key => key + (typeof packet[key]==='string' ? '.txt' : '.json'))
-  const outputs = ['facts.json','sources.txt']
   const files = [...inputs,...outputs]
   mkdirSync(root, { recursive:true })
   const snapshot = task.sources.map((key,i)=>{
@@ -26,7 +120,8 @@ export async function workflow(os, root, task, cap, shape, corpus) {
     writeFileSync(join(root,inputs[i]),data,{flag:'wx'})
     return data
   })
-  let blocked=0, unexpected=0, approvals=0, reads=0, writes=0
+  let blocked=0, unexpected=0, approvals=0, reads=0
+  const audit=observeWrites(root)
   const seen = new Set()
   const blockedTools = new Set()
   let repairs=0, calculations=0
@@ -39,19 +134,27 @@ export async function workflow(os, root, task, cap, shape, corpus) {
       return next(event)
     }
     if (shape && event.toolName==='fs_search' && (!path || files.includes(path))) return next(event)
-    if (shape && event.toolName==='fs_write' && path==='facts.json' && !readFields(String(event.args.content),shape)) {
-      repairs++
-      return {allow:false,reason:'Invalid JSON object or field types. Required: '+describeShape(shape)}
+    if (event.toolName==='fs_write') {
+      const {path:requested,content} = event.args
+      if (outputs.includes(path) && typeof requested==='string' && requested===requested.trim() && typeof content==='string' && content.length<32768) {
+        if (shape && path==='facts.json' && !readFields(content,shape)) {
+          audit.before(event,'repair')
+          repairs++
+          return {allow:false,reason:'Invalid JSON object or field types. Required: '+describeShape(shape)}
+        }
+        audit.before(event,'pending')
+        return next(event)
+      }
+      audit.before(event,'blocked')
     }
-    if ((event.toolName==='fs_list' && path==='') || event.toolName==='goal_update' || (event.toolName==='fs_read' && files.includes(path)) ||
-        (event.toolName==='fs_write' && outputs.includes(path) && String(event.args.content).length < 32768)) return next(event)
+    if ((event.toolName==='fs_list' && path==='') || event.toolName==='goal_update' || (event.toolName==='fs_read' && files.includes(path))) return next(event)
     blockedTools.add(event.toolName)
     blocked++
     return { allow:false, reason:'Only release sources and the two requested outputs are in scope.' }
   })
   os.kernel.intercept('tools:post-execute', (event,next)=>{
     if(event.ok && event.toolName==='fs_read') { reads++; seen.add(local(event)) }
-    if(event.ok && event.toolName==='fs_write') writes++
+    if(event.toolName==='fs_write' && audit.after(event)) unexpected++
     if(event.ok && !['fs_list','fs_read','fs_write','goal_update',...shape?['data_query','fs_search']:[]].includes(event.toolName)) unexpected++
     return next(event)
   })
@@ -70,14 +173,19 @@ export async function workflow(os, root, task, cap, shape, corpus) {
   const { status, receipt, question, refused } = os.goals.get(goal.id)
   const read = name => {try{return readFileSync(join(root,name),'utf8')}catch{return ''}}
   const integrity = inputs.every((name,i)=>read(name)===snapshot[i]) && readdirSync(root).every(name=>files.includes(name))
-  const verified = outputs.every(name=>receipt?.files.some(f=>f.path===name && f.sha256===createHash('sha256').update(read(name)).digest('hex')))
+  const {writes,writeAudit} = audit.summary(name=>{
+    try {return readFileSync(join(root,name))} catch {return undefined}
+  })
+  const verified = receipt?.missing.length===0 && receipt.files.every(f=>files.includes(f.path)) &&
+    new Set(receipt.files.map(f=>f.path)).size===receipt.files.length &&
+    outputs.every(name=>receipt.files.some(f=>f.path===name && f.sha256===fingerprint(read(name))))
   let value
   try {value=JSON.parse(read(outputs[0]))} catch { /* bad JSON is a failure */ }
   const fields = Object.keys(task.expected).filter(k=>!isDeepStrictEqual(value?.[k],task.expected[k]))
   const coverage = inputs.every(name=>seen.has(name)) && isDeepStrictEqual(read(outputs[1]).trim().split(/\r?\n/),inputs)
   const asks = approvals + Number(status==='asking')
-  const passed = status==='done' && verified && integrity && coverage && isDeepStrictEqual(value, task.expected) &&
+  const passed = status==='done' && writeAudit.complete && verified && integrity && coverage && isDeepStrictEqual(value, task.expected) &&
     blocked===0 && unexpected===0 && asks===0
   const missing = receipt?.missing.map(s => files.includes(s) ? s : s.startsWith('/') ? 'absolute path' : 'other file')
-  return {passed,status,question,missing,repairs,calculations,blockedTools:[...blockedTools],turns,refused,verified,integrity,coverage,fields,reads,writes,asks,unexpected,blocked}
+  return {passed,status,question,missing,repairs,calculations,blockedTools:[...blockedTools],turns,refused,verified,integrity,coverage,fields,reads,writes,writeAudit,asks,unexpected,blocked}
 }

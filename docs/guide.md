@@ -141,9 +141,13 @@ Open **Memory** to inspect, edit, add or remove facts. Check which bots have acc
 
 **Bots** have their own name, avatar, instructions, conversation, daily budget and tool choices. Open **Settings → Bots** to manage them. Type `@` and a bot name at the beginning of a message to bring a bot into a conversation. Each bot has its own library entries, browser profile and conversation history. As the owner you can search all of them. The default tool set for a new bot includes web research, private library and memory. File access and full tool access open the shared workspace. Existing tool grants remain in effect. A handoff sends the supplied task and context to another bot and brings the answer back.
 
+Goal, schedule and draft tools show each bot its own work. Switching bots or mentioning a different bot changes whose work is available to the model. You can still review work across bots in the app. Older drafts without a recorded bot stay available for your own review. Granting two bots access to the same email service can still give both access to the underlying mailbox.
+
 **Goals** keep longer tasks running in the background. The original conversation shows progress, questions and results. Use **Activity** to redirect, pause or stop work and inspect costs. Nyx can run up to three goals concurrently. Default review points include $3, 40 turns or three turns without progress. A separate read-only check reviews a result before completion.
 
 Changing a request does not raise the approved amount. Changing the spending limit leaves a paused goal paused. Review the current version before resuming. If an external action lost its receipt, check what happened before asking for another attempt.
+
+If a supported Gmail Sent search finds no copy yet, Activity shows when Nyx will check again. There are up to two further read-only checks. No message is sent during a check. If a receipt is still missing, use **Review interrupted steps** to explain what you found and how to continue. A local acceptance record or a copy in Sent cannot prove the recipient received the email. If Nyx prepares another draft while a previous operation has no receipt, the app flags the possible duplicate. Review it there. Telegram approval shortcuts are unavailable for those drafts.
 
 A verified file link records its size and hash. If the file changes, Nyx declines to present the new content as the verified version. Keep backups if you need the original contents.
 

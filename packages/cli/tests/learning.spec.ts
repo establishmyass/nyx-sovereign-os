@@ -189,6 +189,48 @@ describe('learning from real work', () => {
     expect(await post('/api/learned/correct', { sessionId: 'app-1', rule: ' ' })).toMatchObject({ ok: false, error: 'Enter the task for Nyx.' })
   })
 
+  it('reviews direct owner turns without @mentions, other bots, approvals of unknown origin or plan text', async () => {
+    // Same chat, actor and timestamps for the two bots. A timestamp window cannot prove ownership.
+    const now = Date.UTC(2030, 0, 8, 14)
+    vi.useFakeTimers({ toFake: ['Date'], now })
+    await boot([
+      ...Array.from({ length: 9 }, (_, index) => ({ toolCalls: [{ name: 'memory_recall', arguments: { query: 'PrivateCode' + index } }] })),
+      { content: 'Done.' }, { content: 'Okay.' }, { content: '{"learned":[]}' },
+    ])
+    os.agent.upsertTeammate({ name: 'Ledger', role: 'companion', personaPrompt: 'Read the ledger.', allowedTools: ['memory_recall'] })
+    await say('app-main', '@Ledger PrivateCode for the board')
+    await say('app-main', 'Always note the start date')
+    const [direct, mention] = os.agent.listRuns({ sessionId: 'app-main' })
+    expect(mention?.toolCalls).toBe(9)
+    const deny = async (sessionId: string, runId: string, detail: string): Promise<void> => {
+      const { approval, promise } = os.sentinel.createPendingApproval({ sessionId, toolName: 'fs_write', reason: 'Check', detail, runId, callId: 'choice-' + detail })
+      os.sentinel.decidePending(approval.code, 'deny', 'owner')
+      await promise
+    }
+    await deny('app-main', direct!.id, 'MainDecision')
+    await deny('app-main', mention!.id, 'PrivateCodeMention')
+    await deny('app-main', '', 'PrivateCodeUnknown')
+    await deny('goal:sample:turn:1', direct!.id, 'PrivateCodeGoal')
+    await deny('job:sample', direct!.id, 'PrivateCodeJob')
+    for (const [bot, title] of [['', 'MainDraft'], ['ledger', 'PrivateCodeDraft']] as const) {
+      const { id } = os.forge.stageDraft({ title, kind: 'mail', target: 'example.invalid', payload: {} }, 'app-main', bot)
+      await os.forge.decideDraft({ id, decision: 'reject' })
+    }
+    os.agent.scheduleTask({ sessionId: 'app-main', prompt: 'PrivateCodeLegacyPlan' })
+    os.agent.scheduleTask({ sessionId: 'app-with-ledger--main', prompt: 'PrivateCodeBotPlan' })
+    const count = standin.requests.length
+    expect(await os.agent.lookBack(now, { isAsked: true })).toBe(0)
+    // No separate skill proposal from the bot's nine-step job.
+    expect(standin.requests).toHaveLength(count + 1)
+    const reviewed = last(count)
+    expect(reviewed).toContain('Always note the start date')
+    expect(reviewed).toContain('MainDecision')
+    expect(reviewed).toContain('MainDraft')
+    expect(reviewed).not.toContain('PrivateCode')
+    expect(reviewed).not.toContain(direct!.id)
+    expect(reviewed).not.toContain(mention!.id)
+  })
+
   it('looks back once a day, offers what repeats once, and stops when the owner wants that', async () => {
     const start = Date.UTC(2030, 0, 8, 14)
     vi.useFakeTimers({ toFake: ['Date'], now: start })

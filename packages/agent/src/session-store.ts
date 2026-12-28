@@ -11,7 +11,7 @@ import type { LlmAttachment, LlmMessage, LlmStreamRequest, LlmToolCall, Provider
 import type { MemoryReference } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
-import { IN_A_CHAT, searchChats, type ChatHit, type Reach } from './chat-search.ts'
+import { IN_A_CHAT, searchChats, withinWork, type ChatHit, type Reach } from './chat-search.ts'
 import { ContextNotes, NOT_IN_A_NOTE, sourceKindsFromJson } from './context-notes.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
@@ -232,6 +232,8 @@ export class AgentSessionStore {
   }
 
   private initializeSchema(): void {
+    this.db.function('nyx_work_contains', { deterministic: true, directOnly: true },
+      (root, id) => Number(withinWork(asStr(root), asStr(id))))
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
@@ -307,6 +309,10 @@ export class AgentSessionStore {
     if (!msgCols.some(c => c.name === 'attachments_json')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
     }
+    // Only direct work for the primary bot may inform its automatic review. NULL includes
+    // older messages (also writes during a rollback) whose bot cannot be established.
+    if (!msgCols.some(c => c.name === 'owner_run_id')) this.db.exec('ALTER TABLE messages ADD COLUMN owner_run_id TEXT')
+    this.db.exec('CREATE INDEX IF NOT EXISTS messages_owner_run ON messages(owner_run_id, session_id) WHERE owner_run_id IS NOT NULL')
     if (!msgCols.some(c => c.name === 'context_refs')) this.db.exec('ALTER TABLE messages ADD COLUMN context_refs TEXT')
     if (!msgCols.some(c => c.name === 'context')) {
       this.db.exec("ALTER TABLE messages ADD COLUMN context TEXT NOT NULL DEFAULT ''")
@@ -492,12 +498,12 @@ export class AgentSessionStore {
     if (removed !== undefined) leaveNothing(this.db)
     return removed
   }
-  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'sourceKinds' | 'helperId' | 'fromWork' | 'toolFailure'>): StoredMessageRecord {
+  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'sourceKinds' | 'helperId' | 'fromWork' | 'toolFailure'>, ownerRunId?: string): StoredMessageRecord {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, source_kinds, provider_parts, helper_id, from_work, tool_failure, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, source_kinds, provider_parts, helper_id, from_work, tool_failure, created_at, owner_run_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -515,7 +521,7 @@ export class AgentSessionStore {
         msg.helperId ?? '',
         msg.fromWork ?? '',
         msg.toolFailure ?? '',
-        now,
+        now, ownerRunId || null,
       )
       // A new turn begins. What the provider sealed was only for the one before.
       if (msg.role === 'user') this.db.prepare("UPDATE messages SET provider_parts = '' WHERE session_id = ? AND provider_parts <> ''").run(sessionId)
@@ -599,9 +605,22 @@ export class AgentSessionStore {
   listOwnerMessages({ after = 0, before = Number.MAX_SAFE_INTEGER, limit = 60 }: { readonly after?: number, readonly before?: number, readonly limit?: number } = {}): { id: number, sessionId: string, text: string, at: number }[] {
     const rows = this.db.prepare(`
       SELECT messages.id AS id, session_id AS sessionId, content AS text, messages.created_at AS at ${OWNERS_MESSAGES}
-        AND route_override IS NULL AND messages.id > ? AND messages.id < ? ORDER BY messages.id DESC LIMIT ?
+        AND owner_run_id IS NOT NULL AND route_override IS NULL AND messages.id > ? AND messages.id < ? ORDER BY messages.id DESC LIMIT ?
     `).all(after, before, limit) as unknown as { id: number, sessionId: string, text: string, at: number }[]
     return rows.reverse()
+  }
+
+  /** Approvals must still point to an owner's message. Edits and deletion revoke that evidence. */
+  hasOwnerRun(sessionId: string, runId: string): boolean {
+    return !!runId && !!this.db.prepare(`SELECT 1 ${OWNERS_MESSAGES}
+      AND session_id = ? AND owner_run_id = ? AND route_override IS NULL LIMIT 1`).get(sessionId, runId)
+  }
+
+  /** Same-chat timestamps overlap for @mentions, scheduled turns and background work. */
+  ownerSteps(sessionId: string, runId: string): StoredMessageRecord[] {
+    if (!this.hasOwnerRun(sessionId, runId)) return []
+    return (this.db.prepare(`SELECT * FROM messages WHERE session_id = ? AND owner_run_id = ? AND role = 'assistant'
+      AND helper_id = '' AND tool_calls_json <> '[]' ORDER BY id LIMIT 200`).all(sessionId, runId) as SqlRow[]).map(toMessage)
   }
 
   /** Since when the owner writes to her, and on how many days they did. */
@@ -636,16 +655,20 @@ export class AgentSessionStore {
         for (const row of rows) if (own(asStr(row.id))) exact.push(asStr(row.id))
       }
       if (sessionId.includes(':sub:') || /^(?:tm|goal|job):/.test(sessionId)) exact.push(sessionId)
-      return { asked, chats: false, work: [], exact }
+      return { asked, chats: false, work: exact.includes(sessionId) ? [sessionId] : [], exact }
     }
     // Whoever works for a chat with few tools doesn't get to read that chat.
     const root = onlyOwn && sessionId.includes(':sub:') ? sessionId : workOf(sessionId)
     // A goal and a plan work in conversations of their own. Their ids stand in what came back when she made them. A list
     // names all plans of the owner, and those aren't of this work.
-    const made = this.db.prepare("SELECT content FROM messages WHERE tool_name IN ('goal_start', 'schedule_manage', 'subagent_delegate', 'teammate_handoff') AND (session_id = ?1 OR substr(session_id, 1, length(?1) + 1) = ?1 || ':')").all(root) as { content: string }[]
+    // A named handoff returns an answer to this chat, never a grant on the recipient's
+    // own goal or plan. Exclude its nested tool results as well as @mention turns.
+    const made = this.db.prepare(`SELECT content FROM messages WHERE helper_id = ''
+      AND tool_name IN ('goal_start', 'schedule_manage', 'subagent_delegate')
+      AND nyx_work_contains(?, session_id)`).all(root) as { content: string }[]
     const ids = new Set(made.flatMap(({ content }) => /^\{(?:"started":true,)?"id":"(goal_[\da-f-]{36}|tsk_[\da-f]{8})"/.exec(content)?.[1] ?? []))
     // One that she made while she worked alone has a chat of its own.
-    const ownChat = this.db.prepare("SELECT session_id FROM scheduled_tasks WHERE id = ? AND session_id LIKE 'job:%'")
+    const ownChat = this.db.prepare("SELECT session_id FROM scheduled_tasks WHERE id = ? AND helper_id = '' AND session_id LIKE 'job:%'")
     const chatsOf = (id: string): string[] => [`job:${id}`, `event:${id}`, ...(ownChat.all(id) as { session_id: string }[]).map(plan => plan.session_id)]
     return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : chatsOf(id))] }
   }

@@ -55,6 +55,42 @@ describe('finding what was said', () => {
     expect(reaches(store.reachOf('app-1:sub:abc', false), 'app-1')).toBe(true)
   })
 
+  it('keeps named handoff internals and derived plans out of direct, CJK and full text recall', () => {
+    const { store, say } = chat()
+    const child = 'app-main:sub:editor:abcde123'
+    const delegated = 'goal_0a1b2c3d-0000-4000-8000-000000000004'
+    const sibling = 'app-main:sub:deafbeef'
+    const own = 'app-with-ledger--main'
+    const plan = store.scheduleTask({ sessionId: 'job:fe012345', helperId: 'editor', prompt: 'Confidential' })
+    const marker = 'Orchid 兰花'
+    const request = say('app-main', marker + ' request')
+    const answer = store.appendMessage('app-main', { role: 'tool', toolName: 'teammate_handoff', content: marker + ' answer' }).id
+    const delivery = store.appendMessage('app-main', { role: 'assistant', content: marker + ' delivered', helperId: 'editor', fromWork: delegated }).id
+    const anonymous = say(sibling + ':sub:aaaabbbb', marker + ' anonymous')
+    say(child, marker + ' private')
+    say(child + ':sub:abcdef12', marker + ' private steps')
+    say(sibling + ':sub:editor:abcdef12', marker + ' private handoff')
+    store.appendMessage(child, { role: 'tool', toolName: 'schedule_manage', content: JSON.stringify({ id: plan.id }) })
+    store.appendMessage('app-main', { role: 'tool', toolName: 'goal_start', helperId: 'editor', content: JSON.stringify({ id: delegated }) })
+    const hidden = [child, child + ':sub:abcdef12', sibling + ':sub:editor:abcdef12', 'goal:' + delegated + ':turn:1', 'job:' + plan.id, plan.sessionId, 'event:' + plan.id + ':120']
+    for (const session of hidden.slice(3)) say(session, marker + ' private work')
+    const privateChat = say(own, marker + ' bot')
+    const helper = say(own + ':sub:aaaa1111', marker + ' own helper')
+    say(own + ':sub:editor:11111111', marker + ' another bot')
+    say('app-main', 'Search for earlier work')
+    say(own, 'Which?')
+    const main = store.reachOf('app-main', false)
+    for (const id of hidden) expect(reaches(main, id), id).toBe(false)
+    const ledger = store.reachOf(own, true)
+    for (const q of ['orchid', '兰花']) {
+      const found = (reach?: typeof main) => store.searchMessages(q, 50, reach).map(hit => hit.messageId).sort((a, b) => a - b)
+      expect(found(main)).toEqual([request, answer, delivery, anonymous])
+      expect(found(ledger)).toEqual([privateChat, helper])
+      expect(found()).toEqual([request, answer, delivery, privateChat])
+    }
+    store.close()
+  })
+
   it('knows a plan that she made for a goal by its chat, and takes none from a list for her own', () => {
     const { store, say } = chat()
     const goal = 'goal_0a1b2c3d-0000-4000-8000-000000000001'
@@ -64,9 +100,9 @@ describe('finding what was said', () => {
     const bring = (content: object): void => { store.appendMessage(`goal:${goal}:turn:1`, { role: 'tool', toolCallId: 'c', toolName: 'schedule_manage', content: JSON.stringify(content) }) }
     bring({ id: mine.id, title: '', prompt: 'Look at the orchids' })
     bring({ plans: [{ id: mine.id }, { id: other.id }] })
-    // Work that she gave to a helper in the background is a goal of this work too.
+    // The handoff reply remains here, but not the recipient’s internal goal turns.
     store.appendMessage(`goal:${goal}:turn:1`, { role: 'tool', toolCallId: 'd', toolName: 'teammate_handoff', content: JSON.stringify({ started: true, id: 'goal_0a1b2c3d-0000-4000-8000-000000000002', note: 'It goes on.' }) })
-    expect(reaches(store.reachOf(`goal:${goal}:check:1`, true), 'goal:goal_0a1b2c3d-0000-4000-8000-000000000002:turn:1')).toBe(true)
+    expect(reaches(store.reachOf(`goal:${goal}:check:1`, true), 'goal:goal_0a1b2c3d-0000-4000-8000-000000000002:turn:1')).toBe(false)
     const reach = store.reachOf(`goal:${goal}:check:1`, true)
     expect(['job:0a1b2c3d', `job:${mine.id}`, 'job:ffffffff', `job:${other.id}`].map(id => reaches(reach, id))).toEqual([true, true, false, false])
   })

@@ -3,7 +3,7 @@
  * @module @nyx-os/agent/goals/tools
  */
 
-import { MACHINE_CHATS, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { MACHINE_CHATS, workBot, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import { fileList } from './evidence.ts'
 import type { NyxGoalsService } from './index.ts'
 import { isOpen } from './store.ts'
@@ -18,6 +18,14 @@ const ownerOnly = (_args?: unknown, about?: Pick<NyxToolCallContext, 'sessionId'
 export function needOwner(ctx: NyxToolCallContext): void {
   const reason = ownerOnly(undefined, ctx)
   if (reason) throw new Error(reason)
+}
+
+// The executing bot owns a delegated goal. Its destination chat can belong to the caller.
+function ownGoal(goals: NyxGoalsService, id: string, ctx: NyxToolCallContext): Goal {
+  const helper = workBot(ctx) ?? ''
+  const goal = goals.get(id)
+  if (!goal || goal.helper !== helper) throw new Error('There is no goal with this id. goal_list shows them.')
+  return goal
 }
 
 const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, turns, revision, files, receipt, archivedAt, acceptedAt }: Goal): object => ({
@@ -52,7 +60,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
         files: fileList(args.files), title: words(args.title), wish: words(args.wish), doneWhen: words(args.doneWhen), notes: words(args.notes),
         ...(typeof args.priority === 'number' ? { priority: args.priority } : {}),
         ...(typeof args.limitUsd === 'number' ? { limitUsd: args.limitUsd } : {}),
-        chat: ctx.sessionId, ...(ctx.helperId === undefined ? {} : { helper: ctx.helperId }), ...(ctx.allowedTools === undefined ? {} : { tools: ctx.allowedTools }),
+        chat: ctx.sessionId, helper: workBot(ctx) ?? '', ...(ctx.allowedTools === undefined ? {} : { tools: ctx.allowedTools }),
       })
       return { ...show(goal), note: 'It starts by itself in a moment. Say so in a short sentence, and the chat is free.' }
     },
@@ -87,14 +95,13 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
     },
     execute: (args, ctx) => {
       needOwner(ctx)
-      const id = words(args.id)
+      const { id, tools } = ownGoal(goals, words(args.id), ctx)
       switch (args.decision) {
         case 'pause': return show(goals.pause(id))
         case 'drop': return show(goals.drop(id))
         case 'done': return show(goals.finish(id))
       }
       const answer = words(args.answer).slice(0, 4000)
-      const { tools } = goals.need(id)
       // Through its words, a helper with few tools would get at all of hers.
       if (answer !== '' && ctx.allowedTools !== undefined && (tools === '' || tools.split(',').some(tool => ctx.allowedTools?.has(tool) !== true))) {
         throw new Error('This goal may use more tools than you, so you can\'t say what it does. Ask the owner to tell Nyx in a direct chat, or to write it under Activity.')
@@ -106,13 +113,14 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
     name: 'goal_list',
     description: 'What you work on in the background, how far it is, what waits for the owner, and what came out of the last ones.',
     parameters: { id: { type: 'string', description: 'For one goal with your notes and what happened.' } },
-    execute: (args) => {
+    execute: (args, ctx) => {
       if (words(args.id) !== '') {
-        const goal = goals.need(words(args.id))
+        const goal = ownGoal(goals, words(args.id), ctx)
         const doing = goals.doing(goal.id)
         return { ...show(goal), ...(doing.length === 0 ? {} : { atWorkNow: doing }), wish: goal.wish, ...(goal.doneWhen === '' ? {} : { doneWhen: goal.doneWhen }), notes: goal.notes, happened: goals.events(goal.id).filter(event => event.kind !== 'began' && event.kind !== 'ended' && event.kind !== 'receipt').map(({ at, kind, text }) => `${new Date(at).toISOString()} ${kind}: ${text.slice(0, 300)}`) }
       }
-      const all = goals.list()
+      const helper = workBot(ctx) ?? ''
+      const all = goals.list().filter(goal => goal.helper === helper)
       return { goals: [...all.filter(isOpen), ...all.filter(goal => !isOpen(goal)).slice(0, 10)].map(show) }
     },
   }),

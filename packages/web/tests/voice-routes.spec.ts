@@ -54,6 +54,73 @@ describe('voice service settings and playback', () => {
     fetch(http.baseUrl + path, { method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer voice-test', accept } })
   const save = async (body: object): Promise<number> => (await submit('/api/nyx/voice', body)).status
   const speak = (): Promise<Response> => submit('/api/voice/speak', { text: 'Hello.' }, 'audio/*')
+  const taskRevision = async (): Promise<string> => {
+    const reply = await submit('/api/voice/access', { start: true })
+    const data = await reply.json() as { voice: { taskRevision: string } }
+    expect(reply.status).toBe(200)
+    expect(data.voice.taskRevision).toMatch(/^[a-f0-9-]{36}$/)
+    return data.voice.taskRevision
+  }
+
+  it('only shares a task revision through a signed-in call handshake', async () => {
+    const path = '/api/voice/access'
+    expect((await fetch(http.baseUrl + path, { method: 'POST', body: '{"start":true}' })).status).toBe(401)
+    expect(await save({ listenUrl: url, speakUrl: url, speakVoice: 'secret-name', speakKey: 'server-key' })).toBe(200)
+    const response = await submit(path, { start: true })
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ ok: true, voice: { canListen: true, canSpeak: true, taskRevision: await taskRevision() } })
+    expect(voiceStatus(kernel)).not.toHaveProperty('taskRevision')
+    expect((await submit(path, { start: true, watch: true })).status).toBe(409)
+  })
+
+  it('requires authentication, current task settings and the paired device even when the owner is silent', async () => {
+    const path = '/api/voice/access'
+    expect((await fetch(http.baseUrl + path, { method: 'POST' })).status).toBe(401)
+    expect((await submit(path, {})).status).toBe(409)
+    const revision = await taskRevision()
+    expect(await (await submit(path, { revision })).json()).toEqual({ ok: true, revision })
+    expect((await submit(path, { revision, computerId: 'gone', sessionId: 'one' })).status).toBe(409)
+    expect((await configure()).status).toBe(200)
+    expect(await taskRevision()).toBe(revision)
+    vault.setSecret('OPENAI_API_KEY', 'stand-in')
+    expect((await submit(path, { revision })).status).toBe(409)
+    expect(requests).toHaveLength(0)
+  })
+
+  it('aborts both in-flight uploads on a service switch and never forwards a queued recording or sentence to the replacement', async () => {
+    expect(await save({ speakUrl: url + '/old', listenUrl: url + '/old' })).toBe(200)
+    let closed = 0
+    handle = res => { res.once('close', () => { closed++ }) }
+    const revision = await taskRevision()
+    const watch = submit('/api/voice/access', { revision, watch: true })
+    const media = () => Promise.all([
+      submit('/api/voice/transcribe', { audio: 'QQ==', revision }),
+      submit('/api/voice/speak', { text: 'Private.', revision }, 'audio/*'),
+    ])
+    const ongoing = media()
+    await vi.waitFor(() => { expect(requests).toHaveLength(2) })
+    expect(await save({ speakUrl: url + '/new', listenUrl: url + '/new' })).toBe(200)
+    expect((await watch).status).toBe(409)
+    expect((await ongoing).map(res => res.status)).toEqual([422, 422])
+    await vi.waitFor(() => { expect(closed).toBe(2) })
+    expect((await media()).map(res => res.status)).toEqual([409, 409])
+    expect(requests.map(req => req.path)).toEqual([expect.stringContaining('/old/'), expect.stringContaining('/old/')])
+    handle = res => { res.writeHead(200, { 'content-type': 'audio/mpeg' }); res.end('ok') }
+    expect((await submit('/api/voice/speak', { text: 'New call.', revision: await taskRevision() })).status).toBe(200)
+    expect(requests[2]?.path).toContain('/new/')
+  }, 2500)
+
+  it('cuts a long transcription when the signed-in device loses its session', async () => {
+    expect(await save({ listenUrl: url })).toBe(200)
+    let stopped = false
+    handle = res => { res.once('close', () => { stopped = true }) }
+    const sending = submit('/api/voice/transcribe', { audio: 'QQ==', revision: await taskRevision() })
+    await vi.waitFor(() => { expect(requests).toHaveLength(1) })
+    http.disconnect('launch-token')
+    await expect(sending).rejects.toThrow()
+    await vi.waitFor(() => { expect(stopped).toBe(true) })
+    expect(requests).toHaveLength(1)
+  }, 2500)
 
   it('stores each service key only for its own address, even when both services share a host', async () => {
     vault.setSecret('OPENAI_API_KEY', 'provider-key-not-for-local')

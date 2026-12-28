@@ -8,7 +8,7 @@ import { helperOfChat, isOwnerActor } from '@nyx-os/kernel'
 import { canSee, MAIN_BOT } from '@nyx-os/memory'
 import { MemoryView } from './turn/remembered.ts'
 import type { LiveRuns } from './live-runs.ts'
-import { LOOK_BACK_PROMPT, SKILL_PROMPT, readLookBack, readSkill, renderLookBack, renderWork, type FinishedWork, type LookBackInput } from './learning.ts'
+import { LOOK_BACK_PROMPT, SKILL_PROMPT, holdsQuote, readLookBack, readSkill, renderLookBack, renderWork, type FinishedWork, type LookBackInput } from './learning.ts'
 import { ownerTime } from './owner-time.ts'
 import type { AgentParts } from './parts.ts'
 
@@ -62,16 +62,19 @@ export class IdleWork {
     }
     settings?.set('lookedBack', { at: now, upTo: newest.id })
     const since = Math.min(last?.at ?? now - 14 * DAY_MS, now - DAY_MS)
+    // Old plans can lack an owner. Avoid sending their contents to a model, even
+    // when they appear in a primary chat that might also contain @mentions.
+    const plans = store.listScheduledTasks().filter(plan => plan.enabled && !plan.helperId && !helperOfChat(plan.sessionId))
     const input: LookBackInput = {
       messages,
       earlier: store.listOwnerMessages({ before: messages[0]?.id ?? 0, limit: 80 }).filter(message => now - message.at < 30 * DAY_MS),
       // The words of a step can come from a mail or a page. Then they teach nothing.
       refused: [
-        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && helperOfChat(item.sessionId) === undefined && item.decidedAt > since && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
-        ...(mail?.listDrafts?.('rejected') ?? []).filter(item => (item.decidedAt ?? 0) > since).map(item => `Draft: ${item.title}`),
+        ...(sentinel?.recentApprovals(200) ?? []).filter(item => item.status === 'denied' && item.decidedAt > since && store.hasOwnerRun(item.sessionId, item.runId) && !sentinel?.hasOutsideText(item.sessionId)).map(item => `${item.toolName}: ${item.detail}`),
+        ...(mail?.listDrafts?.('rejected', '') ?? []).filter(item => item.bot === '' && (item.decidedAt ?? 0) > since).map(item => `Draft: ${item.title}`),
       ].map(line => line.replace(/\s+/g, ' ').slice(0, 200)).slice(0, 20),
       learned: memory.learned.list().filter(item => memory.learned.active(item) && canSee(item.scope, MAIN_BOT)),
-      plans: store.listScheduledTasks().filter(plan => plan.enabled && !plan.helperId).map(plan => (plan.title || plan.prompt).slice(0, 120)).slice(0, 40),
+      plans: [],
       showTime: at => ownerTime(at, this.parts.ownerTimeZone()),
     }
     const { text } = await llm.complete({
@@ -81,7 +84,9 @@ export class IdleWork {
       maxTokens: 2000,
       purpose: 'auxiliary',
     })
-    const kept = readLookBack(text, input).filter(item => memory.learned.keep(item).outcome !== 'taken-back')
+    const kept = readLookBack(text, input)
+      .filter(item => item.kind !== 'offer' || !plans.some(plan => (item.quote ?? '').split(' / ').some(quote => holdsQuote(plan.title, quote) || holdsQuote(plan.prompt, quote))))
+      .filter(item => memory.learned.keep(item).outcome !== 'taken-back')
     if (kept.length > 0) kernel.emit('agent:learned', { count: kept.length })
     return kept.length + await this.offerSkill(since, now)
   }
@@ -113,11 +118,11 @@ export class IdleWork {
     const view = new MemoryView(this.parts.memory, MAIN_BOT)
     return runs.list({ limit: 200 })
       .filter(run => run.status === 'done' && run.createdAt > since && run.toolCalls >= LONG_WORK && run.parentId === '' && helperOfChat(run.sessionId) === undefined && isOwnerActor(run.actor))
-      .filter(run => store.getSession(run.sessionId)?.audience === 'private' && skills.mayOffer(BY_HERSELF, run.title.replace(/\s+/g, ' ').slice(0, 200)))
+      .filter(run => store.hasOwnerRun(run.sessionId, run.id) && skills.mayOffer(BY_HERSELF, run.title.replace(/\s+/g, ' ').slice(0, 200)))
       .sort((a, b) => b.toolCalls - a.toolCalls).slice(0, 3)
-      .map(({ title, sessionId, createdAt, endedAt }) => ({
+      .map(({ id, title, sessionId }) => ({
         title: title.replace(/\s+/g, ' ').slice(0, 200),
-        steps: store.listMessages(sessionId, 200).filter(message => message.createdAt >= createdAt && message.createdAt <= endedAt && view.mayRead(message)).flatMap(message => message.toolCalls)
+        steps: store.ownerSteps(sessionId, id).filter(message => view.mayRead(message)).flatMap(message => message.toolCalls)
           .filter(call => call.name !== 'tool_search').slice(0, 30).map(call => `${call.name} ${JSON.stringify(call.arguments).slice(0, 160)}`),
       })).filter(job => job.steps.length > 0)
   }

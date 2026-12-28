@@ -4,6 +4,8 @@ import { h, iconButton, toast } from './dom.js'
 import { t } from './i18n.js'
 import { readVoiceEvent } from './realtime-media.js'
 import { screenShare } from './realtime-screen.js'
+import { onMicRevoked } from './mic.js'
+import { checkAccess, onDeparture, watchAccess } from './voice-access.js'
 
 const PATH = '/api/voice/realtime'
 const SAFE_ERRORS = new Set([
@@ -79,8 +81,10 @@ export async function startRealtime({ address, model, voice, revision }) {
     clearTimeout(connecting)
     clearTimeout(limit)
     mic?.getTracks().forEach(track => track.stop())
+    peer.getReceivers?.().forEach(receiver => receiver.track?.stop())
     audio.pause()
     audio.srcObject = null
+    captions.textContent = state.words = state.id = ''
     events.close()
     peer.close()
     dialog.close()
@@ -95,24 +99,12 @@ export async function startRealtime({ address, model, voice, revision }) {
 
   const connecting = window.setTimeout(fail, 35_000)
   const limit = window.setTimeout(() => { hangUp(); toast('Direct call ended after 15 minutes.') }, 900_000)
-  // A peer can stay connected after the server session has ended. A login page, empty 200 or
-  // unrelated JSON from a proxy is not a grant. Check while waiting for the microphone and SDP too.
-  async function check(watch = false) {
-    const response = await call(PATH, { ...expected, check: true, watch }, AbortSignal.any([signal, AbortSignal.timeout(watch ? 7000 : 3500)]))
-    if (signal.aborted || response?.ok !== true || !revision || response.revision !== revision) throw new Error('Call access expired.')
+  /** @param {AbortSignal} sharing */
+  async function checkImage(sharing) {
+    try { await checkAccess(PATH, expected, sharing); return true }
+    catch { if (!sharing.aborted) fail(); return false }
   }
-  async function watchAccess() {
-    try {
-      while (!signal.aborted) await check(true)
-    } catch { fail() }
-  }
-  async function checkImage() {
-    try { await check(); return true }
-    catch { fail(); return false }
-  }
-  for (const event of ['pagehide', 'popstate', 'nyx:go', 'nyx:signed-out', 'nyx:hidden', 'offline']) addEventListener(event, hangUp, { signal })
-  document.addEventListener('visibilitychange', () => { if (document.hidden) hangUp() }, { signal })
-  document.addEventListener('freeze', hangUp, { signal })
+  onDeparture(signal, hangUp)
   peer.addEventListener('iceconnectionstatechange', () => {
     if (['failed', 'closed', 'disconnected'].includes(peer.iceConnectionState)) fail()
   }, { signal })
@@ -139,24 +131,18 @@ export async function startRealtime({ address, model, voice, revision }) {
   document.body.append(dialog)
   dialog.showModal()
   try {
-    await check()
+    await checkAccess(PATH, expected, signal)
     if (signal.aborted) return
-    void watchAccess()
+    void watchAccess(PATH, expected, signal, fail)
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
     if (signal.aborted) { mic.getTracks().forEach(track => track.stop()); return }
     const track = mic.getAudioTracks()[0]
-    if (!track || track.readyState !== 'live') throw new Error('Microphone unavailable.')
+    if (!track || track.muted || track.readyState !== 'live') throw new Error('Microphone unavailable.')
     // Start with silence until the data channel can signal interruptions and call closure.
     track.enabled = false
     track.addEventListener('ended', hangUp, { signal })
     track.addEventListener('mute', hangUp, { signal })
-    // Some browsers revoke a one-time grant without immediately ending an existing track.
-    void navigator.permissions?.query({ name: /** @type {PermissionName} */ ('microphone') }).then(permission => {
-      if (signal.aborted) return
-      const changed = () => { if (permission.state !== 'granted') hangUp() }
-      permission.addEventListener('change', changed, { signal })
-      if (permission.state === 'denied') hangUp()
-    }).catch(() => { /* Unsupported on some devices. Track events remain authoritative. */ })
+    onMicRevoked(signal, hangUp)
     peer.addTrack(track, mic)
     const offer = await peer.createOffer()
     await peer.setLocalDescription(offer)

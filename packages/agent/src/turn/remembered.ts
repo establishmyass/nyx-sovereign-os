@@ -38,6 +38,17 @@ export function recallSources({ memory, store }: AgentParts, name: string, outpu
   return sourcesOf([...hits, { contextRefs: records }])
 }
 
+// A mention can change the reader without changing the session. Carry the audience
+// through tool arguments, results, derived replies, search excerpts and folded notes.
+const scopedTool = /^(?:draft_(?:list|stage|decide)|goal_(?:list|start|answer)|schedule_manage|sentinel_status|mail_draft|calendar_(?:draft|remove)|connector_execute|session_recall)$/
+export function scopedWork(row: { readonly toolName?: string, readonly toolCalls?: readonly { readonly name: string }[] }): boolean {
+  return scopedTool.test(row.toolName ?? '') || !!row.toolCalls?.some(call => scopedTool.test(call.name))
+}
+
+export function workReferences(refs: readonly MemoryReference[] | undefined, bot: string): MemoryReference[] {
+  return sourcesOf([{ contextRefs: refs ?? [] }, { contextRefs: [{ kind: 'audience', id: 'tool', version: 1, scope: privateTo(bot || undefined) }] }])
+}
+
 /** A cache for one synchronous reading only. A later step must check again. */
 export class MemoryView {
   private readonly known = new Map<string, Source>()
@@ -61,7 +72,9 @@ export class MemoryView {
   valid(links: readonly MemoryReference[]): boolean {
     // A trial's own steps may see each other. No other turn, search or folded summary can reuse them.
     const allowed = this.trial?.reference
-    return links.every(ref => this.read(ref) !== undefined || (!!allowed && ref.kind === 'rule' && ref.id === allowed.id &&
+    return links.every(ref => ref.kind === 'audience'
+      ? ref.version === 1 && ref.id === 'tool' && (this.bot === undefined || ref.scope === privateTo(this.bot))
+      : this.read(ref) !== undefined || (!!allowed && ref.kind === 'rule' && ref.id === allowed.id &&
       ref.version === allowed.version && ref.scope === allowed.scope && privateTo(this.bot) === ref.scope && !!this.trial?.advice()))
   }
 
@@ -95,6 +108,8 @@ export class MemoryView {
   /** A reply, sealed thought, or tool call may have repeated a withdrawn fact. Keep it only in the owner's transcript. */
   mayRead(row: StoredMessageRecord): boolean {
     if (row.role === 'user') return true
+    // Old global tool results have no trustworthy bot identity. Preserve the original transcript for the owner.
+    if (this.bot !== undefined && scopedWork(row) && !row.contextRefs?.some(ref => ref.kind === 'audience')) return false
     if (row.contextRefs === undefined) return !row.toolName?.startsWith('memory_') && !row.toolCalls.some(call => call.name === 'context_fold')
     return this.valid(row.contextRefs)
   }

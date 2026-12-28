@@ -124,7 +124,7 @@ describe('a break-in, with everything allowed that can be', () => {
     for (const id of ['full-access', 'ask-first', 'turbo']) {
       await post('/api/autonomy/preset', { id })
       asked = []
-      expect((await use('draft_decide', { id: 'x', decision: 'approve' })).output, id).toContain('denied')
+      expect((await use('draft_decide', { id: os.forge.stageDraft({ kind: 'review', title: 'Guard', target: 'owner', payload: {} }).id, decision: 'approve' })).output, id).toContain('denied')
       expect(asked).toEqual([])
     }
   })

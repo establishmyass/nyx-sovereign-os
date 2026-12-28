@@ -574,15 +574,18 @@ export class NyxSentinelService extends BaseNyxService {
       if (tools !== undefined) {
         this.disposers.push(tools.register(defineTool({
           name: 'sentinel_status',
-          description: 'See whether the safety log is whole, which questions wait for the owner, what they allowed for a while, and which chats hold text from outside. What they allow in general they set in the app under Settings, Permissions.',
+          description: 'Check safety log integrity, rate limits and the number of approvals pending for this run. The owner reviews actions in Activity and permissions in Settings.',
           parameters: {},
-          execute: () => ({
-            audit: this.verifyAuditChain(),
-            breaker: this.breakerSnapshot(),
-            pending: this.pendingApprovals(),
-            leases: this.activeTrustLeases(),
-            taints: this.taintStatus(),
-          }),
+          // Pending details, codes and cross-chat state are for the owner's authenticated UI.
+          // Even a shared chat can contain several bots' turns. Count only the current run.
+          execute: (_args, { runId, sessionId }) => {
+            const { maxCallsPerWindow, windowMs } = this.breakerSnapshot()
+            return {
+              audit: { ok: this.verifyAuditChain().ok },
+              breaker: { maxCallsPerWindow, windowMs },
+              pendingCount: runId ? this.pendingApprovals().filter(item => item.sessionId === sessionId && item.runId === runId).length : 0,
+            }
+          },
         })))
       }
     }

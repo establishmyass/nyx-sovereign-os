@@ -44,10 +44,11 @@ describe('voice playback on a device', () => {
 
   it('prefetches only one sentence ahead, stops sound and cancels outstanding requests on barge-in', async () => {
     backup = 'device'
-    const player = new Speaker()
+    const player = new Speaker('selected-service')
     player.say('First. Second. Third.')
     await vi.waitFor(() => { expect(player.isPlaying).toBe(true) })
     expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls.every(([, , revision]) => revision === 'selected-service')).toBe(true)
     expect(speak).not.toHaveBeenCalled()
     player.stop()
     expect(player.isSpeaking).toBe(false)

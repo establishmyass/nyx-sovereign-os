@@ -84,13 +84,15 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
 
   tell: ({ id, chat, helper }, words) => agent.tellInChat(chat, words, { fromWork: id, helperId: helper, marks: `project:${id}` }),
 
-  async reconcile(goal, sessionId, { callId, tool }, signal) {
+  async reconcile(goal, sessionId, { callId, tool }, signal, mode) {
     if (!callId || !sessionId.startsWith(`goal:${goal.id}:turn:`) || !JOURNALED.has(tool)) return undefined
     // Searching the original mailbox needs both read permissions, even when sending was allowed.
     const required = tool === 'mail_draft' ? [tool, 'mail_read', 'mail_search'] : [tool]
     const scope = new Set(goal.tools.split(','))
-    const allowProbe = goal.helper === '' && (!goal.tools || required.every(name => scope.has(name)))
-    const proof = await forge.checkDelivery({ sessionId, callId, tool }, signal, allowProbe)
+    const allowProbe = mode === 'probe' && goal.helper === '' && (!goal.tools || required.every(name => scope.has(name)))
+    let empty = false
+    const proof = await forge.checkDelivery({ sessionId, callId, tool }, signal, allowProbe, () => { empty = true })
+    if (!proof && empty && !signal.aborted) return 'pending'
     if (proof === 'mail-sent-copy') return 'sent-copy'
     return proof === 'mail-accepted' ? 'accepted' : proof === 'gmail-sent' ? 'sent' : proof === 'calendar-confirmed' ? 'confirmed' : undefined
   },

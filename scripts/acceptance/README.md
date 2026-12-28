@@ -31,6 +31,23 @@ node scripts/acceptance/learning.mjs --live --limit-usd=0.75 --out=learning.json
 node scripts/try-day/week.mjs --live --limit-usd=0.60 --out=week.json
 ```
 
+### What an extra write means
+
+A background run records the order of write calls, an output slot and a per-file version number. First writes, identical repeats, new revisions, restoration of older versions and calls skipped on recovery are separate counts. The report replays these events against per-output totals. This trace excludes names, contents and digests. It supports consistency checks within a run and provides no independent authentication. Preserve the original log. Older logs without this trace cannot establish why a file was written more than once.
+
+### Private work across bots
+
+After a build, use a new file for each trial.
+
+```sh
+node scripts/acceptance/bot-work.mjs --out=separate-local.json
+node scripts/acceptance/bot-work.mjs --mentions --out=mentions-local.json
+node --use-env-proxy scripts/acceptance/bot-work.mjs --live --out=separate-live.json
+node --use-env-proxy scripts/acceptance/bot-work.mjs --live --mentions --out=mentions-live.json
+```
+
+These cases reopen a fresh home containing three sets of randomly generated stock records. Two bots each retrieve their own goal and draft and calculate two figures. The primary bot's records are decoys. The second variant switches bots by name in the same conversation. Both should see their own tool output while the owner keeps the full history. Only goal and draft listing are available. The harness rejects another bot's assigned markers, identifiers and standalone decimal values before sending each request. This detects the tested indicators and cannot rule out arbitrary paraphrases or encodings. Each live run requires explicit opt-in, permits only DeepSeek Flash at max and stops at eight requests or the configured router budget (at most $0.50 including reservations).
+
 ### Independent operations tasks
 
 `--operations` selects 40 fictional cases with real model calls. The 20 single-document and 20 multi-document cases cover order fulfillment, receivables, staffing, incident response and capacity planning. The background suite runs the same 20 multi-document tasks with local files and receipts. Keep those results separate. The operations manifest, documents, expected values and types share a digest. The model sees only its assigned documents, request and field types. Holdout status expires after the first attempt. Keep incomplete and failed runs when retesting.

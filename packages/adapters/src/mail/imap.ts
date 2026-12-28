@@ -169,7 +169,7 @@ export class Imap implements MailSession {
   /** AccountBook pins Gmail's TLS endpoints and verifies the complete message. An ordinary folder
    * named Sent, or a message merely mentioning the ID, is never evidence. No APPEND, flag changes
    * or second SMTP connection. Drop the short-lived connection even if permission just expired. */
-  static async sentOriginal(address: ServerAddress, who: MailSignIn, messageId: string, probe: ReadProbe): Promise<Buffer | undefined> {
+  static async sentOriginal(address: ServerAddress, who: MailSignIn, messageId: string, probe: ReadProbe): Promise<Buffer | 'pending' | undefined> {
     if (!/^<[0-9a-f-]{36}@(gmail|googlemail)\.com>$/i.test(messageId)) return
     const imap = await Imap.open(address, who, probe)
     try {
@@ -181,6 +181,9 @@ export class Imap implements MailSession {
       if (sent.length !== 1 || !folder || !Array.isArray(flags) || flags.some(item => /^\\(?:noselect|nonexistent|trash|junk|drafts|all)$/i.test(text(item)))) return
       await imap.run(['EXAMINE ', { bytes: folder }], true)
       const results = (await imap.run(['UID SEARCH HEADER Message-ID ', { bytes: messageId }])).filter(line => text(line[0]).toUpperCase() === 'SEARCH')
+      check(probe)
+      // Only a successful empty search may need more time for indexing.
+      if (results.length === 1 && results[0]?.length === 1) return 'pending'
       const uid = text(results[0]?.[1])
       if (results.length !== 1 || results[0]?.length !== 2 || !/^[1-9]\d{0,9}$/.test(uid) || Number(uid) > 0xffffffff) return
       const found = (await imap.run([`UID FETCH ${uid} (UID FLAGS X-GM-MSGID X-GM-LABELS RFC822.SIZE BODY.PEEK[]<0.524288>)`]))
