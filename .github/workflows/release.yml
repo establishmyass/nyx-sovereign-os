@@ -3,6 +3,12 @@ name: Release
 # Run manually on the tested tip of main. Only this workflow creates the release tag.
 on:
   workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Build, test and publish both macOS packages
+        type: boolean
+        required: true
+        default: true
 
 permissions:
   contents: read
@@ -56,6 +62,7 @@ jobs:
 
   mac:
     needs: check
+    if: inputs.include_macos
     uses: ./.github/workflows/mac.yml
 
   android:
@@ -65,6 +72,12 @@ jobs:
   # No checkout, Gradle, emulator or write token. Pin the only three files allowed to run.
   sign:
     needs: [check, desktop, mac, android]
+    # A requested platform must succeed. Only an explicitly omitted Mac may be skipped.
+    if: >-
+      !cancelled() && needs.check.result == 'success' &&
+      needs.desktop.result == 'success' && needs.android.result == 'success' &&
+      ((inputs.include_macos && needs.mac.result == 'success') ||
+       (!inputs.include_macos && needs.mac.result == 'skipped'))
     runs-on: ubuntu-24.04
     permissions: {}
     environment: android-release
@@ -129,6 +142,7 @@ jobs:
 
   release:
     needs: [check, sign]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.sign.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -147,6 +161,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
+          RELEASE_MACOS: ${{ inputs.include_macos }}
           APK_DIGEST: ${{ needs.sign.outputs.apk_digest }}
           NYX_ANDROID_CERT_SHA256: ${{ needs.sign.outputs.legacy }}
           NYX_ANDROID_CLASSICAL_CERT_SHA256: ${{ needs.sign.outputs.classical }}
