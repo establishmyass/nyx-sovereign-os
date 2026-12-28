@@ -45,6 +45,15 @@ esac`)
     return { code: status, out: `${stdout}${stderr}` }
   }
 
+  it('hands sudo a terminal after a piped install, without requiring one in automation', () => {
+    program('id', 'echo 1000')
+    program('sudo', 'if [ -t 0 ]; then echo interactive; else echo unattended; fi')
+    const line = "cat install.sh | bash"
+    const options = { env: env(), cwd: ROOT, encoding: 'utf8' as const, timeout: 10_000, input: '' }
+    expect(execFileSync('script', ['-qec', line, '/dev/null'], options).trim()).toBe('interactive')
+    expect(execFileSync('setsid', ['--wait', 'bash', '-c', line], options).trim()).toBe('unattended')
+  })
+
   it('takes the domain without a question and prints only a public address without a terminal', () => {
     // This server has no IPv4, so nobody can say its address.
     program('ip', 'exit 2')
