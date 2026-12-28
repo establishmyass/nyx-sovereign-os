@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -50,8 +51,14 @@ func (s *standIn) pass(conn net.Conn, reader io.Reader, asked string, yes, no []
 	s.mu.Lock()
 	s.asked = append(s.asked, asked)
 	s.mu.Unlock()
+	// Refuse before dialing. A stray TCP connection would race the next
+	// case's visit counter even though the client received a refusal.
+	if s.refuses.Load() {
+		conn.Write(no)
+		return
+	}
 	far, err := net.Dial("tcp", s.goal)
-	if err != nil || s.refuses.Load() {
+	if err != nil {
 		conn.Write(no)
 		return
 	}
@@ -273,14 +280,36 @@ func TestEachSiteGoesItsWay(t *testing.T) {
 	}
 }
 
+// A closed ephemeral port can be reused by the very next httptest server.
+// Keep the TCP port bound without listening so a dial really is refused.
+func refusedPort(t *testing.T) int {
+	t.Helper()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Close(fd) })
+	syscall.CloseOnExec(fd)
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	addr, err := syscall.Getsockname(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return addr.(*syscall.SockaddrInet4).Port
+}
+
 // The heart of it: the site is right there and could be reached, and still nobody goes to it past the proxy.
 func TestNothingGoesPastAProxyThatIsDown(t *testing.T) {
 	server, visits := site(t, false)
 	goal := server.Listener.Addr().(*net.TCPAddr)
 	at := "http://" + net.JoinHostPort("localtest.example", strconv.Itoa(goal.Port))
-	gone := startProxy(t, "http", goal.String())
-	gone.Close()
-	silent, _ := net.Listen("tcp", "127.0.0.1:0")
+	gone := refusedPort(t)
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	go func() {
 		for {
 			conn, err := silent.Accept()
@@ -302,8 +331,8 @@ func TestNothingGoesPastAProxyThatIsDown(t *testing.T) {
 		code   int
 		reason string
 	}{
-		"gone":           {proxyAt("http", gone.port()), 502, "proxy-down"},
-		"gone, socks":    {proxyAt("socks5", gone.port()), 502, "proxy-down"},
+		"gone":           {proxyAt("http", gone), 502, "proxy-down"},
+		"gone, socks":    {proxyAt("socks5", gone), 502, "proxy-down"},
 		"hangs up":       {proxyAt("http", silent.Addr().(*net.TCPAddr).Port), 502, "proxy-down"},
 		"hangs up, too":  {proxyAt("socks5", silent.Addr().(*net.TCPAddr).Port), 502, "proxy-down"},
 		"no certificate": {proxyAt("https", silent.Addr().(*net.TCPAddr).Port), 502, "proxy-down"},
@@ -311,7 +340,6 @@ func TestNothingGoesPastAProxyThatIsDown(t *testing.T) {
 		"password socks": {wrongSocks, 511, "proxy-sign-in"},
 		"says no":        {proxyAt("socks5", refusing.port()), 504, "proxy-refused"},
 	} {
-		before := visits.Load()
 		// The owner's own door would be allowed to reach this very server directly.
 		w := start(t, settingsWith([]Proxy{one.proxy}, Rule{To: []string{"localtest.example", "127.0.0.0/8"}, Via: "home"}))
 		if code, body, headers := w.get("owner", at); code != one.code || headers.Get("X-Nyx-Way-Out") != one.reason || strings.Contains(body, password) {
@@ -320,7 +348,7 @@ func TestNothingGoesPastAProxyThatIsDown(t *testing.T) {
 		if code, reason, _, _ := w.line("app", "api.localtest.example:443"); code != one.code || reason != one.reason {
 			t.Errorf("%s: a line gave %d %q", name, code, reason)
 		}
-		if visits.Load() != before && name != "says no" {
+		if visits.Load() != 0 {
 			t.Errorf("%s: the site was visited all the same", name)
 		}
 		if seen := w.status(); seen.Refused != 2 || seen.Last[0].Reason != one.reason {
