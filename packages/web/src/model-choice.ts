@@ -84,6 +84,17 @@ export function activePair(router: NyxRouterService, llm: NyxLlmService | undefi
   return tiers.find(entry => llm?.isProviderConfigured(entry.provider) === true) ?? (tiers[0] as ProviderTierPair)
 }
 
+// Include stored alternatives even during a cooldown and when a key is temporarily missing.
+// An earlier "one model" selection may have left a second provider on a hidden research role.
+export function savedBackupProviders(router: NyxRouterService): string[] {
+  const ids = router.listRoleRoutes().flatMap(entry => {
+    if (!entry.isByHand) return []
+    const alternate = splitRoute(entry.fallbackRoute).provider
+    return alternate !== splitRoute(entry.primaryRoute).provider ? [alternate] : []
+  })
+  return [...new Set(ids)].map(id => providerName(router, id))
+}
+
 /** A single manually selected route remains pinned when its owner rotates a key. */
 export function pinnedModel(router: NyxRouterService): { route: string, effort: string } | undefined {
   const roles = router.listRoleRoutes()

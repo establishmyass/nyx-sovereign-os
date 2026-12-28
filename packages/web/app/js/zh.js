@@ -350,6 +350,8 @@ const ZH = {
   'Nyx tests this model first. If it answers, this role will use it without automatic fallback.': 'Nyx 会先测试这个模型。测试成功后，这类工作将固定使用它，不自动切换。',
   'No fallback': '不自动切换',
   'Backup provider': '备用服务商',
+  'Saved backup providers': '已保存的备用服务商',
+  'A backup can receive earlier messages and memories. Select one model for everything to remove backups.': '备用服务商可能收到历史消息和记忆。选择「所有工作使用同一个模型」可移除备用配置。',
   'Nyx tries the key first. It is stored encrypted on your server and never shown again.': 'Nyx 会先试用这个密钥。密钥会加密保存在你的服务器上，之后不再显示。',
   'Any program or service that answers like one of the big providers, for example a model on a computer of yours. Nyx tries it first.': '任何与主流服务商接口相同的程序或服务，例如你自己电脑上的模型。Nyx 会先试用。',
   'Nyx forgets its key. Work that used it goes back to the usual model.': 'Nyx 会忘记它的密钥。原来使用它的工作会恢复为通常的模型。',

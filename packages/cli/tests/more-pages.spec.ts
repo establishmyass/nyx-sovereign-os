@@ -164,6 +164,15 @@ describe('the pages for more providers, saved keys and the log', () => {
     expect(standin.requests).toHaveLength(baseline + 1)
   })
 
+  it('discloses older cross-provider backups even if a hidden role has no usable key', async () => {
+    os.router.setRoleRoute('researcher', { primaryRoute: 'deepseek/deepseek-flash', fallbackRoute: 'google/gemini-4-neon' })
+    const saved = os.router.listRoleRoutes()
+    expect((await get('/api/nyx')).models.backupProviders).toEqual([expect.stringMatching(/Google|Gemini/)])
+    expect(os.router.listRoleRoutes()).toEqual(saved)
+    expect((await post('/api/models/work', { id: 'all', route: 'deepseek/deepseek-flash' })).ok).toBe(true)
+    expect((await get('/api/nyx')).models.backupProviders).toEqual([])
+  })
+
   it('keeps explicit role choices private without changing the other roles', async () => {
     const prior = os.router.listRoleRoutes()
     const route = 'deepseek/deepseek-flash'
