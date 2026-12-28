@@ -43,6 +43,7 @@ async function prepareCall(sessionId, computerId, opening) {
     let choice = ''
     const config = voice.realtime
     const browser = window.nyxDesktop?.openInBrowser ?? window.openNyxInBrowser
+    const hasNativeScreen = !!(window.nyxDesktop?.supportsScreenShare || window.nyxAndroidScreen?.supported)
     await chooseFrom({
       title: 'Voice call',
       about: h('div', {}, h('p', { dir: 'auto' }, config.address + ' · ' + config.model),
@@ -52,7 +53,7 @@ async function prepareCall(sessionId, computerId, opening) {
         ['phone', 'Direct call', () => { choice = 'direct' }, { sub: 'Talk to the speech model for up to 15 minutes. No tools or chat history.' }],
         browser ? ['globe', 'Open in browser', async () => {
           try { await browser() } catch { toast('Check your default browser and try again.') }
-        }, { sub: 'For screen sharing, sign in and start a direct call in a supported desktop browser.' }] : undefined,
+        }, { sub: hasNativeScreen ? 'Sign in and start a separate direct call in your default browser.' : 'For screen sharing, sign in and start a direct call in a supported desktop browser.' }] : undefined,
       ],
     })
     if (!choice || stale()) return

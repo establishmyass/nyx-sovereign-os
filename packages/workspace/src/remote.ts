@@ -221,7 +221,10 @@ export class DoorWorkspace implements Workspace {
       if (result?.ok !== true || result.path !== path) throw new WorkspaceAwayError('the file change was not confirmed')
       return result
     }
-    const limit = job === 'bash_exec' ? Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)) + 20_000 : 120_000
+    const fromSeconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) && args.timeoutSeconds > 0
+      ? Math.round(args.timeoutSeconds * 1000) : undefined
+    const limit = job === 'bash_exec' && args.background !== true
+      ? Math.max(1000, Math.min(600_000, fromSeconds ?? (Number(args.timeoutMs ?? 60_000) || 60_000))) + 20_000 : 120_000
     return (await this.json({ method: 'POST', path: '/job', query: { name: job }, body: JSON.stringify(args), timeoutMs: limit, signal })).result
   }
 

@@ -99,6 +99,29 @@ export interface RoleRouteEntry {
   readonly effort?: ReasoningEffort
 }
 
+/** Evaluated long-term performance of one model/effort arm for a kind of work. */
+export interface RoutingArmInsight {
+  readonly route: string
+  readonly effort: ReasoningEffort
+  readonly samples: number
+  readonly successRate: number
+  readonly chanceToKeepFloor: number
+  readonly effectiveCostUsd: number
+  readonly avgMs: number
+  readonly eligible: boolean
+}
+
+/** Long-term adaptive routing summary for one kind of work. */
+export interface RoutingWorkInsight {
+  readonly kind: string
+  readonly judged: number
+  readonly needed: number
+  readonly ready: boolean
+  readonly priority: RoutingPriority
+  readonly selected: { readonly route: string, readonly effort: ReasoningEffort, readonly reason: string }
+  readonly arms: readonly RoutingArmInsight[]
+}
+
 /** Partial override applied when updating a role mapping. */
 export interface RoleRoutePatch {
   readonly primaryRoute?: string

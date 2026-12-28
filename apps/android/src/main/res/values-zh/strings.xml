@@ -61,4 +61,5 @@
     <string name="not_saved">无法保存文件。</string>
     <string name="no_app">这部手机上没有可以打开它的应用。</string>
     <string name="mic_denied">Nyx 不能使用麦克风。你可以在 Android 设置的“应用”中允许。</string>
+    <string name="screen_sharing">正在共享屏幕</string>
 </resources>

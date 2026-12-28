@@ -315,3 +315,122 @@ describe('a lost SMTP reply and the provider’s Sent copy', () => {
     expect(imap.commands).toHaveLength(0)
   })
 })
+
+describe('multi-provider read-only Sent verification (Outlook, Yahoo, AgentMail, custom SMTP)', () => {
+  let folder: string
+  let smtp: SmtpStandin
+  let imap: ImapStandin
+  let settings: SettingsStore
+  let vault: CredentialsVault
+  let way: MailWay
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-sent-multi-'))
+    imap = await startImapStandin({ gmail: false })
+    smtp = await startSmtpStandin({ acceptance: null, xoauth2: { user: 'owner@outlook.com', token: 'standin-token' } })
+    const local = (place: MailPlace): MailPlace => ({
+      ...place,
+      imap: { host: '127.0.0.1', port: imap.port, security: 'none' },
+      smtp: { host: '127.0.0.1', port: smtp.port, security: 'none' },
+    })
+    way = {
+      ...imapWay,
+      open: (place, who) => imapWay.open(local(place), who),
+      tryToSend: (place, who) => imapWay.tryToSend(local(place), who),
+      send: (place, who, mail) => imapWay.send(local(place), who, mail),
+      sentOriginal: (place, who, messageId, abort, check) => imapWay.sentOriginal!(local(place), who, messageId, abort, check),
+    }
+    settings = new SettingsStore()
+    vault = new CredentialsVault({ homeDir: folder })
+  })
+  afterEach(async () => {
+    await Promise.all([imap.close(), smtp.close()])
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  const makeBook = (fetchFn?: typeof fetch): AccountBook => new AccountBook({
+    ways: new Slot({ id: 'mail-ways', secret: () => undefined }, [way]),
+    settings, vault, workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'UTC',
+    ...(fetchFn ? { fetchFn } : {}),
+  })
+
+  it('verifies Yahoo and AgentMail sent copies read-only and rejects inbound or altered copies', async () => {
+    const book = makeBook()
+    const yahoo = await book.add({ provider: 'yahoo', address: 'trial@yahoo.com', password: 'app-pass' })
+    const agent = await book.add({ provider: 'agentmail', address: 'nyx@agentmail.to', password: 'app-pass', isHers: true })
+    expect(yahoo.sentCheck).toBe('yahoo')
+    expect(agent.sentCheck).toBe('agentmail')
+
+    let yahooProof: SentEvidence | undefined
+    await expect(book.send({ ...draft, from: 'trial@yahoo.com' }, undefined, data => { yahooProof = data }))
+      .rejects.toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
+    expect(yahooProof).toBeDefined()
+    const yahooRaw = smtp.mails[0]!.raw
+    imap.put('Sent', `Delivered-To: trial@yahoo.com\r\n${yahooRaw}`)
+    expect(await book.confirmSent(yahooProof!, signal)).toBe(false)
+    imap.folders.set('Sent', [])
+    imap.put('Sent', `Received: from client by smtp.mail.yahoo.com with ESMTPSA\r\nX-YMail-OSG: abc\r\n${yahooRaw}`)
+    expect(await makeBook().confirmSent(yahooProof!, signal)).toBe(true)
+
+    let agentProof: SentEvidence | undefined
+    await expect(book.send({ ...draft, from: 'nyx@agentmail.to' }, undefined, data => { agentProof = data }))
+      .rejects.toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
+    expect(agentProof).toBeDefined()
+    const agentRaw = smtp.mails[1]!.raw
+    imap.folders.set('Sent', [])
+    imap.put('Sent', `Received: from host by evil.example with ESMTPSA\r\n${agentRaw}`)
+    expect(await book.confirmSent(agentProof!, signal)).toBe(false)
+    imap.folders.set('Sent', [])
+    imap.put('Sent', `Received: from app by smtp.agentmail.to with ESMTPSA\r\nX-AgentMail-Id: 123\r\n${agentRaw}`)
+    expect(await makeBook().confirmSent(agentProof!, signal)).toBe(true)
+    expect(smtp.mails).toHaveLength(2)
+  })
+
+  it('verifies Outlook OAuth sent copies after restart without mutating the stored refresh token', async () => {
+    let refreshes = 0
+    const mockFetch: typeof fetch = async (url, init) => {
+      const body = String(init?.body ?? '')
+      if (String(url).endsWith('/devicecode')) {
+        return new Response(JSON.stringify({ device_code: 'dev-1', user_code: 'ABCD', verification_uri: 'https://microsoft.com/devicelogin', expires_in: 900 }))
+      }
+      if (body.includes('grant_type=refresh_token')) {
+        refreshes += 1
+        return new Response(JSON.stringify({ access_token: 'access-2', refresh_token: 'rotated-should-not-overwrite', expires_in: 3600 }))
+      }
+      return new Response(JSON.stringify({ access_token: 'standin-token', refresh_token: 'refresh-1', expires_in: 3600 }))
+    }
+    const book = makeBook(mockFetch)
+    const login = await book.startMicrosoft({ client: '11111111-2222-3333-4444-555555555555', address: 'owner@outlook.com' })
+    const added = await book.finishMicrosoft(login.id)
+    expect(added?.sentCheck).toBe('outlook')
+
+    let proof: SentEvidence | undefined
+    await expect(book.send({ ...draft, from: 'owner@outlook.com' }, undefined, data => { proof = data }))
+      .rejects.toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
+    expect(proof).toBeDefined()
+    const raw = smtp.mails[0]!.raw
+    imap.put('Sent', `Received: from local by smtp-mail.outlook.com with ESMTPSA\r\nX-MS-Exchange-Organization-AuthAs: Internal\r\n${raw}`)
+
+    // Reopen fresh AccountBook (empty access-token cache) to simulate restart recovery.
+    const reopened = makeBook(mockFetch)
+    expect(await reopened.confirmSent(proof!, signal)).toBe(true)
+    expect(refreshes).toBe(1)
+    // Vault refresh token must remain untouched by read-only verification.
+    expect(vault.resolve(`ACCOUNT_${added!.id.toUpperCase()}`)).toBe('refresh-1')
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('keeps generic custom SMTP accounts on safe manual pause with sentCheck none', async () => {
+    const book = makeBook()
+    const custom = await book.add({
+      provider: 'other', address: 'user@custom.example', password: 'app-pass',
+      imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}`,
+    })
+    expect(custom.sentCheck).toBe('none')
+    let prepared = false
+    await expect(book.send({ ...draft, from: 'user@custom.example' }, undefined, () => { prepared = true }))
+      .rejects.toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
+    expect(prepared).toBe(false)
+    expect(smtp.mails).toHaveLength(1)
+  })
+})

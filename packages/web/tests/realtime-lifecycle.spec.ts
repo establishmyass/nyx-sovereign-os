@@ -2,17 +2,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { call } from '../app/js/api.js'
 import { startRealtime } from '../app/js/realtime.js'
 
+import { screenMessage } from '../app/js/realtime-media.js'
+
 vi.mock('../app/js/api.js', () => ({ call: vi.fn() }))
 vi.mock('../app/js/i18n.js', () => ({ t: (text: string) => text }))
-vi.mock('../app/js/realtime-media.js', () => ({ screenMessage: () => 'sample', readVoiceEvent: vi.fn() }))
+vi.mock('../app/js/realtime-media.js', () => ({ screenMessage: vi.fn(() => 'sample'), readVoiceEvent: vi.fn() }))
 vi.mock('../app/js/dom.js', () => ({
-  h: (_tag: string, props: { onclick?: () => void }, text?: string) => {
+  h: (tag: string, props: { onclick?: () => void, hidden?: boolean }, ...children: unknown[]) => {
+    const text = typeof children[0] === 'string' ? children[0] : undefined
     if (props.onclick && text) clicks.set(text, props.onclick)
-    return Object.assign(new EventTarget(), props, { play: vi.fn(), close: vi.fn(), remove: vi.fn(), showModal: vi.fn() })
+    const el = Object.assign(new EventTarget(), props, { tag, children, play: vi.fn(), close: vi.fn(), remove: vi.fn(), showModal: vi.fn() })
+    if (text === 'Preview screen') previewBtn = el
+    return el
   },
   iconButton: () => ({}),
   toast: vi.fn(),
 }))
+
+let previewBtn: any
+const mockScreenMessage = vi.mocked(screenMessage)
 
 const clicks = new Map<string, () => void>()
 const config = { revision: 'one', model: 'model', address: 'https://stub.invalid', voice: 'test' }
@@ -43,6 +51,7 @@ describe('direct voice lifecycle', () => {
     clicks.clear()
     send.mockClear()
     close.mockClear()
+    mockScreenMessage.mockReset().mockReturnValue('sample')
     mic = stream()
     screen = stream()
     remote = stream()
@@ -78,6 +87,10 @@ describe('direct voice lifecycle', () => {
   })
   afterEach(() => {
     clicks.get('Hang up')?.()
+    vi.useRealTimers()
+    delete (globalThis as any).nyxDesktop
+    delete (globalThis as any).nyxAndroid
+    delete (globalThis as any).nyxAndroidScreen
     vi.unstubAllGlobals()
   })
 
@@ -164,5 +177,67 @@ describe('direct voice lifecycle', () => {
     await vi.waitFor(() => { expect(screen.active).toBe(false) })
     expect(send).not.toHaveBeenCalled()
     expect(mic.active).toBe(true)
+  })
+
+  it('shares continuously only when the screen changes or keepalive is due, and stops cleanly', async () => {
+    vi.useFakeTimers()
+    let frame = 'frame-1'
+    mockScreenMessage.mockImplementation(() => frame)
+    await startRealtime(config)
+    await clicks.get('Preview screen')?.()
+    clicks.get('Share continuously')?.()
+    await vi.advanceTimersByTimeAsync(10)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenLastCalledWith('frame-1')
+
+    // Unchanged frame on next ticks should not resend before the 8s keepalive.
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(send).toHaveBeenCalledTimes(1)
+
+    // Screen change triggers immediate send on the next 1s poll.
+    frame = 'frame-2'
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(send).toHaveBeenLastCalledWith('frame-2')
+
+    // Keepalive resends after 8s even if unchanged.
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(send).toHaveBeenCalledTimes(3)
+
+    // Stopping halts capture and sends nothing further.
+    clicks.get('Stop sharing')?.()
+    expect(screen.active).toBe(false)
+    frame = 'frame-3'
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('enables native screen sharing in Electron desktop when supportsScreenShare is exposed', async () => {
+    ;(globalThis as any).nyxDesktop = { supportsScreenShare: true }
+    await startRealtime(config)
+    expect(previewBtn).toBeDefined()
+    await clicks.get('Preview screen')?.()
+    expect(devices.getDisplayMedia).toHaveBeenCalledOnce()
+  })
+
+  it('supports native Android screen sharing via nyxAndroidScreen and stops cleanly', async () => {
+    const frameListeners = new Set<(url: string) => void>()
+    const stopListeners = new Set<() => void>()
+    const nativeStop = vi.fn()
+    ;(globalThis as any).nyxAndroid = { postMessage: vi.fn() }
+    ;(globalThis as any).nyxAndroidScreen = {
+      supported: true,
+      start: vi.fn(async () => {
+        for (const fn of frameListeners) fn('data:image/jpeg;base64,AAAA')
+      }),
+      stop: nativeStop,
+      onFrame: (fn: (url: string) => void) => { frameListeners.add(fn); return () => { frameListeners.delete(fn) } },
+      onStop: (fn: () => void) => { stopListeners.add(fn); return () => { stopListeners.delete(fn) } },
+    }
+    await startRealtime(config)
+    await clicks.get('Preview screen')?.()
+    clicks.get('Send one image')?.()
+    await vi.waitFor(() => { expect(send).toHaveBeenCalledWith('sample') })
+    expect(nativeStop).toHaveBeenCalled()
   })
 })

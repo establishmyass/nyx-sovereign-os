@@ -25,6 +25,7 @@ import {
   findProviderPreset,
   isQuotaOrRateError,
   providerLabel,
+  readInferencePolicy,
   splitRoute,
   type CustomProviderRecord,
   type LlmStreamEvent,
@@ -35,7 +36,7 @@ import {
   type DiscoveredModelsResult,
 } from '@nyx-os/llm'
 import type { NyxPulseService } from '@nyx-os/pulse'
-import { chooseArm, type Arm, type Reason } from './learning.ts'
+import { ENOUGH, armKey, chooseArm, evaluateArms, type Arm, type Reason } from './learning.ts'
 import { ModelUsageLedger, dayKey, type GoalAllowance, type RoleRouteMap, type SpendHold } from './ledger.ts'
 import { LiveModels, familyOf, isOlder } from './live-models.ts'
 import {
@@ -58,6 +59,7 @@ import {
   type RouteCooldownEntry,
   type RoutingPriority,
   type RoutingProfileRecord,
+  type RoutingWorkInsight,
 } from './types.ts'
 
 export type * from './types.ts'
@@ -245,7 +247,12 @@ export class NyxRouterService extends BaseNyxService {
             name: 'router_status',
             description: 'See which AI model answers the owner now, what the models used and cost today, what is left of the daily limit, and why a model was chosen for recent tasks.',
             parameters: {},
-            execute: () => ({ answersNow: this.resolveRolePlan('coordinator').primaryRoute, ...this.dailySummary(), lately: this.recentRuns(8).map(({ at, kind, route, effort, why, costUsd, verdict }) => ({ at: new Date(at).toISOString(), work: kind, route, effort, why, costUsd, verdict })) }),
+            execute: () => ({
+              answersNow: this.resolveRolePlan('coordinator').primaryRoute,
+              ...this.dailySummary(),
+              lately: this.recentRuns(8).map(({ at, kind, route, effort, why, costUsd, verdict }) => ({ at: new Date(at).toISOString(), work: kind, route, effort, why, costUsd, verdict })),
+              insights: this.routingInsights().filter(item => item.judged > 0),
+            }),
           })),
           tools.register(defineTool({
             name: 'router_fleet_status',
@@ -685,36 +692,124 @@ export class NyxRouterService extends BaseNyxService {
   }
 
   /** What does this work as long as nothing speaks for another one. */
-  private usualFor({ kind, role, route }: WorkAhead): Arm & { readonly fallbackRoute?: string, readonly why: string, readonly isFree: boolean, readonly hasOwnEffort: boolean } {
+  private usualFor({ kind, role, route }: WorkAhead): Arm & { readonly fallbackRoute?: string, readonly priority: RoutingPriority, readonly why: string, readonly isFree: boolean, readonly hasOwnEffort: boolean } {
     const entry = this.ledger.listRoleRoutes().find(item => item.role === role)
     const hasOwnEffort = entry?.effort !== undefined
-    if (route !== undefined) return { route, effort: this.effortOf(kind, role), why: WHY.chat, isFree: false, hasOwnEffort }
+    if (route !== undefined) return { route, priority: entry?.priority ?? 'balanced', effort: this.effortOf(kind, role), why: WHY.chat, isFree: false, hasOwnEffort }
     const isByHand = entry?.isByHand === true
     // A model that the owner named for this work does the second try too, and only thinks harder.
     const plan = this.resolveRolePlan(kind === 'repair' && !isByHand ? 'architect' : role)
     const why = plan.cooledDownFallback ? WHY['stands-in'] : kind === 'repair' && !isByHand ? WHY.repair : isByHand ? WHY['by-hand'] : WHY.usual
-    return { route: plan.primaryRoute, fallbackRoute: plan.fallbackRoute, effort: kind === 'repair' && !hasOwnEffort ? USUAL_EFFORT.repair : this.effortOf(kind, role), why, isFree: !isByHand && !hasOwnEffort && !plan.cooledDownFallback, hasOwnEffort }
+    return { route: plan.primaryRoute, fallbackRoute: plan.fallbackRoute, priority: plan.priority, effort: kind === 'repair' && !hasOwnEffort ? USUAL_EFFORT.repair : this.effortOf(kind, role), why, isFree: !isByHand && !hasOwnEffort && !plan.cooledDownFallback, hasOwnEffort }
+  }
+
+  /** Configured, non-cooling candidate routes allowed by the inference privacy policy. */
+  private adaptiveCandidates(usual: ReturnType<NyxRouterService['usualFor']>, strongest: Arm): string[] {
+    const routes = [usual.route]
+    const seen = new Set<string>(routes)
+    const configured = this.listConfiguredProviders()
+    const policy = readInferencePolicy(this.kernelRef?.get<SettingsStore>('settings'))
+    const origins = policy.restricted
+      ? new Map((this.llm?.listProviderStatuses() ?? []).map(item => [item.id, URL.parse(item.baseUrl)?.origin ?? '']))
+      : undefined
+    const allowedOrigin = (route: string): boolean => {
+      if (!policy.restricted || !origins) return true
+      const provider = splitRoute(route).provider
+      const origin = origins.get(provider) ?? origins.get(this.llm?.providerId(provider) ?? provider) ?? ''
+      return origin !== '' && policy.origins.includes(origin)
+    }
+    const push = (route: string | undefined): void => {
+      if (!route || seen.has(route) || routes.length >= 4) return
+      if (!this.isRouteUsable(route, configured) || !allowedOrigin(route)) return
+      seen.add(route)
+      routes.push(route)
+    }
+    if (allowedOrigin(strongest.route) && !seen.has(strongest.route)) {
+      seen.add(strongest.route)
+      routes.push(strongest.route)
+    }
+    push(usual.fallbackRoute)
+    if (configured.size > 0) {
+      for (const entry of this.listRoleRoutes()) {
+        if (!entry.isByHand) push(entry.primaryRoute)
+      }
+      push(this.opts.tiers.fast)
+      push(this.opts.tiers.standard)
+      push(this.opts.tiers.deep)
+    }
+    return routes
+  }
+
+  private armsFor(kind: WorkKind, usual: Arm, strongest: Arm, routes: readonly string[]): Arm[] {
+    const list: Arm[] = kind === 'chat'
+      ? [usual, ...routes.filter(route => route !== usual.route && route !== strongest.route).map(route => ({ route, effort: usual.effort })), strongest]
+      : routes.flatMap(route => EFFORTS.map(level => ({ route, effort: level })))
+    const unique: Arm[] = []
+    const seen = new Set<string>()
+    for (const arm of list) {
+      const key = armKey(arm)
+      if (!seen.has(key)) { seen.add(key); unique.push(arm) }
+    }
+    return unique
   }
 
   /**
    * Another model or effort, when what became of earlier work speaks for it. Only the second look says that work was
-   * good. In a chat silence proves little, so there nothing cheaper is tried: the strong model steps in when the usual one
-   * disappoints, and that is all.
+   * good. In a chat silence proves little, so there effort is never lowered below usual: another configured route or
+   * the strong model steps in when long-term results speak for it.
    */
   private learnedFor({ kind, words, effort }: WorkAhead, usual: ReturnType<NyxRouterService['usualFor']>, now: number): Arm & { readonly why: string } | undefined {
-    if ((kind !== 'goal' && kind !== 'chat') || !usual.isFree || effort !== undefined || !this.learns) return undefined
+    const learnable: readonly WorkKind[] = ['goal', 'chat', 'helper', 'plan', 'check']
+    if (!learnable.includes(kind) || !usual.isFree || effort !== undefined || !this.learns) return undefined
+    if (this.fixedRoute(this.ledger.listRoleRoutes()) !== undefined) return undefined
     const strong = this.resolveRolePlan('architect')
     const strongest: Arm = { route: strong.cooledDownFallback ? usual.route : strong.primaryRoute, effort: 'high' }
-    const routes = [...new Set([usual.route, strongest.route])]
+    const routes = this.adaptiveCandidates(usual, strongest)
     const { arm, reason } = chooseArm({
       usual, strongest, now,
-      arms: kind === 'chat' ? [usual, strongest] : routes.flatMap(route => EFFORTS.map(level => ({ route, effort: level }))),
+      priority: usual.priority,
+      arms: this.armsFor(kind, usual, strongest, routes),
       runs: this.on.book.judged(kind),
       priceOf: ({ route }) => { const { provider, model } = splitRoute(route); const price = this.priceOf(provider, model); return price.inputPerMillion + price.outputPerMillion },
       mayTry: mayTryOut(words),
       random: this.opts.random,
     })
     return reason === 'usual' ? undefined : { ...arm, why: WHY[reason] }
+  }
+
+  /** Long-term adaptive routing evaluation across learnable work kinds. */
+  routingInsights(now: number = Date.now()): RoutingWorkInsight[] {
+    const pairs: readonly (readonly [WorkKind, ModelRoleId])[] = [
+      ['goal', 'coder'],
+      ['chat', 'coordinator'],
+      ['helper', 'companion'],
+      ['plan', 'heartbeat-daemon'],
+      ['check', 'architect'],
+    ]
+    const strong = this.resolveRolePlan('architect')
+    return pairs.map(([kind, role]) => {
+      const usual = this.usualFor({ kind, role, runId: '', sessionId: '', words: '' })
+      const strongest: Arm = { route: strong.cooledDownFallback ? usual.route : strong.primaryRoute, effort: 'high' }
+      const routes = usual.isFree && this.fixedRoute(this.ledger.listRoleRoutes()) === undefined
+        ? this.adaptiveCandidates(usual, strongest)
+        : [usual.route]
+      const arms = this.armsFor(kind, usual, strongest, routes)
+      const evaluated = evaluateArms({
+        usual, strongest, arms, now,
+        priority: usual.priority,
+        runs: this.on.book.judged(kind),
+        priceOf: ({ route }) => { const { provider, model } = splitRoute(route); const price = this.priceOf(provider, model); return price.inputPerMillion + price.outputPerMillion },
+      })
+      return {
+        kind,
+        judged: evaluated.judged,
+        needed: ENOUGH,
+        ready: evaluated.ready,
+        priority: usual.priority,
+        selected: { route: evaluated.best.route, effort: evaluated.best.effort, reason: WHY[evaluated.reason] },
+        arms: evaluated.insights.filter(item => item.samples > 0),
+      }
+    })
   }
 
   /** The work in this conversation ended. */

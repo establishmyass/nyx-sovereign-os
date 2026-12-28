@@ -10,7 +10,7 @@ import { NyxRouterService, familyOf, type NyxRouterOptions, type WorkAhead } fro
 const DAY = 86_400_000
 const HOUR = 3_600_000
 
-describe('the choice of a model', () => {
+describe('the choice of a model', { timeout: 15_000 }, () => {
   let folder: string
   let kernel: NyxKernel
   let llm: NyxLlmService
@@ -379,5 +379,39 @@ describe('the choice of a model', () => {
     expect(routes.get('coordinator')).toMatchObject({ primaryRoute: 'openai-codex/gpt-6.3-astra', isByHand: true })
     expect(routes.get('coder')).toMatchObject({ isByHand: false })
     expect(router.hasUnsettledRoutes()).toBe(true)
+  })
+
+  it('learns across configured providers and extra work kinds while respecting inference privacy origins', async () => {
+    await kernel.shutdown()
+    await boot({ random: () => 0 })
+    mixed()
+    vault.setSecret('DEEPSEEK_API_KEY', 'ds-key')
+    router.setRoleRoute('heartbeat-daemon', { primaryRoute: 'anthropic/claude-sonnet-5-5', fallbackRoute: 'deepseek/deepseek-flash', isByHand: false })
+    for (let i = 0; i < 40; i += 1) {
+      const sessionId = `plan-${i}`
+      choose({ kind: 'plan', role: 'heartbeat-daemon', sessionId, words: 'Daily summary' })
+      router.noteCost({ provider: 'anthropic', model: 'claude-sonnet-5-5', sessionId, costUsd: 0.08 })
+      router.noteEnd(sessionId, { ended: 'done', steps: 1, ms: 800 })
+      router.noteVerdict(sessionId, 'met')
+    }
+    const planChoice = choose({ kind: 'plan', role: 'heartbeat-daemon', sessionId: 'plan-next', words: 'Daily summary' })
+    expect(planChoice).toMatchObject({ route: 'deepseek/deepseek-flash', why: 'A rare try, to learn whether this one is enough.' })
+    // On goals, configured DeepSeek joins the candidate pool and is tried as a cheaper option.
+    for (let i = 0; i < 40; i += 1) {
+      const sessionId = `goal:g:turn:${i + 1}`
+      choose({ kind: 'goal', role: 'coder', sessionId, words: 'Pay the invoice' })
+      router.noteCost({ provider: 'anthropic', model: 'claude-sonnet-5-5', sessionId, costUsd: 0.12 })
+      router.noteEnd(sessionId, { ended: 'done', steps: 2, ms: 1500 })
+      router.noteVerdict(sessionId, 'met')
+    }
+    expect(choose({ kind: 'goal', role: 'coder', sessionId: 'goal:g:turn:99', words: 'Tidy the notes' }).route).toBe('deepseek/deepseek-flash')
+    // Restricting origins excludes DeepSeek from automatic candidates immediately.
+    kernel.require<SettingsStore>('settings').set('inferencePrivacy.v1', {
+      restricted: true, origins: ['https://api.anthropic.com'], noAttachments: false, noToolResults: false,
+    })
+    expect(choose({ kind: 'goal', role: 'coder', sessionId: 'goal:g:turn:100', words: 'Tidy the notes' }).route).toBe('anthropic/claude-sonnet-5-5')
+    const goalInsight = router.routingInsights().find(item => item.kind === 'goal')
+    expect(goalInsight).toMatchObject({ kind: 'goal', ready: true, judged: 40 })
+    expect(goalInsight?.arms.length).toBeGreaterThan(0)
   })
 })

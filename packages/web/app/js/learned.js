@@ -8,7 +8,7 @@ import * as live from './live.js'
 import { nothing, row, switchRow } from './parts.js'
 import { earlierButton } from './versions.js'
 
-/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string, revision: number, trial?: string, hasAnswer?: boolean, validUntil?: number }} Learned */
+/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string, revision: number, trial?: string, hasAnswer?: boolean, validUntil?: number, suggestedExamples?: { positive: string, negative: string }, cleanStyleEligible?: boolean }} Learned */
 
 /** @type {Record<string, string>} */
 const FROM = { decision: 'Decision', said: 'You said', corrected: 'Your correction', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
@@ -78,8 +78,8 @@ function reviewCard(item, done) {
       title: 'Test a lesson', about: h('p', { dir: 'auto' }, item.rule), action: 'Try on one task',
       fields: [
         h('p.note', {}, 'Test two examples on this server. No AI call, action or saved examples.'),
-        h('label', {}, t('Should apply'), h('input', { type: 'text', name: 'positive', maxlength: 1000, required: true })),
-        h('label', {}, t('Should not apply'), h('input', { type: 'text', name: 'negative', maxlength: 1000, required: true })),
+        h('label', {}, t('Should apply'), h('input', { type: 'text', name: 'positive', maxlength: 1000, required: true, value: item.suggestedExamples?.positive ?? '' })),
+        h('label', {}, t('Should not apply'), h('input', { type: 'text', name: 'negative', maxlength: 1000, required: true, value: item.suggestedExamples?.negative ?? '' })),
         h('button.small', { type: 'button', onclick: async (/** @type {any} */ event) => {
           try {
             const report = await decide('evaluate', new FormData(event.currentTarget.form))
@@ -114,7 +114,7 @@ export function learnedGroup() {
   const list = h('div.card')
   const more = h('div.card')
   /** @param {any} data */
-  const draw = ({ rules, review = [], offers: ideas, skills = [], takenBack, looksBack }) => {
+  const draw = ({ rules, review = [], offers: ideas, skills = [], takenBack, looksBack, autoPromoteCleanLessons = false }) => {
     offers.replaceChildren(...review.map((/** @type {Learned} */ item) => reviewCard(item, read)), ...skills.map((/** @type {{ id: string, name: string, reason: string }} */ skill) => h('div.question', {},
       h('h3', {}, icon('spark'), h('span', {}, `Shall I keep how I did this, as a skill "${skill.name}"?`)),
       h('small', { dir: 'auto' }, skill.reason),
@@ -132,6 +132,7 @@ export function learnedGroup() {
     all()
     const showTaken = () => more.replaceChildren(
       switchRow({ title: 'Look back once a day', sub: 'Nyx reads again what you wrote, and keeps what Nyx should do differently. It is one question to your AI model, or two after a longer job.', on: looksBack, change: on => call('/api/learned/look-back', { on }) }),
+      switchRow({ title: 'Auto-adopt clean style lessons after trial', sub: 'Off by default. When enabled, a single-bot style lesson that passes its private trial cleanly without outside text or tool permissions activates for 90 days automatically. You can still take it back any time.', on: autoPromoteCleanLessons === true, change: on => call('/api/learned/auto-promote', { on }) }),
       takenBack.length === 0 ? '' : row({ title: 'What you took back', value: String(takenBack.length), onclick: () => { isOpen = !isOpen; showTaken() } }),
       ...(isOpen ? takenBack.map((/** @type {Learned} */ item) => h('div.row', {}, h('span.main', { dir: 'auto' }, item.rule), h('button.small', { type: 'button', onclick: () => (item.validUntil && item.validUntil <= Date.now()
         ? call('/api/learned/review', { id: item.id, action: 'renew', revision: item.revision }) : switchTo(item.id, true)).then(read, say) },

@@ -85,7 +85,7 @@ export class NyxCodingService extends BaseNyxService {
     this.disposers.push(offerAbility(kernel, {
       id: ABILITY, order: 92, name: 'Coding agents', startsOff: true,
       about: 'Lets Claude Code, Codex or another coding agent work on a copy of a project, and looks over what comes back.',
-      tools: /^coding_agent/, words: /\b(?:claude code|codex|antigravity|gemini cli|coding agent)\b|编程助手|写代码/i,
+      tools: /^coding_agent/, words: /\b(?:claude code|codex|antigravity|freehand|gemini cli|coding agent)\b|编程助手|写代码/i,
       isInUse: () => this.agents().some(({ isReady }) => isReady),
       now: () => this.agents().filter(({ isReady }) => isReady).map(({ name }) => name).join(', '),
       slots: [this.slot],

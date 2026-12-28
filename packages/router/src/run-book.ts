@@ -224,8 +224,8 @@ export class RunBook {
 
   /** The newest last. */
   judged(kind: WorkKind): Judged[] {
-    return (this.db.prepare('SELECT route, effort, is_good, cost_usd, at FROM run_outcomes WHERE kind = ? AND is_good IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT ?').all(kind, LOOK_AT) as Row[])
-      .map(row => ({ route: String(row.route), effort: row.effort as ReasoningEffort, isGood: row.is_good === 1, costUsd: Number(row.cost_usd), at: Number(row.at) })).toReversed()
+    return (this.db.prepare('SELECT route, effort, is_good, cost_usd, ms, at FROM run_outcomes WHERE kind = ? AND is_good IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT ?').all(kind, LOOK_AT) as Row[])
+      .map(row => ({ route: String(row.route), effort: row.effort as ReasoningEffort, isGood: row.is_good === 1, costUsd: Number(row.cost_usd), ms: Number(row.ms), at: Number(row.at) })).toReversed()
   }
 
   /** The newest first. */

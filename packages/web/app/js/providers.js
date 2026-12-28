@@ -196,6 +196,11 @@ export function providersPage(isClosed, privacyOnly = false) {
       group('Model privacy', [row({ title:'Privacy center', href:'/settings?page=privacy' })]),
       group('Which model is enough', [
         data.activity?.models.length ? h('details.model-audit', {}, h('summary', {}, 'Estimated cost per successful run'), h('p.note', {}, 'Includes failed attempts. Success is inferred from reviews and user feedback over 30 days.'), data.activity.models.map(modelStats)) : '',
+        data.insights?.length ? h('details.model-audit', {}, h('summary', {}, 'Long-term route evaluation'), h('p.note', {}, 'Evaluates configured models by success rate, cost and latency after 40 judged runs.'), data.insights.map((/** @type {any} */ item) => row({
+          title: item.work,
+          value: item.ready ? named(item.selected.model) : `${item.judged}/${item.needed}`,
+          sub: h('small', {}, item.ready ? [named(item.selected.model), ' · ', t(THINKS[item.selected.effort] ?? item.selected.effort), ' · ', t(item.selected.reason)] : `${t('Collecting samples')} · ${item.priority}`),
+        }))) : '',
         switchRow({ title: 'Automatic routing', on: data.learns, change: on => call('/api/models/learns', { on }) }),
         ...data.lately.map((/** @type {any} */ item) => row({ title: item.work, sub: h('small', {}, named(item.model), ' · ', THINKS[item.effort] ?? item.effort, ' · ', when(item.at), h('br'), item.why) })),
       ], { note: 'Nyx sees how often a second look was content with the work. When a cheaper model or shorter thinking is good enough, Nyx uses that, and when one falls short, the strong model steps in. Nyx rarely tries something out, never with money, messages or a deadline, and never where you chose the model yourself.' }),

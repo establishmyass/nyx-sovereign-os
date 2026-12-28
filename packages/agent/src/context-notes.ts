@@ -23,7 +23,16 @@ export interface ContextNote {
   readonly sourceKinds?: LlmStreamRequest['sourceKinds']
 }
 
+export interface PrunedMessage {
+  readonly id: number
+  readonly summary: string
+  /** An absent list means provenance cannot be checked. */
+  readonly contextRefs?: readonly MemoryReference[]
+  readonly sourceKinds?: LlmStreamRequest['sourceKinds']
+}
+
 interface NoteRow { readonly from_id: number, readonly up_to: number, readonly parts_json: string, readonly text: string, readonly context_refs: string | null, readonly source_kinds: string | null }
+interface PrunedRow { readonly message_id: number, readonly summary: string, readonly context_refs: string | null, readonly source_kinds: string | null }
 
 export function sourceKindsFromJson(encoded: string | null): ContextNote['sourceKinds'] {
   if (encoded === null) return undefined
@@ -61,6 +70,15 @@ export class ContextNotes {
         message_id INTEGER NOT NULL,
         percent INTEGER NOT NULL,
         text TEXT NOT NULL,
+        PRIMARY KEY (session_id, message_id)
+      );
+      CREATE TABLE IF NOT EXISTS context_pruned (
+        session_id TEXT NOT NULL,
+        message_id INTEGER NOT NULL,
+        summary TEXT NOT NULL,
+        context_refs TEXT,
+        source_kinds TEXT,
+        created_at INTEGER NOT NULL,
         PRIMARY KEY (session_id, message_id)
       );
     `)
@@ -110,16 +128,58 @@ export class ContextNotes {
     }
   }
 
+  /** Selectively shortened tool outputs, keyed by message number. Original rows stay archived in messages. */
+  pruned(sessionId: string): Map<number, PrunedMessage> {
+    const rows = this.db.prepare('SELECT message_id, summary, context_refs, source_kinds FROM context_pruned WHERE session_id = ? ORDER BY message_id').all(sessionId) as unknown as PrunedRow[]
+    return new Map(rows.map(row => {
+      const sourceKinds = sourceKindsFromJson(row.source_kinds)
+      return [row.message_id, {
+        id: row.message_id,
+        summary: row.summary,
+        ...(sourceKinds === undefined ? {} : { sourceKinds }),
+        ...(row.context_refs === null ? {} : { contextRefs: JSON.parse(row.context_refs) as MemoryReference[] }),
+      }]
+    }))
+  }
+
+  /** Replace specific older tool outputs in standing view while preserving their tool-result structure and provenance. */
+  prune(sessionId: string, entries: readonly PrunedMessage[]): void {
+    if (entries.length === 0) return
+    this.db.exec('SAVEPOINT prune_messages')
+    try {
+      this.db.prepare('DELETE FROM context_told WHERE session_id = ?').run(sessionId)
+      const upsert = this.db.prepare(`
+        INSERT INTO context_pruned (session_id, message_id, summary, context_refs, source_kinds, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id, message_id) DO UPDATE SET
+          summary = excluded.summary,
+          context_refs = excluded.context_refs,
+          source_kinds = excluded.source_kinds,
+          created_at = excluded.created_at
+      `)
+      const now = Date.now()
+      for (const { id, summary, contextRefs = [], sourceKinds } of entries) {
+        upsert.run(sessionId, id, summary, JSON.stringify(contextRefs), sourceKinds === undefined ? null : JSON.stringify(sourceKinds), now)
+      }
+    } catch (error) {
+      this.db.exec('ROLLBACK TO prune_messages')
+      throw error
+    } finally {
+      this.db.exec('RELEASE prune_messages')
+    }
+  }
+
   /** The messages from this one on go away, and with them the notes on them. False when a note reaches into them from before. */
   takeBackFrom(sessionId: string, messageId: number): boolean {
     if (this.db.prepare('SELECT 1 FROM context_notes WHERE session_id = ? AND from_id < ? AND up_to >= ?').get(sessionId, messageId, messageId) !== undefined) return false
     this.db.prepare('DELETE FROM context_notes WHERE session_id = ? AND from_id >= ?').run(sessionId, messageId)
     this.db.prepare('DELETE FROM context_told WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
+    this.db.prepare('DELETE FROM context_pruned WHERE session_id = ? AND message_id >= ?').run(sessionId, messageId)
     return true
   }
 
   forget(sessionId: string): void {
-    for (const table of ['context_notes', 'context_short', 'context_told', 'conversation_notes']) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
+    for (const table of ['context_notes', 'context_short', 'context_told', 'context_pruned', 'conversation_notes']) this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
   }
 
   /** Up to this message, long results and arguments are read in short. It is remembered, so that they look the same with every step. */
