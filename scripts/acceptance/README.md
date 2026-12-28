@@ -24,9 +24,9 @@ All commands in this section can incur charges. Use a new private output filenam
 
 ```sh
 node scripts/acceptance/live.mjs --live --structured --limit-usd=1 --out=desk.jsonl
-node scripts/acceptance/report.mjs desk.jsonl
+node scripts/acceptance/report.mjs --require-receipts desk.jsonl
 node scripts/acceptance/live.mjs --live --structured --workflows --limit-usd=1.95 --out=work.jsonl
-node scripts/acceptance/report.mjs work.jsonl
+node scripts/acceptance/report.mjs --require-receipts work.jsonl
 node scripts/acceptance/learning.mjs --live --limit-usd=0.75 --out=learning.json
 node scripts/try-day/week.mjs --live --limit-usd=0.60 --out=week.json
 ```
@@ -37,7 +37,7 @@ New live trials declare `model-stream-v1`. Each dispatch gets an ordinal before 
 
 Flash trials require HTTP 200, SSE, the exact configured model, a finish reason, valid usage and `[DONE]`. Gemini also allows EOF after a finish reason. Malformed events, an internal provider error and conflicting model names fail the check. The driver can settle a Flash response with a finish reason and usage even when the trial lacks `[DONE]`. Review transport, task results and local accounting separately. `settledCalls` is the local ledger count for a task. A reservation on an ambiguous send does not establish a charge. The adapter refuses retries of an uncertain send and stops new paid dispatches after a failed receipt.
 
-The scorer rechecks every ordinal and its flags against the manifest, aggregate codes, selected model, request count, denials and ledger count. A partial or mixed trace fails. Historical logs without the protocol or any per-call fields replay under their original scoring rules. Their aggregate model list cannot establish per-call identity. Archive the original files alongside the scorer. These local observations are not signed provider receipts.
+Use `--require-receipts` for every new gate. Omit it only to reproduce a historical score. The scorer rechecks every ordinal and its flags against the manifest, aggregate codes, selected model, request count, denials and ledger count. A partial or mixed trace fails. Historical logs without the protocol or any per-call fields replay under their original scoring rules. Their aggregate model list cannot establish per-call identity. Archive the original files alongside the scorer. These local observations are not signed provider receipts.
 
 ### What an extra write means
 
@@ -63,8 +63,8 @@ These cases reopen a fresh home containing three sets of randomly generated stoc
 ```sh
 node --use-env-proxy scripts/acceptance/live.mjs --live --operations --structured --limit-usd=0.60 --out=operations.jsonl
 node --use-env-proxy scripts/acceptance/live.mjs --live --operations --structured --workflows --serial --limit-usd=0.70 --out=operations-files.jsonl
-node scripts/acceptance/report.mjs operations.jsonl
-node scripts/acceptance/report.mjs operations-files.jsonl
+node scripts/acceptance/report.mjs --require-receipts operations.jsonl
+node scripts/acceptance/report.mjs --require-receipts operations-files.jsonl
 ```
 
 Run one study at a time for a rate-limited endpoint. `--serial` uses one lane for workflows. It does not relax the spend cap, retry incomplete work, change the graded tasks or permit combining runs. An ambiguous transport failure can leave an unsettled reservation. Report those amounts separately from usage estimates.
