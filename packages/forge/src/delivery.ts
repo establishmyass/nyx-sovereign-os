@@ -28,9 +28,12 @@ export interface DeliveryAttempt {
   readonly bind: (token: string) => void
   readonly prepareMail: (evidence: MailEvidence) => void
   readonly checkSender?: (tag: (nonce: string) => string) => void
-  /** Only the native transport calls both, in order, on the far side of RCPT. */
+  /** Only the native SMTP transport calls these checkpoints, in order. */
+  readonly onConnectStart?: () => void
   readonly onEnvelopeReady?: () => void
   readonly beforeData?: () => void
+  /** A definite transport refusal ends the attempt without leaving a recoverable interruption. */
+  readonly onNotSent?: () => void
   readonly record: (proof: DeliveryProof) => void
 }
 
@@ -146,8 +149,10 @@ export class DeliveryJournal {
         .get(step.sessionId, step.callId, step.tool)
       if (!row || typeof row.marker !== 'string' || typeof row.draft !== 'string' ||
         typeof row.envelope !== 'string' || typeof row.intent !== 'string' || typeof row.sender !== 'string') return false
-      const purpose = mailPurpose(step, String(row.draft), String(row.marker))
-      const at = Number(vault.unseal(String(row.envelope), 'smtp-ready:v1:' + purpose + row.intent + row.sender))
+      const purpose = mailPurpose(step, row.draft, row.marker) + row.intent + row.sender
+      // Existing post-RCPT records remain valid. Absence of either sealed record proves nothing.
+      const at = Number(vault.unseal(row.envelope, 'smtp-ready:v1:' + purpose) ??
+        vault.unseal(row.envelope, 'smtp-connect:v1:' + purpose))
       if (!Number.isSafeInteger(at) || at <= 0 || now < at || now - at > 300_000) return false
       const changed = this.db.prepare("UPDATE delivery_steps SET envelope='',credential='' WHERE marker=? AND envelope=? AND proof=''")
         .run(row.marker, row.envelope)
@@ -202,33 +207,41 @@ export class DeliveryJournal {
     const goal = step && goalOf(step.sessionId)
     if (!step || !goal || !SUPPORTED.has(kind) || !/^[1-9]\d*:\d+$/.test(step.callId)) return undefined
     const marker = randomUUID().replaceAll('-', '')
+    const digest = intent(kind, payload)
     this.db.prepare('INSERT INTO delivery_steps(session,call_id,tool,goal,draft,kind,intent,marker) VALUES (?,?,?,?,?,?,?,?)')
-      .run(step.sessionId, step.callId, step.tool, goal, draft, kind, intent(kind, payload), marker)
+      .run(step.sessionId, step.callId, step.tool, goal, draft, kind, digest, marker)
+    let sender = ''
     let envelope = ''
-    let armed = false
-    let sent = false
+    let began = 0
+    type Phase = 'initial' | 'connect' | 'ready' | 'sent' | 'refused' | 'closed'
+    let phase: Phase = 'initial'
+    const advance = (from: Phase, to: Phase): void => {
+      if (phase !== from) throw new Error('SMTP checkpoint is not active.')
+      // A failed claim is terminal for this wire. Keep the same age across both sealed checkpoints.
+      phase = 'closed'
+      if (to === 'connect') began = Date.now()
+      // A retry or an unbound account must never create another recovery opportunity.
+      const next = vault && sender && !retry && (to === 'connect' || to === 'ready')
+        ? vault.seal(String(began), 'smtp-' + to + ':v1:' + mailPurpose(step, draft, marker) + digest + sender)
+        : ''
+      const result = this.db.prepare(`UPDATE delivery_steps SET envelope=?,credential=CASE WHEN ? THEN '' ELSE credential END
+        WHERE marker=? AND draft=? AND kind=? AND session=? AND call_id=? AND tool=? AND goal=?
+          AND intent=? AND sender=? AND proof='' AND envelope=?
+          AND EXISTS(SELECT 1 FROM action_drafts WHERE id=? AND kind=? AND status='approved')`)
+        .run(next, Number(to === 'refused'), marker, draft, kind, step.sessionId, step.callId, step.tool, goal, digest, sender, envelope, draft, kind)
+      if (result.changes !== 1) throw new Error('SMTP draft is no longer active.')
+      envelope = next
+      phase = to
+    }
     return {
       marker,
       ...(kind === 'mail:send' && step.tool === 'mail_draft' && vault ? {
-        onEnvelopeReady: () => {
-          if (armed || sent) throw new Error('SMTP envelope already claimed.')
-          armed = true
-          const row = this.db.prepare("SELECT sender,intent FROM delivery_steps WHERE marker=? AND proof=''").get(marker)
-          // No password binding or a retry never creates an automatic recovery opportunity.
-          if (!row?.sender || typeof row.sender !== 'string' || typeof row.intent !== 'string' || retry) return
-          const purpose = mailPurpose(step, draft, marker)
-          envelope = vault.seal(String(Date.now()), 'smtp-ready:v1:' + purpose + row.intent + row.sender)
-          const result = this.db.prepare(`UPDATE delivery_steps SET envelope=? WHERE marker=? AND proof='' AND envelope=''
-            AND EXISTS(SELECT 1 FROM action_drafts WHERE id=? AND status='approved')`).run(envelope, marker, draft)
-          if (result.changes !== 1) throw new Error('SMTP draft is no longer active.')
-        },
-        beforeData: () => {
-          if (!armed || sent) throw new Error('SMTP envelope is not active.')
-          sent = true
-          // Invalidate the proof synchronously before a single byte of the body can leave.
-          const result = this.db.prepare(`UPDATE delivery_steps SET envelope='' WHERE marker=? AND proof='' AND envelope=?
-            AND EXISTS(SELECT 1 FROM action_drafts WHERE id=? AND status='approved')`).run(marker, envelope, draft)
-          if (result.changes !== 1) throw new Error('SMTP draft is no longer active.')
+        onConnectStart: () => advance('initial', 'connect'),
+        onEnvelopeReady: () => advance('connect', 'ready'),
+        // Invalidate the proof synchronously before a single byte of the body can leave.
+        beforeData: () => advance('ready', 'sent'),
+        onNotSent: () => {
+          if (phase === 'connect' || phase === 'ready') advance(phase, 'refused')
         },
       } : {}),
       checkSender: tag => {
@@ -243,7 +256,8 @@ export class DeliveryJournal {
           }
         }
         if (vault && kind === 'mail:send' && identity) {
-          const sender = vault.seal(identity, purpose + mailPurpose(step, draft, marker))
+          if (phase !== 'initial' || sender) throw new Error('SMTP sender already bound.')
+          sender = vault.seal(identity, purpose + mailPurpose(step, draft, marker))
           this.db.prepare("UPDATE delivery_steps SET sender=? WHERE marker=? AND proof=''").run(sender, marker)
         }
       },

@@ -8,6 +8,7 @@ async function exchange(options: {
   secondRecipient?: number
   data?: string
   final?: number
+  connect?: () => void
   envelope?: () => void
   claim?: () => void
   legacy?: boolean
@@ -16,6 +17,7 @@ async function exchange(options: {
   let pending = ''
   let inBody = false
   const server = createServer(socket => {
+    events.push('connected')
     socket.write('220 ready\r\n')
     socket.on('data', (piece: Buffer) => {
       pending += piece.toString('latin1')
@@ -55,6 +57,7 @@ async function exchange(options: {
     await sendMail({ host, port, security: 'none' }, { user: 'local' }, {
       from: 'sender@example.test', to: ['first@example.test', 'second@example.test'], raw: Buffer.from('.note\n'),
       ...(options.legacy ? {} : {
+        onConnectStart() { events.push('preflight'); return options.connect?.() },
         onEnvelopeReady() { events.push('envelope'); return options.envelope?.() },
         beforeData() { events.push('claim'); return options.claim?.() },
       }),
@@ -70,55 +73,65 @@ async function exchange(options: {
 }
 
 describe('SMTP submission checkpoints', () => {
-  it('records the complete envelope, claims exactly once at 354, then records acceptance before QUIT', async () => {
+  const envelope = ['preflight', 'connected', 'RCPT', 'RCPT']
+  it('records before connecting, after all recipients, at 354 and on acceptance before QUIT', async () => {
     const { events, error } = await exchange({ data: '354-continue\r\n354 go' })
     expect(error).toBeUndefined()
-    expect(events).toEqual(['RCPT', 'RCPT', 'envelope', 'DATA', 'claim', '..note', '.', 'accepted', 'QUIT', 'closed'])
+    expect(events).toEqual([...envelope, 'envelope', 'DATA', 'claim', '..note', '.', 'accepted', 'QUIT', 'closed'])
   })
 
-  it('works without either checkpoint', async () => {
+  it('works without checkpoints', async () => {
     const { events, error } = await exchange({ legacy: true })
     expect(error).toBeUndefined()
-    expect(events).toEqual(['RCPT', 'RCPT', 'DATA', '..note', '.', 'accepted', 'QUIT', 'closed'])
+    expect(events).toEqual(['connected', 'RCPT', 'RCPT', 'DATA', '..note', '.', 'accepted', 'QUIT', 'closed'])
+  })
+
+  it('opens no connection when the preflight record fails', async () => {
+    const { events, error } = await exchange({ connect() { throw new Error('draft no longer active') } })
+    expect(error).toMatchObject({ name: 'NotSentError', sent: 'no' })
+    expect(events).toEqual(['preflight'])
   })
 
   it('never records an incomplete envelope', async () => {
     const { events, error } = await exchange({ secondRecipient: 550 })
     expect(error).toMatchObject({ name: 'NotSentError', sent: 'no' })
-    expect(events).toEqual(['RCPT', 'RCPT', 'closed'])
+    expect(events).toEqual([...envelope, 'closed'])
   })
 
   it('closes before DATA when recording the envelope fails', async () => {
     const { events, error } = await exchange({ envelope() { throw new Error('not recorded') } })
     expect(error).toMatchObject({ name: 'NotSentError', sent: 'no' })
-    expect(events).toEqual(['RCPT', 'RCPT', 'envelope', 'closed'])
+    expect(events).toEqual([...envelope, 'envelope', 'closed'])
   })
 
   it.each(['334 auth', '350 wait', '401 retry', '550 refused', '354-start\r\n350 wait'])('does not claim on %s', async data => {
     const { events, error } = await exchange({ data })
     expect(error).toMatchObject({ sent: 'no' })
-    expect(events).toEqual(['RCPT', 'RCPT', 'envelope', 'DATA', 'closed'])
+    expect(events).toEqual([...envelope, 'envelope', 'DATA', 'closed'])
   })
 
   it('closes without even a terminator or QUIT after losing the claim and never authorizes retry', async () => {
     const { events, error } = await exchange({ claim() { throw new NotSentError('lost claim') } })
     expect(error).toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
-    expect(events).toEqual(['RCPT', 'RCPT', 'envelope', 'DATA', 'claim', 'closed'])
+    expect(events).toEqual([...envelope, 'envelope', 'DATA', 'claim', 'closed'])
   })
 
-  it('fails closed if an async function is mistakenly used at either synchronous boundary', async () => {
+  it('fails closed if an async function is mistakenly used at a synchronous boundary', async () => {
     const unfinished = async () => { throw new Error('failed checkpoint') }
+    const preflight = await exchange({ connect: unfinished })
+    expect(preflight.error).toMatchObject({ name: 'NotSentError', sent: 'no' })
+    expect(preflight.events).toEqual(['preflight'])
     const early = await exchange({ envelope: unfinished })
     expect(early.error).toMatchObject({ name: 'NotSentError', sent: 'no' })
-    expect(early.events).toEqual(['RCPT', 'RCPT', 'envelope', 'closed'])
+    expect(early.events).toEqual([...envelope, 'envelope', 'closed'])
     const late = await exchange({ claim: unfinished })
     expect(late.error).toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
-    expect(late.events).toEqual(['RCPT', 'RCPT', 'envelope', 'DATA', 'claim', 'closed'])
+    expect(late.events).toEqual([...envelope, 'envelope', 'DATA', 'claim', 'closed'])
   })
 
   it('does not acknowledge a final refusal after the body was written', async () => {
     const { events, error } = await exchange({ final: 401 })
     expect(error).toMatchObject({ name: 'SmtpError', code: 401, sent: 'no' })
-    expect(events).toEqual(['RCPT', 'RCPT', 'envelope', 'DATA', 'claim', '..note', '.', 'closed'])
+    expect(events).toEqual([...envelope, 'envelope', 'DATA', 'claim', '..note', '.', 'closed'])
   })
 })

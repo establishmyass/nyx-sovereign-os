@@ -5,13 +5,15 @@ import { createServer, type AddressInfo, type Socket } from 'node:net'
 export interface SmtpStandin {
   readonly port: number
   readonly submissions: number
+  readonly bodyBytes: number
   readonly mails: { readonly from: string, readonly to: string[], readonly raw: string }[]
   readonly signIns: string[]
   close(): Promise<void>
 }
 
-export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null, readonly disconnectBeforeStore?: boolean } = {}): Promise<SmtpStandin> {
+export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null, readonly disconnectBeforeStore?: boolean, readonly before354?: () => void } = {}): Promise<SmtpStandin> {
   let submissions = 0
+  let bodyBytes = 0
   const mails: SmtpStandin['mails'] = []
   const signIns: string[] = []
   const sockets = new Set<Socket>()
@@ -23,6 +25,7 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
     const say = (line: string): void => { socket.write(`${line}\r\n`) }
     socket.on('error', () => undefined)
     socket.on('data', (chunk: Buffer) => {
+      if (data !== undefined) bodyBytes += chunk.length
       rest += chunk.toString('latin1')
       for (;;) {
         if (data !== undefined) {
@@ -42,7 +45,13 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
         if (end === -1) return
         const line = rest.slice(0, end)
         rest = rest.slice(end + 2)
-        if (/^EHLO/i.test(line)) say(`250-standin\r\n250 AUTH PLAIN LOGIN`)
+        if (/^EHLO/i.test(line)) say(`250-standin\r\n250 AUTH PLAIN LOGIN XOAUTH2`)
+        else if (line.startsWith('AUTH XOAUTH2 ')) {
+          const auth = Buffer.from(line.slice(13), 'base64').toString()
+          const user = auth === 'user=owner@example.invalid\x01auth=Bearer standin-token\x01\x01' ? 'owner@example.invalid' : ''
+          if (user) signIns.push(user)
+          say(user ? '235 Welcome' : '535 Invalid test token')
+        }
         else if (/^AUTH PLAIN /i.test(line)) {
           const [, user, password] = Buffer.from(line.slice(11), 'base64').toString().split('\0')
           signIns.push(user ?? '')
@@ -52,7 +61,12 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
           const who = /<(.*)>/.exec(line)?.[1] ?? ''
           if (who === options.refuse) say('550 No such person')
           else { to.push(who); say('250 OK') }
-        } else if (/^DATA/i.test(line)) { data = ''; say('354 Go on') }
+        } else if (/^DATA/i.test(line)) {
+          data = ''
+          bodyBytes += rest.length
+          options.before354?.()
+          say('354 Go on')
+        }
         else if (/^QUIT/i.test(line)) { say('221 Bye'); socket.end() }
         else say('500 What?')
       }
@@ -69,6 +83,7 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
   return {
     port: (server.address() as AddressInfo).port,
     get submissions() { return submissions },
+    get bodyBytes() { return bodyBytes },
     mails,
     signIns,
     close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => { resolve() }) }),

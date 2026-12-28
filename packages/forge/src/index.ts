@@ -733,6 +733,9 @@ export class NyxForgeService extends BaseNyxService {
     // Asking the mail server takes a moment, so it comes only when the answer matters.
     const known = group === 'mailbox' || (sentinel?.mayGoAhead(group, sessionId, true) === true && await this.areKnown(people, sessionId, input.payload))
     if (sentinel?.mayGoAhead(group, sessionId, known) !== true) return waits(this.stageDraft(input, sessionId, bot, !!origin))
+    if (input.kind === 'mail:send' && sessionId.startsWith('goal:') && !callId) {
+      return waits(this.stageDraft(input, sessionId, bot), 'No durable goal operation. Review this draft before sending.')
+    }
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
     const step = callId ? { sessionId, callId, tool: input.kind === 'mail:send' ? 'mail_draft' : 'connector_execute' } : undefined
     const draft = await this.runDecision({ id: this.store.createDraft(input, bot).id, decision: 'approve', actor: 'nyx' }, step, known)
@@ -803,17 +806,24 @@ export class NyxForgeService extends BaseNyxService {
         const attempt = this.store.delivery.start(step, input.id, existing.kind, params, this.kernelRef?.get<CredentialsVault>('vault'), retry)
         // Preserve exactly what the owner approved if a transport accepts before the tool returns.
         if (attempt) this.store.updateDraftDecision(input.id, { status: 'approved', editedPayloadJson: effectiveJson, decidedBy: actor })
-        const guarded = attempt?.beforeData && step?.tool === 'mail_draft' ? {
-          ...attempt, beforeData: () => {
+        let guarded = attempt
+        if (step?.tool === 'mail_draft' && step.sessionId.startsWith('goal:')) {
+          if (!attempt?.beforeData || !attempt.checkSender) throw new ForgeValidationError('No durable goal operation. Review this draft before sending.')
+          // Recheck after preparing the message, then again after the native server replies 354.
+          const check = (): void => {
             const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
             const goals = this.kernelRef?.get<NyxService & { canSubmitMail(session: string): boolean }>('goals')
             if (this.offReasonOf(existing.kind) || sentinel?.mayGoAhead('messages', step.sessionId, known) !== true ||
-              (retry && (!this.retryOrigin(step) || goals?.canSubmitMail?.(step.sessionId) !== true))) {
+              goals?.canSubmitMail?.(step.sessionId) !== true || (retry && !this.retryOrigin(step))) {
               throw new Error('The sending permission changed.')
             }
-            attempt.beforeData!()
-          },
-        } : attempt
+          }
+          guarded = {
+            ...attempt,
+            checkSender: tag => { check(); attempt.checkSender!(tag) },
+            beforeData: () => { check(); attempt.beforeData!() },
+          }
+        }
         const out = isOwnKind ? await this.runOwn(existing.kind, params, guarded) : await runProductivityConnector(
           parts[0] as ProductivityConnectorKind,
           parts[1],

@@ -74,6 +74,44 @@ describe('looking for mail', () => {
   })
 })
 
+describe('SMTP with a token', () => {
+  it.each(['allow', 'withdraw', 'remove'] as const)('checks permission without binding a retry credential (%s)', async mode => {
+    const folder = mkdtempSync(join(tmpdir(), 'nyx-oauth-test-'))
+    const settings = new SettingsStore()
+    const account = 'owner@example.invalid'
+    const smtp = await startSmtpStandin({ before354() { if (mode === 'remove') book.remove('test') } })
+    const local = { host: '127.0.0.1', port: smtp.port, security: 'none' }
+    settings.set('accounts', [{ id: 'test', provider: 'outlook', name: '', address: account, user: account,
+      microsoftClient: 'local', imap: local, smtp: local }])
+    const book = new AccountBook({
+      ways: new Slot({ id: 'mail-ways', secret: () => undefined }, MAIL_WAYS), settings,
+      vault: new CredentialsVault({ homeDir: folder, env: {} }), workspace: new LocalWorkspace({ root: folder }),
+      timeZone: () => 'UTC', fetchFn: async () => Response.json({ access_token: 'standin-token' }),
+    })
+    try {
+      const checks: string[] = []
+      const result = book.send({ from: account, to: 'guest@example.invalid', text: 'Itinerary.' },
+        undefined, undefined, tag => { expect(tag('nonce')).toBe('') }, {
+          onConnectStart: () => { checks.push('connect') },
+          onEnvelopeReady: () => { checks.push('ready') },
+          beforeData: () => {
+            checks.push('claim')
+            if (mode === 'withdraw') throw new Error('Goal paused.')
+          },
+        })
+      if (mode === 'allow') await expect(result).resolves.toMatchObject({ sent: true })
+      else await expect(result).rejects.toMatchObject({ name: 'MaybeSentError' })
+      expect(smtp.signIns).toEqual([account])
+      expect(checks).toEqual(mode === 'remove' ? ['connect', 'ready'] : ['connect', 'ready', 'claim'])
+      expect(smtp.submissions).toBe(mode === 'allow' ? 1 : 0)
+      if (mode !== 'allow') expect(smtp.bodyBytes).toBe(0)
+    } finally {
+      await smtp.close()
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('a mailbox that a provider opens in its own way', () => {
   it('works like every other one, with the same rules around it', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'nyx-accounts-'))

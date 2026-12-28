@@ -40,8 +40,10 @@ jobs:
       - name: Interrupt a local SMTP envelope and verify one-time recovery and refusals
         timeout-minutes: 3
         run: |
-          node scripts/acceptance/mail-before-data.mjs --rounds=2
-          node scripts/acceptance/mail-before-data.mjs --controls
+          for phase in greeting mail rcpt data; do
+            node scripts/acceptance/mail-before-data.mjs --phase="$phase" --rounds=2
+            node scripts/acceptance/mail-before-data.mjs --phase="$phase" --controls
+          done
       - run: /usr/bin/python3 -I scripts/check-one-line/test-podman.py
       - run: /usr/bin/python3 -I scripts/check-one-line/test-uninstall.py
       - run: pnpm test

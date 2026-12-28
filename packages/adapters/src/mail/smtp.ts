@@ -76,7 +76,10 @@ export async function testSmtp(address: ServerAddress, who: MailSignIn): Promise
 }
 
 /** Until the last sign of a mail is out, no server delivers it. */
-const surely = async <T>(work: Promise<T>): Promise<T> => work.catch((error: unknown) => { throw error instanceof NotSentError ? error : new NotSentError(error instanceof Error ? error.message : String(error)) })
+async function surely<T>(work: () => Promise<T>): Promise<T> {
+  try { return await work() }
+  catch (error) { throw error instanceof NotSentError ? error : new NotSentError(error instanceof Error ? error.message : String(error)) }
+}
 
 // TypeScript allows async functions where a void callback is expected. Never send on an unfinished decision.
 function checkpoint(hook: (() => void) | undefined): void {
@@ -89,9 +92,12 @@ function checkpoint(hook: (() => void) | undefined): void {
 
 export async function sendMail(address: ServerAddress, who: MailSignIn, mail: OutgoingMail): Promise<void> {
   for (const item of [mail.from, ...mail.to]) if (/[\s<>]/.test(item)) throw new NotSentError(`"${item}" is no mail address.`)
-  const wire = await surely(signIn(address, who))
+  const wire = await surely(() => {
+    checkpoint(mail.onConnectStart)
+    return signIn(address, who)
+  })
   try {
-    await surely((async () => {
+    await surely(async () => {
       await ask(wire, `MAIL FROM:<${mail.from}>`, 2)
       // One wrong address stops the whole mail, so that nobody gets it while another one doesn't.
       for (const to of mail.to) {
@@ -99,7 +105,7 @@ export async function sendMail(address: ServerAddress, who: MailSignIn, mail: Ou
       }
       checkpoint(mail.onEnvelopeReady)
       await ask(wire, 'DATA', 354)
-    })())
+    })
     const body = Buffer.from(mail.raw.toString('latin1').replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..').replace(/(?:\r\n)*$/, ''), 'latin1')
     // A wrong "it broke" would make the owner send it twice.
     wire.timeoutMs = FOR_A_WHOLE_MAIL
