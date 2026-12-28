@@ -12,6 +12,35 @@ describe('@nyx-os/sentinel', () => {
     }
   })
 
+  it('keeps approvals and trust details out of model status, even between runs in one conversation', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    kernel.provide('tools', tools)
+    const sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:' }))
+    const pending = (sessionId: string, runId: string) => sentinel.createPendingApproval({
+      sessionId, runId, callId: 'test-call', reason: 'private reason', detail: 'private detail', toolName: 'ssh_exec',
+    })
+    const mine = pending('chat', 'same-run')
+    const another = pending('chat', 'other-run')
+    const privateBot = pending('app-with-private--main', 'private-run')
+    const trust = pending('chat', 'earlier-run')
+    sentinel.decidePending(trust.approval.code, 'trust', 'private owner')
+    await trust.promise
+    sentinel.noteOutside('app-with-private--main', 'web_fetch', 'private text')
+    const status = async (runId: string) => JSON.parse((await tools.invoke('sentinel_status', {}, { sessionId: 'chat', runId, actor: 'owner' })).output)
+    const { maxCallsPerWindow, windowMs } = sentinel.breakerSnapshot()
+    expect(await status('same-run')).toEqual({ audit: { ok: true }, breaker: { maxCallsPerWindow, windowMs }, pendingCount: 1 })
+    expect((await status('private-run')).pendingCount).toBe(0)
+    expect((await status('')).pendingCount).toBe(0)
+    expect(sentinel.pendingApprovals()).toHaveLength(3)
+    expect(sentinel.pendingApprovals()).toContainEqual(expect.objectContaining({ code: privateBot.approval.code, detail: 'private detail' }))
+    expect(sentinel.activeTrustLeases()).toHaveLength(1)
+    for (const { approval, promise } of [mine, another, privateBot]) {
+      sentinel.decidePending(approval.code, 'deny', 'owner')
+      await promise
+    }
+  })
+
   it('slows down only the work that makes too many steps, and loses none of them', async () => {
     kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)

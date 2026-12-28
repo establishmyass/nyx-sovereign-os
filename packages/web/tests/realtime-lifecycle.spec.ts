@@ -30,6 +30,9 @@ function stream() {
 describe('direct voice lifecycle', () => {
   let mic: ReturnType<typeof stream>
   let screen: ReturnType<typeof stream>
+  let remote: ReturnType<typeof stream>
+  let navigation: EventTarget
+  let route: { href: string }
   let permission: EventTarget & { state: string }
   let watch: ReturnType<typeof Promise.withResolvers<object>>
   let devices: { getUserMedia: () => Promise<typeof mic>, getDisplayMedia: () => Promise<typeof screen> }
@@ -42,6 +45,11 @@ describe('direct voice lifecycle', () => {
     close.mockClear()
     mic = stream()
     screen = stream()
+    remote = stream()
+    navigation = new EventTarget()
+    route = { href: '/?bot=one' }
+    vi.stubGlobal('navigation', navigation)
+    vi.stubGlobal('location', route)
     devices = { getUserMedia: vi.fn(async () => mic), getDisplayMedia: vi.fn(async () => screen) }
     permission = Object.assign(new EventTarget(), { state: 'granted' })
     vi.stubGlobal('navigator', { mediaDevices: devices, permissions: { query: async () => permission } })
@@ -54,6 +62,7 @@ describe('direct voice lifecycle', () => {
     peer = Object.assign(new EventTarget(), {
       iceConnectionState: 'connected',
       createDataChannel: () => channel,
+      getReceivers: () => [{ track: remote.track }],
       addTrack: () => expect(mic.track.enabled).toBe(false),
       createOffer: () => ({ sdp: 'offer' }),
       setLocalDescription: vi.fn(),
@@ -94,13 +103,18 @@ describe('direct voice lifecycle', () => {
     expect(request.mock.calls.some(([, body]) => body && 'offer' in body)).toBe(false)
   })
 
-  it.each(['permission', 'mute', 'ICE', 'revocation', 'empty proxy response', 'image denial'])('releases both tracks on %s', async reason => {
+  it.each(['permission', 'mute', 'ICE', 'revocation', 'empty proxy response', 'image denial', 'bot switch', 'freeze'])('releases all tracks on %s', async reason => {
     await startRealtime(config)
     await clicks.get('Preview screen')?.()
     if (reason === 'image denial') request.mockResolvedValueOnce({})
     clicks.get('Share every 4 seconds')?.()
     if (reason !== 'image denial') await vi.waitFor(() => { expect(send).toHaveBeenCalledOnce() })
     switch (reason) {
+      case 'bot switch':
+        route.href = '/?bot=two'
+        navigation.dispatchEvent(new Event('currententrychange'))
+        break
+      case 'freeze': document.dispatchEvent(new Event('freeze')); break
       case 'permission':
         permission.state = 'prompt'
         permission.dispatchEvent(new Event('change'))
@@ -114,7 +128,7 @@ describe('direct voice lifecycle', () => {
       case 'empty proxy response': watch.resolve({}); break
     }
     await vi.waitFor(() => { expect(close).toHaveBeenCalledOnce() })
-    expect(screen.active || mic.active).toBe(false)
+    expect(screen.active || mic.active || remote.active).toBe(false)
     expect(send).toHaveBeenCalledTimes(reason === 'image denial' ? 0 : 1)
   })
 
@@ -124,7 +138,10 @@ describe('direct voice lifecycle', () => {
     const grant = Promise.withResolvers<object>()
     request.mockReturnValueOnce(grant.promise)
     clicks.get('Send one image')?.()
+    const pending = request.mock.calls.at(-1)?.[2]
+    expect(pending?.aborted).toBe(false)
     clicks.get('Stop sharing')?.()
+    expect(pending?.aborted).toBe(true)
     expect(screen.active).toBe(false)
     screen = stream()
     await clicks.get('Preview screen')?.()
@@ -133,5 +150,19 @@ describe('direct voice lifecycle', () => {
     await Promise.resolve()
     expect(send).not.toHaveBeenCalled()
     expect(screen.active && mic.active).toBe(true)
+  })
+
+  it('does not send an approved frame after its one-minute share window even if timers were delayed', async () => {
+    await startRealtime(config)
+    await clicks.get('Preview screen')?.()
+    const grant = Promise.withResolvers<object>()
+    request.mockReturnValueOnce(grant.promise)
+    clicks.get('Share every 4 seconds')?.()
+    const performanceBefore = performance.now()
+    vi.stubGlobal('performance', { now: () => performanceBefore + 60_001 })
+    grant.resolve(granted)
+    await vi.waitFor(() => { expect(screen.active).toBe(false) })
+    expect(send).not.toHaveBeenCalled()
+    expect(mic.active).toBe(true)
   })
 })

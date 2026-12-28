@@ -15,6 +15,8 @@ import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, sinceLastT
 
 /** So many turns in a row may bring nothing new, claims be refused, or tries break off, before the owner is asked. */
 const MOST_IN_A_ROW = 3
+// Only an authorized empty Sent search qualifies. Delays and attempt count survive restarts.
+const RECEIPT_DELAYS_MS = [30_000, 90_000] as const
 const RETRY_MS = [60_000, 300_000] as const
 /** So many goals are worked on side by side. One that waits for a yes doesn't count. */
 const MOST_AT_ONCE = 3
@@ -126,12 +128,13 @@ export class GoalWork {
     const unfinished = store.unfinished(goalId)
     const checked = unfinished.findLast(event => event.kind === 'checked')?.n ?? 0
     const cutOff = unfinished.filter(event => event.kind === 'began')
+    const pending = new Set<InterruptedStep>()
     const recovered: GoalStep[] = []
     const proofs = new Map<string, string>()
     const interrupted: InterruptedStep[] = cutOff.flatMap(({ n, text }) => worker.takeUp(goalId, text).map(step => ({ step, sessionId: text, checked: n <= checked })))
     const previous = store.changes.attach(goalId, cutOff, checked, interrupted)
     // Hold the worker slot, but neither spend a model turn nor summon a model to interpret uncertain delivery.
-    if (interrupted.some(item => !item.checked && (item.plan || item.step.unknownDelivery))) {
+    if (interrupted.some(item => item.plan || item.step.unknownDelivery)) {
       const controller = new AbortController()
       this.checking.set(goalId, controller)
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
@@ -141,7 +144,6 @@ export class GoalWork {
       try {
         for (const item of interrupted) {
           const { step, sessionId } = item
-          if (item.checked) continue
           if (item.plan) {
             let state
             try {
@@ -165,12 +167,14 @@ export class GoalWork {
           if (!step.unknownDelivery) continue
           let result
           try {
-            if (!signal.aborted) result = await Promise.race([worker.reconcile?.(before, sessionId, step, signal), deadline.promise])
+            if (!signal.aborted) result = await Promise.race([worker.reconcile?.(before, sessionId, step, signal, item.checked ? 'local' : 'probe'), deadline.promise])
           } catch { /* No authoritative evidence. */ }
           if (this.isStopping) return 'cut-off'
           if (controller.signal.aborted || store.need(goalId).revision !== before.revision) return 'let-go'
-          const proof = !signal.aborted && result && Object.hasOwn(VERIFIED, result) ? result : undefined
-          store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? 'unknown'}`)
+          // An owner response does not invalidate local receipts for other steps in the same turn.
+          if (!signal.aborted && !item.checked && result === 'pending') pending.add(item)
+          const proof = !signal.aborted && result && result !== 'pending' && Object.hasOwn(VERIFIED, result) ? result : undefined
+          if (!item.checked) store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? (pending.has(item) ? 'pending' : 'unknown')}`)
           if (proof !== undefined) {
             item.step = { ...step, ok: true, unknownDelivery: false, output: VERIFIED[proof] }
             recovered.push(item.step)
@@ -188,6 +192,22 @@ export class GoalWork {
     // repeat it until the owner checks the destination and confirms this exact version.
     const unresolved = interrupted.filter(item => !item.checked && item.step.unknownDelivery)
     if (unresolved.length > 0) {
+      if (unresolved.every(item => pending.has(item))) {
+        const last = cutOff.at(-1)?.n ?? 0
+        const waits = unfinished.filter(event => event.kind === 'receipt-wait' && event.n > last)
+        const age = now - (waits[0]?.at ?? now)
+        const delay = RECEIPT_DELAYS_MS[waits.length]
+        if (delay && age >= 0 && age + delay <= 300_000) {
+          const why = /\p{Script=Han}/u.test(before.wish)
+            ? '暂未查到发件副本。将再次核对已发送邮件，不会重发。'
+            : 'No sent copy found yet. I’ll check the Sent folder again without resending.'
+          store.decide(goalId, before.revision, () => {
+            store.note(goalId, 'receipt-wait', '', now)
+            return store.change(goalId, { status: 'waiting', question: '', waitUntil: now + delay, workedAt: now, why }, now)
+          })
+          return 'waits'
+        }
+      }
       const names = unresolved.slice(0, 10).map(item => toolLabel(item.step.tool)).join(', ')
       const why = /\p{Script=Han}/u.test(before.wish)
         ? `中断后无法核实 ${unresolved.length} 项操作（${names}）。操作可能已经生效，未重复执行。请检查目标端，再告诉我下一步。`
@@ -289,7 +309,7 @@ export class GoalWork {
     store.note(goal.id, 'claimed', claim)
     const words = checkMessage(goal, claim, steps.slice(-KEPT_STEPS))
     const look = (message: string, maxSteps: number): Promise<string> => this.worker?.turn({
-      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, about: goal.wish, maxSteps, onlyReads: true, isRepair: false, ...limitOf(goal), signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
+      goalId: goal.id, sessionId: `goal:${goal.id}:check:${goal.turns}`, message, words, about: goal.wish, maxSteps, onlyReads: true, isRepair: false, ...(goal.helper ? { helper: goal.helper } : {}), ...limitOf(goal), signal: open.controller.signal, onStep: () => { this.stopWhenOver(goal.id) },
     }) ?? Promise.resolve('')
     let verdict: Verdict | undefined
     try {

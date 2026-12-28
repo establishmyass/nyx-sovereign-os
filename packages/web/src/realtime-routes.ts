@@ -1,52 +1,11 @@
 /** Authenticated signaling. A provider never receives the user's Nyx cookies or bot credentials. */
-import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import type { NyxRouterService } from '@nyx-os/router'
 import { REALTIME, acceptsSpeechKey, validVoiceId, type NyxVoiceService } from '@nyx-os/voice'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { voiceRevisions, waitForChange, type Revision } from './voice-revision.ts'
 
-/** A settings change ends pending offers and wakes the authenticated clients watching this revision. */
-interface Revision {
-  readonly id: string
-  readonly tag: string
-  readonly revoke: AbortController
-}
-const revisions = new WeakMap<NyxKernel, Revision>()
-const localKey = randomBytes(32)
-function revoke(kernel: NyxKernel): void {
-  const previous = revisions.get(kernel)
-  revisions.delete(kernel)
-  previous?.revoke.abort()
-}
-
-function revision(kernel: NyxKernel): Revision {
-  // Vault changes can happen outside the voice screen, including a key rotation at the same URL.
-  // Keep no plaintext copy. Only the independent random ID is sent to a device.
-  const vault = kernel.require<CredentialsVault>('vault')
-  const names = [...Object.values(REALTIME), REALTIME.key + '_URL']
-  const tag = createHmac('sha256', localKey).update(JSON.stringify(vault.listSecretStatus(names)
-    .map(({ key, source }) => [source, vault.resolve(key)]))).digest('hex')
-  const old = revisions.get(kernel)
-  if (old?.tag === tag) return old
-  revoke(kernel)
-  const next = { id: randomUUID(), tag, revoke: new AbortController() }
-  revisions.set(kernel, next)
-  return next
-}
-
-/** Briefly hold a check so a saved change reaches open calls without waiting for a polling interval. */
-function waitForChange(signal: AbortSignal): Promise<void> {
-  return new Promise(resolve => {
-    const finish = (): void => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', finish)
-      resolve()
-    }
-    const timer = setTimeout(finish, 3000)
-    if (signal.aborted) finish()
-    else signal.addEventListener('abort', finish, { once: true })
-  })
-}
+const { revoke, revision } = voiceRevisions([...Object.values(REALTIME), REALTIME.key + '_URL'])
 
 export function realtimeStatus(kernel: NyxKernel): object {
   const config = kernel.get<NyxVoiceService>('voice')?.realtime()

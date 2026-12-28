@@ -238,7 +238,7 @@ export class NyxMemoryService extends BaseNyxService {
 
   /** A restored or edited item is a new version. Never put its new words under an old question. */
   resolveReference({ kind, id, version, scope }: MemoryReference, bot?: string): MemoryRecord | LearnedRecord | { readonly content: string } | undefined {
-    if (!canSee(scope, bot) || version <= 0 || this.store.revision(kind, id) !== version) return undefined
+    if (kind === 'audience' || !canSee(scope, bot) || version <= 0 || this.store.revision(kind, id) !== version) return undefined
     if (kind === 'promise' || kind === 'relation') {
       const ref = this.otherReference(id)
       return ref?.kind === kind && ref.scope === scope ? { content: this.lineOf(id) } : undefined

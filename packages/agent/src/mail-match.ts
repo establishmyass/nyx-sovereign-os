@@ -20,11 +20,12 @@ export interface MailSource {
     list(): readonly { readonly id: string, readonly hasMail: boolean }[]
     newMail(id: string, mark: string | undefined): Promise<{ readonly mark: string, readonly mails: readonly NewMail[] }>
   }
-  listDrafts?(status?: 'rejected'): readonly DraftNews[]
+  listDrafts?(status?: 'rejected', bot?: string): readonly DraftNews[]
 }
 
 /** What she needs to know of a draft that the owner decided. */
 export interface DraftNews {
+  readonly bot: string | null
   readonly id: string
   readonly kind: string
   readonly title: string

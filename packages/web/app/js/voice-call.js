@@ -6,18 +6,36 @@ import { computerStrip } from './computers.js'
 import { chooseFrom, h, iconButton, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
-import { BLOCK_MS, SpeechDetector, browserSpeechCtor, openMic, toWav } from './mic.js'
+import { BLOCK_MS, SpeechDetector, browserSpeechCtor, onMicRevoked, openMic, toWav } from './mic.js'
 import { isHandOver, questionCard } from './questions.js'
 import { startRealtime } from './realtime.js'
 import { backupVoice, Speaker, stopReading } from './speaker.js'
+import { checkAccess, onDeparture, startAccess, watchAccess } from './voice-access.js'
+
+const ACCESS = '/api/voice/access'
 
 /** @param {string} sessionId @param {string} [computerId] */
 export async function startCall(sessionId, computerId = '') {
-  const at = location.href
-  const [{ voice }, paired] = await Promise.all([call('/api/nyx'), computerId ? call('/api/computers') : undefined])
-  if (document.hidden || at !== location.href || document.querySelector('dialog.call[open]')) return
-  const target = paired?.computers.find((/** @type {any} */ pc) => pc.id === computerId)
-  if (computerId && (!/^[a-z0-9_-]{1,64}$/.test(computerId) || !paired.isAllowed || !target?.isOnline || target.missing || (target.use && target.use.sessionId !== sessionId))) {
+  if (document.hidden || document.querySelector('dialog.call[open]')) return
+  // Do not resume an old start request if the user left and came back to the same bot.
+  const opening = new AbortController()
+  let departed = false
+  onDeparture(opening.signal, () => { departed = true; opening.abort() })
+  try {
+    return await prepareCall(sessionId, computerId, opening)
+  } catch (error) {
+    if (!departed) throw error
+  } finally { opening.abort() }
+}
+
+/** @param {string} sessionId @param {string} computerId @param {AbortController} opening */
+async function prepareCall(sessionId, computerId, opening) {
+  const { signal } = opening
+  const stale = () => signal.aborted || document.hidden || document.querySelector('dialog.call[open]')
+  const [voice, paired] = await Promise.all([startAccess(ACCESS, signal), computerId ? call('/api/computers', undefined, signal) : undefined])
+  if (stale()) return
+  const target = paired?.computers?.find((/** @type {any} */ pc) => pc.id === computerId)
+  if (computerId && (!/^[a-z0-9_-]{1,64}$/.test(computerId) || !paired?.isAllowed || !target?.isOnline || target.missing || (target.use && target.use.sessionId !== sessionId))) {
     toast('The selected computer is offline or unavailable.')
     return
   }
@@ -37,8 +55,8 @@ export async function startCall(sessionId, computerId = '') {
         }, { sub: 'For screen sharing, sign in and start a direct call in a supported desktop browser.' }] : undefined,
       ],
     })
-    if (!choice || document.hidden || at !== location.href || document.querySelector('dialog.call[open]')) return
-    if (choice === 'direct') { stopReading(); return startRealtime(config) }
+    if (!choice || stale()) return
+    if (choice === 'direct') { opening.abort(); stopReading(); return startRealtime(config) }
   }
   stopReading()
   const SpeechCtor = browserSpeechCtor()
@@ -47,6 +65,11 @@ export async function startCall(sessionId, computerId = '') {
     return
   }
 
+  const revision = voice.taskRevision
+  const expected = { revision, ...(computerId ? { sessionId, computerId } : {}) }
+  await checkAccess(ACCESS, expected, signal)
+  if (stale()) return
+  opening.abort()
   const lifetime = new AbortController()
   const detector = new SpeechDetector(640)
   /** Buffer the next sentence while a slow service transcribes the previous one. */
@@ -56,7 +79,7 @@ export async function startCall(sessionId, computerId = '') {
   let transcript = ''
   /** @type {((muted: boolean) => void) | undefined} */
   let muteMic
-  const speaker = new Speaker()
+  const speaker = new Speaker(revision)
   let isMuted = false
   let isOver = false
   /** Goes up when the owner speaks again, so that an old answer is not read out. */
@@ -99,7 +122,7 @@ export async function startCall(sessionId, computerId = '') {
   } }, 'Set up speech output')
   setup.hidden = voice.canSpeak || backupVoice() !== ''
   const problem = h('p.note', { hidden: true, role: 'alert' })
-  const dialog = h('dialog.call', { 'aria-label': `Call with ${name}`, onclose: () => { hangUp() } },
+  const dialog = h('dialog.call', { 'aria-label': `Call with ${name}`, onclose: hangUp, oncancel: hangUp },
     avatar, h('h2', {}, name), status,
     h('div.call-words', { 'aria-live': 'polite' }, target ? h('p.note', { dir: 'auto' }, target.name + ' · ' + computerId) : '', setup, problem, heard, said),
     h('div.call-controls', {}, computer.el, questions),
@@ -142,7 +165,10 @@ export async function startCall(sessionId, computerId = '') {
     problem.hidden = true
     heard.textContent = text
     said.textContent = ''
-    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone(), ...(computerId ? { computerId } : {}) })
+    try { await checkAccess(ACCESS, expected, lifetime.signal) }
+    catch { fail(); return }
+    if (isOver || mine !== turn) return
+    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone(), ...(computerId ? { computerId } : {}) }, lifetime.signal)
     // A newer turn may already be in flight.
     if (mine !== turn || isOver) return
     runId = run.runId
@@ -179,8 +205,9 @@ export async function startCall(sessionId, computerId = '') {
       while (queued.length) {
         const audio = toWav(queued)
         queued = []
-        const { text } = await call('/api/voice/transcribe', { audio, mimeType: 'audio/wav' }, lifetime.signal)
+        const { text } = await call('/api/voice/transcribe', { audio, mimeType: 'audio/wav', revision }, lifetime.signal)
         if (isOver) return
+        if (typeof text !== 'string') { fail(); return }
         transcript = (transcript + ' ' + text).trim()
         heard.textContent = transcript
       }
@@ -268,8 +295,11 @@ export async function startCall(sessionId, computerId = '') {
     turn += 1
     lifetime.abort()
     computer.close()
+    detector.reset()
     queued = []
     transcript = ''
+    heard.textContent = said.textContent = ''
+    questions.replaceChildren()
     speaker.stop()
     stream?.close()
     closeMic?.()
@@ -278,11 +308,16 @@ export async function startCall(sessionId, computerId = '') {
     dialog.remove()
   }
 
-  for (const event of ['pagehide', 'popstate', 'nyx:go', 'nyx:signed-out', 'nyx:hidden']) addEventListener(event, hangUp, { signal: lifetime.signal })
-  document.addEventListener('visibilitychange', () => { if (document.hidden) hangUp() }, { signal: lifetime.signal })
+  function fail() {
+    if (isOver) return
+    hangUp()
+    toast('Call ended. Check your connection and voice settings.')
+  }
+  onDeparture(lifetime.signal, hangUp)
   document.body.append(dialog)
   dialog.showModal()
   try {
+    void watchAccess(ACCESS, expected, lifetime.signal, fail)
     if (voice.canListen) {
       const mic = await openMic((block, loudness) => {
         if (isMuted || isOver) return
@@ -293,11 +328,12 @@ export async function startCall(sessionId, computerId = '') {
         if (event.type === 'end') answer(event.blocks)
         if (event.type === 'dropped') resumeAfterNoise()
         show()
-      }, lifetime.signal)
+      }, lifetime.signal, fail)
       closeMic = mic
       muteMic = mic.mute
       muteMic(isMuted)
     } else {
+      onMicRevoked(lifetime.signal, hangUp, false)
       rec = new SpeechCtor()
       rec.continuous = true
       rec.interimResults = true
@@ -331,22 +367,24 @@ export async function startCall(sessionId, computerId = '') {
         }
       }
       rec.onerror = (/** @type {any} */ event) => {
-        // Without this, the end below would ask again and again.
-        if (event.error !== 'not-allowed' && event.error !== 'service-not-allowed') return
-        toast('Nyx may not use the microphone. You can allow it in the site settings.')
-        hangUp()
+        if (event.error === 'no-speech' || (event.error === 'aborted' && isMuted)) return
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          toast('Nyx may not use the microphone. You can allow it in the site settings.')
+          hangUp()
+        } else fail()
       }
       rec.onend = () => {
         if (!isOver && !isMuted) {
           try { rec.start() } catch { /* ignore restart errors */ }
         }
       }
-      rec.start()
       closeMic = () => {
         const instance = rec
         rec = undefined
+        if (instance) instance.onend = instance.onresult = instance.onerror = null
         try { instance?.abort() } catch { /* ignore */ }
       }
+      rec.start()
     }
     if (isOver) { closeMic(); return }
     // Keep the phone's screen on during the call.

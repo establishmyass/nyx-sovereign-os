@@ -2,6 +2,7 @@
  * Exercise real process interruption and SQLite recovery with local mail sinks.
  * No provider key, recipient or external model. Build first with pnpm run build.
  * node scripts/try-day/recovery.mjs --rounds=100
+ * node scripts/try-day/recovery.mjs --delayed=10
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -102,7 +103,7 @@ async function trial(mode) {
       localMail(imap.port,smtp.port)
       const copy = smtp.mails[0].raw
       assert.match(copy,/Message-ID: <[0-9a-f-]{36}@gmail\.com>/i)
-      if (mode!=='sent-missing') imap.put('Sent',mode==='sent-altered' ? copy + 'changed' : copy)
+      if (mode!=='sent-missing' && !mode.startsWith('sent-late')) imap.put('Sent',mode==='sent-altered' ? copy + 'changed' : copy)
       if (mode==='sent-duplicate') imap.put('Sent',copy)
     }
     os = await open(dir, model)
@@ -114,7 +115,34 @@ async function trial(mode) {
     assert.ok(interrupted.some(m => m.toolCalls.some(call => call.name === 'mail_draft')))
     assert.ok(!interrupted.some(m => m.toolName === 'mail_draft'))
     const start = imap.commands.length
-    const { outcome } = await os.goals.workOnce(goal.id)
+    let now = Date.now()
+    let { outcome } = await os.goals.workOnce(goal.id, now)
+    // Jump only the scheduler tick. Re-open the real database between each pair of probes.
+    const waits = mode==='sent-missing' || mode==='sent-late' ? 2 : mode.startsWith('sent-late-') ? 1 : 0
+    for (let i=0;i<waits;i++) {
+      assert.equal(outcome,'waits')
+      const held = os.goals.need(goal.id)
+      assert.equal(held.question,'')
+      assert.equal(held.status,'waiting')
+      assert.equal(held.turns,1)
+      assert.equal(held.waitUntil,now + (i===0 ? 30_000 : 90_000))
+      assert.equal(model.requests.length,0)
+      assert.equal(smtp.mails.length,1)
+      await os.shutdown()
+      os = await open(dir,model)
+      if (mode==='sent-late-revoked') os.kernel.require('settings').set('policy',{messages:'ask'})
+      await os.listen()
+      const reads = imap.commands.length
+      now = held.waitUntil
+      assert.equal((await os.goals.workOnce(goal.id, now-1)).outcome,'nothing-to-do')
+      assert.equal(imap.commands.length,reads)
+      if (mode.startsWith('sent-late') && i===waits-1) {
+        const copy = smtp.mails[0].raw
+        imap.put('Sent',mode==='sent-late-altered' ? copy + 'changed' : copy)
+      }
+      outcome = (await os.goals.workOnce(goal.id, now)).outcome
+      if (mode==='sent-late-revoked') assert.equal(imap.commands.length,reads)
+    }
     assert.equal(outside,false)
     if (isProbe(mode)) {
       const reads = imap.commands.slice(start)
@@ -124,10 +152,12 @@ async function trial(mode) {
     }
     assert.equal(smtp.mails.length, 1, 'Second DATA submission')
     const records = os.goals.events(goal.id).filter(e => e.kind === 'delivery')
-    assert.equal(records.length, 1)
-    if (mode==='sent-match') {
+    assert.equal(records.length, waits+1)
+    for (const event of records.slice(0,waits)) assert.match(event.text,/: pending$/)
+    const last = records.at(-1).text
+    if (mode==='sent-match' || mode==='sent-late') {
       assert.equal(outcome,'done')
-      assert.match(records[0].text,/: sent-copy$/)
+      assert.match(last,/: sent-copy$/)
       assert.ok(JSON.stringify(model.requests[0].messages).includes('matching provider-side sent copy'))
       assert.ok(JSON.stringify(model.requests[1].messages).includes('alreadyAccepted'))
       assert.equal(os.forge.listDrafts()[0].status,'executed')
@@ -136,11 +166,11 @@ async function trial(mode) {
     } else if (lost(mode)) {
       assert.equal(outcome, 'asks')
       assert.equal(os.goals.need(goal.id).question, 'delivery')
-      assert.match(records[0].text, /: unknown$/)
+      assert.match(last,mode==='sent-missing' ? /: pending$/ : /: unknown$/)
       assert.equal(model.requests.length, 0)
     } else {
       assert.equal(outcome, 'done')
-      assert.match(records[0].text, /: accepted$/)
+      assert.match(last, /: accepted$/)
       assert.ok(JSON.stringify(model.requests[0].messages).includes('transport accepted'))
       assert.ok(JSON.stringify(model.requests[1].messages).includes('alreadyAccepted'))
       assert.ok(JSON.stringify(model.requests.at(-1).messages).includes('transport accepted'))
@@ -160,8 +190,18 @@ if (process.argv[2] === '--child') {
   assert.equal(dirname(resolve(dir)), resolve(tmpdir()))
   assert.match(basename(dir), /^nyx-delivery-[a-zA-Z0-9]{6}$/)
   for (const port of [imap, smtp]) assert.ok(/^\d+$/.test(port) && Number(port) >= 1024 && Number(port) < 65536)
-  assert.match(mode, /^(before-logout|before-tool-result|lost-ack|sent-(match|missing|altered|duplicate|revoked|restricted))$/)
+  assert.match(mode, /^(before-logout|before-tool-result|lost-ack|sent-(match|missing|altered|duplicate|revoked|restricted|late|late-altered|late-revoked))$/)
   await interrupt(dir, imap, smtp, mode)
+} else if (process.argv[2]?.startsWith('--delayed=')) {
+  const rounds = Number(/^--delayed=(\d+)$/.exec(process.argv[2])?.[1])
+  assert.ok(Number.isSafeInteger(rounds) && rounds>0 && rounds<=1000)
+  const cases = {'sent-late':rounds,'sent-late-revoked':1,'sent-late-altered':1}
+  for (const [mode,count] of Object.entries(cases)) {
+    for (let i=0;i<count;i++) await trial(mode)
+    console.error(mode,count,'passed')
+  }
+  console.log(JSON.stringify({ fixture:'Loopback IMAP and SMTP, delayed sent copy, no final ACK, scripted model, child exit, database reopens, simulated scheduler ticks',
+    cases, confirmedSentCopies:rounds,safelyPaused:2,duplicateSubmissions:0,nonLoopbackConnections:0 }))
 } else if (process.argv[2]?.startsWith('--sent=')) {
   const rounds = Number(/^--sent=(\d+)$/.exec(process.argv[2])?.[1])
   assert.ok(Number.isSafeInteger(rounds) && rounds>0 && rounds<=1000)
@@ -170,7 +210,7 @@ if (process.argv[2] === '--child') {
     for (let i=0;i<count;i++) await trial(mode)
     console.error(`${mode}: ${count} passed`)
   }
-  console.log(JSON.stringify({ fixture:'Loopback Gmail-style IMAP and SMTP, no final ACK, scripted model and interrupted child process',
+  console.log(JSON.stringify({ fixture:'Loopback Gmail-style IMAP and SMTP, no final ACK, scripted model, interrupted child process and simulated scheduler ticks for misses',
     cases, confirmedSentCopies:rounds,safelyPaused:5,duplicateSubmissions:0,nonLoopbackConnections:0 }))
 } else {
   assert.ok(!process.argv[2] || /^--rounds=\d+$/.test(process.argv[2]))

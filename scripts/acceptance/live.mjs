@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { extractFields } from '../../packages/agent/dist/index.js'
 import releaseFields from './fields.json' with {type:'json'}
-import { workflow } from './workflow.mjs'
+import { workflow, writeProtocol } from './workflow.mjs'
 import * as release from './cases.mjs'
 import * as operations from './operations.mjs'
 import { answerOf } from '../try-day/week-checks.mjs'
@@ -29,7 +29,7 @@ const selected = values.sample ? cases.filter(t=>['runtime','phone','compatibili
 const tasks = values.workflows ? selected.filter(t=>t.kind==='multi') : selected
 const date = new Date().toISOString()
 const lanes = !values.serial && values.structured && values.workflows && !values.neon && !values.sample ? 3 : 1
-append({date, lanes, corpus:values.operations ? operations.id : 'release', protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
+append({date, lanes, corpus:values.operations ? operations.id : 'release', protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', ...(values.workflows ? {writeProtocol} : {}), structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
 const pending = new Map()
 let cursor = 0
 // Preserve the original manifest order. Each lane owns a fixed fraction of the hard cap.

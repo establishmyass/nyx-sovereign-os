@@ -309,12 +309,14 @@ export class TelegramBotBridge {
 
   /** Broadcast a Business Draft-and-Approve card with inline Approve & Send / Reject buttons. */
   async sendDraftApprovalRequest(draft: {
+    readonly requiresReview?: boolean
     readonly id: string
     readonly kind: string
     readonly title: string
     readonly target: string
     readonly payloadJson: string
   }): Promise<number> {
+    if (draft.requiresReview) return this.broadcast(`Check the earlier operation in Nyx before approving a possible duplicate.\n${this.appLink()}`)
     if (!this.decides().drafts) return this.broadcast(`Nyx prepared something that waits for your yes.\n${this.appLink()}`)
     const text = [
       `Draft approval required [${draft.id}]`,

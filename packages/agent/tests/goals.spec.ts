@@ -279,6 +279,72 @@ describe('goals', () => {
     ])
   })
 
+  it('keeps confirmed steps beside owner-reviewed ones without another remote lookup', async () => {
+    const id = begin()
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    const modes: string[] = []
+    const prompts: string[] = []
+    goals.setWorker({
+      turn: async turn => { prompts.push(turn.message); return 'Continuing' },
+      takeUp: () => ['9:0', '9:1'].map(callId => ({ ...step('interrupted', 'mail_draft', false), callId, unknownDelivery: true })),
+      reconcile: async (_goal, _session, call, _signal, mode) => {
+        modes.push(mode)
+        return call.callId === '9:0' ? 'accepted' : undefined
+      },
+    })
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    goals.checked(id, goals.need(id).revision, 'Leave the other one alone.')
+    await goals.workOnce()
+    expect(modes).toEqual(['probe', 'probe', 'local', 'local'])
+    expect(prompts[0]).toContain('outgoing transport accepted')
+    expect(prompts[0]).toContain('UNCONFIRMED')
+    expect(prompts[0]).not.toContain('DID NOT WORK')
+  })
+
+  it('bounds empty Sent searches across reboots even when another goal is ready', async () => {
+    const id = begin({ wish: '发一封信' })
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    let probes = 0
+    const worker: GoalWorker = {
+      turn: async () => { throw new Error('No model should run') },
+      takeUp: () => [{ ...step('unknown', 'mail_draft', false), callId: '7:0', unknownDelivery: true }],
+      reconcile: async () => { probes++; return 'pending' },
+    }
+    goals.setWorker(worker)
+    let now = Date.now()
+    begin({ title: 'Other work' })
+    for (const wait of [30_000, 90_000]) {
+      expect((await goals.workOnce(id, now)).outcome).toBe('waits')
+      now += wait
+      expect(goals.need(id)).toMatchObject({ status: 'waiting', question: '', waitUntil: now, turns: 1, why: expect.stringContaining('不会重发') })
+      expect(alerts).toHaveLength(0)
+      await kernel.shutdown()
+      await boot()
+      goals.setWorker(worker)
+      expect((await goals.workOnce(id, now - 1)).outcome).toBe('nothing-to-do')
+    }
+    expect((await goals.workOnce(id, now)).outcome).toBe('asks')
+    expect(goals.need(id)).toMatchObject({ status: 'asking', question: 'delivery', turns: 1 })
+    expect(probes).toBe(3)
+    expect(goals.events(id).filter(e => e.kind === 'receipt-wait')).toHaveLength(2)
+  })
+
+  it('does not wait on mixed uncertain actions even if a sent copy might arrive later', async () => {
+    const id = begin()
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    goals.setWorker({
+      turn: async () => { throw new Error('No model should run') },
+      takeUp: () => ['mail_draft', 'other'].map(tool => ({ ...step('unknown', tool, false), callId: tool, unknownDelivery: true })),
+      reconcile: async (_goal, _session, call) => call.tool === 'mail_draft' ? 'pending' : undefined,
+    })
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.need(id)).toMatchObject({ question: 'delivery', turns: 1 })
+    expect(goals.events(id).some(e => e.kind === 'receipt-wait')).toBe(false)
+  })
+
   it('does not start a duplicate check or a model turn after an owner pause during a lookup', async () => {
     const id = begin()
     work = () => { throw new Error('Nyx is shutting down.') }
@@ -405,8 +471,12 @@ describe('goals', () => {
     await goals.workOnce()
     expect(told).toEqual(['talk: **Done: Flight**\n\nThe cheapest flight is 312 euros.', 'gone: **需要你：花**\n\n要红的吗？'])
     expect(tags).toEqual([['goal', 'done', 'chat:talk'], ['goal', 'asks'], ['goal', 'asks']])
+    const other = goals.begin({ title: 'Private project', wish: 'Confidential instructions', helper: 'scout' }).id
+    expect(goals.list().some(goal => goal.id === other)).toBe(true)
     const prompt = (): string => kernel.require<SystemPromptRegistry>('prompts').assemble().runtimeContext
     expect(prompt()).toContain(`[${flight}] "Flight": done. The cheapest flight is 312 euros.`)
+    expect(prompt()).not.toContain(other)
+    expect(prompt()).not.toContain('Private project')
     // A helper has work of its own in mind.
     expect(kernel.require<SystemPromptRegistry>('prompts').assemble({ id: 'scout', name: 'Scout', job: 'x' }).runtimeContext).toBe('')
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 3_600_000 })

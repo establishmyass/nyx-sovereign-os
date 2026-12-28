@@ -7,6 +7,9 @@
 export type ActionDraftStatus = 'pending' | 'approved' | 'rejected' | 'executed' | 'failed'
 
 export interface ActionDraftRecord {
+  /** Empty for the primary bot. Unattributed drafts from older homes are owner-only. */
+  readonly bot: string | null
+  readonly requiresReview: boolean
   readonly id: string
   readonly kind: string
   readonly title: string

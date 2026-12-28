@@ -1,9 +1,13 @@
-import test from 'node:test'
+import nodeTest from 'node:test'
 import assert from 'node:assert/strict'
 import {demoTask, demoPass, run} from './orchestrator.mjs'
 import {lead,worker,preflight,acceptTool,guardRole,route,delegation} from './routes.mjs'
 
-globalThis.fetch=()=>{throw new Error('Test tried to use the network')}
+// A process-wide replacement would also disable unrelated loopback fixtures in shared test runs.
+const test = (title, runCase) => nodeTest(title, t => {
+  t.mock.method(globalThis, 'fetch', () => { throw new Error('Test tried to use the network') })
+  return runCase()
+})
 function sse(value) {
   return new Response('data: '+JSON.stringify(value)+'\n\n',{headers:{'content-type':'text/event-stream'}})
 }

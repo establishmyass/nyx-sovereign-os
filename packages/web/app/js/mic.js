@@ -9,12 +9,25 @@ export function browserSpeechCtor() {
   return typeof window === 'undefined' ? undefined : (/** @type {any} */ (window).SpeechRecognition ?? /** @type {any} */ (window).webkitSpeechRecognition)
 }
 
+/** Some browsers revoke a one-time permission without ending the current track.
+ * SpeechRecognition has its own initial authorization and reports denial via onerror.
+ * @param {AbortSignal} signal @param {() => void} stop @param {boolean} [activeTrack]
+ */
+export function onMicRevoked(signal, stop, activeTrack = true) {
+  void navigator.permissions?.query({ name: /** @type {PermissionName} */ ('microphone') }).then(permission => {
+    if (signal.aborted) return
+    permission.addEventListener('change', () => { if (permission.state !== 'granted') stop() }, { signal })
+    if (activeTrack && permission.state === 'denied') stop()
+  }).catch(() => { /* Track and recognition errors still work when query is unsupported. */ })
+}
+
 /**
  * @param {(block: Float32Array, loudness: number) => void} onBlock
  * @param {AbortSignal} [signal]
+ * @param {() => void} [onLost] stop the entire call when the input disappears
  * @returns {Promise<(() => void) & { mute: (muted: boolean) => void }>} closes the microphone
  */
-export async function openMic(onBlock, signal) {
+export async function openMic(onBlock, signal, onLost) {
   let sound
   try {
     sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
@@ -28,9 +41,11 @@ export async function openMic(onBlock, signal) {
   /** @type {AudioWorkletNode | undefined} */
   let node
   let closed = false
+  const listeners = new AbortController()
   const close = () => {
     if (closed) return
     closed = true
+    listeners.abort()
     signal?.removeEventListener('abort', close)
     if (node) node.port.onmessage = null
     for (const track of sound.getTracks()) track.stop()
@@ -42,9 +57,22 @@ export async function openMic(onBlock, signal) {
   try {
     if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
     signal?.addEventListener('abort', close)
+    if (onLost) {
+      const lost = () => { if (!closed) { close(); onLost() } }
+      const untilClosed = { signal: listeners.signal }
+      sound.addEventListener?.('inactive', lost, untilClosed)
+      if (sound.active === false) throw new Error('Microphone unavailable.')
+      const tracks = sound.getAudioTracks()
+      if (tracks.length) onMicRevoked(listeners.signal, lost)
+      for (const track of tracks) {
+        if (track.readyState !== 'live' || track.muted) throw new Error('Microphone unavailable.')
+        track.addEventListener('ended', lost, untilClosed)
+        track.addEventListener('mute', lost, untilClosed)
+      }
+    }
     context = new AudioContext({ sampleRate: RATE })
     await context.audioWorklet.addModule('/app/js/mic-worklet.js')
-    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+    if (closed || signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
     node = new AudioWorkletNode(context, 'nyx-mic', { numberOfOutputs: 0 })
     node.port.onmessage = ({ data }) => {
       let sum = 0
@@ -53,6 +81,7 @@ export async function openMic(onBlock, signal) {
     }
     context.createMediaStreamSource(sound).connect(node)
     await context.resume()
+    if (closed || signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
     return close
   } catch (error) {
     close()

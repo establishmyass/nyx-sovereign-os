@@ -87,6 +87,9 @@ describe('goals among everything else that she does', () => {
     expect((await os.goals.workOnce()).outcome).toBe('done')
     const turn = model.requests.find(isTurn)
     expect(String(turn?.messages[0]?.content)).toContain('You are Scout, a helper')
+    const review = model.requests.find(request => wordsOf(request).includes('[Goal check]'))
+    expect(String(review?.messages[0]?.content)).toContain('You are Scout, a helper')
+    expect((review?.tools ?? []).map(tool => tool.function.name)).not.toContain('bash_exec')
     expect(turn?.tools?.map(tool => tool.function.name).sort()).toEqual(['bash_exec', 'goal_update', 'tool_search', 'web_search'])
     expect(os.agent.listMessages('talk').at(-1)).toMatchObject({ role: 'assistant', content: '**Done: Find a flight**\n\nThe cheapest flight is 312 euros.', helperId: 'scout', fromWork: os.goals.list()[0]?.id })
     expect(alerts).toEqual([['goal', 'done', 'chat:talk']])
@@ -96,7 +99,8 @@ describe('goals among everything else that she does', () => {
     await os.agent.chat({ sessionId: 'talk', message: 'Great, book that one' })
     const last = model.requests.at(-1)!
     expect(last.messages.find(message => String(message.content).includes('312 euros') && message.role === 'user')?.content).toContain('not from the owner')
-    expect(String(last.messages[0]?.content)).toContain('done. The cheapest flight is 312 euros.')
+    // The handoff result is a message in this conversation. The other bot's goals are not global context.
+    expect(String(last.messages[0]?.content)).not.toContain('done. The cheapest flight is 312 euros.')
     // Another answer to the same message takes nothing away that came by itself.
     const [mine] = os.agent.listMessages('talk')
     expect(mine?.content).toBe('Scout should find a flight')

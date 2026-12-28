@@ -5,10 +5,39 @@ import { writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, ty
 import { acceptsSpeechKey, OWN_SERVER, SPEECH_KEY, SPEECH_MODEL, SPEECH_VOICE, type NyxVoiceService } from '@nyx-os/voice'
 import { realtimeStatus, registerRealtimeRoutes } from './realtime-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
+import { checkVoiceComputer } from './computer-routes.ts'
+import { voiceRevisions, waitForChange, type Revision } from './voice-revision.ts'
 
 const MAX_RECORDING_BYTES = 8_388_608
 const ADDRESS_HINT = 'Use HTTPS, or a private network address for local HTTP or Wyoming. Put credentials in the key field.'
 const KEY_HINT = 'A dedicated key needs an HTTPS service or a loopback address.'
+const { revision, revoke } = voiceRevisions([
+  ...Object.values(OWN_SERVER), ...Object.values(SPEECH_MODEL), SPEECH_VOICE,
+  ...Object.values(SPEECH_KEY).flatMap(key => [key, key + '_URL']),
+  'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GEMINI_BASE_URL', 'NYX_GEMINI_STT_MODEL',
+])
+
+function checkAccess(kernel: NyxKernel, body: JsonBody): Revision {
+  const current = revision(kernel)
+  if (current.id !== body.revision) throw new RequestError('Speech settings changed. Please start a new call.', 409)
+  return current
+}
+
+// One-shot dictation and playback still work independently of calls. Pin call traffic to
+// its original services and stop in-flight uploads and synthesis on a settings change.
+function mediaSignal(kernel: NyxKernel, body: JsonBody, signal: AbortSignal): AbortSignal {
+  if (!('revision' in body)) return signal
+  return AbortSignal.any([signal, checkAccess(kernel, body).revoke.signal])
+}
+
+function callOptions(kernel: NyxKernel): object {
+  const voice = kernel.get<NyxVoiceService>('voice')
+  return {
+    ...realtimeStatus(kernel),
+    canListen: voice?.canHear() ?? false,
+    canSpeak: voice?.canSpeak() ?? false,
+  }
+}
 
 export function voiceStatus(kernel: NyxKernel): object {
   const vault = kernel.require<CredentialsVault>('vault')
@@ -19,9 +48,7 @@ export function voiceStatus(kernel: NyxKernel): object {
     return voice?.knows(url) === true ? url : ''
   }
   return {
-    ...realtimeStatus(kernel),
-    canListen: voice?.canHear() ?? false,
-    canSpeak: voice?.canSpeak() ?? false,
+    ...callOptions(kernel),
     listenUrl: show(OWN_SERVER.hear),
     speakUrl: show(OWN_SERVER.speak),
     listenModel: vault.resolve(SPEECH_MODEL.hear),
@@ -69,6 +96,7 @@ function save(kernel: NyxKernel, body: JsonBody): object {
     setting(field + 'Model', SPEECH_MODEL[sense], url !== previous)
     if (sense === 'speak') setting('speakVoice', SPEECH_VOICE, url !== previous)
   }
+  if (changes.size) revoke(kernel)
   for (const [name, value] of changes) {
     if (name === SPEECH_KEY.speak || name === SPEECH_KEY.hear) vault.deleteSecret(name + '_URL')
     if (value === '') vault.deleteSecret(name)
@@ -86,8 +114,35 @@ function signalFor(res: ServerResponse, timeout: number): AbortSignal {
 }
 
 export function registerVoiceRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
+  let watchers = 0
   return [
     ...registerRealtimeRoutes(kernel, http),
+    () => revoke(kernel),
+    http.register({
+      kind: 'exact', method: 'POST', path: '/api/voice/access', auth: 'required',
+      handler: async (req, res) => {
+        const closed = signalFor(res, 7000)
+        await sendJson(res, async () => {
+          const body = await readJson(req, 4096)
+          // Keep the existing settings response unchanged. An authenticated call starts
+          // with only the available modes and their current, independent revisions.
+          if (body.start === true && Object.keys(body).length === 1) {
+            return { voice: { ...callOptions(kernel), taskRevision: revision(kernel).id } }
+          }
+          const current = checkAccess(kernel, body)
+          if (watchers >= 16) throw new RequestError('Too many voice tasks.', 429)
+          watchers++
+          try {
+            if (body.watch === true) await waitForChange(AbortSignal.any([closed, current.revoke.signal]))
+            if (!closed.aborted && !current.revoke.signal.aborted && body.computerId !== undefined) {
+              await checkVoiceComputer(kernel, text(body.sessionId), body.computerId)
+            }
+            if (closed.aborted) throw new RequestError('Call ended.', 409)
+            return { revision: checkAccess(kernel, body).id }
+          } finally { watchers-- }
+        })
+      },
+    }),
     http.register({
       kind: 'exact', method: 'POST', path: '/api/nyx/voice', auth: 'required',
       handler: async (req, res) => { await sendJson(res, async () => save(kernel, await readJson(req, 32_768))) },
@@ -96,14 +151,17 @@ export function registerVoiceRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       kind: 'exact', method: 'POST', path: '/api/voice/transcribe', auth: 'required',
       handler: async (req, res) => {
         const voice = kernel.require<NyxVoiceService>('voice')
-        const signal = signalFor(res, 60_000)
+        const closed = signalFor(res, 60_000)
         await sendJson(res, async () => {
           if (!voice.canHear()) throw new RequestError('Set up transcription in Settings → Voice.', 409)
           const body = await readJson(req, MAX_RECORDING_BYTES)
+          const signal = mediaSignal(kernel, body, closed)
           const audio = text(body.audio)
           if (!audio) throw new RequestError('The recording is empty.')
           try {
-            return { text: await voice.hear({ bytes: Buffer.from(audio, 'base64'), mimeType: text(body.mimeType) || 'audio/wav' }, { signal }) }
+            const transcript = await voice.hear({ bytes: Buffer.from(audio, 'base64'), mimeType: text(body.mimeType) || 'audio/wav' }, { signal })
+            signal.throwIfAborted()
+            return { text: transcript }
           } catch { throw new RequestError('Transcription failed. Check the service, model and key in Settings → Voice.', 422) }
         })
       },
@@ -111,15 +169,17 @@ export function registerVoiceRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
     http.register({
       kind: 'exact', method: 'POST', path: '/api/voice/speak', auth: 'required',
       handler: async (req, res) => {
-        const signal = signalFor(res, 30_000)
+        const closed = signalFor(res, 30_000)
         try {
           const voice = kernel.require<NyxVoiceService>('voice')
           const body = await readJson(req, 32_768)
+          const signal = mediaSignal(kernel, body, closed)
           const words = text(body.text)
           if (!words || words.length > 2000) throw new RequestError('Send between 1 and 2000 characters for speech.')
           if (!voice.canSpeak()) throw new RequestError('Set up speech output in Settings → Voice.', 409)
           if (req.headers.accept !== 'audio/*') {
             const { mimeType, bytes } = await voice.speak(words, { signal })
+            signal.throwIfAborted()
             writeJson(res, 200, { ok: true, mimeType, audio: bytes.toString('base64') })
             return
           }

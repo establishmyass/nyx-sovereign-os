@@ -59,6 +59,14 @@ export class ForgeStore {
         decided_by TEXT NOT NULL DEFAULT ''
       );
     `)
+    // Legacy drafts may belong to any bot. Do not guess from their title, payload or sender.
+    if (!this.db.prepare('PRAGMA table_info(action_drafts)').all().some(row => row.name === 'bot')) {
+      this.db.exec('ALTER TABLE action_drafts ADD COLUMN bot TEXT')
+    }
+    if (!this.db.prepare('PRAGMA table_info(action_drafts)').all().some(row => row.name === 'requires_review')) {
+      this.db.exec('ALTER TABLE action_drafts ADD COLUMN requires_review INTEGER NOT NULL DEFAULT 0')
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS action_drafts_bot_time ON action_drafts(bot, created_at DESC)')
     this.delivery = new DeliveryJournal(this.db)
     const columns = this.db.prepare('PRAGMA table_info(mcp_servers)').all() as { name?: string }[]
     if (!columns.some(({ name }) => name === 'waiting_json')) this.db.exec("ALTER TABLE mcp_servers ADD COLUMN waiting_json TEXT NOT NULL DEFAULT ''")
@@ -138,14 +146,14 @@ export class ForgeStore {
     return Number(info.changes) > 0
   }
 
-  createDraft(input: StageDraftInput): ActionDraftRecord {
+  createDraft(input: StageDraftInput, bot: string = '', requiresReview = false): ActionDraftRecord {
     const id = `drf_${randomUUID().slice(0, 8)}`
     const now = Date.now()
     const payloadJson = JSON.stringify(input.payload)
     this.db.prepare(`
-      INSERT INTO action_drafts (id, kind, title, target, payload_json, status, edited_payload_json, result_output, created_at, decided_at, decided_by)
-      VALUES (?, ?, ?, ?, ?, 'pending', '', '', ?, NULL, '')
-    `).run(id, input.kind, input.title.slice(0, 200), input.target.slice(0, 200), payloadJson, now)
+      INSERT INTO action_drafts (id, kind, title, target, payload_json, status, edited_payload_json, result_output, created_at, decided_at, decided_by, bot, requires_review)
+      VALUES (?, ?, ?, ?, ?, 'pending', '', '', ?, NULL, '', ?, ?)
+    `).run(id, input.kind, input.title.slice(0, 200), input.target.slice(0, 200), payloadJson, now, bot, requiresReview ? 1 : 0)
     const saved = this.getDraft(id)
     if (saved === undefined) throw new ForgeValidationError('Failed to stage draft.')
     return saved
@@ -160,6 +168,8 @@ export class ForgeStore {
       id: typeof raw.id === 'string' ? raw.id : '',
       kind: typeof raw.kind === 'string' ? raw.kind : '',
       title: typeof raw.title === 'string' ? raw.title : '',
+      requiresReview: raw.requires_review === 1,
+      bot: typeof raw.bot === 'string' ? raw.bot : null,
       target: typeof raw.target === 'string' ? raw.target : '',
       payloadJson: typeof raw.payload_json === 'string' ? raw.payload_json : '{}',
       status,
@@ -171,10 +181,11 @@ export class ForgeStore {
     }
   }
 
-  listDrafts(status?: ActionDraftStatus): ActionDraftRecord[] {
-    const rows = status === undefined
-      ? this.db.prepare('SELECT id FROM action_drafts ORDER BY created_at DESC LIMIT 100').all() as { id?: string }[]
-      : this.db.prepare('SELECT id FROM action_drafts WHERE status = ? ORDER BY created_at DESC LIMIT 100').all(status) as { id?: string }[]
+  listDrafts(status?: ActionDraftStatus, bot?: string): ActionDraftRecord[] {
+    // Scope before pagination so work by one bot cannot push another's drafts out of view.
+    const rows = this.db.prepare(`SELECT id FROM action_drafts WHERE (? IS NULL OR status = ?)
+      AND (? IS NULL OR bot = ?) ORDER BY created_at DESC LIMIT 100`)
+      .all(status ?? null, status ?? null, bot ?? null, bot ?? null)
     const out: ActionDraftRecord[] = []
     for (const r of rows) {
       if (typeof r.id === 'string') {

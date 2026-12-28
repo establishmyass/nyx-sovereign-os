@@ -9,12 +9,13 @@ import type { AgentParts } from '../parts.ts'
 const DRAFT_ID = /\bdrf_[0-9a-f]{8}\b/g
 
 /** What the owner did since their last message with drafts that she knows from this chat. A title can come from a stranger's mail, so only the id stands here. */
-export function newsOfDrafts({ store, mail }: AgentParts, sessionId: string): string[] {
+export function newsOfDrafts({ store, mail }: AgentParts, sessionId: string, bot: string): string[] {
   const messages = store.listMessages(sessionId, 200)
   const since = messages.findLast(({ role }) => role === 'user')?.createdAt
   const known = new Set(messages.filter(({ role }) => role === 'tool').flatMap(({ content }) => content.match(DRAFT_ID) ?? []))
   if (since === undefined || known.size === 0) return []
-  return (mail?.listDrafts?.() ?? [])
+  return (mail?.listDrafts?.(undefined, bot) ?? [])
+    .filter(draft => draft.bot === bot)
     .filter(({ id, decidedAt = 0, decidedBy }) => known.has(id) && decidedAt >= since && decidedBy !== 'nyx')
     .map(draft => `- About the draft ${draft.id} (${draft.kind}): ${whatHappened(draft)}`)
 }

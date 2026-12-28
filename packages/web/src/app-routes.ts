@@ -151,7 +151,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/drafts/decide', async (body) => {
       const edited = typeof body.changes === 'object' && body.changes !== null ? JSON.stringify(body.changes) : undefined
-      const draft = await inWords(() => kernel.require<NyxForgeService>('forge').decideDraft({ id: text(body.id), decision: body.decision === 'approve' ? 'approve' : 'reject', ...(edited === undefined ? {} : { editedPayloadJson: edited }) }))
+      const draft = await inWords(() => kernel.require<NyxForgeService>('forge').decideDraft({ id: text(body.id), reviewed: body.reviewed === true, decision: body.decision === 'approve' ? 'approve' : 'reject', ...(edited === undefined ? {} : { editedPayloadJson: edited }) }))
       return { draft }
     }, 1_048_576),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id), 'owner') })),

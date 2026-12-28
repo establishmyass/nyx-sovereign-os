@@ -1,8 +1,10 @@
 /** Something she prepared: a mail, an event or a post. It happens only when the owner says yes. */
 
 import { call } from './api.js'
-import { h, icon, toast } from './dom.js'
-import { locale } from './i18n.js'
+import { ask, h, icon, toast } from './dom.js'
+import { helperOf } from './chats.js'
+import { herName } from './face.js'
+import { isZh, locale } from './i18n.js'
 import * as live from './live.js'
 
 /** What it is, the button for yes, and what stands there afterwards. */
@@ -40,6 +42,8 @@ function showWhen({ start, end, isAllDay }) {
 /** @param {any} draft @param {() => unknown} [onDone] */
 export function draftCard(draft, onDone) {
   const [kind, yes, done] = KINDS[draft.kind] ?? ['Prepared for you', 'Approve', 'Approved.']
+  const bot = draft.bot === '' ? herName() : draft.bot ? helperOf(draft.bot)?.name ?? draft.bot : (isZh() ? '旧草稿，归属未知' : 'Earlier draft · bot unknown')
+  const caution = isZh() ? '上次操作可能已生效。请先核对目标端，再决定是否继续，以免重复操作。' : 'The earlier action may have taken effect. Check the destination first to avoid a duplicate.'
   const isOwnKind = /^(?:mail|calendar):/.test(draft.kind)
   /** @type {any} */
   let payload = {}
@@ -50,16 +54,21 @@ export function draftCard(draft, onDone) {
 
   /** @param {any} result */
   const close = (result) => {
-    const ending = result.status === 'executed' ? done : result.status === 'rejected' ? 'You said no.' : result.status === 'failed' ? `It didn't work. ${result.resultOutput}` : 'Approved.'
+    const ending = result.status === 'executed' ? done : result.status === 'rejected' ? 'You said no.' : result.status === 'failed' ? (isZh() ? '无法确认结果，请核对目标端。' : 'Result unconfirmed. Check the destination.') : 'Approved.'
     card.className = 'question draft answered'
     card.replaceChildren(h('small', {}, kind, `: ${draft.title} `, h('b', {}, ending)))
   }
   /** @param {string} decision */
   const answer = async (decision) => {
+    const reviewed = decision === 'approve' && draft.requiresReview === true
+    if (reviewed && !await ask({
+      title: isZh() ? '已核对上次操作？' : 'Did you check the earlier action?',
+      about: caution, danger: true, action: isZh() ? '已核对，仍要执行' : 'I checked · Proceed', submit: () => {},
+    })) return
     const changes = form === undefined ? undefined : Object.fromEntries([...form.querySelectorAll('input, textarea')].map(field => [field.name, field.value]))
     for (const button of card.querySelectorAll('button')) button.disabled = true
     try {
-      const { draft: result } = await call('/api/drafts/decide', { id: draft.id, decision, changes })
+      const { draft: result } = await call('/api/drafts/decide', { id: draft.id, decision, changes, reviewed })
       if (result.status === 'pending') {
         show(changes === undefined ? payload : { ...payload, ...changes }, result.resultOutput)
         return
@@ -80,7 +89,8 @@ export function draftCard(draft, onDone) {
     const rows = Object.entries({ ...now, ...(isOwnKind && typeof now.technical?.start === 'number' ? { when: showWhen(now.technical) } : {}) }).filter(([name, value]) => !(isOwnKind ? OWN_HIDDEN : HIDDEN).has(name) && value !== '' && name !== 'title' && !(name === 'subject' && draft.kind.startsWith('mail:')))
       .map(([name, value]) => h('div', {}, h('dt', {}, LABELS[name] ?? name), h('dd', { dir: 'auto' }, typeof value === 'string' ? value : JSON.stringify(value))))
     card.replaceChildren(
-      h('small.kind', {}, icon(/^calendar|calendar:/.test(draft.kind) ? 'calendar' : /mail/.test(draft.kind) ? 'mail' : 'edit'), kind),
+      h('small.kind', {}, icon(/^calendar|calendar:/.test(draft.kind) ? 'calendar' : /mail/.test(draft.kind) ? 'mail' : 'edit'), kind, ' · ', h('bdi', {}, bot)),
+      draft.requiresReview ? h('p.problem', { role: 'alert' }, caution) : '',
       h('h3', {}, draft.kind.startsWith('mail:') ? now.subject || 'No subject' : now.title ?? draft.title),
       rows.length === 0 ? '' : h('dl', {}, rows),
       typeof words === 'string' ? h('pre.letter', { tabindex: 0, dir: 'auto' }, words) : '',

@@ -30,8 +30,20 @@ const HERS = ['tm', 'grp', 'mission', 'goal', 'event', 'job']
 export const IN_A_CHAT = [...HERS.map(start => `${start}:*`), '*:sub:*'].map(start => `session_id NOT GLOB '${start}'`).join(' AND ')
 const isChat = (sessionId: string): boolean => !HERS.some(start => sessionId.startsWith(`${start}:`)) && !sessionId.includes(':sub:')
 
+// Anonymous delegates add one segment per :sub:. Named handoffs add two, so
+// the caller can read the returned answer in its own chat but not the other
+// bot's private steps. Use the same predicate for FTS, direct IDs and job links.
+export function withinWork(root: string, id: string): boolean {
+  if (id === root) return true
+  if (!id.startsWith(root + ':')) return false
+  let tail = id.slice(root.length)
+  if (/^goal:[^:]+$/.test(root)) tail = tail.replace(/^:(?:turn|check):[0-9]+(?=:|$)/, '')
+  if (/^event:[^:]+$/.test(root)) tail = tail.replace(/^:[0-9]+(?=:|$)/, '')
+  return /^(?::sub:[^:]+)*$/.test(tail)
+}
+
 export const reaches = ({ work, chats, exact, owner }: Reach, sessionId: string): boolean =>
-  exact?.includes(sessionId) === true || (chats && isChat(sessionId) && (owner === true || !sessionId.startsWith('app-with-'))) || work.some(root => sessionId === root || sessionId.startsWith(`${root}:`))
+  exact?.includes(sessionId) === true || (chats && isChat(sessionId) && (owner === true || !sessionId.startsWith('app-with-'))) || work.some(root => withinWork(root, sessionId))
 
 /** Words that stand in nearly every message, so they say nothing about what is looked for. */
 const FILLERS = new Set('a an the this that these those and or but of to in on at for from with by about as is are was were be been am do does did have has had can could will would shall should may might i me my you your we us our he him his she her it its they them their what which who when where why how there here then than so if not no yes just please tell say said'.split(' '))
@@ -42,12 +54,12 @@ const SIGNS = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Ha
 export function searchChats(db: DatabaseSync, query: string, limit: number, { work, chats, exact, owner, asked = 0 }: Reach): ChatHit[] {
   const most = Math.max(1, Math.min(50, limit))
   const visible = owner ? IN_A_CHAT : IN_A_CHAT + " AND session_id NOT GLOB 'app-with-*'"
-  const places = [...(chats ? [`(${visible})`] : []), ...work.map(() => '(session_id = ? OR substr(session_id, 1, length(?) + 1) = ? || \':\')')]
+  const places = [...(chats ? [`(${visible})`] : []), ...work.map(() => 'nyx_work_contains(?, session_id)')]
   if (exact?.length) places.push('session_id IN (SELECT value FROM json_each(?))')
   if (places.length === 0) return []
   // What an earlier search brought is only a copy.
   const where = `(${places.join(' OR ')}) AND message_id <> ? AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = message_id AND tool_name IN ('memory_recall', 'session_recall'))`
-  const about = [...work.flatMap(root => [root, root, root]), ...(exact?.length ? [JSON.stringify(exact)] : []), asked]
+  const about = [...work, ...(exact?.length ? [JSON.stringify(exact)] : []), asked]
   const found = [...searchSigns(db, query, most, where, about), ...searchWords(db, query, most, where, about)]
   return found.filter((hit, index) => found.findIndex(({ messageId }) => messageId === hit.messageId) === index).slice(0, most)
 }

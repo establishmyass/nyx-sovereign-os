@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import type { NyxGoalsService } from '../goals/index.ts'
-import { MACHINE_CHATS, type NyxToolCallContext, defineTool, type NyxTool } from '@nyx-os/kernel'
+import { MACHINE_CHATS, workBot, helperOfChat, type NyxToolCallContext, defineTool, type NyxTool } from '@nyx-os/kernel'
 import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
@@ -210,12 +210,17 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
           ...(task.scheduleKind === 'interval' ? { intervalMinutes: intervalMs / 60_000 } : {}),
           ...(lastRunAt === undefined ? {} : { last: ownerTime(lastRunAt, ctx.ownerTimeZone()) }),
         })
-        const old = op === 'create' || op === 'list' ? undefined : store.listScheduledTasks().find(task => task.id === args.id)
+        const helperId = workBot(callCtx)
+        const ownPlans = (): ScheduledTaskRecord[] => store.listScheduledTasks().filter(task => {
+          // Older records can have just the sidebar chat. Hide conflicting assignments from both bots.
+          const chatBot = helperOfChat(task.sessionId)
+          return (chatBot === undefined || chatBot === helperId) && (task.helperId ?? chatBot) === helperId
+        })
+        const old = op === 'create' || op === 'list' ? undefined : ownPlans().find(task => task.id === args.id)
         if (op !== 'create' && op !== 'list' && old === undefined) throw new Error('There is no such plan. `list` shows them with their ids.')
         const changesTime = [args.at, args.cronExpr, args.intervalMinutes, args.delayMinutes, args.scheduleKind, args.mailFrom, args.mailSubject].some(value => value !== undefined)
-        // Whoever plans it can't give it more than they have, also in a plan of somebody with more. Only the owner takes the limit away, when they save it in the app.
+        // Preserve both the original plan limits and the caller's current grants.
         const only = [callCtx.allowedTools, old?.allowedTools === undefined ? undefined : new Set(old.allowedTools)].filter(limit => limit !== undefined)
-        const helperId = callCtx.helperId ?? old?.helperId
         const maker = { ...(helperId === undefined ? {} : { helperId }), ...(only[0] === undefined ? {} : { allowedTools: [...only[0]].filter(name => only.every(limit => limit.has(name))) }) }
         if (old !== undefined && op === 'update' && !changesTime) {
           const { sessionId, intervalMs, scheduleKind, cronExpr, timezone, trigger, nextRunAt } = old
@@ -269,7 +274,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         if (op === 'delete') {
           return { deleted: store.deleteScheduledTask(String(args.id ?? '')) }
         }
-        return { plans: store.listScheduledTasks().filter(task => task.enabled || task.scheduleKind !== 'once').map(show) }
+        return { plans: ownPlans().filter(task => task.enabled || task.scheduleKind !== 'once').map(show) }
       },
     }),
   ]

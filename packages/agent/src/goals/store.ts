@@ -163,7 +163,7 @@ export class GoalStore {
 
   /** Recovery must not lose an unfinished send behind the short, user-facing event window. */
   unfinished(id: string): GoalEvent[] {
-    return this.db.prepare(`SELECT n, at, kind, text FROM goal_events WHERE goal_id=? AND kind IN ('began','checked')
+    return this.db.prepare(`SELECT n, at, kind, text FROM goal_events WHERE goal_id=? AND kind IN ('began','checked','receipt-wait')
       AND n > (SELECT coalesce(max(n), 0) FROM goal_events WHERE goal_id=? AND kind='ended') ORDER BY n`)
       .all(id, id) as unknown as GoalEvent[]
   }

@@ -149,6 +149,9 @@ async function sayOffline(text, signal, started) {
 
 /** Only the current segment and its immediate successor may use a speech service. */
 export class Speaker {
+  /** @param {string} [revision] pin all prefetched sentences to this call's settings */
+  constructor(revision) { this.revision = revision }
+
   /** @type {{ text: string, audio?: Promise<Response> }[]} */
   #queue = []
   /** @type {AbortController | undefined} */
@@ -178,7 +181,7 @@ export class Speaker {
     if (!this.#current) return
     for (const next of this.#queue.slice(0, 2)) {
       if (!next.audio) {
-        next.audio = speechAudio(next.text, this.#current.signal)
+        next.audio = speechAudio(next.text, this.#current.signal, this.revision)
         // A prefetched request can fail or be cancelled before its turn to play.
         void next.audio.catch(() => undefined)
       }

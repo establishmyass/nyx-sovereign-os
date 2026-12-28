@@ -79,7 +79,7 @@ export class NyxGoalsService extends BaseNyxService {
       kernel.on<{ code: string }>('sentinel:approval-resolved', ({ code }) => { work.noteAnswer(code) }),
     )
     const prompts = kernel.get<SystemPromptRegistry>('prompts')
-    // A helper has its own work in mind, and not all of hers.
+    // Each bot has its own work. Never inject another bot’s goals into its context.
     if (prompts !== undefined) this.disposers.push(prompts.registerContext({ name: 'nyx:goals', order: 140, render: reader => reader === undefined ? this.renderGoals() : '' }))
     const tools = kernel.get<ToolRegistry>('tools')
     if (tools !== undefined) this.disposers.push(...createGoalTools(this).map(tool => tools.register(tool)))
@@ -111,7 +111,7 @@ export class NyxGoalsService extends BaseNyxService {
     if (this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('projects') === false) return { outcome: 'switched-off' }
     const next = work.next(now)
     const goal = goalId === undefined || next === undefined ? next : store.get(goalId)
-    if (goal === undefined || (goal.status !== 'active' && goal.status !== 'waiting')) return { outcome: 'nothing-to-do' }
+    if (goal === undefined || goal.waitUntil > now || (goal.status !== 'active' && goal.status !== 'waiting')) return { outcome: 'nothing-to-do' }
     const outcome = await work.turn(goal.id, now)
     this.kernelRef?.emit('goals:changed', { id: goal.id })
     return { outcome, ...(this.kept === undefined ? {} : { goal: store.need(goal.id) }) }
@@ -204,9 +204,9 @@ export class NyxGoalsService extends BaseNyxService {
       : { title: `Needs you: ${goal.title}`, body: withoutSources(goal.why), urgency: 'high', source: 'goals', tags: ['goal', 'asks', ...place] })
   }
 
-  /** What stands in every chat with the owner: what she works on, and what ended in the last day. */
+  /** Open and recently completed work belonging to the primary bot only. */
   private renderGoals(now: number = Date.now()): string {
-    const all = this.on.store.list()
+    const all = this.on.store.list().filter(goal => !goal.helper)
     const open = all.filter(isOpen).slice(0, 8)
     const over = all.filter(({ status, updatedAt, archivedAt }) => status === 'done' && archivedAt === 0 && now - updatedAt < JUST_NOW_MS).slice(0, 5)
     if (open.length + over.length === 0) return ''

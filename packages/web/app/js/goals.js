@@ -93,7 +93,7 @@ export function goalFold(goal, opened, refresh, inChat = false) {
       h('p.note', {}, budget, pending, label(` · ${goal.turns}/${goal.limitTurns} turns`, ` · 已用 ${goal.turns}/${goal.limitTurns} 轮`)),
       h('div.buttons', {},
         ended ? '' : [
-          delivery ? button(label('Confirm delivery status', '核对送达情况'), then(() => tellGoal(goal, 'checked')), true) : '',
+          delivery ? button(label('Review interrupted steps', '核对中断的操作'), then(() => tellGoal(goal, 'checked')), true) : '',
           canAnswer ? button('Answer', then(() => tellGoal(goal, 'go-on')), true) : '',
           paused || held(goal) ? button('Go on', direct('go-on')) : '',
           button('Add something', then(() => tellGoal(goal))),
