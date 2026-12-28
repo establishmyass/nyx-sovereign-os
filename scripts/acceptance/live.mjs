@@ -11,7 +11,7 @@ import * as operations from './operations.mjs'
 import { answerOf } from '../try-day/week-checks.mjs'
 import { configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
 const {values} = parseArgs({options:{
-  operations:{type:'boolean'}, structured:{type:'boolean'}, workflows:{type:'boolean'}, live:{type:'boolean'}, neon:{type:'boolean'}, out:{type:'string'}, 'limit-usd':{type:'string'}, sample:{type:'boolean'},
+  serial:{type:'boolean'}, operations:{type:'boolean'}, structured:{type:'boolean'}, workflows:{type:'boolean'}, live:{type:'boolean'}, neon:{type:'boolean'}, out:{type:'string'}, 'limit-usd':{type:'string'}, sample:{type:'boolean'},
 }})
 if (values.operations && (!values.structured || values.sample || values.neon)) throw new Error('Use --operations with --structured and the full Flash manifest.')
 const { packet, cases } = values.operations ? operations : release
@@ -28,7 +28,7 @@ const { createNyxOs, NYX_OS_VERSION } = await import('../../packages/cli/dist/in
 const selected = values.sample ? cases.filter(t=>['runtime','phone','compatibility','upgrade'].includes(t.name)) : cases
 const tasks = values.workflows ? selected.filter(t=>t.kind==='multi') : selected
 const date = new Date().toISOString()
-const lanes = values.structured && values.workflows && !values.neon && !values.sample ? 3 : 1
+const lanes = !values.serial && values.structured && values.workflows && !values.neon && !values.sample ? 3 : 1
 append({date, lanes, corpus:values.operations ? operations.id : 'release', protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
 const pending = new Map()
 let cursor = 0
