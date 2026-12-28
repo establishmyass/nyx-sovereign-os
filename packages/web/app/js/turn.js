@@ -10,6 +10,7 @@ import { learnedLine } from './learned.js'
 import { fileCard, libraryCard } from './library.js'
 import { questionCard } from './questions.js'
 import { readAloud } from './speaker.js'
+import { savedFailure, stepOutcome } from './step-outcome.js'
 import { stepBehind } from './steps.js'
 
 /** What a planned job is called, or what it is about when it has no name. Undefined for the owner's own words. @param {string} content */
@@ -187,7 +188,9 @@ function foldSteps(el) {
     row = []
     if (steps.length < 3) return
     const failed = steps.filter(step => step.dataset.state === 'failed').length
-    const all = h('details.step.steps', {}, h('summary', {}, icon('list'), h('span.what', {}, `${steps.length} steps`), h('span.end', {}, failed === 0 ? '' : `${failed} didn't work`, icon('arrow'))))
+    const uncertain = steps.some(step => step.dataset.state === 'unconfirmed')
+    const status = [failed ? (isZh() ? `${failed} 步未成功` : `${failed} didn't work`) : '', uncertain ? t('Unconfirmed') : ''].filter(Boolean).join(' · ')
+    const all = h('details.step.steps', {}, h('summary', {}, icon('list'), h('span.what', {}, `${steps.length} steps`), h('span.end', {}, status, icon('arrow'))))
     steps[0]?.before(all)
     all.append(h('div.inner', {}, steps))
   }
@@ -209,6 +212,8 @@ export function createTurn(options = {}) {
   let painting = 0
   /** @type {{ id: string, name: string, args: any, el: any, done: boolean }[]} */
   const steps = []
+  /** Keep server exceptions visible even when a row of steps is folded. @type {Set<string>} */
+  const serverNotes = new Set()
   /** Pages that she really read, with their titles. */
   const pages = new Map()
   /** Where the ids lead that she puts behind her claims. A saved answer holds the addresses already. @type {Map<string, string>} */
@@ -299,14 +304,21 @@ export function createTurn(options = {}) {
       const step = steps.find(item => item.id === id && !item.done)
       if (step === undefined) return
       step.done = true
-      if (output.startsWith('[Not done yet]')) {
+      const result = stepOutcome(step.name, output, ok, blocked)
+      if (result === 'later') {
         // It goes on beside the chat. What becomes of it comes as a step further down.
         step.el.dataset.state = 'later'
         step.el.querySelector('.end').replaceChildren(t('Goes on below'))
         return
       }
-      step.el.dataset.state = ok ? 'done' : 'failed'
-      step.el.querySelector('.end').replaceChildren(ok ? icon('check') : blocked ? 'Not done' : 'Didn\'t work')
+      ok = result === 'done'
+      step.el.dataset.state = result === 'blocked' ? 'failed' : result
+      step.el.querySelector('.end').replaceChildren(ok ? icon('check') : t(result === 'blocked' ? 'Not done' : result === 'unconfirmed' ? 'Unconfirmed' : "Didn't work"))
+      if (!ok && step.name === 'server_change') {
+        serverNotes.add(result === 'blocked' ? 'A server change was blocked.'
+          : result === 'unconfirmed' ? 'A server change is unconfirmed. Check the server before retrying.'
+            : 'A server step failed. Check the details before retrying.')
+      }
       const done = browserStep(step.name, step.args)?.[1]
       if (ok && done !== undefined) step.el.querySelector('.what b').textContent = t(done)
       step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
@@ -361,6 +373,7 @@ export function createTurn(options = {}) {
       endWords()
       thoughts = undefined
       foldSteps(el)
+      for (const note of serverNotes) el.append(h('div.problem.server-receipt', { role: 'status' }, h('span', {}, note)))
       for (const id of created) el.append(h('a.made', { href: botUrl(id), data: { nav: '1', createdBot: id }, hidden: true }))
       showCreatedBots(el)
       for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
@@ -464,8 +477,8 @@ export function renderMessages(messages, { helper = '', onEdit, onAgain, onCorre
       if (message.content) turn.addText(message.content)
       for (const call of message.toolCalls ?? []) turn.startStep(call)
     } else if (message.role === 'tool') {
-      const failed = /^(Error|Sentinel|The owner said no|Nobody answered|This step did not run|Nyx restarted|Tool ")/.test(message.content)
-      turn.endStep(message.toolCallId, message.content, !failed, failed)
+      const failure = savedFailure(message)
+      turn.endStep(message.toolCallId, message.content, failure === undefined, failure === 'blocked')
     }
   }
   close()

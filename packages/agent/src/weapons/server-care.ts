@@ -54,11 +54,46 @@ export function askServerCare(socketPath: string, request: object, { signal, sec
   })
 }
 
+const unknown = (): Error => new Error(JSON.stringify({
+  state: 'unknown', note: 'No final result. Check server_look with changes. Do not repeat the change.',
+}))
+
 const pause = (ms: number, signal: AbortSignal | undefined): Promise<void> => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(unknown()); return }
   const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve() }, ms)
-  const stop = (): void => { clearTimeout(timer); reject(new Error('Stopped waiting. What was started on the server goes on there, and `server_look` with `changes` shows how it ended.')) }
+  const stop = (): void => { clearTimeout(timer); reject(unknown()) }
   signal?.addEventListener('abort', stop, { once: true })
 })
+
+/** The server stores a job under the signed plan id before acknowledging start.
+ * Read only that job, even if the connection ended before the reply reached us. */
+async function followJob(path: string, id: string, signal: AbortSignal | undefined, pollMs: number, started: boolean, recovered = false): Promise<Record<string, unknown>> {
+  if (!/^[0-9a-f]{32}$/.test(id)) throw unknown()
+  const until = Date.now() + JOB_MINUTES * 60_000
+  let misses = 0
+  while (!signal?.aborted && Date.now() < until) {
+    const job = await askServerCare(path, { do: 'job', job: id }, { signal }).catch(() => undefined)
+    if (!job) {
+      // Allow a brief race between a lost reply and creation. Never reissue the start request.
+      if (!started && ++misses >= 3) throw unknown()
+    } else {
+      started = true
+      if (job.state !== 'waiting' && job.state !== 'running') {
+        if (job.state !== 'done' && job.state !== 'failed') throw unknown()
+        if (typeof job.what !== 'string' || !job.what.trim()) throw unknown()
+        const report = { ...job, what: 'changes', did: job.what, ...(recovered ? { recovered: true } : {}) }
+        // The read-only tool succeeded in finding the record. Its caller still evaluates the original action.
+        if (recovered) return report
+        if (job.state === 'failed') {
+          throw new Error(JSON.stringify({ ...report, note: 'Check server_look with changes before any further action. Do not repeat the change.' }))
+        }
+        return report
+      }
+    }
+    await pause(pollMs, signal)
+  }
+  throw unknown()
+}
 
 export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pollMs = 2000 }: {
   readonly socketPath: string
@@ -78,7 +113,14 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
         name: { type: 'string', description: 'For logs: a service such as nginx, or one of your own containers: nyx, browser, web.' },
         lines: { type: 'integer', description: 'For logs: how many of the last lines, up to 200.' },
       },
-      execute: async (args, { signal }) => {
+      execute: async (args, { signal, sessionId, runId, callId, receiptFor }) => {
+        if (receiptFor === 'server_change') {
+          if (!runId || !callId || args.what !== 'changes') throw unknown()
+          const approval = sentinel()?.approvalForCall(runId, callId)
+          if (approval?.toolName !== receiptFor || approval.sessionId !== sessionId || approval.runId !== runId ||
+              approval.callId !== callId || !['started', 'finished'].includes(approval.status)) throw unknown()
+          return followJob(socketPath, approval.argsHash, signal, pollMs, false, true)
+        }
         const what = String(args.what ?? 'overview')
         const { found } = await askServerCare(socketPath, {
           do: 'look', what,
@@ -105,15 +147,9 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
           return { id: String(plan.id), detail: String(plan.text) }
         })
         const { device, at, signature } = JSON.parse(proof || '{}') as { device?: unknown, at?: unknown, signature?: unknown }
-        const started = await askServerCare(socketPath, { do: 'start', plan: id, device, at, signature }, { signal: ctx.signal })
-        const until = Date.now() + JOB_MINUTES * 60_000
-        while (Date.now() < until) {
-          // Docker may be away for a moment while it updates itself, and so may the program there.
-          const job = await askServerCare(socketPath, { do: 'job', job: started.job }, { signal: ctx.signal }).catch(() => undefined)
-          if (job !== undefined && job.state !== 'waiting' && job.state !== 'running') return { ...job, what: 'changes', did: job.what }
-          await pause(pollMs, ctx.signal)
-        }
-        return { state: 'running', note: 'It still runs on the server. `server_look` with `changes` shows how it ends.' }
+        if (ctx.signal?.aborted || !/^[0-9a-f]{32}$/.test(id)) throw unknown()
+        const reply = await askServerCare(socketPath, { do: 'start', plan: id, device, at, signature }, { signal: ctx.signal }).catch(() => undefined)
+        return followJob(socketPath, id, ctx.signal, pollMs, reply?.job === id)
       },
     }),
   ]

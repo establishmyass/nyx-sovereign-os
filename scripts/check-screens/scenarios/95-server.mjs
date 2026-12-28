@@ -4,7 +4,7 @@ import { join } from 'node:path'
 
 export const title = 'The owner connects a device with the server, and only its yes makes a backup there'
 
-export default async function ({ page, api, answer, until, folder }) {
+export default async function ({ page, api, answer, until, folder, restart }) {
   // The real program from the server, with a stand-in for systemd.
   const care = join(folder, 'care')
   const bin = join(care, 'bin')
@@ -75,6 +75,34 @@ export default async function ({ page, api, answer, until, folder }) {
       throw new Error(`Backup status: ${backup?.isWaiting ? 'awaiting approval' : backup?.isBusy ? 'busy' : backup?.words ?? 'chat missing'}`)
     }, 20)
     checkActions('backup\n')
+    await page.open(`/?chat=${id}`)
+    await page.sees('Backup request finished.')
+    await until('A recorded success after the signed backup', () => page.run(
+      '!!document.querySelector(".step[data-call][data-state=done]") && !document.querySelector(".server-receipt")'))
+
+    // No valid date, so the tool refuses before planning or asking. The stand-in then falsely claims success.
+    answer(/test invalid date/, { toolCalls: [{ name: 'server_change', arguments: { action: 'restart_server', at: 'bad-date' } }] }, { content: 'Test action completed.' })
+    const invalid = await page.openArchive('receipt')
+    await page.write('Please test invalid date handling.')
+    const checkFailure = async () => {
+      await page.sees('Test action completed.')
+      await page.sees('A server step failed. Check the details before retrying.')
+      const { messages } = await api(`/api/conversation?sessionId=${invalid}`)
+      const results = messages.filter(message => message.role === 'tool' && message.toolName === 'server_change')
+      if (results.length !== 1 || results[0].toolFailure !== 'failed' || !results[0].content.includes('Say in')) throw new Error('Missing recorded failure')
+      if (!await page.run(`document.querySelectorAll('.server-receipt[role=status]').length === 1 &&
+        document.querySelectorAll('.step[data-call][data-state=failed]').length === 1 &&
+        !document.querySelector('.step[data-call][data-state=done]')`)) throw new Error('The displayed step contradicts its recorded failure')
+      checkActions('backup\n')
+    }
+    await checkFailure()
+    await page.send('Page.navigate', { url: 'about:blank' })
+    await until('Close the live stream before restarting the server', () => page.run("location.href === 'about:blank'"))
+    await restart()
+    await page.size('phone')
+    await page.open(`/?chat=${invalid}`)
+    await checkFailure()
+    await page.shot('97-receipt')
   } finally {
     server.kill()
   }
