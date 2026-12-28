@@ -54,7 +54,7 @@ gradle assembleRelease testReleaseUnitTest lintRelease
 
 Gradle uses a development certificate. CI replaces it with disposable keys and installs the same APK on Android 10, 13, 16 and 17. `tests/upgrade.sh` checks a clean install, an in-place update from the legacy key and a second hybrid update. It checks Android's signing history, the UID and a private file excluded from backups. On Android 17 it also checks that a higher version signed with only the old key is rejected. These are adjacent version codes built from the same sources.
 
-On Android 13, 16 and 17, `tests/check.mjs` exercises sign-in, chat, certificates, alerts, voice controls, sharing and more. These emulators do not test real speech, battery life or manufacturer-specific behavior. Each CI run discards the test keys. Use a disposable emulator for CI artifacts. They cannot update an official installation.
+On Android 13, 16 and 17, `tests/check.mjs` exercises sign-in, chat, certificates, alerts, voice controls, sharing and more. Android 17 applies public certificate transparency requirements to the test DNS name. Its network UI tests use a separate `localUi` build that trusts a temporary CA only for `nyx.example.com`. This build stays on the test runner. The install and upgrade suite still uses the same candidate on all four versions. CI inspects the candidate's packaged resources for system-only trust and rejects the test CA. These emulators do not test real speech, battery life or manufacturer-specific behavior. Each CI run discards the test keys. Use a disposable emulator for CI artifacts. They cannot update an official installation.
 
 ## Publisher keys
 

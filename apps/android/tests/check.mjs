@@ -21,9 +21,11 @@ import { makeOwner } from '../../../scripts/make-owner.mjs'
 
 const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
-// Android 17 applies public certificate transparency policy to DNS names, even
-// when mapped to loopback. Use an actual loopback IP and a matching TLS IP SAN.
-const HOST = '127.0.0.1'
+/** The test server lives on loopback at both ends of adb. A web view wants a real name. */
+const NUMBER = '127.0.0.1'
+const HOST = 'nyx.example.com'
+// Only the isolated Android 17 UI build has this ephemeral, domain-specific trust anchor.
+const testSite = process.env.NYX_ANDROID_TEST_SITE
 const PASSWORD = 'quiet moon over water'
 const APP = 'os.nyx.android'
 const folder = mkdtempSync(join(tmpdir(), 'nyx-android-'))
@@ -48,9 +50,11 @@ async function until(what, attempt, seconds = 40) {
 
 // ── Certificates: one that the phone trusts, and one that it doesn't ───────
 const openssl = (...args) => execFileSync('openssl', args, { cwd: folder, stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8' })
-writeFileSync(join(folder, 'names'), `subjectAltName=IP:${HOST}\nextendedKeyUsage=serverAuth\n`)
+writeFileSync(join(folder, 'names'), `subjectAltName=DNS:${HOST}\nextendedKeyUsage=serverAuth\n`)
 for (const maker of ['trusted', 'stranger']) {
-  openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${maker}`, '-keyout', `${maker}.key`, '-out', `${maker}.crt`)
+  if (maker === 'trusted' && testSite) {
+    for (const file of ['trusted.crt', 'trusted.key']) writeFileSync(join(folder, file), readFileSync(join(testSite, file)), { mode: 0o600 })
+  } else openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${maker}`, '-keyout', `${maker}.key`, '-out', `${maker}.crt`)
   openssl('req', '-newkey', 'rsa:2048', '-nodes', '-subj', `/CN=${HOST}`, '-keyout', `${maker}-server.key`, '-out', `${maker}.csr`)
   openssl('x509', '-req', '-in', `${maker}.csr`, '-CA', `${maker}.crt`, '-CAkey', `${maker}.key`, '-CAcreateserial', '-days', '2', '-extfile', 'names', '-out', `${maker}-server.crt`)
 }
@@ -67,17 +71,20 @@ async function trustOnPhone() {
     return shell('id -u').trim() === '0'
   }, 120)
   const name = `${openssl('x509', '-in', 'trusted.crt', '-noout', '-subject_hash_old').trim()}.0`
-  adb('push', join(folder, 'trusted.crt'), `/data/local/tmp/${name}`)
+  if (!testSite) adb('push', join(folder, 'trusted.crt'), `/data/local/tmp/${name}`)
   const place = '/system/etc/security/cacerts'
   const store = '/apex/com.android.conscrypt/cacerts'
   writeFileSync(join(folder, 'trust.sh'), `set -e
-from=${store}; [ -d $from ] || from=${place}
+${testSite ? '' : `from=${store}; [ -d $from ] || from=${place}
 mkdir -p -m 700 /data/local/tmp/ca && cp $from/* /data/local/tmp/ca/
 mount -t tmpfs tmpfs ${place}
 mv /data/local/tmp/ca/* ${place}/ && mv /data/local/tmp/${name} ${place}/
-chown root:root ${place}/* && chmod 644 ${place}/* && chcon u:object_r:system_file:s0 ${place}/*
+chown root:root ${place}/* && chmod 644 ${place}/* && chcon u:object_r:system_file:s0 ${place}/*`}
+printf '127.0.0.1 localhost\\n${NUMBER} ${HOST}\\n' > /data/local/tmp/hosts
+chmod 644 /data/local/tmp/hosts && chcon u:object_r:system_file:s0 /data/local/tmp/hosts
 for pid in 1 $(pidof netd zygote64 zygote); do
-  [ ! -d ${store} ] || nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind ${place} ${store}
+  nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind /data/local/tmp/hosts /system/etc/hosts || true
+  ${testSite ? '' : `[ ! -d ${store} ] || nsenter --mount=/proc/$pid/ns/mnt -- /bin/mount --bind ${place} ${store}`}
 done
 `)
   adb('push', join(folder, 'trust.sh'), '/data/local/tmp/trust.sh')
@@ -221,8 +228,7 @@ try {
   await trustOnPhone()
   // adb root restarts the daemon, so set up the forwards afterwards. No LAN permission is needed on Android 17.
   for (const [each, port] of sites) {
-    if (port !== 8444) each.on('tlsClientError', error => console.error(`TLS fixture ${port}: ${error.code}`))
-    await new Promise(done => each.listen(port, HOST, done))
+    await new Promise(done => each.listen(port, NUMBER, done))
     adb('reverse', '--no-rebind', `tcp:${port}`, `tcp:${port}`)
     forwarded.push(`tcp:${port}`)
   }
