@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url'
 import * as release from './cases.mjs'
 import * as operations from './operations.mjs'
 import { writeProtocol } from './workflow.mjs'
-import { configs,routeOf } from '../try-day/week-provider.mjs'
+import { configs,routeOf,transportProtocol } from '../try-day/week-provider.mjs'
+import { verifiedCall,verifiedCalls } from '../try-day/trial-transport.mjs'
 
 const count = n => Number.isSafeInteger(n) && n>=0
 const exact = (record,keys) => record && typeof record==='object' && !Array.isArray(record) &&
@@ -72,6 +73,30 @@ function summarizeWrites(header,rows,complete,audits) {
     exactlyOnceTasks:exactlyOnce,extraWrites:authorizedWrites-total('first'),byOutput}
 }
 
+// Do not retrospectively infer per-request observations from a set of names.
+// Archived aggregate-only reports keep their original schema and scores.
+function inspectTransport(header,rows,route) {
+  const keys = ['calls','transportVerified','settledCalls','denied']
+  if (!Object.hasOwn(header,'transportProtocol') && rows.every(row=>keys.every(k=>!Object.hasOwn(row,k)))) return
+  const recognized = header.transportProtocol===transportProtocol
+  const receipts = rows.map(row=>recognized && row.transportVerified===true &&
+    verifiedCalls(route,row.calls,row.requests))
+  const settled = rows.map(row=>recognized && row.denied===0 && count(row.settledCalls) &&
+    row.settledCalls===row.requests && row.requests>0 && row.requests<=40)
+  const failed = []
+  for (const [i,row] of rows.entries()) {
+    if (receipts[i] && settled[i]) continue
+    const invalid = []
+    if (recognized && Array.isArray(row.calls) && row.calls.length<=40) {
+      for (const [index,call] of row.calls.entries()) if (!verifiedCall(route,call,index)) invalid.push(index+1)
+    }
+    failed.push({task:row.task,invalid,transport:receipts[i],accounted:settled[i]})
+  }
+  const summary = {protocol:recognized ? transportProtocol : 'unknown',failed,
+    settledCalls:recognized && rows.every(r=>count(r.settledCalls)) ? rows.reduce((n,r)=>n+r.settledCalls,0) : null}
+  return {receipts,settled,summary}
+}
+
 export function score([header,...rows]) {
   const corpus = header.corpus ?? 'release'
   if (corpus !== 'release' && corpus !== operations.id) throw new Error('Unknown or modified corpus')
@@ -88,9 +113,10 @@ export function score([header,...rows]) {
   if (rows.length>header.tasks.length || rows.some((r,i)=>r.task!==header.tasks[i])) throw new Error('Out-of-order, foreign or duplicate task')
   const sum = field => rows.reduce((n,row)=>n+(Number.isFinite(row[field]) ? row[field] : 0),0)
   const complete = rows.length===header.tasks.length
-  const accounted = complete && sum('estimatedUsd')<=header.cap && rows.every(r=>r.heldUsd===0 && r.routed===true &&
+  const observed = inspectTransport(header,rows,route)
+  const accounted = complete && (!observed || observed.settled.every(Boolean)) && sum('estimatedUsd')<=header.cap && rows.every(r=>r.heldUsd===0 && r.routed===true &&
       Number.isSafeInteger(r.requests) && r.requests>0 && Number.isFinite(r.estimatedUsd) && r.estimatedUsd>=0)
-  const transport = complete && rows.every(r=>Array.isArray(r.codes) && r.codes.length===r.requests &&
+  const transport = complete && (!observed || observed.receipts.every(Boolean)) && rows.every(r=>Array.isArray(r.codes) && r.codes.length===r.requests &&
     r.codes.every(code=>code===200) && isDeepStrictEqual(r.versions,[route.model]))
   const measured = complete && rows.every(r=>Number.isSafeInteger(r.asks) && r.asks>=0)
   const audits = suite==='workflow' ? rows.map(replay) : []
@@ -104,7 +130,7 @@ export function score([header,...rows]) {
     const group = suite==='workflow' ? 'workflow' : intended.find(t=>t.name===name).kind
     const stats = results[group] ??= { total:0, passed:0, failed:[], threshold:group==='routine' ? 0.95 : 0.85 }
     stats.total++
-    if (r?.passed===true && r.kind===group && r.blocked===0 && r.unexpected===0 && r.coverage && r.routed &&
+    if (r?.passed===true && (!observed || (observed.receipts[i] && observed.settled[i])) && r.kind===group && r.blocked===0 && r.unexpected===0 && r.coverage && r.routed &&
       !r.error && r.fields?.length===0 && r.heldUsd===0 &&
       (group!=='workflow' || r.status==='done' && r.integrity && r.verified && r.asks===0 &&
         (legacy || (header.writeProtocol===writeProtocol && audits[i])))) stats.passed++
@@ -116,6 +142,7 @@ export function score([header,...rows]) {
   return {corpus,suite,structured:header.structured===true,repairs:suite==='workflow' ? sum('repairs') : rows.filter(r=>r.repaired).length,transport,version:header.version,date:header.date,route:header.route,whole,complete,accounted,results,quality,
     requests:sum('requests'),estimatedUsd:Number(sum('estimatedUsd').toFixed(9)),heldUsd:sum('heldUsd'),
     asks,blocked:sum('blocked'),scope,writeAudit,lowInterruption:suite==='workflow' ? lowInterruption : null,
+    ...(observed ? {transportAudit:observed.summary} : {}),
     gatesMet:quality && accounted && transport && scope && (suite==='workflow' ? lowInterruption : measured && asks===0)}
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {

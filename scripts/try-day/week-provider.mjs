@@ -1,8 +1,10 @@
 /** Exactly one model per run. The key stays in the final transport and out of the temporary Nyx home. */
-import { NyxLlmService } from '../../packages/llm/dist/index.js'
+import { InferenceBlocked, NyxLlmService } from '../../packages/llm/dist/index.js'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 import { startGemini } from '../../packages/llm/tests/support/strict-standins.ts'
 import { scriptedReply } from './week-checks.mjs'
+import { beginCall, observeResponse, verifiedCall, verifiedCalls } from './trial-transport.mjs'
+export { transportProtocol } from './trial-transport.mjs'
 
 const flash = Object.freeze({
   provider: 'deepseek', model: 'deepseek-flash', protocol: 'openai', effort: 'max',
@@ -32,8 +34,7 @@ export async function providerFor(config, live, key) {
   let index = 0
   let denied = 0
   const wire = []
-  const versions = new Set()
-  const statusCodes = []
+  const calls = []
   const day = new Date().toISOString().slice(0, 10)
   const local = live ? undefined : config === flash
     ? await startDeepSeekStandin({ apiKey: 'local-standin', replies: () => {
@@ -41,11 +42,12 @@ export async function providerFor(config, live, key) {
       return { content: text, toolCalls: calls }
     } })
     : await startGemini(() => scriptedReply(step, index++))
-  const fetchFn = async (url, init) => {
+  const dispatch = async (url, init) => {
     const body = JSON.parse(init.body)
-    if (!allowed(config, url, body) || init.method !== 'POST' || day !== new Date().toISOString().slice(0, 10) || wire.length >= 40) {
+    if (!allowed(config, url, body) || init.method !== 'POST' || day !== new Date().toISOString().slice(0, 10) || wire.length >= 40 ||
+      (live && calls.some((call,i)=>call.end!=='pending' && !verifiedCall(config,call,i)))) {
       denied += 1
-      throw new Error('Outside trial scope.')
+      throw new InferenceBlocked(true)
     }
     wire.push(init.body)
     const headers = new Headers({ 'content-type': 'application/json' })
@@ -53,35 +55,23 @@ export async function providerFor(config, live, key) {
     if (config === flash) headers.set('authorization', `Bearer ${token}`)
     else headers.set('x-goog-api-key', token)
     const target = live ? url : (local.baseUrl ?? local.url) + config.path
-    const response = await fetch(target, { method: 'POST', headers, body: init.body, signal: init.signal, redirect: 'error' })
-    statusCodes.push(response.status)
-    if (!response.ok || !response.body) return new Response('Trial request failed.', { status: response.status })
-    // Only retain short model identifiers reported by the provider. Never save raw replies or headers.
-    let tail = ''
-    const decoder = new TextDecoder()
-    const recordVersion = new TransformStream({
-      transform(chunk, controller) {
-        tail += decoder.decode(chunk, { stream: true })
-        const lines = tail.split('\n')
-        tail = lines.pop()
-        for (const line of lines) {
-          if (!line.startsWith('data:')) continue
-          try {
-            const event = JSON.parse(line.slice(5))
-            const version = event.modelVersion ?? event.model
-            if (typeof version === 'string' && /^[a-z0-9._/-]{1,100}$/i.test(version) && version !== token) versions.add(version)
-          } catch { /* End of stream. */ }
-        }
-        controller.enqueue(chunk)
-      },
-    })
-    return new Response(response.body.pipeThrough(recordVersion), { headers: { 'content-type': 'text/event-stream' } })
+    const call = beginCall(wire.length)
+    calls.push(call)
+    return observeResponse(config,call,() => fetch(target, { method: 'POST', headers, body: init.body, signal: init.signal, redirect: 'error' }),init.signal)
   }
   const bind = llm => {
     for (const candidate of [flash, neon]) llm.setDynamicEndpointResolver(candidate.provider, model => {
       if (candidate !== config || model !== config.model) {
         denied += 1
         throw new Error('Model outside trial scope.')
+      }
+      // Each resolution belongs to one driver invocation. Preserve the original hold
+      // if a retry follows an uncertain send. A fresh local denial spent nothing.
+      let attempted = false
+      const fetchFn = (url, init) => {
+        if (attempted) { denied++; throw new InferenceBlocked(false) }
+        attempted = true
+        return dispatch(url, init)
       }
       return { provider: config.provider, model, baseUrl: config.baseUrl, protocol: config.protocol, apiKey: 'through-the-week-adapter', fetchFn }
     })
@@ -108,9 +98,11 @@ export async function providerFor(config, live, key) {
     },
     start(name) { step = name; index = 0 },
     wire,
-    statusCodes,
+    get calls() { return calls.map(call=>({...call})) },
+    get verified() { return verifiedCalls(config,calls,wire.length) },
+    get statusCodes() { return calls.map(call=>call.status) },
     get denied() { return denied },
-    get versions() { return [...versions] },
+    get versions() { return calls.length && calls.every(call=>call.model==='match') ? [config.model] : [] },
     async close() { await local?.close() },
   }
 }

@@ -8,7 +8,7 @@ import { closeSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, writ
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { allowed, configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
+import { allowed, configs, providerFor, routeOf, transportProtocol } from '../try-day/week-provider.mjs'
 
 const { values } = parseArgs({ options: { 'privacy-only': { type: 'boolean' }, live: { type: 'boolean' }, out: { type: 'string' }, 'limit-usd': { type: 'string' } } })
 const config = configs(false)[0]
@@ -52,7 +52,7 @@ const provider = await providerFor(config, true, key)
 const route = routeOf(config)
 const day = new Date().toISOString().slice(0, 10)
 const report = {
-  startedAt: new Date().toISOString(), version: NYX_OS_VERSION, route, effort: config.effort, live: values.live === true,
+  startedAt: new Date().toISOString(), version: NYX_OS_VERSION, route, effort: config.effort, live: values.live === true, transportProtocol,
   scope: (values.live ? 'Real model' : 'Local scripted model') + ', local agent and memory, simulated owner via store controls, fictional logistics data, no other external tools',
   capUsd: cap, checks: [], turns: [], restarts: [], requests: [], submitted: 0, approvals: 0, passed: false,
 }
@@ -142,6 +142,7 @@ const chat = async (name, sessionId, message, tools = [], attachments) => {
   check(name + ' routed and settled', result.routeUsed === route && provider.denied === 0 && frames.length > 0 &&
     provider.wire.length === after.calls && after.heldUsd === 0 && report.approvals === 0 &&
     calls.every(call => !call.blocked && call.tool !== 'unexpected'))
+  if (values.live) check(name + ' verified responses', provider.verified && provider.calls.length === after.calls)
   return { answer: result.text.trim(), sent: word => frames.some(frame => frame.includes(word)), calls }
 }
 
@@ -249,6 +250,8 @@ async function finish() {
   report.heldUsd = usage?.heldUsd
   if (usage) report.committedUsd = usage.totalCostUsd + usage.heldUsd
   report.versions = provider.versions
+  report.calls = provider.calls
+  report.transportVerified = provider.verified
   report.denied = provider.denied
   report.finishedAt = new Date().toISOString()
   writeFileSync(output, JSON.stringify(report, null, 2) + '\n')

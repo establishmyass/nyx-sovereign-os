@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { allowed, configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
+import { allowed, configs, providerFor, routeOf, transportProtocol } from '../try-day/week-provider.mjs'
 
 const { values } = parseArgs({ options: { clients: { type: 'string' }, live: { type: 'boolean' }, out: { type: 'string' } } })
 const config = configs(false)[0]
@@ -33,7 +33,7 @@ const elapsed = () => Math.round(performance.now() - start)
 const timeInstall = process.platform === 'linux'
 const installClock = timeInstall ? String(Date.now()) + ':' + readFileSync('/proc/uptime', 'utf8').split(' ')[0].replace('.', '') + '0' : ''
 const result = { startedAt, scope: 'Prebuilt CLI, loopback TLS proxy, automated owner enrollment, in-process provider adapter, HTTP app conversation',
-  publicVpsVerified: false, live: values.live === true, route: routeOf(config), effort: config.effort, capUsd: cap, submitted: 0, passed: false }
+  publicVpsVerified: false, live: values.live === true, transportProtocol, route: routeOf(config), effort: config.effort, capUsd: cap, submitted: 0, passed: false }
 const scratch = mkdtempSync(join(tmpdir(), 'nyx-first-'))
 const home = join(scratch, 'home')
 const claim = join(scratch, 'claim')
@@ -186,9 +186,6 @@ try {
   const balance = os.router.dailySummary()
   result.estimatedUsd = values.live ? balance.totalCostUsd : 0
   result.heldUsd = balance.heldUsd
-  result.versions = provider.versions
-  result.wireCalls = provider.wire.length
-  result.denied = provider.denied
   check(events.at(-1)?.data.status === 'done' && !events.some(e => e.type === 'tool-start'))
   if (timeInstall) {
     const record = JSON.parse(readFileSync(join(home, '.install-timing.json'), 'utf8'))
@@ -205,8 +202,8 @@ try {
   check(result.submitted === 1 && provider.wire.length === 1 && provider.denied === 0 && balance.totalCalls === 1)
   check(balance.heldUsd === 0 && balance.totalCostUsd <= cap && answer === expected)
   check(provider.statusCodes.length===1 && provider.statusCodes[0]===200)
-  if (values.live) check(provider.versions.length===1 && provider.versions[0]===config.model)
-  result.statusCodes = provider.statusCodes
+  if (values.live) check(provider.verified && provider.calls.length === result.submitted &&
+    provider.versions.length === 1 && provider.versions[0] === config.model)
   result.question = prompt
   result.answer = answer
   result.passed = result.completeAnswerMs <= 600_000
@@ -214,6 +211,12 @@ try {
   result.failedAt = stage
   process.exitCode = 1
 } finally {
+  result.calls = provider?.calls ?? []
+  result.transportVerified = provider?.verified ?? false
+  result.versions = provider?.versions
+  result.wireCalls = provider?.wire.length
+  result.denied = provider?.denied
+  result.statusCodes = provider?.statusCodes
   writeFileSync(output, JSON.stringify(result) + '\n')
   fsyncSync(output)
   closeSync(output)

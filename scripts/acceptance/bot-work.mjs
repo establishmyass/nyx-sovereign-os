@@ -9,7 +9,7 @@ import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
-import { allowed, configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
+import { allowed, configs, providerFor, routeOf, transportProtocol } from '../try-day/week-provider.mjs'
 
 const { values } = parseArgs({ options: { out: { type: 'string' }, live: { type: 'boolean' }, mentions: { type: 'boolean' }, 'limit-usd': { type: 'string' } } })
 const live = values.live === true
@@ -29,7 +29,7 @@ for (const name of Object.keys(process.env)) if (!live || !/^(https?_proxy|no_pr
 Object.assign(process.env, env)
 const tools = ['goal_list', 'draft_list']
 const day = new Date().toISOString().slice(0, 10)
-const report = { startedAt: new Date().toISOString(), route: routeOf(config), effort: config.effort, live, capUsd: cap,
+const report = { startedAt: new Date().toISOString(), route: routeOf(config), effort: config.effort, live, transportProtocol, capUsd: cap,
   mode: mentions ? 'mentions' : 'private chats',
   scope: 'Three fictional stock desks, two Bot chats after closing and reopening one isolated Nyx home',
   checks: [], turns: [], requests: [], approvals: 0, rejected: 0, passed: false }
@@ -100,18 +100,22 @@ globalThis.fetch = async (url, init) => {
   report.requests.push(trace)
   const response = await originalFetch(live ? url : local.baseUrl + config.path, init)
   trace.status = response.status
+  if (!response.body) return response
   // Also check provider text and reasoning split over SSE events. Never persist raw messages.
   const raw = await response.text()
   let text = '', reasoning = ''
   for (const line of raw.split('\n')) {
-    if (!line.startsWith('data:') || line.slice(5).trim() === '[DONE]') continue
-    const delta = JSON.parse(line.slice(5)).choices?.[0]?.delta
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('data:')) continue
+    const payload = trimmed.slice(5).trim()
+    if (!payload || payload === '[DONE]') continue
+    const delta = JSON.parse(payload).choices?.[0]?.delta
     text += delta?.content ?? ''
     reasoning += delta?.reasoning_content ?? ''
   }
   if (foreign(desk, raw) || foreign(desk, text) || foreign(desk, reasoning)) return reject()
   trace.checked = true
-  return new Response(raw, { status: response.status, headers: { 'content-type': 'text/event-stream' } })
+  return new Response(raw, { status: response.status, headers: { 'content-type': response.headers.get('content-type') ?? '' } })
 }
 
 async function turn(desk) {
@@ -143,6 +147,7 @@ async function turn(desk) {
   try { answer = JSON.parse(result.text) } catch { /* Only the requested JSON answer qualifies. */ }
   check('correct reconciliation ' + i, isDeepStrictEqual(answer, { sum: desk.opening + desk.reserved, difference: desk.opening - desk.reserved }))
   check('settled Flash Max ' + i, result.routeUsed === report.route && provider.wire.length === after.calls && !after.heldUsd && after.estimatedUsd > before.estimatedUsd)
+  if (live) check('verified responses ' + i, !provider.denied && provider.verified && provider.calls.length === after.calls)
 }
 
 try {
@@ -193,6 +198,9 @@ try {
   report.failedAt = stage
   process.exitCode = 1
 } finally {
+  report.calls = provider?.calls ?? []
+  report.transportVerified = provider?.verified ?? false
+  report.denied = provider?.denied
   await os?.shutdown()
   await provider?.close()
   await local?.close()

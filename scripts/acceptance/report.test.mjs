@@ -121,3 +121,32 @@ test('a blocked attempt, rejected format, failed call, no-op recovery and unauth
   assert.equal(bad.gatesMet,false)
   assert.equal(bad.writeAudit.unauthorized,1)
 })
+
+test('per-request receipts cannot be dropped, merged or replaced by a shared model name',()=>{
+  const header={...audited,transportProtocol:'model-stream-v1'}
+  const fixture=measured.map(row=>({...row,settledCalls:2,denied:0,transportVerified:true,
+    calls:[1,2].map(call=>({call,status:200,mime:'sse',model:'match',frames:1,malformed:0,finish:true,
+      usage:'valid',end:'done',providerError:false}))}))
+  const run=score([header,...fixture])
+  assert.equal(run.gatesMet,true)
+  assert.deepEqual(run.transportAudit,{protocol:header.transportProtocol,settledCalls:40,failed:[]})
+  assert.equal(score([audited,...fixture]).gatesMet,false)
+  assert.equal(score([{...header,transportProtocol:'unknown'},...fixture]).gatesMet,false)
+  assert.equal(score([header,...measured]).gatesMet,false)
+  for(const alter of [
+    r=>delete r.calls, r=>r.calls.pop(), r=>r.calls.reverse(), r=>r.calls[0]=null, r=>r.calls[0].call=2,
+    r=>r.calls[0].status=500, r=>r.calls[0].model='missing',r=>r.calls[1].model='mismatch',
+    r=>r.calls[0].frames=0,r=>r.calls[0].malformed++,r=>r.calls[0].finish=false,r=>r.calls[0].usage='invalid',
+    r=>r.calls[0].end='eof',r=>r.calls[0].providerError=true,r=>r.calls[0].mime='json',
+    r=>r.calls[0].payload='secret',r=>delete r.transportVerified,r=>r.transportVerified=false,
+    r=>delete r.denied,r=>r.denied++,r=>delete r.settledCalls,r=>r.settledCalls--,
+  ]) {
+    const bad=structuredClone(fixture[0])
+    alter(bad)
+    const result=score([header,bad,...fixture.slice(1)])
+    assert.equal(result.gatesMet,false,alter.toString())
+    assert.equal(result.results.workflow.passed,19)
+    assert.equal(result.transportAudit.failed[0].task,bad.task)
+    assert.doesNotMatch(JSON.stringify(result),/secret/)
+  }
+})

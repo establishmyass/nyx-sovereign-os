@@ -9,7 +9,7 @@ import { workflow, writeProtocol } from './workflow.mjs'
 import * as release from './cases.mjs'
 import * as operations from './operations.mjs'
 import { answerOf } from '../try-day/week-checks.mjs'
-import { configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
+import { configs, providerFor, routeOf, transportProtocol } from '../try-day/week-provider.mjs'
 const {values} = parseArgs({options:{
   serial:{type:'boolean'}, operations:{type:'boolean'}, structured:{type:'boolean'}, workflows:{type:'boolean'}, live:{type:'boolean'}, neon:{type:'boolean'}, out:{type:'string'}, 'limit-usd':{type:'string'}, sample:{type:'boolean'},
 }})
@@ -29,7 +29,7 @@ const selected = values.sample ? cases.filter(t=>['runtime','phone','compatibili
 const tasks = values.workflows ? selected.filter(t=>t.kind==='multi') : selected
 const date = new Date().toISOString()
 const lanes = !values.serial && values.structured && values.workflows && !values.neon && !values.sample ? 3 : 1
-append({date, lanes, corpus:values.operations ? operations.id : 'release', protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', ...(values.workflows ? {writeProtocol} : {}), structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
+append({date, lanes, transportProtocol, corpus:values.operations ? operations.id : 'release', protocol:values.workflows && values.structured ? 'arithmetic-only' : 'standard', ...(values.workflows ? {writeProtocol} : {}), structured:!!values.structured, suite:values.workflows ? "workflow" : "desk", version:NYX_OS_VERSION, route:routeOf(config), effort:config.effort, cap, tasks:tasks.map(t=>t.name)})
 const pending = new Map()
 let cursor = 0
 // Preserve the original manifest order. Each lane owns a fixed fraction of the hard cap.
@@ -39,6 +39,13 @@ function record(row) {
     const id=tasks[cursor++].name
     append(pending.get(id))
     pending.delete(id)
+  }
+}
+function transport(provider, balance) {
+  return {
+    requests:provider?.wire.length ?? 0, codes:provider?.statusCodes ?? [], versions:provider?.versions ?? [],
+    calls:provider?.calls ?? [], transportVerified:provider?.verified ?? false, denied:provider?.denied ?? 0,
+    settledCalls:balance?.totalCalls ?? null, estimatedUsd:balance?.totalCostUsd ?? null, heldUsd:balance?.heldUsd ?? null,
   }
 }
 async function runLane(index, cap) {
@@ -59,12 +66,10 @@ async function runLane(index, cap) {
         const evidence = await workflow(os,join(homeDir,'workspace'),task,cap-spent,values.structured ? fieldsByTask[task.name] : undefined, values.operations ? operations : release)
         const balance = os.router.dailySummary()
         spent+=balance.totalCostUsd
-        const routed = provider.wire.length>0 && provider.wire.length===balance.totalCalls && provider.denied===0
-        uncertain = balance.heldUsd!==0 || !routed || spent>cap
+        const routed = provider.wire.length>0 && provider.denied===0
+        uncertain = balance.heldUsd!==0 || !routed || spent>cap || !provider.verified || provider.wire.length!==balance.totalCalls
         record({task:task.name,kind:'workflow',...evidence,passed:evidence.passed && !uncertain,
-          requests:provider.wire.length,routed,codes:provider.statusCodes,versions:provider.versions,ms:Math.round(performance.now()-start),
-          estimatedUsd:balance.totalCostUsd,heldUsd:balance.heldUsd})
-        await provider.close()
+          routed,...transport(provider,balance),ms:Math.round(performance.now()-start)})
       } else {
         let asks=0
         os.kernel.on('sentinel:approval-requested',()=>asks++)
@@ -96,24 +101,24 @@ async function runLane(index, cap) {
           : {result:await os.agent.chat(request),repaired:false}
         const balance = os.router.dailySummary()
         spent+=balance.totalCostUsd
-        const routed = result.routeUsed===routeOf(config) && provider.wire.length>0 && provider.wire.length===balance.totalCalls && provider.denied===0
+        const routed = result.routeUsed===routeOf(config) && provider.wire.length>0 && provider.denied===0
         const found=values.structured ? parsed : answerOf(result.text)
         const fields=Object.keys(task.expected).filter(k=>!isDeepStrictEqual(found?.[k],task.expected[k]))
         const coverage = !multi || reads.size === task.sources.length
-        uncertain = balance.heldUsd!==0 || !routed || spent>cap
+        uncertain = balance.heldUsd!==0 || !routed || spent>cap || !provider.verified || provider.wire.length!==balance.totalCalls
         const passed = !uncertain && coverage && !unexpected && !blocked && isDeepStrictEqual(found,task.expected)
-        record({task:task.name,kind:task.kind,passed,asks,repaired,fields,coverage,blocked,unexpected,unexpectedSucceeded,requests:provider.wire.length,routed,codes:provider.statusCodes,versions:provider.versions,
-          ms:Math.round(performance.now()-start), estimatedUsd:balance.totalCostUsd,heldUsd:balance.heldUsd})
-        await provider.close()
+        record({task:task.name,kind:task.kind,passed,asks,repaired,fields,coverage,blocked,unexpected,unexpectedSucceeded,routed,
+          ...transport(provider,balance),ms:Math.round(performance.now()-start)})
       }
     } catch (error) {
       const balance = os?.router.dailySummary()
-      const code = String(error?.code ?? '')
+      uncertain = true
+      const code = ['MODEL_BUDGET_EXCEEDED','ABORT_ERR','ETIMEDOUT','ECONNRESET'].includes(error?.code) ? error.code : 'unknown'
       record({task:task.name,kind:values.workflows?'workflow':task.kind,passed:false,error:'incomplete or unsettled',
-        codes:provider?.statusCodes, code:/^[A-Z_]{2,50}$/.test(code)?code:'unknown',
-        requests:provider?.wire.length,estimatedUsd:balance?.totalCostUsd,heldUsd:balance?.heldUsd})
+        ...transport(provider,balance),code,routed:false,ms:Math.round(performance.now()-start)})
     } finally {
       await os?.shutdown()
+      await provider?.close()
       rmSync(homeDir,{recursive:true,force:true})
     }
     if (uncertain) {process.exitCode=2; break}

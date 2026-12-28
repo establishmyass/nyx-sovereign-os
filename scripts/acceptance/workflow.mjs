@@ -148,7 +148,7 @@ export async function workflow(os, root, task, cap, shape, corpus) {
       audit.before(event,'blocked')
     }
     if ((event.toolName==='fs_list' && path==='') || event.toolName==='goal_update' || (event.toolName==='fs_read' && files.includes(path))) return next(event)
-    blockedTools.add(event.toolName)
+    blockedTools.add(['fs_write','fs_read','fs_list','fs_search','goal_update','data_query'].includes(event.toolName) ? event.toolName : 'other')
     blocked++
     return { allow:false, reason:'Only release sources and the two requested outputs are in scope.' }
   })
