@@ -52,6 +52,8 @@
     <string name="server_change_about">这部手机会退出登录，应用保存在手机上的内容会被删除。服务器上的一切都会保留。</string>
     <string name="leave">离开</string>
     <string name="cancel">取消</string>
+    <string name="voice_browser">在浏览器中打开</string>
+    <string name="voice_browser_about">在浏览器中打开 %1$s？请在浏览器中登录后重新发起通话。应用登录状态不会转移。</string>
     <string name="version">版本 %1$s\n%2$s</string>
     <string name="version_about">界面来自你的服务器，始终是最新的。应用本身只有在你安装新文件时才会更新。</string>
     <string name="choose_file">选择文件</string>

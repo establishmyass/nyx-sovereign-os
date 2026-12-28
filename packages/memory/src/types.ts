@@ -10,7 +10,7 @@ export type { MemoryScope }
 
 /** A link into the append-only version log. Conversation data contains no copy of the source words. */
 export interface MemoryReference {
-  readonly kind: 'memory' | 'rule'
+  readonly kind: 'memory' | 'rule' | 'promise' | 'relation'
   readonly id: string
   readonly version: number
   readonly scope: MemoryScope
@@ -136,6 +136,7 @@ export interface EntityRecord {
 
 /** Directed bi-temporal relationship between two entity nodes (Zep/Graphiti style). */
 export interface EntityRelationRecord {
+  readonly scope?: MemoryScope
   readonly id: string
   readonly fromEntityId: EntityId
   readonly fromName: string
@@ -150,6 +151,7 @@ export interface EntityRelationRecord {
 
 /** Tracked personal commitment, promise, or follow-up check-in. */
 export interface CommitmentRecord {
+  readonly scope?: MemoryScope
   readonly id: CommitmentId
   readonly title: string
   readonly dueAt?: number
@@ -161,6 +163,7 @@ export interface CommitmentRecord {
 
 /** Input accepted when recording a personal commitment. */
 export interface CommitmentInput {
+  readonly scope?: MemoryScope
   readonly title: string
   readonly dueAt?: number
   readonly note?: string

@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -107,6 +108,54 @@ esac`)
   })
 
   const ageMissing = !process.env.CI && spawnSync('age-keygen', ['--version']).error?.message.includes('ENOENT')
+  it.skipIf(ageMissing)('restores the pinned pre-update state and keeps newer private files out of the older workspace', () => {
+    const data = at('sovereign')
+    const workspace = at('files/sovereign/workspace')
+    mkdirSync(data)
+    mkdirSync(workspace, { recursive: true })
+    writeFileSync(join(data, 'settings.json'), 'original')
+    writeFileSync(join(workspace, 'notes.md'), 'before')
+    program('chown', 'exit 0')
+    // Execute the actual extraction program with disposable directories as the two named volumes.
+    program('docker', `set -eu
+case "$1" in
+  volume) echo sovereign_sovereign_data; echo sovereign_workspace ;;
+  run)
+    case " $* " in
+      *" -i "*)
+        [[ " $* " = *" -v sovereign_workspace:/files "* ]]
+        while [ "$1" != -c ]; do shift; done
+        test "$3" = restore
+        test "$4" = rollback
+        test "$5" = /data/sovereign
+        test "$6" = /files
+        exec bash -eu -c "$2" restore rollback "$HOME/sovereign" "$HOME/files/sovereign/workspace" ;;
+      *) tar -czf - -C "$HOME" sovereign -C "$HOME/files" sovereign/workspace ;;
+    esac ;;
+esac`)
+    const first = sovereignctl('backup')
+    expect(first.code, first.out).toBe(0)
+    const snapshot = /^Backup created: (.+)$/m.exec(first.out)?.[1] ?? ''
+    const hash = createHash('sha256').update(readFileSync(snapshot)).digest('hex')
+    writeFileSync(join(data, 'settings.json'), 'newer')
+    writeFileSync(join(data, 'private.sealed'), 'new bot')
+    writeFileSync(join(workspace, 'notes.md'), 'after')
+    writeFileSync(join(workspace, '.new-bot'), 'private')
+    expect(sovereignctl('restore-update', snapshot, '0'.repeat(64)).code).not.toBe(0)
+    expect(readFileSync(join(data, 'settings.json'), 'utf8')).toBe('newer')
+    const rolled = sovereignctl('restore-update', snapshot, hash)
+    expect(rolled.code, rolled.out).toBe(0)
+    expect(readdirSync(data)).toEqual(['settings.json'])
+    expect(readFileSync(join(data, 'settings.json'), 'utf8')).toBe('original')
+    expect(readdirSync(workspace)).toEqual(['notes.md'])
+    expect(readFileSync(join(workspace, 'notes.md'), 'utf8')).toBe('before')
+    const preserved = /^Backup created: (.+)$/m.exec(rolled.out)?.[1] ?? ''
+    expect(preserved).not.toBe(snapshot)
+    const input = execFileSync('age', ['-d', '-i', at('.config/nyx/server.agekey'), preserved])
+    expect(execFileSync('tar', ['-Oxzf', '-', 'sovereign/workspace/.new-bot'], { input, encoding: 'utf8' })).toBe('private')
+    expect(execFileSync('tar', ['-Oxzf', '-', 'sovereign/private.sealed'], { input, encoding: 'utf8' })).toBe('new bot')
+  })
+
   it.skipIf(ageMissing)('keeps a private encrypted server copy and passes only its bytes to the restore container', () => {
     mkdirSync(at('sovereign'))
     writeFileSync(at('sovereign', 'settings.json'), '{}')

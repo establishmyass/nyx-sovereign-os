@@ -44,6 +44,46 @@ describe('playbooks and helpers', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('requires owner consent before sharing a private fact with another bot and blocks handoffs from retired bots', async () => {
+    sayYes()
+    const actor = { sessionId: 'app-main', actor: 'owner' }
+    const created = await os.tools.invoke('teammate_manage', { op: 'create', name: 'Ledger', personaPrompt: 'Track monthly spending.' }, actor)
+    expect(created.ok).toBe(true)
+    const bot = os.agent.listTeammates()[0]!
+    expect(bot.allowedTools).toContain('memory_remember')
+    expect(bot.allowedTools).not.toContain('fs_read')
+    const call = await os.tools.invoke('memory_remember', { content: 'Preferred ledger currency is EUR', onlyFor: 'me, Ledger' }, actor)
+    expect(call.ok).toBe(true)
+    expect(os.sentinel.recentApprovals().some(item => item.toolName === 'memory_remember')).toBe(true)
+    expect(os.memory.recall({ query: 'ledger', bot: bot.id })).toHaveLength(1)
+    const handoff = await os.tools.invoke('teammate_handoff', { toTeammateId: bot.id, task: 'Do the sums.' }, { ...actor, helperId: 'retired' })
+    expect(handoff.ok).toBe(false)
+    expect(standin.requests).toHaveLength(0)
+  })
+
+  it('defaults to a private tool set and preserves explicit grants without showing other bot instructions', async () => {
+    const { id } = await post('/api/crew/helper', { name: 'Atlas', job: 'Compare rail fares.', budget: 1 })
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id, reach: 'private' }])
+    const current = () => os.agent.listTeammates().find(item => item.id === id)!.allowedTools
+    expect(current()).toContain('memory_remember')
+    expect(current()).toContain('library_look')
+    expect(current()).not.toContain('fs_read')
+    expect(current()).not.toContain('bash_exec')
+    expect(current()).not.toContain('teammate_handoff')
+    await talk(`app-with-${id}--main`, 'Hi')
+    expect(system()).not.toContain('Your own folder in the workspace')
+    await post('/api/crew/helper', { id, name: 'Atlas', job: 'Compare rail fares.', budget: 1, reach: 'files' })
+    expect(current()).toContain('fs_read')
+    expect(current()).not.toContain('bash_exec')
+    await post('/api/crew/helper', { id, name: 'Atlas', job: 'Compare rail fares.', budget: 1, reach: 'all' })
+    expect(current()).toEqual([])
+    await post('/api/crew/helper', { name: 'Ledger', job: 'Bank ledger with personal instructions.', budget: 1 })
+    const result = await os.tools.invoke('teammate_manage', { op: 'list' }, { sessionId: 'app-main', actor: 'owner', helperId: id })
+    expect(result.ok).toBe(true)
+    expect(result.output).toContain('Ledger')
+    expect(result.output).not.toContain('personal instructions')
+  })
+
   it('follows a playbook of the owner, and knows about the others', async () => {
     const { id } = await post('/api/crew/playbook', { name: 'Đi chợ', description: 'How I shop for food', steps: '1. Look into the fridge first.' })
     await post('/api/crew/playbook', { name: '買い物', description: 'Something else', steps: 'x' })
@@ -302,7 +342,7 @@ describe('playbooks and helpers', () => {
     os.memory.remember({ category: 'identity', content: 'Their name is Sam.', pinned: true })
     os.memory.remember({ category: 'knowledge', content: 'They earn 9000 euros a month.', pinned: true })
     os.memory.remember({ category: 'knowledge', content: 'Running hurts their left knee after ten kilometres of training.', pinned: true })
-    os.memory.learned.keep({ rule: 'Write short answers', from: 'said', sessionId: 'app-1' })
+    os.memory.learned.keep({ rule: 'Write short answers', from: 'said', sessionId: 'app-1', scope: 'shared' })
     os.memory.learned.keep({ rule: 'Write very formally', from: 'said', sessionId: 'app-with-editor--1', scope: 'private:editor' })
     os.memory.learned.keep({ rule: 'Sign with Yours faithfully', fits: 'letters to the bank', from: 'said', sessionId: 'app-with-editor--1', scope: 'private:editor' })
     const known = async (chat: string): Promise<boolean[]> => { await talk(chat, 'Hi'); return ['Sam', '9000', 'left knee', 'short answers', 'very formally'].map(words => system().includes(words)) }

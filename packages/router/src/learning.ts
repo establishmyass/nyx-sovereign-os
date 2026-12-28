@@ -95,9 +95,11 @@ export function chooseArm({ usual, strongest, arms, runs, priceOf, mayTry, now, 
   const expected = arms.reduce((sum, arm) => sum + (of(arm).good + of(arm).bad) * byPrice(arm), 0)
   const scale = expected > 0 ? spent / expected : 0
   const cost = (arm: Arm): number => {
-    const { good, bad, costUsd } = of(arm)
+    const { good, costUsd } = of(arm)
     // A few runs say little about the cost, so the price counts as much as five of them.
-    return (costUsd + 5 * scale * byPrice(arm)) / (good + bad + 5)
+    // Charge unsuccessful attempts to successful work. Smooth sparse observations with
+    // the same price prior and a conservative expected success rate.
+    return (costUsd + 5 * scale * byPrice(arm)) / (good + 5 * FLOOR)
   }
   const chance = (arm: Arm): number => chanceToKeepFloor(of(arm))
   const isUsual = (arm: Arm): boolean => armKey(arm) === armKey(usual)

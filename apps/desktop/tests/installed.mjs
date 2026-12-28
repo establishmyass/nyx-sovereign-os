@@ -90,6 +90,8 @@ try {
 
   const connect = await open('connect.html')
   await until('The first screen', () => connect.run('document.querySelector("form button:enabled") !== null'))
+  const refused = await connect.run('nyxDesktop.openInBrowser().then(() => false, error => error.message.includes("This page may not do that"))')
+  if (!refused) throw new Error('A page without a server could invoke the browser handoff.')
   await connect.picture('1-address')
   await connect.run(`document.querySelector('#address').value = 'localhost:${PORT}'; document.querySelector('button').click()`)
   const signIn = await open('/sign-in')

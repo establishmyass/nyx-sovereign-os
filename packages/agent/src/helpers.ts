@@ -99,6 +99,7 @@ export class Helpers {
     const target = teammates.get(toTeammateId)
     if (target === undefined) throw new Error(`There is no helper with the id "${toTeammateId}". teammate_manage lists them.`)
     const from = fromTeammateId === undefined ? undefined : teammates.get(fromTeammateId)
+    if (fromTeammateId !== undefined && !from) throw new Error('This bot is no longer available.')
     if (from !== undefined && from.handoffTargets.length > 0 && !from.handoffTargets.includes(target.id)) {
       throw new Error(`${from.name} may not hand work on to ${target.name}. The owner decides that.`)
     }

@@ -142,10 +142,22 @@ describe('what may be carried into the next question', () => {
     expect(kept.join(' ')).not.toContain('LastMarker')
   })
 
+  it('keeps new imports private and requires explicit consent to update a legacy shared copy', async () => {
+    const { documentId } = await ingest('ledger.csv', 'first entry')
+    const item = os.memory.listRecent(1)[0]!
+    expect(item.scope).toEqual('private:primary')
+    os.memory.remember({ id: item.id, content: item.content, source: item.source, category: item.category, scope: 'shared' }, { by: 'owner' })
+    expect((await ingest('ledger.csv', 'second entry', { preview: true })).previous).toMatchObject([{ documentId, shared: true }])
+    expect(await ingest('ledger.csv', 'second entry', { replaceId: documentId })).toMatchObject({ ok: false })
+    expect(os.memory.read(item.id)?.content).toContain('first entry')
+    expect(await ingest('ledger.csv', 'second entry', { replaceId: documentId, allowSharedReplacement: true })).toMatchObject({ chunksStored: 1 })
+    expect(os.memory.read(item.id)).toMatchObject({ scope: 'shared', content: expect.stringContaining('second entry') })
+  })
+
   it('rolls back changes to earlier parts and indexes if a late write fails', async () => {
     const doc = await ingest('合同.csv', 'Old marker')
     const db = new DatabaseSync(join(folder, 'home', 'state', 'memory.sqlite'))
-    db.exec("CREATE TRIGGER fail_write BEFORE INSERT ON memories WHEN new.key LIKE 'kb:doc:%:2' BEGIN SELECT RAISE(ABORT, 'write failed'); END")
+    db.exec("CREATE TRIGGER fail_write BEFORE INSERT ON memories WHEN new.key LIKE 'kb:doc:%:2@private:primary' BEGIN SELECT RAISE(ABORT, 'write failed'); END")
     db.close()
     expect(await ingest('合同.csv', 'New marker'.repeat(160), { replaceId: doc.documentId })).toMatchObject({ ok: false })
     await os.shutdown()

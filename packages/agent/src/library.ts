@@ -5,10 +5,12 @@
  */
 
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
-import { openPrivateDatabase } from '@nyx-os/kernel'
+import { PageFiles, revisionPath } from './sealed-pages.ts'
+import { openPrivateDatabase, type CredentialsVault } from '@nyx-os/kernel'
+import { MAIN_BOT } from '@nyx-os/memory'
 import { csvLine, escapeHtml, finishHtml, markdownToHtml, readCsv, tableHtml, wrapPage } from './page-html.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -17,6 +19,7 @@ export const PAGE_KINDS = ['html-dashboard', 'slide-deck-html', 'svg-diagram', '
 export type ArtifactKind = typeof PAGE_KINDS[number]
 
 export interface ArtifactRecord {
+  readonly ownerBot: string
   readonly id: string
   readonly title: string
   readonly kind: ArtifactKind
@@ -45,6 +48,7 @@ export interface TrackerColumn {
 }
 
 export interface TrackerRecord {
+  readonly ownerBot: string
   readonly id: string
   readonly title: string
   readonly columns: readonly TrackerColumn[]
@@ -112,7 +116,10 @@ export class LibraryStore {
   private readonly dir: string
   private readonly db: DatabaseSync
 
-  constructor(options: { readonly artifactsDir: string, readonly dbPath?: string }) {
+  private readonly files: PageFiles
+
+  constructor(options: { readonly artifactsDir: string, readonly dbPath?: string, readonly vault?: CredentialsVault | undefined }) {
+    this.files = new PageFiles(options.artifactsDir, options.vault)
     this.dir = options.artifactsDir
     mkdirSync(this.dir, { recursive: true })
     this.db = openPrivateDatabase(options.dbPath ?? ':memory:')
@@ -135,8 +142,19 @@ export class LibraryStore {
     for (const [name, type] of [['updated_at', 'INTEGER NOT NULL DEFAULT 0'], ['version', 'INTEGER NOT NULL DEFAULT 1'], ['uses_json', "TEXT NOT NULL DEFAULT '[]'"]] as const) {
       if (!columns.has(name)) this.db.exec(`ALTER TABLE artifacts ADD COLUMN ${name} ${type}`)
     }
+    // The authenticated owner sees all items. Bot tools must supply their runtime identity.
+    // Older items remain with the main bot. The model cannot change ownership.
+    for (const table of ['artifacts', 'trackers']) {
+      if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'owner_bot')) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN owner_bot TEXT NOT NULL DEFAULT 'primary'`)
+      }
+      this.db.exec(`CREATE INDEX IF NOT EXISTS ${table}_by_bot ON ${table}(owner_bot, updated_at)`)
+    }
     // Links from before could run for up to 30 days. Show such pages as shared, so that the owner can stop them.
     if (isFirst) this.db.prepare('INSERT INTO library_shares (item_id, round, until) SELECT id, 0, created_at / 1000 + 2592000 FROM artifacts WHERE created_at / 1000 + 2592000 > ?').run(Math.floor(Date.now() / 1000))
+    if (options.vault && this.db.prepare("SELECT 1 FROM artifacts WHERE file_path NOT LIKE '%.sealed' LIMIT 1").get()) {
+      this.files.migrate(this.db, this.listPages(-1), OLD_VERSIONS)
+    }
   }
 
   // ── Pages ────────────────────────────────────────────────────────────────
@@ -144,112 +162,115 @@ export class LibraryStore {
   private pageOf(row: SqlRow): ArtifactRecord {
     const kind = str(row.kind) as ArtifactKind
     return {
-      id: str(row.id), title: str(row.title), kind, contentType: str(row.content_type), createdAt: num(row.created_at),
+      id: str(row.id), ownerBot: str(row.owner_bot), title: str(row.title), kind, contentType: str(row.content_type), createdAt: num(row.created_at),
       // Only the name counts, so that a backup also works in another folder.
       filePath: join(this.dir, basename(str(row.file_path).replaceAll('\\', '/'))),
       updatedAt: num(row.updated_at) || num(row.created_at), version: num(row.version) || 1, uses: JSON.parse(str(row.uses_json) || '[]') as string[],
     }
   }
 
-  listPages(limit: number = 200): ArtifactRecord[] {
-    return (this.db.prepare('SELECT * FROM artifacts ORDER BY MAX(updated_at, created_at) DESC LIMIT ?').all(limit) as SqlRow[]).map(row => this.pageOf(row))
+  listPages(limit: number = 200, bot?: string): ArtifactRecord[] {
+    return (this.db.prepare(`SELECT * FROM artifacts ${bot === undefined ? '' : 'WHERE owner_bot = ?'} ORDER BY MAX(updated_at, created_at) DESC LIMIT ?`).all(...(bot === undefined ? [] : [bot]), limit) as SqlRow[]).map(row => this.pageOf(row))
   }
 
-  getPage(id: string): ArtifactRecord | undefined {
+  getPage(id: string, bot?: string): ArtifactRecord | undefined {
     const row = this.db.prepare('SELECT * FROM artifacts WHERE id = ?').get(id) as SqlRow | undefined
-    return row === undefined ? undefined : this.pageOf(row)
+    return row === undefined || (bot !== undefined && row.owner_bot !== bot) ? undefined : this.pageOf(row)
   }
 
   readPage(page: ArtifactRecord): string {
-    if (!existsSync(page.filePath)) throw new Error('The file of this page is gone.')
-    return readFileSync(page.filePath, 'utf8')
+    return this.files.read(page)
   }
 
-  addPage(input: { readonly title: string, readonly kind: ArtifactKind, readonly content: string, readonly uses?: readonly string[] }): ArtifactRecord {
+  addPage(input: { readonly title: string, readonly kind: ArtifactKind, readonly content: string, readonly uses?: readonly string[] }, bot: string = MAIN_BOT): ArtifactRecord {
     const kind = KINDS[input.kind]
     if (kind === undefined) throw new Error(`There is no kind "${String(input.kind)}". There are: ${PAGE_KINDS.join(', ')}.`)
     checkPage(input.content)
+    const uses = this.knownTrackers(input.uses, bot)
     const id = `art_${randomUUID().slice(0, 10)}`
-    const name = `${id}.${kind.ext}`
-    writeFileSync(join(this.dir, name), input.content, { encoding: 'utf8', mode: 0o600 })
+    const name = basename(this.files.write(id, 1, input.content, kind.ext))
     const now = Date.now()
-    this.db.prepare('INSERT INTO artifacts (id, title, kind, file_path, content_type, created_at, updated_at, uses_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, cleanTitle(input.title) || 'Page', input.kind, name, kind.mime, now, now, JSON.stringify(this.knownTrackers(input.uses)))
+    this.db.prepare('INSERT INTO artifacts (id, title, kind, file_path, content_type, created_at, updated_at, uses_json, owner_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, cleanTitle(input.title) || 'Page', input.kind, name, kind.mime, now, now, JSON.stringify(uses), bot)
     return this.getPage(id) as ArtifactRecord
   }
 
-  changePage(id: string, input: { readonly title?: string, readonly content?: string, readonly uses?: readonly string[] }): ArtifactRecord {
-    const page = this.getPage(id)
+  changePage(id: string, input: { readonly title?: string, readonly content?: string, readonly uses?: readonly string[] }, bot?: string): ArtifactRecord {
+    const page = this.getPage(id, bot)
     if (page === undefined) throw new Error('This page is gone.')
-    let { version } = page
+    const uses = input.uses === undefined ? page.uses : this.knownTrackers(input.uses, page.ownerBot)
+    let { version, filePath } = page
     if (input.content !== undefined && input.content !== this.readPage(page)) {
       checkPage(input.content)
-      copyFileSync(page.filePath, this.versionPath(page, version))
-      rmSync(this.versionPath(page, version - OLD_VERSIONS), { force: true })
-      writeFileSync(page.filePath, input.content, 'utf8')
+      if (!filePath.endsWith('.sealed')) copyFileSync(page.filePath, revisionPath(page, version))
       version += 1
+      filePath = this.files.write(id, version, input.content, KINDS[page.kind].ext)
     }
-    this.db.prepare('UPDATE artifacts SET title = ?, version = ?, uses_json = ?, updated_at = ? WHERE id = ?')
-      .run(cleanTitle(input.title ?? '') || page.title, version, JSON.stringify(input.uses === undefined ? page.uses : this.knownTrackers(input.uses)), Date.now(), id)
+    this.db.prepare('UPDATE artifacts SET file_path = ?, title = ?, version = ?, uses_json = ?, updated_at = ? WHERE id = ?')
+      .run(basename(filePath), cleanTitle(input.title ?? '') || page.title, version, JSON.stringify(uses), Date.now(), id)
+    if (version !== page.version && page.version > OLD_VERSIONS) rmSync(revisionPath(page, page.version - OLD_VERSIONS), { force: true })
     return this.getPage(id) as ArtifactRecord
   }
 
   /** Bring the version before the last change back. */
   undoPage(id: string): ArtifactRecord {
     const page = this.getPage(id)
-    const before = page === undefined ? '' : this.versionPath(page, page.version - 1)
+    const before = page === undefined ? '' : revisionPath(page, page.version - 1)
     if (page === undefined || !existsSync(before)) throw new Error('There is no older version.')
-    copyFileSync(before, page.filePath)
-    rmSync(before)
-    this.db.prepare('UPDATE artifacts SET version = ?, updated_at = ? WHERE id = ?').run(page.version - 1, Date.now(), id)
+    const sealed = page.filePath.endsWith('.sealed')
+    if (sealed) this.files.read({ ...page, filePath: before, version: page.version - 1 })
+    else copyFileSync(before, page.filePath)
+    this.db.prepare('UPDATE artifacts SET file_path = ?, version = ?, updated_at = ? WHERE id = ?')
+      .run(basename(sealed ? before : page.filePath), page.version - 1, Date.now(), id)
+    rmSync(sealed ? page.filePath : before)
     return this.getPage(id) as ArtifactRecord
   }
 
-  hasOlder(page: ArtifactRecord): boolean { return existsSync(this.versionPath(page, page.version - 1)) }
+  hasOlder(page: ArtifactRecord): boolean { return existsSync(revisionPath(page, page.version - 1)) }
 
-  private versionPath(page: ArtifactRecord, version: number): string { return page.filePath.replace(/(\.\w+)$/, `.v${version}$1`) }
 
-  private knownTrackers(ids: readonly string[] | undefined): string[] {
+  private knownTrackers(ids: readonly string[] | undefined, bot: string): string[] {
     const known = [...new Set(ids ?? [])]
-    for (const id of known) if (this.getTracker(id) === undefined) throw new Error(`There is no tracker "${id}".`)
+    for (const id of known) if (this.getTracker(id, bot) === undefined) throw new Error(`There is no tracker "${id}".`)
     return known
   }
 
   // ── Trackers ─────────────────────────────────────────────────────────────
 
   private trackerOf(row: SqlRow): TrackerRecord {
-    return { id: str(row.id), title: str(row.title), columns: JSON.parse(str(row.columns_json)) as TrackerColumn[], createdAt: num(row.created_at), updatedAt: num(row.updated_at), rowCount: num(row.row_count) }
+    return { id: str(row.id), ownerBot: str(row.owner_bot), title: str(row.title), columns: JSON.parse(str(row.columns_json)) as TrackerColumn[], createdAt: num(row.created_at), updatedAt: num(row.updated_at), rowCount: num(row.row_count) }
   }
 
-  listTrackers(): TrackerRecord[] {
-    return (this.db.prepare('SELECT *, (SELECT COUNT(*) FROM tracker_rows WHERE tracker_id = trackers.id) AS row_count FROM trackers ORDER BY updated_at DESC').all() as SqlRow[]).map(row => this.trackerOf(row))
+  listTrackers(bot?: string): TrackerRecord[] {
+    return (this.db.prepare(`SELECT *, (SELECT COUNT(*) FROM tracker_rows WHERE tracker_id = trackers.id) AS row_count FROM trackers ${bot === undefined ? '' : 'WHERE owner_bot = ?'} ORDER BY updated_at DESC`).all(...(bot === undefined ? [] : [bot])) as SqlRow[]).map(row => this.trackerOf(row))
   }
 
-  getTracker(id: string): TrackerRecord | undefined {
+  getTracker(id: string, bot?: string): TrackerRecord | undefined {
     const row = this.db.prepare('SELECT *, (SELECT COUNT(*) FROM tracker_rows WHERE tracker_id = trackers.id) AS row_count FROM trackers WHERE id = ?').get(id) as SqlRow | undefined
-    return row === undefined ? undefined : this.trackerOf(row)
+    return row === undefined || (bot !== undefined && row.owner_bot !== bot) ? undefined : this.trackerOf(row)
   }
 
-  rowsOf(id: string): SavedRow[] {
+  rowsOf(id: string, bot?: string): SavedRow[] {
+    if (bot !== undefined && !this.getTracker(id, bot)) return []
     return (this.db.prepare('SELECT id, values_json FROM tracker_rows WHERE tracker_id = ? ORDER BY id').all(id) as SqlRow[]).map(row => ({ row: num(row.id), values: JSON.parse(str(row.values_json)) as TrackerRow }))
   }
 
-  addTracker(input: { readonly title: string, readonly columns: readonly unknown[], readonly rows?: readonly unknown[] }): TrackerRecord {
+  addTracker(input: { readonly title: string, readonly columns: readonly unknown[], readonly rows?: readonly unknown[] }, bot: string = MAIN_BOT): TrackerRecord {
     const title = cleanTitle(input.title)
     if (title === '') throw new Error('A tracker needs a name.')
     const columns = readColumns(input.columns)
     const id = `trk_${randomUUID().slice(0, 10)}`
     const now = Date.now()
     this.together(() => {
-      this.db.prepare('INSERT INTO trackers (id, title, columns_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, title, JSON.stringify(columns), now, now)
+      this.db.prepare('INSERT INTO trackers (id, title, columns_json, created_at, updated_at, owner_bot) VALUES (?, ?, ?, ?, ?, ?)').run(id, title, JSON.stringify(columns), now, now, bot)
       this.insertRows(id, columns, input.rows ?? [])
     })
     return this.getTracker(id) as TrackerRecord
   }
 
   /** All of it happens, or nothing. */
-  changeTracker(id: string, input: { readonly title?: string, readonly columns?: readonly unknown[], readonly add?: readonly unknown[], readonly change?: readonly unknown[], readonly remove?: readonly unknown[], readonly loseCells?: boolean }): { readonly tracker: TrackerRecord, readonly added: number[], readonly changed: number, readonly removed: number } {
-    const old = this.getTracker(id)
+  changeTracker(id: string, input: { readonly title?: string, readonly columns?: readonly unknown[], readonly add?: readonly unknown[], readonly change?: readonly unknown[], readonly remove?: readonly unknown[], readonly loseCells?: boolean }, bot?: string): { readonly tracker: TrackerRecord, readonly added: number[], readonly changed: number, readonly removed: number } {
+    const old = this.getTracker(id, bot)
     if (old === undefined) throw new Error('This tracker is gone.')
     let { columns } = old
     let added: number[] = []
@@ -314,11 +335,12 @@ export class LibraryStore {
 
   // ── Both ─────────────────────────────────────────────────────────────────
 
-  remove(id: string): boolean {
-    const page = this.getPage(id)
+  remove(id: string, bot?: string): boolean {
+    const page = this.getPage(id, bot)
+    if (bot !== undefined && !page && !this.getTracker(id, bot)) return false
     if (page !== undefined) {
       rmSync(page.filePath, { force: true })
-      for (let version = page.version; version > 0 && version >= page.version - OLD_VERSIONS - 1; version -= 1) rmSync(this.versionPath(page, version), { force: true })
+      for (let version = page.version; version > 0 && version >= page.version - OLD_VERSIONS - 1; version -= 1) rmSync(revisionPath(page, version), { force: true })
     }
     // The round stays, so that an old link never works again.
     this.stopSharing(id)
@@ -330,7 +352,8 @@ export class LibraryStore {
     return { round: num(row?.round), until: num(row?.until) }
   }
 
-  share(id: string, hours: number, secret: string): { readonly path: string, readonly until: number, readonly signature: string } {
+  share(id: string, hours: number, secret: string, bot?: string): { readonly path: string, readonly until: number, readonly signature: string } {
+    if (bot !== undefined && !this.getPage(id, bot) && !this.getTracker(id, bot)) throw new Error('This item is unavailable.')
     const seconds = Math.max(300, Math.min(30 * 86_400, Math.round((Number.isFinite(hours) ? hours : 72) * 3600)))
     const until = Math.floor(Date.now() / 1000) + seconds
     this.db.prepare('INSERT INTO library_shares (item_id, round, until) VALUES (?, 0, ?) ON CONFLICT(item_id) DO UPDATE SET until = MAX(until, excluded.until)').run(id, until)
@@ -366,7 +389,7 @@ export class LibraryStore {
       }
       default: {
         const trackers = Object.fromEntries(page.uses.flatMap((used) => {
-          const found = this.getTracker(used)
+          const found = this.getTracker(used, page.ownerBot)
           return found === undefined ? [] : [[found.title, { columns: found.columns, rows: this.rowsOf(used).map(({ values }) => values) }]]
         }))
         return { title, html: finishHtml(title, content, page.uses.length === 0 ? undefined : { trackers }) }

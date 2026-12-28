@@ -79,7 +79,7 @@ describe('a memory that can be taken back', () => {
   })
 
   it('lets her take back her own change, and nothing that the owner did', async () => {
-    const { id } = memory.remember({ content: 'The meeting is on Monday', category: 'routine' }, OWNER)
+    const { id } = memory.remember({ content: 'The meeting is on Monday', category: 'routine', scope: 'private:primary' }, OWNER)
     await use('memory_supersede', { oldIdOrKey: id, category: 'routine', content: 'The meeting is on Tuesday' })
     const { yourChanges: [change] } = await use('memory_history')
     expect(change).toMatchObject({ memory: 'The meeting is on Tuesday' })

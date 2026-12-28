@@ -155,6 +155,26 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     await expect(workspace.run('bash_exec', { command: 'echo no' })).rejects.toThrow('doesn\'t answer')
   })
 
+  it('uses a fresh connection per job and never replays a lost response', async () => {
+    let connections = 0
+    standin.servers[2]?.on('connection', () => { connections++ })
+    await workspace.run('fs_list', { path: '.' })
+    await workspace.run('fs_list', { path: '.' })
+    expect(connections).toBe(2)
+    standin.servers[2]?.close()
+    const socket = join(standin.door, 'work.sock')
+    rmSync(socket, { force: true })
+    let submissions = 0
+    const lost = createServer((req) => {
+      req.on('end', () => { submissions++; req.socket.destroy() })
+      req.resume()
+    })
+    standin.servers[2] = lost
+    await new Promise<void>((done) => { lost.listen(socket, done) })
+    await expect(workspace.run('fs_write', { path: 'note', content: 'draft' })).rejects.toThrow('result is unknown')
+    expect(submissions).toBe(1)
+  })
+
   it('does nothing in here when the container is away, and follows no link to another program', async () => {
     standin.close()
     mkdirSync(standin.door)

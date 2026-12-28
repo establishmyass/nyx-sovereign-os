@@ -22,6 +22,10 @@ const PIECE = 12_000
 /** So many messages at once, when she looks through a part. */
 const MOST_BEGINNINGS = 40
 
+/** A search snippet or the next page of a file may omit the inline heading. Keep its source with the excerpt. */
+const excerptSource = ({ content }: StoredMessageRecord): object =>
+  content.includes('[Attached Document: ') ? { source: '[Attached Document: conversation excerpt]' } : {}
+
 /** The owner typed this message, and it brings no file along. */
 function isOwnersMessage({ store }: AgentParts, { sessionId, role, content }: StoredMessageRecord): boolean {
   if (store.getSession(sessionId)?.audience !== 'private' || MACHINE_CHATS.test(sessionId)) return false
@@ -51,6 +55,7 @@ function openMessages(parts: AgentParts, { sessionId, allowedTools, helperId }: 
   const message = store.getMessage(number)
   if (message === undefined || !reaches(reach, message.sessionId) || !view.mayRead(message)) return { hits: [], note: `There is no message #${number} that you can open from here.` }
   const show = (item: StoredMessageRecord): object => ({
+    ...excerptSource(item),
     sessionId: item.sessionId, messageId: item.id, role: item.role, at: ownerTime(item.createdAt, parts.ownerTimeZone()),
     ...(item.toolName === undefined ? {} : { tool: item.toolName }), ...whoseIs(parts, item, reach.work),
   })
@@ -122,7 +127,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
           hits: hits.flatMap((hit) => {
             const message = parts.store.getMessage(hit.messageId)
             if (message === undefined || !view.mayRead(message)) return []
-            return [{ ...hit, ...whoseIs(parts, message, reach.work) }]
+            return [{ ...excerptSource(message), ...hit, ...whoseIs(parts, message, reach.work) }]
           }),
         }
       },

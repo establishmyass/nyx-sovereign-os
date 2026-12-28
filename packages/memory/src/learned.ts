@@ -8,16 +8,23 @@ import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { VersionLog, atOnce, helperOfChat, leaveNothing, type Change, type Version } from '@nyx-os/kernel'
 import type { MemoryFiles, Shelf, Standing, Times } from './files.ts'
-import { firstWords, type Page } from './page.ts'
-import { MAIN_BOT, canSee, folderOfScope, readFolder, toScope, type MemoryScope } from './scopes.ts'
+import { firstWords, isTime, readTime, showTime, type Page } from './page.ts'
+import { MAIN_BOT, canSee, folderOfScope, privateTo, readFolder, toScope, type MemoryScope } from './scopes.ts'
 import type { Check } from './shelf.ts'
 import { keywords, pickWhatMatters } from './what-matters.ts'
 
 /** What taught her: a wish, a correction, a no, praise, the same request again and again, a mistake, or the owner's pen. */
-export const LEARNED_FROM = ['said', 'corrected', 'turned_down', 'praised', 'repeated', 'mistake', 'written'] as const
+export const LEARNED_FROM = ['said', 'corrected', 'turned_down', 'praised', 'repeated', 'mistake', 'decision', 'written'] as const
 export type LearnedFrom = typeof LEARNED_FROM[number]
 
+const DAY = 86_400_000
+const STAGES = ['proposal', 'armed', 'review', 'declined'] as const
+type Trial = typeof STAGES[number]
+
 export interface LearnedRecord {
+  /** Proposals and one-turn trials are always off in the permanent prompt. */
+  readonly trial?: Trial
+  readonly validUntil?: number
   readonly id: string
   /** A rule counts from now on. An offer is something that she wants to propose once. */
   readonly kind: 'rule' | 'offer'
@@ -41,6 +48,7 @@ export interface LearnedRecord {
 }
 
 export interface LearnInput {
+  readonly validUntil?: number
   readonly kind?: 'rule' | 'offer'
   readonly rule: string
   readonly from: LearnedFrom
@@ -56,14 +64,27 @@ export interface LearnResult {
 }
 
 /** A rule as a version keeps it. How often it was used is no part of it. */
-export type LearnedState = Pick<LearnedRecord, 'kind' | 'rule' | 'from' | 'quote' | 'fits' | 'sessionId' | 'isOn'> & { readonly scope?: MemoryScope }
+export type LearnedState = Pick<LearnedRecord, 'kind' | 'rule' | 'from' | 'quote' | 'fits' | 'sessionId' | 'isOn' | 'trial' | 'validUntil'> & { readonly scope?: MemoryScope }
 /** One for everybody says nothing about that, as from the time when all of them were. */
-const stateOf = ({ kind, rule, from, quote, fits, sessionId, isOn, scope }: LearnedRecord): LearnedState => ({ kind, rule, from, quote, fits, sessionId, isOn, ...(scope === 'shared' ? {} : { scope }) })
+const stateOf = ({ kind, rule, from, quote, fits, sessionId, isOn, scope, trial, validUntil }: LearnedRecord): LearnedState => ({
+  kind, rule, from, quote, fits, sessionId, isOn,
+  ...(trial ? { trial } : {}), ...(validUntil ? { validUntil } : {}), ...(scope === 'shared' ? {} : { scope }) })
 const HERS: Change = { by: 'nyx' }
 
 /** With plain words of theirs the owner can bring back a rule that they took back. Her own conclusions can't. */
 const THEIR_WORD = new Set<LearnedFrom>(['said', 'corrected', 'written'])
-const COLUMNS = 'id, kind, rule, learned_from AS "from", quote, fits, session_id AS sessionId, scope, is_on AS isOn, uses, last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt'
+const COLUMNS = 'id, kind, rule, learned_from AS "from", quote, fits, session_id AS sessionId, scope, is_on AS isOn, uses, last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt, trial, valid_until AS validUntil'
+
+type Row = Omit<LearnedRecord, 'isOn' | 'validUntil' | 'trial'> & { isOn: number, validUntil: number, trial: Trial | '' }
+const rowOf = ({ isOn, validUntil, trial, ...row }: Row): LearnedRecord => ({
+  ...row, isOn: isOn === 1, ...(validUntil ? { validUntil } : {}), ...(trial ? { trial } : {}),
+})
+
+/** Scope examples never leave this process. Use the same lexical matcher as production retrieval. */
+function matches(rule: LearnedRecord, words: string): boolean {
+  return pickWhatMatters(words, [{ content: rule.fits, tags: [], importance: 5, updatedAt: rule.updatedAt }], 1).length === 1
+}
+
 
 const tidy = (text: string, longest: number): string => text.replaceAll('\0', '').replace(/\s+/g, ' ').trim().slice(0, longest)
 
@@ -103,6 +124,10 @@ export class LearnedStore implements Shelf<LearnedState> {
         if (helper !== undefined) move.run(`private:${helper}`, id)
       }
     })
+    const columns = new Set(db.prepare('PRAGMA table_info(learned)').all().map(row => row.name))
+    if (!columns.has('trial')) db.exec("ALTER TABLE learned ADD COLUMN trial TEXT NOT NULL DEFAULT ''")
+    if (!columns.has('valid_until')) db.exec('ALTER TABLE learned ADD COLUMN valid_until INTEGER NOT NULL DEFAULT 0')
+    db.exec("CREATE INDEX IF NOT EXISTS armed_lessons ON learned(scope, valid_until) WHERE trial = 'armed'")
     this.versions = new VersionLog(db, 'rule')
     this.versions.catchUp(() => new Map(this.list(-1).map(record => [record.id, stateOf(record)])))
     files.add(this)
@@ -110,17 +135,25 @@ export class LearnedStore implements Shelf<LearnedState> {
 
   /** Everything, newest first, also what was taken back. */
   list(limit: number = 500): LearnedRecord[] {
-    return (this.db.prepare(`SELECT ${COLUMNS} FROM learned ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(limit) as unknown as (Omit<LearnedRecord, 'isOn'> & { isOn: number })[])
-      .map(row => ({ ...row, isOn: row.isOn === 1 }))
+    return (this.db.prepare(`SELECT ${COLUMNS} FROM learned ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(limit) as unknown as Row[]).map(rowOf)
   }
 
   get(id: string): LearnedRecord | undefined {
-    const row = this.db.prepare(`SELECT ${COLUMNS} FROM learned WHERE id = ?`).get(id) as unknown as (Omit<LearnedRecord, 'isOn'> & { isOn: number }) | undefined
-    return row === undefined ? undefined : { ...row, isOn: row.isOn === 1 }
+    const row = this.db.prepare(`SELECT ${COLUMNS} FROM learned WHERE id = ?`).get(id) as unknown as Row | undefined
+    return row === undefined ? undefined : rowOf(row)
+  }
+
+  /** Expiry is checked at use time, including references in old turns. Keep the owner's history. */
+  active(item: LearnedRecord | undefined, now: number = Date.now()): boolean {
+    return item?.isOn === true && !item.trial && (item.validUntil === undefined || item.validUntil > now)
+  }
+
+  revision(id: string): number {
+    return Number(this.db.prepare("SELECT max(n) AS n FROM versions WHERE kind='rule' AND item=?").get(id)?.n ?? 0)
   }
 
   /** What counts for one bot: the rules for all, and its own. */
-  private of(bot: string): LearnedRecord[] { return this.list().filter(item => item.isOn && item.kind === 'rule' && canSee(item.scope, bot)) }
+  private of(bot: string): LearnedRecord[] { return this.list().filter(item => this.active(item) && item.kind === 'rule' && canSee(item.scope, bot)) }
 
   /** Rules for everything, which are always in mind. */
   always(bot: string = MAIN_BOT): LearnedRecord[] { return this.of(bot).filter(item => item.fits === '') }
@@ -138,36 +171,119 @@ export class LearnedStore implements Shelf<LearnedState> {
   }
 
   /** What she wants to propose and hasn't yet. */
-  openOffers(): LearnedRecord[] { return this.list().filter(item => item.isOn && item.kind === 'offer' && item.uses === 0) }
+  openOffers(): LearnedRecord[] { return this.list().filter(item => this.active(item) && canSee(item.scope, MAIN_BOT) && item.kind === 'offer' && item.uses === 0) }
+
+  /** A decision end date is explicit when the owner gives one. Recheck inferred decisions after 90 days. */
+  private expiry(input: LearnInput, now: number): { validUntil?: number } {
+    const end = input.validUntil ?? (input.from === 'decision' ? now + 90 * DAY : undefined)
+    if (end === undefined) return {}
+    if (!isTime(end) || !Number.isSafeInteger(end) || end <= now) throw new Error('Choose a future review date.')
+    return { validUntil: end }
+  }
+
+  /** A tool failure can suggest a lesson. It cannot activate one, replace a correction, or grant permissions. */
+  propose(input: LearnInput): LearnedRecord {
+    const rule = tidy(input.rule, 400)
+    const fits = tidy(input.fits ?? '', 120)
+    const quote = tidy(input.quote ?? '', 300)
+    const sessionId = input.sessionId ?? ''
+    if (rule.length < 3 || quote.length < 3 || !sessionId || !keywords(fits).size) throw new Error('Include the failed step and a specific kind of task.')
+    const scope = toScope(input.scope ?? privateTo(helperOfChat(sessionId)))
+    if (!scope.startsWith('private:')) throw new Error('Lessons need one bot.')
+    this.check('rule', [rule, fits, quote].join('\n'))
+    const same = this.list(-1).find(item => item.scope === scope && isLike(item, { rule, fits }, 0.75))
+    if (same) return same
+    const id = `lrn_${randomBytes(4).toString('hex')}`
+    this.write(id, { rule, fits, quote, sessionId, scope, isOn: false, kind: 'rule', from: 'mistake', trial: 'proposal' }, { by: 'nyx', chat: sessionId })
+    return this.need(id)
+  }
+
+  /** Owners choose both examples. Never store examples, call a model or execute tools in this check. */
+  evaluate(id: string, revision: number, positive: string, negative: string): { matchesTask: boolean, excludesOther: boolean } {
+    const item = this.need(id)
+    if (!item.trial || item.trial === 'declined' || this.revision(id) !== revision) throw new Error('Review the latest version in Memory.')
+    if (!positive.trim() || !negative.trim() || positive.length > 1000 || negative.length > 1000) throw new Error('Supply two short examples.')
+    return { matchesTask: matches(item, positive), excludesOther: !matches(item, negative) }
+  }
+
+  /** Only the authenticated owner route has this control. Each change creates a distinct auditable version. */
+  review(id: string, revision: number, action: 'try' | 'discard' | 'keep' | 'renew', positive = '', negative = ''): LearnedRecord {
+    return this.files.at(() => {
+      this.files.notice(id)
+      const item = this.need(id)
+      if (this.revision(id) !== revision) throw new Error('Review the latest version in Memory.')
+      const now = Date.now()
+      const state = stateOf(item)
+      const owner = { by: 'owner' as const }
+      if (action === 'renew' && !item.trial && item.validUntil !== undefined && item.validUntil <= now) {
+        this.write(id, { ...state, isOn: true, validUntil: now + 90 * DAY }, owner)
+      } else if (action === 'try' && item.scope.startsWith('private:') && (item.trial === 'proposal' || item.trial === 'review' || (item.trial === 'armed' && (item.validUntil ?? 0) <= now))) {
+        const test = this.evaluate(id, revision, positive, negative)
+        if (!test.matchesTask || !test.excludesOther) throw new Error('Check both examples before starting a trial.')
+        this.write(id, { ...state, isOn: false, trial: 'armed', validUntil: now + 7 * DAY }, owner)
+      } else if (action === 'discard' && item.trial && item.trial !== 'declined') {
+        this.write(id, { ...state, isOn: false, trial: 'declined' }, owner)
+      } else if (action === 'keep' && item.trial === 'review' && (item.validUntil ?? 0) > now) {
+        const { trial: _trial, ...permanent } = state
+        this.write(id, { ...permanent, isOn: true, validUntil: now + 90 * DAY }, owner)
+      } else throw new Error('Review the latest version in Memory.')
+      return this.need(id)
+    })
+  }
+
+  /** Consume before presenting the lesson. A crash can lose the turn but never grants a second use. */
+  claimTrial(message: string, bot: string, chat: string): (() => string) | undefined {
+    const scope = privateTo(bot)
+    const eligible = this.db.prepare(`SELECT ${COLUMNS} FROM learned WHERE scope = ? AND trial = 'armed' AND valid_until > ? ORDER BY updated_at DESC, rowid DESC`).all(scope, Date.now()) as unknown as Row[]
+    const item = eligible.map(rowOf).find(one => matches(one, message))
+    if (!item) return undefined
+    const revision = this.revision(item.id)
+    return this.files.at(() => {
+      this.files.notice(item.id)
+      if (this.revision(item.id) !== revision || (item.validUntil ?? 0) <= Date.now()) return undefined
+      this.write(item.id, { ...stateOf(item), isOn: false, trial: 'review' }, { by: 'nyx', chat })
+      this.noteUse([item.id])
+      const consumed = this.revision(item.id)
+      return () => this.revision(item.id) === consumed && (item.validUntil ?? 0) > Date.now() ? item.rule : ''
+    })
+  }
 
   /** Keep something. The same rule in other words takes the place of the one before. */
   keep(input: LearnInput, by: Change = HERS): LearnResult {
     const now = Date.now()
-    const next = { kind: input.kind ?? 'rule', rule: tidy(input.rule, 400), quote: tidy(input.quote ?? '', 300), fits: tidy(input.fits ?? '', 120), sessionId: input.sessionId ?? '', scope: input.scope ?? 'shared' }
+    const next = { kind: input.kind ?? 'rule', rule: tidy(input.rule, 400), quote: tidy(input.quote ?? '', 300), fits: tidy(input.fits ?? '', 120), sessionId: input.sessionId ?? '', scope: input.scope === undefined ? privateTo(helperOfChat(input.sessionId ?? '')) : toScope(input.scope) }
     if (next.rule.length < 3) throw new Error('Enter the task for Nyx.')
     this.check('rule', `${next.rule}\n${next.fits}\n${next.quote}`)
-    const all = this.list().filter(item => item.kind === next.kind && item.scope === next.scope)
+    const validUntil = this.expiry(input, now)
+    const sameScope = this.list(-1).filter(item => item.kind === next.kind && item.scope === next.scope)
+    const pending = sameScope.find(item => item.trial && isLike(item, next, 0.75))
+    if (pending && by.by !== 'owner') return { record: pending, outcome: 'taken-back' }
+    const all = sameScope.filter(item => !item.trial)
     const refused = THEIR_WORD.has(input.from) ? undefined : all.find(item => !item.isOn && isLike(item, next, 0.6))
     if (refused !== undefined) return { record: refused, outcome: 'taken-back' }
     const same = all.find(item => isLike(item, next, 0.75))
     const id = same?.id ?? `lrn_${randomBytes(4).toString('hex')}`
-    this.write(id, { ...next, from: input.from, isOn: true }, { ...by, chat: by.chat ?? next.sessionId }, { created: now, updated: now })
+    this.write(id, { ...next, from: input.from, isOn: true, ...validUntil }, { ...by, chat: by.chat ?? next.sessionId }, { created: now, updated: now })
     return { record: this.need(id), outcome: same === undefined ? 'new' : 'changed' }
   }
 
   /** Another wording for a rule, with the words that show it. */
   change(id: string, input: LearnInput, by: Change = HERS): LearnedRecord {
     const old = this.need(id)
+    if (old.trial || (by.by !== 'owner' && !this.active(old))) throw new Error('Review this lesson in Memory first.')
     const rule = tidy(input.rule, 400)
     if (rule.length < 3) throw new Error('Enter the task for Nyx.')
     this.check('rule', `${rule}\n${input.fits ?? ''}\n${input.quote ?? ''}`)
-    this.write(id, { ...stateOf(old), rule, from: input.from, quote: tidy(input.quote ?? '', 300), fits: tidy(input.fits ?? '', 120), isOn: true }, by)
+    const provenance = by.by === 'nyx' && input.sessionId ? { sessionId: input.sessionId } : {}
+    const validUntil = input.validUntil === undefined && input.from === old.from ? {} : this.expiry(input, Date.now())
+    this.write(id, { ...stateOf(old), ...provenance, ...validUntil, rule, from: input.from, quote: tidy(input.quote ?? '', 300), fits: tidy(input.fits ?? '', 120), isOn: true }, by)
     return this.need(id)
   }
 
   /** The owner takes a rule back, or wants it again. */
   switch(id: string, isOn: boolean, by: Change = HERS): boolean {
     const old = this.get(id)
+    if (old?.trial || (isOn && old?.validUntil !== undefined && old.validUntil <= Date.now())) throw new Error('Review this lesson in Memory first.')
     // It keeps its place in the list, so the owner finds it where it was.
     if (old !== undefined) this.write(id, { ...stateOf(old), isOn }, by, { created: old.createdAt, updated: old.updatedAt })
     return old !== undefined
@@ -176,11 +292,13 @@ export class LearnedStore implements Shelf<LearnedState> {
   /** What a rule was before, the newest first. */
   earlier(id: string): Version<LearnedState>[] { return this.versions.earlier(id, this.stateNow(id)) }
   /** One that was taken back is only for the owner to want again, because she took it back for them. */
-  isHersToTakeBack(id: string, n: number): boolean { return this.get(id)?.isOn === true && this.versions.isHersToTakeBack(id, n, this.stateNow(id)) }
+  isHersToTakeBack(id: string, n: number): boolean { return this.active(this.get(id)) && this.versions.isHersToTakeBack(id, n, this.stateNow(id)) }
   private stateNow(id: string): LearnedState | undefined { const now = this.get(id); return now === undefined ? undefined : stateOf(now) }
   bringBack(id: string, n: number, by: Change): LearnedRecord {
     this.need(id)
-    this.write(id, { ...this.versions.need(id, n), isOn: true }, by)
+    const prior = this.versions.need(id, n)
+    if (prior.trial || this.need(id).trial) throw new Error('A trial cannot be restored from history.')
+    this.write(id, { ...prior, isOn: true }, by)
     return this.need(id)
   }
   /** Nothing of the text of one earlier version stays. What it says now stays. */
@@ -201,8 +319,8 @@ export class LearnedStore implements Shelf<LearnedState> {
     const now = this.get(id)
     return now === undefined ? undefined : { state: stateOf({ ...now, rule: tidy(now.rule, 400), quote: tidy(now.quote, 300).trim(), fits: tidy(now.fits, 120).trim() }), created: now.createdAt, updated: now.updatedAt }
   }
-  page({ kind, rule, from, quote, fits, sessionId, isOn, scope }: LearnedState): Page {
-    return { folder: `${folderOfScope(scope ?? 'shared')}rules${isOn ? '' : '/taken-back'}`, name: rule, head: { kind: kind === 'offer' ? 'offer' : undefined, for: fits, 'learned-from': from, quote, chat: sessionId }, text: rule }
+  page({ kind, rule, from, quote, fits, sessionId, isOn, scope, trial, validUntil }: LearnedState): Page {
+    return { folder: `${folderOfScope(scope ?? 'shared')}rules${isOn ? '' : '/taken-back'}`, name: rule, head: { kind: kind === 'offer' ? 'offer' : undefined, for: fits, 'learned-from': from, quote, chat: sessionId, trial, until: showTime(validUntil) }, text: rule }
   }
   read(head: Readonly<Record<string, string>>, text: string, folder: string, before: LearnedState | undefined): LearnedState {
     const rule = tidy(text, 100_000)
@@ -212,13 +330,25 @@ export class LearnedStore implements Shelf<LearnedState> {
     const from = LEARNED_FROM.find(name => name === (head['learned-from'] ?? old?.from)) ?? 'written'
     const state = { kind: (head.kind ?? old?.kind) === 'offer' ? 'offer' as const : 'rule' as const, rule, from, quote: tidy(head.quote ?? old?.quote ?? '', 300).trim(), fits: tidy(head.for ?? old?.fits ?? '', 120).trim(), sessionId: head.chat ?? old?.sessionId ?? '', isOn: !place.rest.includes('taken-back') }
     this.check('rule', `${state.rule}\n${state.fits}\n${state.quote}`)
-    return { ...state, ...(place.scope === 'shared' ? {} : { scope: toScope(place.scope) }) }
+    const validUntil = readTime(head.until) ?? old?.validUntil
+    if (validUntil !== undefined && !isTime(validUntil)) throw new Error('Invalid validity period.')
+    const trial = head.trial ?? old?.trial
+    if (trial !== undefined && !STAGES.some(name => trial === name)) throw new Error('Invalid lesson state.')
+    return { ...state, ...(trial ? { trial: trial as Trial, isOn: false } : {}), ...(validUntil ? { validUntil } : {}), ...(place.scope === 'shared' ? {} : { scope: toScope(place.scope) }) }
   }
   line({ rule, fits }: LearnedState): string { return firstWords(fits === '' ? rule : `${rule} (for ${fits})`) }
   /** A rule is never deleted, only taken back, so that she doesn't learn it again. The same when somebody deletes its file. */
   put(id: string, state: LearnedState | undefined, change: Change, times?: Times): void {
     const now = this.get(id)
-    if (state !== undefined) this.write(id, state, change, times)
+    // A restored file can describe a trial, but only the live approval in the database can authorize it.
+    if (state && (state.trial || now?.trial)) {
+      const preserved = state.trial && state.trial === now?.trial && state.validUntil === now.validUntil
+        && state.scope === now.scope && state.rule === now.rule && state.fits === now.fits
+        && state.quote === now.quote && state.sessionId === now.sessionId && state.from === now.from
+      const trial = state.trial === 'declined' || now?.trial === 'declined' ? 'declined' : preserved ? state.trial : 'proposal'
+      this.write(id, { ...state, trial: trial ?? 'proposal', isOn: false }, change, times)
+    } else if (state !== undefined) this.write(id, state, change, times)
+    else if (now?.trial) this.write(id, { ...stateOf(now), trial: 'declined', isOn: false }, change)
     else if (now?.isOn === true) this.write(id, { ...stateOf(now), isOn: false }, change)
   }
 
@@ -228,10 +358,10 @@ export class LearnedStore implements Shelf<LearnedState> {
       this.files.notice(id)
       const before = this.get(id)
       this.db.prepare(`
-        INSERT INTO learned (id, kind, rule, learned_from, quote, fits, session_id, scope, is_on, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO learned (id, kind, rule, learned_from, quote, fits, session_id, scope, is_on, created_at, updated_at, trial, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET rule = excluded.rule, learned_from = excluded.learned_from, quote = excluded.quote, fits = excluded.fits,
-          session_id = excluded.session_id, scope = excluded.scope, is_on = excluded.is_on, updated_at = excluded.updated_at
-      `).run(id, state.kind, state.rule, state.from, state.quote, state.fits, state.sessionId, state.scope ?? 'shared', state.isOn ? 1 : 0, times.created, times.updated)
+          session_id = excluded.session_id, scope = excluded.scope, is_on = excluded.is_on, updated_at = excluded.updated_at, trial = excluded.trial, valid_until = excluded.valid_until
+      `).run(id, state.kind, state.rule, state.from, state.quote, state.fits, state.sessionId, state.scope ?? 'shared', state.isOn ? 1 : 0, times.created, times.updated, state.trial ?? '', state.validUntil ?? 0)
       this.versions.note(id, before === undefined ? undefined : stateOf(before), state, by)
       this.files.touch(id, by)
     })

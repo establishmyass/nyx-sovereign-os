@@ -214,14 +214,47 @@ nyx_get_code() {
   fi
 }
 
-# nyx_rollback <control> <prev_commit> <backup_file> <restore_data>: go back to the previous version when an update fails.
+# Pin the verified, encrypted snapshot made by the previous program. A stopped container still has data.
+nyx_checkpoint() {
+  local control="$1" volumes output directory
+  if [ "$NYX_ENGINE" = podman ]; then
+    if bash "$control" has-data; then :
+    elif [ "$?" = 1 ]; then return 0
+    else nyx_stop "Unable to check the rootless Podman volume. Update cancelled."
+    fi
+  else
+    volumes="$(docker volume ls --format '{{.Name}}')" || nyx_stop "Unable to check Docker data volumes. Update cancelled."
+    if ! grep -qx sovereign_sovereign_data <<<"$volumes"; then return 0; fi
+  fi
+  [ -n "$prev_commit" ] || nyx_stop "Cannot identify the installed revision. Update cancelled."
+  nyx_step "Making a backup first"
+  output="$(bash "$control" backup)" || nyx_stop "Cannot create the pre-update backup."
+  printf '%s\n' "$output"
+  backup_file="$(printf '%s\n' "$output" | sed -n 's/^Backup created: //p')"
+  directory="$(cd "$(dirname "$control")" && pwd -P)/backups"
+  if [[ "$backup_file" != "$directory"/sovereign-backup-*.tar.gz.age ]] ||
+     [[ "$backup_file" == *[[:cntrl:]]* ]] || [ "$(dirname "$backup_file")" != "$directory" ] ||
+     [ -L "$directory" ] || [ ! -f "$backup_file" ] || [ -L "$backup_file" ] || [ ! -s "$backup_file" ] ||
+     [ "$(stat -c %u:%a:%h -- "$backup_file")" != "$EUID:600:1" ]; then
+    nyx_stop "Missing or unsafe encrypted update snapshot. No code was changed."
+  fi
+  backup_sha="$(sha256sum <"$backup_file")" || nyx_stop "Could not verify the update snapshot."
+  backup_sha="${backup_sha%% *}"
+}
+
+# Never let older code start against partially migrated data or newer private Bot files.
 nyx_rollback() {
   local control="$1" prev_commit="$2" backup_file="$3" restore_data="$4"
   nyx_step "The new version didn't start, so going back to the previous one"
-  git -C "$NYX_DIR" reset -q --keep "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
-  if [ "$restore_data" = yes ] && [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
-    bash "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
+  if [ "$restore_data" = yes ]; then
+    if [ ! -f "$backup_file" ] || [ -L "$backup_file" ] || ! [[ "${backup_sha:-}" =~ ^[a-f0-9]{64}$ ]] ||
+       [ "$(sha256sum <"$backup_file")" != "$backup_sha  -" ]; then
+      nyx_stop "The original update snapshot is missing or changed. No older program was started."
+    fi
+    # Only the new maintenance tool knows how to isolate data created after the snapshot.
+    bash "$control" restore-update "$backup_file" "$backup_sha" || nyx_stop "Rollback stopped before switching versions. Keep both encrypted backups and check nyx logs."
   fi
+  git -C "$NYX_DIR" reset -q --keep "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
   bash "$control" build || nyx_stop "Could not rebuild the previous version."
   NYX_YES="${NYX_YES:-}" bash "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
   nyx_stop "The update failed, so Nyx returned to the previous version. Look at 'nyx logs' for why."
@@ -284,7 +317,7 @@ nyx_main() {
     # prompts in a background process group (Ubuntu LP #2150073).
     if nyx_has_terminal; then exec </dev/tty; fi
     exec sudo NYX_ENGINE="${NYX_ENGINE:-}" NO_COLOR="${NO_COLOR:-}" NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
-      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_checkpoint nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
   fi
 
   if [ -n "${NYX_DOMAIN:-}" ] && ! [[ "$NYX_DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]]; then
@@ -345,31 +378,12 @@ nyx_main() {
   # Pre-update recovery
   # Always run with bash: a lost file mode once locked servers out of their own update.
   local control="$NYX_DIR/deploy/vps/sovereignctl"
-  local prev_commit='' backup_file='' backup_out=''
+  local prev_commit='' backup_file='' backup_sha=''
   if [ "$is_new" = false ] && [ -d "$NYX_DIR/.git" ]; then
     prev_commit="$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)"
   fi
-  local need_backup=no
   if [ "$is_new" = false ]; then
-    if [ "$NYX_ENGINE" = podman ]; then
-      if bash "$control" has-data; then
-        need_backup=yes
-      elif [ "$?" != 1 ]; then
-        nyx_stop "Unable to check the rootless Podman volume. Update cancelled."
-      fi
-    elif docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
-      need_backup=yes
-    fi
-  fi
-  if [ "$need_backup" = yes ]; then
-    nyx_step "Making a backup first"
-    backup_out="$(bash "$control" backup)"
-    printf '%s\n' "$backup_out"
-    backup_file="$(printf '%s\n' "$backup_out" | sed -n 's/^Backup created: //p' | tail -n 1)"
-    if [[ "$backup_file" == "$NYX_DIR/deploy/vps/backups/"*.tar.gz ]] && [ -f "$backup_file" ] && [ ! -L "$backup_file" ]; then
-      chmod 600 -- "$backup_file"
-      nyx_say "The previous version made an unencrypted rollback copy. Store it privately after the update."
-    fi
+    nyx_checkpoint "$control"
   fi
   umask 022
   nyx_get_code

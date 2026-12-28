@@ -9,7 +9,7 @@ export interface SmtpStandin {
   close(): Promise<void>
 }
 
-export async function startSmtpStandin(options: { readonly refuse?: string } = {}): Promise<SmtpStandin> {
+export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null } = {}): Promise<SmtpStandin> {
   const mails: SmtpStandin['mails'] = []
   const signIns: string[] = []
   const sockets = new Set<Socket>()
@@ -29,7 +29,8 @@ export async function startSmtpStandin(options: { readonly refuse?: string } = {
           mails.push({ from, to, raw: rest.slice(0, end).replace(/^\.\./gm, '.') })
           rest = rest.slice(end + 5)
           data = undefined
-          say('250 Kept')
+          if (options.acceptance === null) { socket.destroy(); return }
+          say(options.acceptance ?? '250 Kept')
           continue
         }
         const end = rest.indexOf('\r\n')

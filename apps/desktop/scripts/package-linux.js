@@ -43,7 +43,10 @@ const runtime = arch === 'amd64'
   ? { cpu: 'x86_64', digest: '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d' }
   : { cpu: 'aarch64', digest: '00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444' }
 const url = 'https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-' + runtime.cpu
-const binary = execFileSync('curl', ['-fsSL', '--proto', '=https', '--proto-redir', '=https', '--retry', '3', '--max-time', '120', url], { maxBuffer: 4 * 1024 * 1024 })
+// An offline build may reuse a local runtime. The digest check applies to either source.
+const binary = process.env.NYX_APPIMAGE_RUNTIME
+  ? readFileSync(process.env.NYX_APPIMAGE_RUNTIME)
+  : execFileSync('curl', ['-fsSL', '--proto', '=https', '--proto-redir', '=https', '--retry', '3', '--max-time', '120', url], { maxBuffer: 4 * 1024 * 1024 })
 if (createHash('sha256').update(binary).digest('hex') !== runtime.digest) throw new Error('AppImage runtime checksum mismatch.')
 
 const archive = join(OUT, `nyx-desktop-${VERSION}-linux-${arch}.AppImage`)

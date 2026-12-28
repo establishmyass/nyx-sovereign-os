@@ -25,11 +25,11 @@ while [ $# -gt 0 ]; do [ "$1" != --notes-file ] || cp "$2" '${at('notes')}'; shi
 })
 afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
 
-const release = ({ macos, pqc = 'c'.repeat(64) }: { macos?: string, pqc?: string } = {}): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
+const release = ({ macos, pqc = 'c'.repeat(64), tag = 'v4.2.0' }: { macos?: string, pqc?: string, tag?: string } = {}): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
   encoding: 'utf8',
   env: {
     ...process.env, RELEASE_MACOS: macos, NYX_ANDROID_CERT_SHA256: 'a'.repeat(64), NYX_ANDROID_CLASSICAL_CERT_SHA256: 'b'.repeat(64), NYX_ANDROID_PQC_CERT_SHA256: pqc,
-    PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.2.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx',
+    PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: tag, GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx',
   },
 })
 
@@ -55,6 +55,22 @@ describe('a release', () => {
     expect(existsSync(at('files/SHA256SUMS.txt'))).toBe(false)
     const workflow = readFileSync(join(import.meta.dirname, '../../../.github/workflows/release.yml'), 'utf8')
     expect(workflow).toMatch(/sign-android\.sh verify [^\n]+\n +GITHUB_REF_NAME="\$TAG" scripts\/release\.sh --check-signers[\s\S]*git push origin/)
+  })
+
+  it('directs 4.2 owners to the new installer and resolves both QR destinations in 5.0', () => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    for (const old of DESKTOP) writeFileSync(at('files/' + old.replace('4.2.0', '5.0.0')), 'client')
+    expect(release({ tag: 'v5.0.0', macos: 'false' }).status).toBe(0)
+    const notes = readFileSync(at('notes'), 'utf8')
+    expect(notes).toContain('v5.0.0/docs/5.0.md')
+    expect(notes).toContain('new 5.0 installer')
+    expect(notes).not.toContain('nyx update')
+    const sums = readFileSync(at('files/SHA256SUMS.txt'), 'utf8')
+    expect(sums).not.toMatch(/4\.2\.0|\.dmg/)
+    writeFileSync(at('.release'), 'v5.0.0\n' + sums)
+    for (const [agent, file] of [['Android', 'nyx-android.apk'], ['Linux', 'nyx-desktop-5.0.0-linux-amd64.AppImage']] as const) {
+      expect(downloadPage(agent, at('.release'), '5.0.0').html).toContain(`/releases/download/v5.0.0/${file}"`)
+    }
   })
 
   it('lists all required clients and their checksums', () => {

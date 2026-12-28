@@ -283,7 +283,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     settings.set('lessonsMoved', true)
   }
 
-  goals.setWorker(createGoalWorker(agent, sentinel, router))
+  goals.setWorker(createGoalWorker(agent, sentinel, router, forge))
 
   /** What came with a message, as she can use it. A voice message is written down first. */
   const takeMedia = async (text: string, media: readonly ChatMedia[]): Promise<{ message: string, attachments: LlmAttachment[] }> => {

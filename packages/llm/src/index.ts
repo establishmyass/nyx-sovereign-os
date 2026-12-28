@@ -4,7 +4,7 @@
  * @module @nyx-os/llm
  */
 
-import { BaseNyxService, NyxError, type CredentialsVault, type NyxToolSchema } from '@nyx-os/kernel'
+import { BaseNyxService, NyxError, type SettingsStore, type CredentialsVault, type NyxToolSchema } from '@nyx-os/kernel'
 import {
   PROVIDER_PRESETS,
   enrichRawModelId,
@@ -16,6 +16,8 @@ import {
   type DiscoveredModelsResult,
   type ProviderStatusView,
 } from './catalog.ts'
+import { inferenceAttempt, readInferencePolicy, InferenceBlocked } from './data-policy.ts'
+export { readInferencePolicy, saveInferencePolicy, InferenceBlocked, type InferenceAttempt } from './data-policy.ts'
 import { streamAnthropic } from './drivers/anthropic.ts'
 import { streamGemini } from './drivers/gemini.ts'
 import { streamOpenAiCompatible } from './drivers/openai.ts'
@@ -492,7 +494,7 @@ export class NyxLlmService extends BaseNyxService {
         && provider.startsWith('own-')
       const open = (limits: LlmStreamRequest): AsyncIterable<LlmStreamEvent> => {
         const request = limits.maxBilledOutputTokens === undefined ? trial : { ...trial, maxBilledOutputTokens: limits.maxBilledOutputTokens }
-        return endpoint === undefined ? this.openDriverStream(request, options.apiKey) : this.callNativeDriver(endpoint, request)
+        return endpoint === undefined ? this.openDriverStream(request, options.apiKey) : this.callNativeDriver(this.protectedEndpoint(endpoint, request), request)
       }
       const stream = this.kernelRef === undefined ? open(trial)
         : await this.kernelRef.runWaterfall<LlmStreamRequest & { readonly local: boolean }, AsyncIterable<LlmStreamEvent>>('llm:trial', { ...trial, local }, async limits => open(limits))
@@ -533,21 +535,25 @@ export class NyxLlmService extends BaseNyxService {
     return this.watchProblems(req.route, this.runDriver(req, triedKey), triedKey !== undefined)
   }
 
+  private protectedEndpoint(resolved: ResolvedEndpoint, asked: LlmStreamRequest): ResolvedEndpoint {
+    const check = (url: string, send: boolean): void => {
+      const policy = readInferencePolicy(this.kernelRef?.get<SettingsStore>('settings'))
+      const attempt = inferenceAttempt(policy, url, asked)
+      if (attempt.blocked || send) this.kernelRef?.emit('llm:attempt', attempt)
+      if (attempt.blocked) throw new InferenceBlocked()
+      if (send && asked.sessionId && attempt.origin) this.kernelRef?.emit('llm:destination', { sessionId: asked.sessionId, origin: attempt.origin })
+    }
+    // Check before dispatch to a driver, then re-evaluate at the actual URL for every retry.
+    check(resolved.baseUrl, false)
+    return { ...resolved, fetchFn: (input, init) => {
+      check(input instanceof Request ? input.url : String(input), true)
+      return (resolved.fetchFn ?? fetch)(input, init)
+    } }
+  }
+
   private async* runDriver(asked: LlmStreamRequest, triedKey: string | undefined): AsyncGenerator<LlmStreamEvent, void> {
     const resolved = await this.resolveEndpoint(asked.route, asked.exactModel || asked.maxBilledOutputTokens !== undefined || triedKey !== undefined)
-    const sessionId = asked.sessionId
-    const endpoint: ResolvedEndpoint = triedKey !== undefined ? { ...resolved, apiKey: triedKey }
-      : !sessionId ? resolved : {
-        ...resolved,
-        fetchFn: (input, init) => {
-          // Only a real request counts. Keep no paths, query strings or sign-in fields.
-          const url = URL.parse(input instanceof Request ? input.url : String(input))
-          if (url && (url.protocol === 'http:' || url.protocol === 'https:')) {
-            this.kernelRef?.emit('llm:destination', { sessionId, origin: url.origin })
-          }
-          return (resolved.fetchFn ?? fetch)(input, init)
-        },
-      }
+    const endpoint = this.protectedEndpoint(triedKey === undefined ? resolved : { ...resolved, apiKey: triedKey }, asked)
     const req = { ...asked, messages: withOwnParts(asked.messages, endpoint) }
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
@@ -611,6 +617,7 @@ export class NyxLlmService extends BaseNyxService {
         yield event
       }
     } catch (error) {
+      if (error instanceof InferenceBlocked) throw error
       if (error instanceof NyxError && ['MODEL_BUDGET_EXCEEDED', 'GOAL_BUDGET_EXCEEDED', 'MODEL_PRICE_UNKNOWN'].includes(error.code)) throw error
       if (req.signal?.aborted) {
         throw error
@@ -663,6 +670,7 @@ function withoutPictures(req: LlmStreamRequest): LlmStreamRequest {
   if (!req.messages.some(message => message.attachments?.some(item => item.kind === 'image') === true)) return req
   return {
     ...req,
+    sourceKinds: [...(req.sourceKinds ?? []), 'image'],
     messages: req.messages.map((message) => {
       const pictures = message.attachments?.filter(item => item.kind === 'image').length ?? 0
       if (pictures === 0) return message

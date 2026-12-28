@@ -71,7 +71,8 @@ describe('bot conversation boundaries', () => {
       expect(await recall(main, { query }, { helperId: 'scout' })).toEqual(sessions)
       expect(await recall('app-main:sub:scout:abcd1234', { query })).toEqual(sessions)
       expect(await recall(scout, { query }, { allowedTools: new Set([ONLY_OWN_WORK, 'session_recall']) })).toEqual([scout])
-      expect(await recall(main, { query })).toEqual([main, scout, old, other, 'tg:7'].sort())
+      expect(await recall(main, { query })).toEqual([main, 'tg:7'])
+      expect(agent.searchSessions(query).map(hit => hit.sessionId).sort()).toEqual([main, scout, old, other, 'tg:7'].sort())
     }
     const first = (session: string): number => agent.listMessages(session)[0]!.id
     for (const session of [main, other, 'tg:7']) {
@@ -79,7 +80,8 @@ describe('bot conversation boundaries', () => {
       expect(await recall(main, { number: first(session), to: 999 }, { helperId: 'scout' })).toEqual([])
     }
     expect(await recall(scout, { number: first(old) })).toEqual([old])
-    expect(await recall(main, { number: first(other) })).toEqual([other])
+    expect(await recall(main, { number: first(other) })).toEqual([])
+    expect(await recall(main, { number: first(old), to: 999 })).toEqual([])
   })
 
   it.each([true, false])('keeps adjacent messages for different bots in separate turns (bot first = %s)', async botFirst => {

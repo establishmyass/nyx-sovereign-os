@@ -604,7 +604,7 @@ export class AccountBook {
   }
 
   /** Send what the owner said yes to, or what they let her send by herself. */
-  async send(payload: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void): Promise<Record<string, unknown>> {
     const account = this.mailAccount(parseRecipients(payload.from)[0]?.address)
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
@@ -625,7 +625,16 @@ export class AccountBook {
     })
     const way = this.wayOf(account)
     const who = await this.signInOf(account)
-    await way.send(account, who, { from: account.address, to: people, raw }).catch((error: unknown) => { throw wasSent(error) === 'no' || error instanceof MaybeSentError ? error : new MaybeSentError(way.name) })
+    let recorded = false
+    const accepted = (): void => {
+      if (recorded) return
+      try { onAccepted?.(); recorded = true } catch { throw new MaybeSentError(way.name) }
+    }
+    await way.send(account, who, { from: account.address, to: people, raw, onAccepted: accepted }).catch((error: unknown) => {
+      if (recorded) return
+      throw wasSent(error) === 'no' || error instanceof MaybeSentError ? error : new MaybeSentError(way.name)
+    })
+    accepted()
     // It is out now. A missing copy must not look like a failure, or it would go out twice.
     let note = ''
     if (PROVIDERS.find(item => item.id === account.provider)?.keepsSent !== true) {

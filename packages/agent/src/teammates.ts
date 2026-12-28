@@ -1,6 +1,6 @@
 /**
- * The helpers that stay. They are a family in one home: each has a private browser. They share the workspace and what is known
- * about the owner. Each has a name, a job, a face, a chat, the tools that it may use and a limit for the day.
+ * Persistent bots have their own library, memory and browser. File tools and shell commands
+ * use a shared workspace, so the default tool set deliberately leaves them out.
  * @module @nyx-os/agent/teammates
  */
 
@@ -10,6 +10,12 @@ import { openPrivateDatabase, helperOfChat } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 
 type SqlRow = Record<string, SQLOutputValue>
+
+export const DEFAULT_BOT_TOOLS = [
+  'web_search', 'web_fetch', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look',
+  'memory_remember', 'memory_recall', 'memory_learn', 'memory_supersede', 'memory_history', 'memory_profile',
+  'memory_commitment_add', 'memory_commitment_list', 'memory_commitment_done', 'memory_entity_link', 'memory_entity_graph',
+] as const
 
 export interface TeammateRecord {
   readonly id: string
@@ -47,9 +53,10 @@ function asNum(v: SQLOutputValue | undefined): number {
 function parseList(raw: string): string[] {
   try {
     const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
+    // An intentionally empty list grants every target. Corrupted data must fail closed.
+    return Array.isArray(parsed) && parsed.every(value => typeof value === 'string') ? parsed as string[] : ['(invalid)']
   } catch {
-    return []
+    return ['(invalid)']
   }
 }
 

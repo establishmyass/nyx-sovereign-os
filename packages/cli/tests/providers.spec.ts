@@ -40,6 +40,36 @@ describe('every provider, with tools, in the whole program', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('limits inference before the first byte and preserves the policy across restarts', async () => {
+    standin = await startOpenAi(() => ({ text: 'Ready' }))
+    const env = { OPENAI_BASE_URL: standin.url + '/v1', OPENAI_API_KEY: 'sk-test' }
+    await boot(env)
+    const { privacy } = await call('/api/models')
+    const policy = { restricted: true, origins: [standin.url], noAttachments: false, noToolResults: true }
+    expect(await call('/api/models/privacy', { previous: privacy, policy })).toMatchObject({ ok: true, policy })
+    expect(await call('/api/models/privacy', { previous: privacy, policy: privacy })).toMatchObject({ ok: false })
+    const denied = { route:'openai/gpt-6.3-astra', fallbackRoute: 'deepseek/deepseek-flash', messages: [{ role:'tool' as const, content:'private-fixture', toolCallId:'t' }] }
+    os.router.setDailyBudget(100)
+    await expect(os.llm.complete(denied)).rejects.toMatchObject({ code:'MODEL_PRIVACY_BLOCKED' })
+    expect(standin.asked).toHaveLength(0)
+    expect(os.router.dailySummary().heldUsd).toBe(0)
+    const view = await call('/api/models')
+    expect(view.activity).toMatchObject({ attempts:[{ blocked:true, origin:standin.url, kinds:['text','tool'] }] })
+    expect(JSON.stringify(view.activity)).not.toContain('private-fixture')
+    expect(await call('/api/models/history',{previous:false,enabled:true})).toMatchObject({ok:false})
+    expect(await call('/api/models/history',{previous:true,enabled:false})).toMatchObject({enabled:false})
+    expect(await call('/api/models/history',{clear:true})).toMatchObject({ok:true})
+    await os.shutdown()
+    await boot(env)
+    expect((await call('/api/models')).privacy).toEqual(policy)
+    await os.llm.complete({ route:denied.route, messages:[{role:'user',content:'Ready?'}] })
+    expect(standin.asked).toHaveLength(1)
+    expect(await call('/api/models/privacy', { previous:policy,policy:{...policy,origins:[]} })).toMatchObject({ ok:true })
+    await expect(os.llm.complete({ route:denied.route,messages:[{role:'user',content:'Ready?'}] })).rejects.toMatchObject({code:'MODEL_PRIVACY_BLOCKED'})
+    expect(standin.asked).toHaveLength(1)
+    expect(await call('/api/models')).toMatchObject({recordOrigins:false,activity:{attempts:[]}})
+  })
+
   it('OpenAI: saves the key in the setup, and works through a turn with tools', async () => {
     standin = await startOpenAi((body, index) => index === 0 ? { text: 'I am ready.' } : threeSteps(body, index - 1))
     await boot({ OPENAI_BASE_URL: `${standin.url}/v1` })

@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto'
 import type { AgentChatEvent, GoalStep, GoalWorker, NyxAgentService } from '@nyx-os/agent'
+import type { NyxForgeService } from '@nyx-os/forge'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
 
@@ -13,12 +14,17 @@ import type { NyxSentinelService } from '@nyx-os/sentinel'
 export const ONLY_READ: ReadonlySet<string> = new Set(['fs_read', 'fs_list', 'fs_search', 'web_fetch', 'data_query', 'library_look', 'memory_recall', 'mail_search', 'mail_read', 'calendar_look', 'draft_list'])
 /** The kind of work that the owner chose a model for. */
 const ROLE = 'coder'
+const JOURNALED = new Set(['mail_draft', 'connector_execute', 'draft_decide'])
 
-export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelService, router: NyxRouterService): GoalWorker => ({
+export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelService, router: NyxRouterService, forge: NyxForgeService): GoalWorker => ({
   // A turn that begins while she shuts down would only be cut off.
   isReady: () => !agent.isStopping && !router.isUsedUpFor(ROLE),
 
-  async inspect(path) {
+  async inspect(path, goal) {
+    if (goal.helper) {
+      const bot = agent.listTeammates().find(item => item.id === goal.helper)
+      if (!bot || (bot.allowedTools.length > 0 && !bot.allowedTools.includes('fs_read'))) return undefined
+    }
     const file = await agent.openFile(path)
     if (file === undefined) return undefined
     try {
@@ -39,13 +45,15 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
   async turn({ goalId, sessionId, message, words, about, maxSteps, onlyReads, isRepair, helper, tools, signal, onStep }) {
     sentinel.startMarked(`project:${goalId}`, sessionId, words)
     const onEvent = (event: AgentChatEvent): void => {
-      if (event.type === 'tool-end') onStep({ tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok })
+      if (event.type !== 'tool-end') return
+      const unknownDelivery = JOURNALED.has(event.call.name) && forge.unresolvedDelivery(sessionId)
+      onStep({ tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok, unknownDelivery })
     }
     // The end of a turn has to be said, whatever else is allowed.
     const limit = tools === undefined ? undefined : new Set([...tools, 'goal_update'])
     const allowedTools = !onlyReads ? limit : limit === undefined ? ONLY_READ : new Set([...ONLY_READ].filter(name => limit.has(name)))
     try {
-      const { text, saidNothing } = await agent.chat({ sessionId, ...(helper === undefined ? { role: ROLE } : { teammateId: helper }), work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', about, message, actor: 'goal', maxSteps, signal, onEvent, ...(allowedTools === undefined ? {} : { allowedTools }) })
+      const { text, saidNothing } = await agent.chat({ sessionId, ...(helper === undefined ? { role: ROLE } : { teammateId: helper }), work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', about, message, actor: 'goal', maxSteps, signal, onEvent, ...(allowedTools === undefined ? {} : { allowedTools, exactTools: tools !== undefined }) })
       return saidNothing === true ? '' : text
     } finally {
       // What the turn brought back stands in the next ones.
@@ -65,18 +73,41 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
 
   tell: ({ id, chat, helper }, words) => agent.tellInChat(chat, words, { fromWork: id, helperId: helper, marks: `project:${id}` }),
 
+  async reconcile(goal, sessionId, { callId, tool }, signal) {
+    if (!callId || !sessionId.startsWith(`goal:${goal.id}:turn:`) || !JOURNALED.has(tool)) return undefined
+    const allowProbe = goal.helper === '' && (!goal.tools || goal.tools.split(',').includes(tool))
+    const proof = await forge.checkDelivery({ sessionId, callId, tool }, signal, allowProbe)
+    return proof === 'mail-accepted' ? 'accepted' : proof === 'gmail-sent' ? 'sent' : proof === 'calendar-confirmed' ? 'confirmed' : undefined
+  },
+
   takeUp(goalId, sessionId) {
     // A power cut left no time for this at the end of that turn.
     sentinel.passMarks(sessionId, `project:${goalId}`)
-    const messages = agent.listMessages(sessionId, 200)
-    const answers = new Map(messages.flatMap(({ toolCallId, content }) => toolCallId === undefined ? [] : [[toolCallId, content] as const]))
-    return messages.flatMap(message => message.toolCalls).map(({ id, name, arguments: input }): GoalStep => {
-      const output = answers.get(id)
-      const uncertain = output === undefined || output.startsWith('Nyx restarted while this step was running.')
-      // Reads and local bookkeeping can be picked up. Other interrupted tools, including new
-      // connectors and shell commands, may already have caused an external side effect.
-      const unknownDelivery = uncertain && !ONLY_READ.has(name) && !['fs_write', 'fs_edit', 'goal_update', 'tool_search', 'context_fold'].includes(name)
-      return { tool: name, input: JSON.stringify(input), output: output ?? 'Cut off while it ran. It may or may not have worked.', ok: !uncertain, unknownDelivery }
-    })
+    let page = agent.listMessages(sessionId, 1000)
+    const messages = [...page]
+    while (page.length === 1000 && page[0]) {
+      page = agent.listMessages(sessionId, 1000, page[0].id)
+      messages.unshift(...page)
+    }
+    // A provider can reuse its call ids across rounds. Never borrow an earlier answer for a later send.
+    const steps: GoalStep[] = []
+    for (const [at, row] of messages.entries()) {
+      if (row.role !== 'assistant' || !row.toolCalls.length) continue
+      let next = at + 1
+      while (next < messages.length && messages[next]?.role === 'tool') next++
+      const results = messages.slice(at + 1, next)
+      for (const [index, { id, name, arguments: input }] of row.toolCalls.entries()) {
+        const callId = `${row.id}:${index}`
+        const matches = results.filter(result => result.role === 'tool' && result.toolCallId === id && result.toolName === name)
+        const unresolved = JOURNALED.has(name) && forge.unresolvedDelivery(sessionId, callId)
+        const output = !unresolved && matches.length === 1 && row.toolCalls.filter(call => call.id === id).length === 1 ? matches[0]?.content : undefined
+        const uncertain = output === undefined || output.startsWith('Nyx restarted while this step was running.') || output.startsWith('[Not done yet]')
+        // Reads and local bookkeeping can be picked up. Other interrupted tools, including new
+        // connectors and shell commands, may already have caused an external side effect.
+        const unknownDelivery = uncertain && !ONLY_READ.has(name) && !['fs_write', 'fs_edit', 'goal_update', 'tool_search', 'context_fold'].includes(name)
+        steps.push({ tool: name, callId, input: JSON.stringify(input), output: output ?? 'Cut off while it ran. It may or may not have worked.', ok: !uncertain, unknownDelivery })
+      }
+    }
+    return steps
   },
 })

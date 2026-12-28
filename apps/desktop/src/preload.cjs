@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('nyxDesktop', {
   /** @returns {Promise<{ version: string, server: string, shortcut: string, shortcutWorks: boolean, openAtLogin: boolean }>} */
   settings: () => ipcRenderer.invoke('nyx:settings'),
+  openInBrowser: () => ipcRenderer.invoke('nyx:voice-browser'),
   /** @param {{ shortcut?: string, openAtLogin?: boolean }} patch */
   change: patch => ipcRenderer.invoke('nyx:change', patch),
   /** @param {{ title: string, body: string, url: string }} alert */
@@ -25,3 +26,4 @@ contextBridge.exposeInMainWorld('nyxDesktop', {
 
 // The page hears that the window was opened, so that the owner can write at once.
 ipcRenderer.on('nyx:shown', () => { window.dispatchEvent(new Event('nyx:shown')) })
+ipcRenderer.on('nyx:hidden', () => { window.dispatchEvent(new Event('nyx:hidden')) })

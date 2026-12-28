@@ -93,7 +93,7 @@ export class NyxGoalsService extends BaseNyxService {
     clearInterval(this.timer)
     this.timer = undefined
     while (this.disposers.length > 0) this.disposers.pop()?.()
-    if (this.kept !== undefined) this.kept.work.isStopping = true
+    this.kept?.work.stop()
     this.kept?.store.close()
     this.kept = undefined
     super.stop()
@@ -175,6 +175,7 @@ export class NyxGoalsService extends BaseNyxService {
   get(id: string): Goal | undefined { return this.on.store.get(id) }
   need(id: string): Goal { return this.on.store.need(id) }
   list(): Goal[] { return this.on.store.list() }
+  completed(words: string, bot: string | undefined, offset: number): Goal[] { return this.on.store.completed(words, bot, offset) }
   previousReceipts(id: string): PreviousGoalReceipt[] { return this.on.store.previousReceipts(id) }
   events(id: string, limit?: number): GoalEvent[] { return this.on.store.events(id, limit) }
   isWorkingOn(id: string): boolean { return this.on.work.isWorkingOn(id) }

@@ -1,5 +1,6 @@
 /** The Chat screen. */
 
+import { takeTransfer } from './transfer.js'
 import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
 import { botPanel } from './bot-panel.js'
 import { chatDetails } from './chat-details.js'
@@ -703,7 +704,11 @@ export function chatScreen() {
   requestAnimationFrame(resize)
   const submitId = `nyx.submit.${sessionId}`
   const submit = sessionStorage.getItem(submitId)
-  if (submit) {
+  const transfer = takeTransfer(sessionId)
+  if (transfer && !archived) {
+    sessionStorage.removeItem(submitId)
+    void addFiles([transfer])
+  } else if (submit) {
     sessionStorage.removeItem(submitId)
     void send(submit)
   } else if (matchMedia('(pointer: fine)').matches) queueMicrotask(() => input.focus())

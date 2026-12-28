@@ -108,12 +108,16 @@ server_backup() (
 )
 
 server_restore() (
-  local archive="$1" snapshot
+  local archive="$1" snapshot pinned="${2:-}" workspace=()
   recovery_directory
   snapshot="$(mktemp "$BACKUP_DIR/.restore-XXXXXX")"
   trap 'rm -f -- "$snapshot"' EXIT
   # Check exactly the bytes that will be used. Keep ciphertext encrypted throughout staging.
   cp --reflink=auto -- "$archive" "$snapshot"
+  if [ -n "$pinned" ]; then
+    [ "$(sha256sum <"$snapshot")" = "$pinned  -" ] || { echo "Update snapshot changed." >&2; return 1; }
+    workspace=(-v sovereign_workspace:/files)
+  fi
   if [[ "$archive" == *.age ]]; then
     recovery_identity restore
     age -d -i "$recovery_key" <"$snapshot" >/dev/null
@@ -130,8 +134,8 @@ server_restore() (
   # The key, filename and neighbouring files never enter Docker. Extract to a fresh directory
   # on the same volume first. A bad archive or a full disk leaves the current installation intact.
   read_archive | engine run --rm -i --network none --read-only \
-    -v sovereign_sovereign_data:/data/sovereign "$RECOVERY_IMAGE" bash -eu -c '
-      cd /data/sovereign
+    -v sovereign_sovereign_data:/data/sovereign "${workspace[@]}" "$RECOVERY_IMAGE" bash -eu -c '
+      cd "$2"
       stage=$(mktemp -d .restore-XXXXXX)
       trap "rm -rf -- $stage" EXIT
       tar -xzf - -C "$stage"
@@ -142,13 +146,31 @@ server_restore() (
       mkdir "$stage/original"
       # From here an interrupted move must leave the old files available to the operator.
       trap - EXIT
+      if [ "$1" = rollback ]; then
+        # The normal manual import keeps an earlier workspace alongside the restored files.
+        # On rollback that would expose newer private files to an older program. An encrypted
+        # copy already exists. Keep both trees in staging until this entire move succeeds.
+        files="$3"
+        test -d "$files"
+        test ! -L "$files"
+        prior="$stage/sovereign/workspace"
+        test ! -L "$prior"
+        if [ -e "$prior" ]; then test -d "$prior"; fi
+        mkdir "$stage/newer-workspace"
+        for file in "$files/"*; do mv -T -- "$file" "$stage/newer-workspace/${file##*/}"; done
+        if [ -d "$prior" ]; then
+          for file in "$prior/"*; do mv -T -- "$file" "$files/${file##*/}"; done
+          rmdir "$prior"
+        fi
+        chown -Rh 10003:10003 "$files"
+      fi
       for file in *; do
         if [ "$file" != "$stage" ]; then mv -T -- "$file" "$stage/original/$file"; fi
       done
       for file in "$stage/sovereign/"*; do mv -T -- "$file" "${file##*/}"; done
       chown 10001:10001 .
       chmod --reference="$stage/sovereign" .
-      rm -rf -- "$stage"'
+      rm -rf -- "$stage"' restore "${pinned:+rollback}" /data/sovereign /files
   compose run --rm --no-deps -T sovereign node "$NYX_BIN" auth close-first-install </dev/null
   echo "Restored backup from $archive. Start Nyx with: $ME start"
 )

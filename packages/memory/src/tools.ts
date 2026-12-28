@@ -6,17 +6,17 @@
  * @module @nyx-os/memory/tools
  */
 
-import { defineTool, type NyxKernel, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { defineTool, helperOfChat, type NyxKernel, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { NyxMemoryService } from './index.ts'
 import { MemoryValidationError } from './errors.ts'
 import { AVATAR_ACCESSORIES, AVATAR_COLORS, AVATAR_SHAPES } from './persona.ts'
-import { MAIN_BOT, toScope, type MemoryScope } from './scopes.ts'
+import { MAIN_BOT, privateTo, toScope, type MemoryScope } from './scopes.ts'
 import type { BotAvatarPatch, CommitmentStatus, MemoryCategory, MemoryRecord, MemoryTrustTier, MemoryUpsertInput } from './types.ts'
 
 const CATEGORIES = ['identity', 'preference', 'goal', 'relationship', 'project', 'routine', 'episodic', 'knowledge'] as const
 const TRUST_HINT = '`owner-verified` if the owner told you, `external-untrusted` if it comes from a page, mail or file. Without it, it counts as your own conclusion.'
 const TRUST_TIERS = ['owner-verified', 'agent-inferred', 'external-untrusted'] as const
-const ONLY_FOR = 'Who may know it, when it isn\'t for everybody in the family: "me", or the ids of helpers with commas between them.'
+const ONLY_FOR = 'Private to this bot by default. Use "me" for yourself or comma-separated bot IDs only if the owner asks to share.'
 
 /** The helpers, as far as memory has to do with them. */
 interface Crew {
@@ -27,7 +27,7 @@ interface Crew {
 type Args = Readonly<Record<string, unknown>>
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 /** Whose tool call this is: hers, or the one of a helper. */
-const botOf = ({ helperId }: Pick<NyxToolCallContext, 'helperId'>): string => helperId ?? MAIN_BOT
+const botOf = (ctx?: Pick<NyxToolCallContext, 'helperId' | 'sessionId'>): string => ctx?.helperId ?? helperOfChat(ctx?.sessionId ?? '') ?? MAIN_BOT
 
 export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxTool[] {
   const crew = (): Crew | undefined => kernel.get<Crew>('agent')
@@ -47,8 +47,14 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
     return toScope(`team:${[...new Set(bot === MAIN_BOT ? ids : [bot, ...ids])].join('+')}`)
   }
 
+  const sharing = (args: Args, helperId?: string): string | undefined => {
+    const scope = scopeFor(args.onlyFor, helperId ?? MAIN_BOT)
+    if (scope === undefined || scope === privateTo(helperId)) return undefined
+    return `Share this memory with ${scope.split(':')[1]?.split('+').join(', ')}? ${words(args.content)}`
+  }
+
   const inputOf = (args: Args, ctx: NyxToolCallContext): MemoryUpsertInput => {
-    const scope = scopeFor(args.onlyFor, botOf(ctx))
+    const scope = scopeFor(args.onlyFor, botOf(ctx)) ?? privateTo(botOf(ctx))
     return {
       ...(words(args.key) === '' ? {} : { key: words(args.key) }),
       category: (args.category as MemoryCategory | undefined) ?? 'knowledge',
@@ -58,7 +64,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
       pinned: args.pinned === true,
       trustTier: memory.trustOf(args, ctx.sessionId),
       source: 'agent',
-      ...(scope === undefined ? {} : { scope }),
+      scope,
     }
   }
 
@@ -84,7 +90,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         pinned: { type: 'boolean', description: 'Only for what matters in nearly every conversation, such as the owner\'s name.' },
         onlyFor: { type: 'string', description: ONLY_FOR },
         trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
-        dueAt: { type: 'integer', description: 'For a promise, in milliseconds since 1970. From 12 hours before, every chat reminds you of it.' },
+        dueAt: { type: 'integer', description: 'For a promise, in milliseconds since 1970. From 12 hours before, your own chats remind you of it.' },
         from: { type: 'string', description: 'For a relation, such as Anna.' },
         relation: { type: 'string', description: 'Such as "sister of".' },
         to: { type: 'string', description: 'Such as Ben.' },
@@ -95,7 +101,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         return typeof replaces === 'string' && replaces.trim() !== '' ? { name: 'memory_supersede', args: { ...rest, content, oldIdOrKey: replaces } } : undefined
       },
       // The same key again takes the place of what stood there.
-      needsYes: (args, about) => memory.whyAskToLose(words(args.key), String(args.content ?? ''), about?.sessionId ?? ''),
+      needsYes: (args, about) => sharing(args, botOf(about)) ?? memory.whyAskToLose(words(args.key), String(args.content ?? ''), about?.sessionId ?? '', botOf(about)),
       execute: async (args, ctx) => saved(memory.remember(inputOf(args, ctx), { by: 'nyx', chat: ctx.sessionId }), botOf(ctx)),
     }),
     defineTool({
@@ -111,7 +117,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         onlyFor: { type: 'string', description: ONLY_FOR },
         trustTier: { type: 'string', enum: TRUST_TIERS, description: TRUST_HINT },
       },
-      needsYes: (args, about) => memory.whyAskToLose(words(args.oldIdOrKey), String(args.content ?? ''), about?.sessionId ?? '') ?? memory.whyAskToLose(words(args.key), String(args.content ?? ''), about?.sessionId ?? ''),
+      needsYes: (args, about) => sharing(args, botOf(about)) ?? memory.whyAskToLose(words(args.oldIdOrKey), String(args.content ?? ''), about?.sessionId ?? '', botOf(about)) ?? memory.whyAskToLose(words(args.key), String(args.content ?? ''), about?.sessionId ?? '', botOf(about)),
       execute: (args, ctx) => memory.supersedeMemory(String(args.oldIdOrKey), inputOf(args, ctx), { by: 'nyx', chat: ctx.sessionId }, botOf(ctx)),
     }),
     defineTool({
@@ -163,7 +169,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         if (isKeptPromise === true) return { name: 'memory_commitment_done', args: { id: idOrKey } }
         return from !== undefined && relation !== undefined && to !== undefined ? { name: 'memory_entity_invalidate', args: { fromName: from, relation, toName: to } } : undefined
       },
-      needsYes: (args, about) => memory.whyAskToLose(words(args.idOrKey), undefined, about?.sessionId ?? ''),
+      needsYes: (args, about) => memory.whyAskToLose(words(args.idOrKey), undefined, about?.sessionId ?? '', botOf(about)),
       execute: (args, ctx) => memory.forget(String(args.idOrKey), { by: 'nyx', chat: ctx.sessionId }, botOf(ctx))
         ? { deleted: true, note: 'You don\'t see it any more. The owner can bring it back for 30 days in the app under Memory, or delete it there for good.' }
         : { deleted: false },
@@ -175,8 +181,8 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         id: { type: 'string', description: 'The memory (mem_…) or the rule (lrn_…). Without it, your latest changes.' },
         version: { type: 'integer', description: 'To take back what you did since then: the version that should count again.' },
       },
-      describe: ({ id, version }) => {
-        const wanted = version === undefined ? undefined : memory.wayBack(words(id)).find(({ n }) => n === version)
+      describe: ({ id, version }, about) => {
+        const wanted = version === undefined ? undefined : memory.wayBack(words(id), botOf(about)).find(({ n }) => n === version)
         return wanted === undefined ? undefined : `Bring this back: ${wanted.text}`
       },
       execute: (args, ctx) => memory.herHistory(words(args.id), typeof args.version === 'number' ? args.version : undefined, ctx.sessionId, botOf(ctx)),
@@ -192,8 +198,9 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
       name: 'memory_commitment_add',
       behind: 'memory_remember',
       description: 'Note a promise or something to follow up on, without an alarm. For something that should happen at a time, use schedule_manage.',
-      parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer', description: 'In milliseconds since 1970. From 12 hours before, every chat reminds you of it.' } },
-      execute: args => memory.addCommitment({
+      parameters: { title: { type: 'string', required: true }, note: { type: 'string' }, dueAt: { type: 'integer', description: 'In milliseconds since 1970. From 12 hours before, your own chats remind you of it.' } },
+      execute: (args, ctx) => memory.addCommitment({
+        scope: privateTo(botOf(ctx)),
         title: String(args.title ?? ''),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
         ...(typeof args.dueAt === 'number' ? { dueAt: args.dueAt } : {}),
@@ -204,14 +211,14 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
       behind: 'memory_forget',
       description: 'Mark a promise as kept.',
       parameters: { id: { type: 'string', required: true, description: 'From memory_recall, with where: promises.' } },
-      execute: args => ({ updated: memory.completeCommitment(String(args.id)) }),
+      execute: (args, ctx) => ({ updated: memory.completeCommitment(String(args.id), 'nyx', botOf(ctx)) }),
     }),
     defineTool({
       name: 'memory_commitment_list',
       behind: 'memory_recall',
       description: 'List open or kept promises.',
       parameters: { status: { type: 'string', enum: ['open', 'done'] } },
-      execute: args => memory.listCommitments(args.status as CommitmentStatus | undefined),
+      execute: (args, ctx) => memory.listCommitments(args.status as CommitmentStatus | undefined, botOf(ctx)),
     }),
     defineTool({
       name: 'persona_tune',
@@ -255,7 +262,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         toName: { type: 'string', required: true, description: 'Such as Ben.' },
         note: { type: 'string' },
       },
-      execute: args => memory.linkEntities(words(args.fromName), words(args.relation), words(args.toName), words(args.note)),
+      execute: (args, ctx) => memory.linkEntities(words(args.fromName), words(args.relation), words(args.toName), words(args.note), undefined, privateTo(botOf(ctx))),
     }),
     defineTool({
       name: 'memory_entity_invalidate',
@@ -266,7 +273,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         relation: { type: 'string', required: true },
         toName: { type: 'string', required: true },
       },
-      execute: args => ({ invalidated: memory.invalidateEntityRelation(words(args.fromName), words(args.relation), words(args.toName)) }),
+      execute: (args, ctx) => ({ invalidated: memory.invalidateEntityRelation(words(args.fromName), words(args.relation), words(args.toName), undefined, privateTo(botOf(ctx))) }),
     }),
     defineTool({
       name: 'memory_entity_graph',
@@ -276,7 +283,7 @@ export function memoryTools(memory: NyxMemoryService, kernel: NyxKernel): NyxToo
         entityName: { type: 'string', required: true },
         includeHistorical: { type: 'boolean', description: 'Also what is over.' },
       },
-      execute: args => memory.getEntityGraph(String(args.entityName), args.includeHistorical === true) ?? null,
+      execute: (args, ctx) => memory.getEntityGraph(String(args.entityName), args.includeHistorical === true, botOf(ctx)) ?? null,
     }),
   ] as NyxTool[]
 }

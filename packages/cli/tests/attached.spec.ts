@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -55,6 +55,30 @@ describe('files that the owner attaches', () => {
     expect(question?.detail).not.toContain(key)
     os.sentinel.decidePending(question?.code ?? '', 'approve')
     expect((await step).output).toContain('40')
+  })
+
+  it('upgrades received files, preserves retention and prevents cross-session substitutions', async () => {
+    await boot([])
+    const storage = join(folder, 'old-files')
+    const old = new ReceivedFiles(storage)
+    old.keep('a', 'personal.csv', Buffer.from(TABLE))
+    const first = readdirSync(storage)[0] as string
+    old.keep('b', 'photo.png', PHOTO)
+    const second = readdirSync(storage).find(name => name !== first) as string
+    const before = Date.now() - 86_400_000
+    utimesSync(join(storage, first), new Date(before), new Date(before))
+    const secure = new ReceivedFiles(storage, os.vault)
+    expect(secure.list('a')).toEqual([{ name: 'personal.csv', size: Buffer.byteLength(TABLE), number: 1 }])
+    expect(secure.read('a', 1).toString()).toBe(TABLE)
+    expect(secure.read('b', 1)).toEqual(PHOTO)
+    const path = join(storage, first)
+    expect(readdirSync(path).sort()).toEqual(['1.meta', '1.sealed'])
+    expect(Math.abs(statSync(path).mtimeMs - before)).toBeLessThan(2)
+    expect(readFileSync(join(path, '1.meta'), 'utf8')).not.toContain('personal.csv')
+    writeFileSync(join(path, '1.sealed'), readFileSync(join(storage, second, '1.sealed')))
+    expect(() => secure.read('a', 1)).toThrow(/authenticate/)
+    writeFileSync(join(path, '1.meta'), readFileSync(join(storage, second, '1.meta')))
+    expect(() => secure.list('a')).toThrow(/authenticate/)
   })
 
   it('get into the workspace as they are, when she wants to work on them', async () => {

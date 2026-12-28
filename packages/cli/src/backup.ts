@@ -9,10 +9,11 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt, scryptSync } from 'node:crypto'
 import { chmodSync, chownSync, closeSync, constants, copyFileSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, statfsSync, writeFileSync, writeSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Readable, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { createGunzip, createGzip, gunzipSync } from 'node:zlib'
-import { openPrivateDatabase, openVault, vaultKeyFrom } from '@nyx-os/kernel'
+import { CredentialsVault, openPrivateDatabase, openVault, vaultKeyFrom } from '@nyx-os/kernel'
 import { openWorkspace, type WorkspaceAddress } from '@nyx-os/workspace'
 
 const FORMAT = 'nyx-backup-v3'
@@ -20,6 +21,8 @@ const PREVIOUS = 'nyx-backup-v2'
 const MAX_FILES = 1_000_000
 const MAX_UNPACKED = 256 * 1024 ** 3
 const MAX_LEGACY_JSON = 512 * 1024 ** 2
+// A library page has at most 2 million UTF-16 units, plus its tag, nonce and base64url expansion.
+const MAX_SEALED_PAGE = 8 * 1024 ** 2
 
 // Work factors are fixed by the format, never supplied by the file.
 function backupKey(secret: string, salt: Buffer, modern: boolean): Promise<Buffer> {
@@ -31,7 +34,8 @@ function backupKey(secret: string, salt: Buffer, modern: boolean): Promise<Buffe
 
 const TAG_BYTES = 16
 /** These belong together, so a restore never leaves an old one beside new ones. */
-const TOGETHER = ['vault.enc.json', 'state', 'memory', 'skills', 'artifacts']
+// Expiring chat uploads are excluded from long-term archives. Never inherit another installation's uploads.
+const TOGETHER = ['vault.enc.json', 'state', 'memory', 'skills', 'artifacts', 'received']
 /** Keys from before a restore. Backups and sealed values from back then still open with them. */
 const OLD_KEYS = '.old-keys'
 const WRONG = 'This backup doesn\'t open. The passphrase is wrong, or the file is damaged. Nothing was changed.'
@@ -56,12 +60,13 @@ function checkFile(path: string): void {
   if (!info.isFile() || info.nlink !== 1) throw unsafeEntry()
 }
 
-function readPrivate(path: string): Buffer {
+function readPrivate(path: string, limit = Number.POSITIVE_INFINITY): Buffer {
   checkFile(path)
   const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
     const opened = fstatSync(fd)
     if (!opened.isFile() || opened.nlink !== 1) throw unsafeEntry()
+    if (opened.size > limit) throw new Error('The encrypted library revision exceeds the size limit.')
     return readFileSync(fd)
   } finally {
     closeSync(fd)
@@ -93,6 +98,27 @@ function opensVault(path: string, lines: readonly string[]): boolean {
   if (!existsSync(path)) return true
   checkFile(path)
   try { openVault(path, vaultKeys(lines)); return true } catch { return false }
+}
+
+/** Read only a private SQLite snapshot. A concurrent undo can remove the page while the archive is being written. */
+function sealedPages(snapshot: string): Set<string> {
+  const pages = new Set<string>()
+  if (!existsSync(snapshot)) return pages
+  const db = new DatabaseSync(snapshot, { readOnly: true })
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='artifacts'").get()) return pages
+    for (const row of db.prepare("SELECT file_path FROM artifacts WHERE file_path LIKE '%.sealed'").iterate()) {
+      pages.add(basename(String(row.file_path).replaceAll('\\', '/')))
+    }
+    return pages
+  } finally { db.close() }
+}
+
+/** Newly installed servers can have sealed pages but no vault.enc.json yet. Verify old revisions too. */
+function opensPage(name: string, bytes: Buffer, keys: readonly Buffer[]): boolean {
+  const match = /^(art_[\w-]+)\.v([1-9]\d*)\.sealed$/.exec(name)
+  if (!match) return false
+  return CredentialsVault.unsealWith(bytes.toString('utf8'), `library:${match[1]}:${match[2]}`, keys) !== undefined
 }
 
 /** A program that serves from this home folder holds this until it ends, however it ends. Nothing comes back while another one does. */
@@ -240,9 +266,11 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     leftOut += next.value
   }
   async function* pieces(): AsyncGenerator<Buffer> {
+    const keys = [...new Set([...explicitKeys(homeDir), ...linesOf(join(homeDir, '.master.key')), ...linesOf(join(homeDir, OLD_KEYS))])]
+    const pageKeys = vaultKeys(keys)
+    let pages = new Set<string>()
     // With a passphrase it opens on another server too, so the key of the vault goes along.
     if (hasPassphrase) {
-      const keys = [...explicitKeys(homeDir), ...linesOf(join(homeDir, '.master.key')), ...linesOf(join(homeDir, OLD_KEYS))]
       if (!opensVault(join(homeDir, 'vault.enc.json'), keys)) throw new Error('Set NYX_MASTER_KEY to the value used on the server and try again.')
       if (keys[0] !== undefined) yield* whole(join(homeDir, '.master.key'), Buffer.from(keys[0]), 0o600)
       if (keys.length > 1) yield* whole(join(homeDir, OLD_KEYS), Buffer.from(keys.slice(1).join('\n')), 0o600)
@@ -255,18 +283,25 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
     for (const path of own()) {
       if (path.endsWith('.sqlite')) {
         copyDatabase(path)
+        if (path === join(homeDir, 'state', 'agent.sqlite')) pages = sealedPages(copy)
         yield* copied(path)
         continue
       }
       let bytes: Buffer
+      const sealedPage = dirname(path) === join(homeDir, 'artifacts') && path.endsWith('.sealed')
       try {
-        bytes = readPrivate(path)
+        bytes = readPrivate(path, sealedPage ? MAX_SEALED_PAGE : undefined)
       } catch (error) {
         if (isGone(error)) continue
         throw error
       }
+      if (sealedPage) {
+        if (!opensPage(basename(path), bytes, pageKeys)) throw new Error('Cannot open a library revision. Check NYX_MASTER_KEY and the original key files.')
+        pages.delete(basename(path))
+      }
       yield* whole(path, bytes, 0o600)
     }
+    if (pages.size > 0) throw new Error('A library page is missing from the snapshot. Check the library and try again.')
     yield* herFiles()
     yield Buffer.alloc(4)
   }
@@ -456,9 +491,29 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
     const keyFile = linesOf(join(source, '.master.key'))
     const saltDir = existsSync(join(source, '.master.salt')) ? source : homeDir
     const keys = [...explicitKeys(saltDir), ...(keyFile.length > 0 ? keyFile : linesOf(join(homeDir, '.master.key'))), ...oldKeys]
-    // The key of the server that made it can be what opened it.
-    if (!opensVault(join(source, 'vault.enc.json'), keys)) oldKeys.push(...(/^[0-9a-f]{64}$/i.test(secret) ? [secret] : []), ...explicitKeys(saltDir, secret))
+    // An automatic backup can have been opened with the originating key. This also matters
+    // for installations with no API key vault, whose only encrypted content is a library page.
+    let triedOrigin = false
+    const tryOrigin = (): void => {
+      if (triedOrigin) return
+      triedOrigin = true
+      oldKeys.push(...(/^[0-9a-f]{64}$/i.test(secret) ? [secret] : []), ...explicitKeys(saltDir, secret))
+    }
+    if (!opensVault(join(source, 'vault.enc.json'), keys)) tryOrigin()
     if (!opensVault(join(source, 'vault.enc.json'), [...keys, ...oldKeys])) throw new Error('The backup opened but its key store requires another master key. Set NYX_MASTER_KEY to the value of the server that made it, and try again. Nothing was changed.')
+    const pages = sealedPages(join(source, 'state', 'agent.sqlite'))
+    let pageKeys = vaultKeys([...keys, ...oldKeys])
+    for (const path of paths) {
+      if (!/^artifacts\/[^/]+\.sealed$/.test(path)) continue
+      const bytes = readPrivate(targetOf(source, path), MAX_SEALED_PAGE)
+      if (!opensPage(basename(path), bytes, pageKeys)) {
+        tryOrigin()
+        pageKeys = vaultKeys([...keys, ...oldKeys])
+        if (!opensPage(basename(path), bytes, pageKeys)) throw new Error('Cannot open a library revision. Check NYX_MASTER_KEY and the original key files. Nothing was changed.')
+      }
+      pages.delete(basename(path))
+    }
+    if (pages.size > 0) throw new Error('A library page is missing from the backup. Nothing was changed.')
     rmSync(join(source, OLD_KEYS), { force: true })
     if (oldKeys.length > 0) writeFileSync(join(source, OLD_KEYS), `${oldKeys.join('\n')}\n`, { mode: 0o600 })
 

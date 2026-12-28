@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { openPrivateDatabase } from '@nyx-os/kernel'
-import type { ReasoningEffort } from '@nyx-os/llm'
+import type { InferenceAttempt, ReasoningEffort } from '@nyx-os/llm'
 import type { Judged } from './learning.ts'
 import type { WorkKind } from './work.ts'
 
@@ -93,6 +93,10 @@ export class RunBook {
         verdict TEXT NOT NULL DEFAULT '',
         is_good INTEGER
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS inference_attempts (
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, origin TEXT NOT NULL,
+        kinds TEXT NOT NULL, blocked INTEGER NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS run_destinations (
         run_id TEXT NOT NULL,
         origin TEXT NOT NULL,
@@ -142,6 +146,37 @@ export class RunBook {
       ON CONFLICT(id) DO UPDATE SET ended = ''
     `).run(id, sessionId, now, kind, route, effort, why, print)
     this.open.set(sessionId, id)
+  }
+
+  clearAttempts(): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try { this.db.exec('DELETE FROM inference_attempts; DELETE FROM run_destinations; COMMIT') }
+    catch (error) { this.db.exec('ROLLBACK'); throw error }
+  }
+
+  /** Count dispatch attempts. Never retain message bytes or an identifying query. */
+  recordAttempt({ origin, kinds, blocked }: InferenceAttempt, at: number = Date.now()): void {
+    if (URL.parse(origin)?.origin !== origin || !/^https?:\/\//.test(origin) || origin.length > 300) return
+    const tags = [...new Set(kinds.filter(kind => ['text', 'audio', 'document', 'tool', 'image'].includes(kind)))].sort()
+    this.db.prepare('INSERT INTO inference_attempts(at,origin,kinds,blocked) VALUES (?,?,?,?)').run(at, origin, tags.join(','), Number(blocked))
+    this.db.prepare('DELETE FROM inference_attempts WHERE id <= (SELECT max(id) FROM inference_attempts) - 4096 OR at < ?').run(at - 30 * 86_400_000)
+  }
+
+  activity(now: number = Date.now()): {
+    attempts: { origin: string, kinds: string[], blocked: boolean, requests: number, last: number }[]
+    models: { route: string, effort: string, kind: string, judged: number, successful: number, totalUsd: number, avgMs: number }[]
+  } {
+    const since = now - 30 * 86_400_000
+    this.db.prepare('DELETE FROM inference_attempts WHERE at < ?').run(since)
+    const attempts = this.db.prepare(`SELECT origin,kinds,blocked,count(*) AS requests,max(at) AS last
+      FROM inference_attempts GROUP BY origin,kinds,blocked ORDER BY last DESC LIMIT 100`).all()
+    const models = this.db.prepare(`SELECT route,effort,kind, count(*) AS judged, sum(is_good) AS successful,
+      sum(cost_usd) AS total, avg(ms) AS latency FROM run_outcomes
+      WHERE at >= ? AND is_good IS NOT NULL AND ended != '' GROUP BY route,effort,kind ORDER BY max(at) DESC LIMIT 40`).all(since)
+    return {
+      attempts: attempts.map(a => ({origin:String(a.origin), kinds:String(a.kinds).split(','), blocked:!!a.blocked, requests:Number(a.requests), last:Number(a.last)})),
+      models: models.map(m => ({route:String(m.route),effort:String(m.effort),kind:String(m.kind),judged:Number(m.judged),successful:Number(m.successful),totalUsd:Number(m.total),avgMs:Math.round(Number(m.latency))})),
+    }
   }
 
   /** The original destinations stay accurate after editing a custom provider. Never store paths or credentials. */

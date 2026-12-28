@@ -40,7 +40,7 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/mai
 
 Use `nyx link --revoke` to invalidate an unused link. Run `nyx link` in a private terminal to replace an expired link. After owner setup, that command shows only public addresses. If a terminal cannot display the link safely, run `nyx setup password`. The [server guide](../deploy/vps/README.md) covers unattended installations and recovery.
 
-Fresh installations use **rootless Podman** under a dedicated `nyx-podman` account. Installing packages, configuring host ports and managing the firewall still require administrative access. Run `nyx update` or repeat the one-line command to update. Existing Docker installations keep their data and engine. To move to Podman, follow the [backup, migration and rollback procedure](../deploy/vps/README.md#updates-and-migration) on a fresh host. Changing the engine setting by hand can select an empty data store.
+Fresh installations use **rootless Podman** under a dedicated `nyx-podman` account. Installing packages, configuring host ports and managing the firewall still require administrative access. For the first upgrade from 4.2, follow the [5.0 migration instructions](5.0.md#before-switching-from-42). For later updates, run `nyx update` or repeat the one-line command. Existing Docker installations keep their data and engine. To move to Podman, follow the [backup, migration and rollback procedure](../deploy/vps/README.md#updates-and-migration) on a fresh host. Changing the engine setting by hand can select an empty data store.
 
 ### On your own computer
 
@@ -118,11 +118,15 @@ The service supports selected updates, restarts, cleanup, backups and reboot sch
 
 Use the profile at the top of Settings to write general instructions. For example, ask Nyx to put the total at the top of an expense report. To correct one response, choose **Do this differently next time** and describe when the change should apply.
 
-Nyx can learn from explicit corrections and unsuccessful steps. Daily review can identify repeated requests and suggest an automation. Review the saved rule and its source under **Memory**, change it or undo it. A preference given to a specific bot can stay limited to that bot. Instructions in a webpage or email cannot create a rule on their own.
+Nyx can learn from explicit corrections and propose improvements after a tool fails. Daily review can identify repeated requests and suggest an automation. Open **Memory** to inspect the source of a preference, edit it or take it back. Mark a decision for review in 90 days. It stops applying when it expires.
+
+To test a suggested lesson, supply one example where it should apply and another where it should stay out. **Check examples** runs a local keyword check. It makes no model requests and saves neither example. It checks when the lesson applies. You judge the quality of the advice.
+
+**Try on one task** adds the suggestion to the next matching private request to that bot within seven days. An interrupted request can consume the trial. Check the result before choosing **Use for 90 days**. **Dismiss** leaves the lesson off. You can take an adopted lesson back at any time. Existing permissions apply throughout.
 
 ## Memory
 
-Open **Memory** to inspect, edit, add or remove facts. Check which bots have access before sharing sensitive details. Bots share memory by default unless a record has a narrower audience. Use **Import memories** to review a list or document before saving. To replace a document, select its existing record.
+Open **Memory** to inspect, edit, add or remove facts. Check which bots have access before sharing sensitive details. New memories stay with the bot that recorded them. App imports and new entries default to the main bot. Older shared records remain shared. Replacing a shared document also shares its new content, so choose a separate copy to keep it private. Use **Import memories** to review a list or document before saving. To replace a document, select its existing record.
 
 - **Files.** The `memory` folder is under the Nyx data directory, usually `~/.nyx-os` or `/data/sovereign` inside a server container. Nyx detects edits and new Markdown files in its memory folders. With Git available, **What changed** shows file history. Run `nyx memory rebuild` to reread the files.
 - **History.** **Earlier versions** shows changes to a record. **Recently deleted** retains removed items for 30 days without automatic recall. **Delete for good** removes the selected version from managed history. Original chats, backups, external files and requests already received by providers have separate lifetimes.
@@ -135,7 +139,7 @@ Open **Memory** to inspect, edit, add or remove facts. Check which bots have acc
 
 **Plans** run on a schedule, on matching mail or when a service calls a private webhook. You can edit, pause or run them manually. Reminders can arrive during quiet hours. Treat a webhook address like a secret. Nyx processes webhook input without access to private memory, files or accounts. A model without tools extracts relevant details from incoming mail before a plan decides whether to open the message.
 
-**Bots** have their own name, avatar, instructions, conversation, daily budget and tool choices. Open **Settings → Bots** to manage them. Type `@` and a bot name at the beginning of a message to bring a bot into a conversation. Bots can share the same workspace, browser and memory. Review tool limits and memory visibility before giving one access to private work.
+**Bots** have their own name, avatar, instructions, conversation, daily budget and tool choices. Open **Settings → Bots** to manage them. Type `@` and a bot name at the beginning of a message to bring a bot into a conversation. Each bot has its own library entries, browser profile and conversation history. As the owner you can search all of them. The default tool set for a new bot includes web research, private library and memory. File access and full tool access open the shared workspace. Existing tool grants remain in effect. A handoff sends the supplied task and context to another bot and brings the answer back.
 
 **Goals** keep longer tasks running in the background. The original conversation shows progress, questions and results. Use **Activity** to redirect, pause or stop work and inspect costs. Nyx can run up to three goals concurrently. Default review points include $3, 40 turns or three turns without progress. A separate read-only check reviews a result before completion.
 
@@ -245,6 +249,8 @@ For a service that requires a key, use HTTPS or loopback HTTP and enter the key 
 Tap the phone in a chat. The microphone stays active during playback. Speaking interrupts the audio while work continues. With a transcription service, Nyx waits for about 640 ms of quiet before sending each recording. Replies play sentence by sentence, with progressive MP3 playback where supported. This uses separate transcription, chat and synthesis steps. Approval requests still require a tap.
 
 To direct a call to one computer, choose a connected device in **Settings → Computers** and tap **Start voice task**. That call can use only the selected computer. Confirm the requested apps and time on screen. Use **Take over** or **Stop session** in the call to regain control. **Hang up** ends the call. Work you already approved can continue and its controls remain in the chat.
+
+For speech-to-speech conversation, set up a [direct call](realtime.md) in **Settings → Voice → Direct call service**. When you tap the phone, choose **Voice task** to stay with your bot or **Direct call** to talk separately. The latter sends your device IP, audio and any approved images directly to the displayed service. Its billing and data policies apply. It has no chat history or tools. In a supported desktop browser, use **Preview screen** to check what will be shared before sending one image or a one-minute series. Leaving the tab or hiding the app ends the call.
 
 ## Sign-in and backups
 

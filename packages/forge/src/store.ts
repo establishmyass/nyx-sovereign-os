@@ -8,6 +8,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { openPrivateDatabase } from '@nyx-os/kernel'
 import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
 import { ForgeValidationError } from './checks.ts'
+import { DeliveryJournal } from './delivery.ts'
 import type { McpServerConfig, McpServerRecord, McpToolDescriptor, McpTransportKind } from './mcp.ts'
 
 /** A tool that she made from a template in an earlier version, with the command or the address that it called. */
@@ -28,6 +29,7 @@ function whatItDid(specJson: string): string {
 
 export class ForgeStore {
   private readonly db: DatabaseSync
+  readonly delivery: DeliveryJournal
 
   constructor(dbPath: string) {
     this.db = openPrivateDatabase(dbPath)
@@ -57,6 +59,7 @@ export class ForgeStore {
         decided_by TEXT NOT NULL DEFAULT ''
       );
     `)
+    this.delivery = new DeliveryJournal(this.db)
     const columns = this.db.prepare('PRAGMA table_info(mcp_servers)').all() as { name?: string }[]
     if (!columns.some(({ name }) => name === 'waiting_json')) this.db.exec("ALTER TABLE mcp_servers ADD COLUMN waiting_json TEXT NOT NULL DEFAULT ''")
   }

@@ -3,6 +3,7 @@ import { once } from 'node:events'
 import type { ServerResponse } from 'node:http'
 import { writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { acceptsSpeechKey, OWN_SERVER, SPEECH_KEY, SPEECH_MODEL, SPEECH_VOICE, type NyxVoiceService } from '@nyx-os/voice'
+import { realtimeStatus, registerRealtimeRoutes } from './realtime-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const MAX_RECORDING_BYTES = 8_388_608
@@ -18,6 +19,7 @@ export function voiceStatus(kernel: NyxKernel): object {
     return voice?.knows(url) === true ? url : ''
   }
   return {
+    ...realtimeStatus(kernel),
     canListen: voice?.canHear() ?? false,
     canSpeak: voice?.canSpeak() ?? false,
     listenUrl: show(OWN_SERVER.hear),
@@ -85,6 +87,7 @@ function signalFor(res: ServerResponse, timeout: number): AbortSignal {
 
 export function registerVoiceRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   return [
+    ...registerRealtimeRoutes(kernel, http),
     http.register({
       kind: 'exact', method: 'POST', path: '/api/nyx/voice', auth: 'required',
       handler: async (req, res) => { await sendJson(res, async () => save(kernel, await readJson(req, 32_768))) },

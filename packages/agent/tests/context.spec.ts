@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { profileOf } from '@nyx-os/llm'
-import { cap, chooseCaps, chooseOldNotes, choosePart, chooseParts, chooseShort, countTokens, endsOf, renderForNotes, roomFor, shorten, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../src/context.ts'
+import { cap, chooseCaps, chooseOldNotes, choosePart, chooseParts, chooseShort, countTokens, endsOf, renderForNotes, roomFor, roughNotes, shorten, sourceKindsOf, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../src/context.ts'
 import type { StoredMessageRecord } from '../src/session-store.ts'
 
 const row = (id: number, role: StoredMessageRecord['role'], content: string, more: Partial<StoredMessageRecord> = {}): StoredMessageRecord =>
@@ -14,6 +14,21 @@ const HALF = /\p{Surrogate}/u
 const idsOf = (rows: readonly ContextRow[]): number[] => rows.map(({ id }) => id)
 
 describe('what the model reads of a conversation', () => {
+  it('retains file provenance when clipping removes its heading and excludes raw files and tool output from rough notes', () => {
+    const file = '\n\n[Attached Document: sensitive]\n' + 'x'.repeat(6000) + 'private-tail'
+    const safe = row(1, 'user', 'Safe' + file)
+    const clipped = cap(row(2, 'user', 'q'.repeat(500) + file), 200)
+    expect(clipped.content).not.toContain('Attached Document')
+    expect(clipped.content).toContain('private-tail')
+    expect(sourceKindsOf([clipped])).toEqual(['document'])
+    const tool = row(3, 'tool', 'z'.repeat(5000) + file, { attachments: [picture] })
+    expect(sourceKindsOf([tool])).toEqual(['tool', 'document', 'image'])
+    const old = trimOldTurns([tool, row(4, 'user', 'Continue')])
+    expect(old[0]?.content).not.toContain('Attached Document')
+    expect(sourceKindsOf(shorten(old, 3))).toEqual(['tool', 'document'])
+    expect(roughNotes([safe, clipped, tool])).toEqual('- #1 Owner: Safe')
+  })
+
   it('counts more for scripts without spaces, for pictures and for tool calls', () => {
     expect(countTokens(row(1, 'user', 'a'.repeat(360)))).toBe(106)
     expect(countTokens(row(1, 'user', '你好'.repeat(50)))).toBe(106)

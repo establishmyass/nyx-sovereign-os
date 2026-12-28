@@ -258,6 +258,50 @@ describe('goals', () => {
     expect(turns.at(-1)?.message).not.toContain('cut off')
   })
 
+  it('keeps a cut-off action past the history limit and asks only for the unverified step', async () => {
+    const id = begin()
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    for (let i = 0; i < 65; i++) goals.answer(id, `More context ${i}`)
+    const calls = ['9:0', '9:1'].map(callId => ({ ...step('send again!', 'mail_draft', false), callId, unknownDelivery: true }))
+    goals.setWorker({
+      turn: async () => { throw new Error('No model should run') },
+      takeUp: () => calls,
+      reconcile: async (_goal, _session, call) => {
+        if (call.callId === '9:0') return 'accepted'
+        throw new Error('Provider unresponsive')
+      },
+    })
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.need(id)).toMatchObject({ turns: 1, question: 'delivery', why: expect.stringContaining('1 step') })
+    expect(goals.events(id).filter(e => e.kind === 'delivery').map(e => e.text)).toEqual([
+      `goal:${id}:turn:1 9:0 mail_draft: accepted`, `goal:${id}:turn:1 9:1 mail_draft: unknown`,
+    ])
+  })
+
+  it('does not start a duplicate check or a model turn after an owner pause during a lookup', async () => {
+    const id = begin()
+    work = () => { throw new Error('Nyx is shutting down.') }
+    expect((await goals.workOnce()).outcome).toBe('cut-off')
+    let probes = 0
+    goals.setWorker({
+      turn: async () => { throw new Error('No model should run') },
+      takeUp: () => [{ ...step('uncertain', 'mail_draft', false), callId: '7:0', unknownDelivery: true }],
+      reconcile: async () => {
+        probes++
+        // A non-cooperative adapter must not block the owner's cancellation.
+        return new Promise<never>(() => {})
+      },
+    })
+    const checking = goals.workOnce()
+    expect((await goals.workOnce()).outcome).toBe('nothing-to-do')
+    goals.pause(id)
+    expect((await checking).outcome).toBe('let-go')
+    expect(probes).toBe(1)
+    expect(goals.need(id)).toMatchObject({ status: 'paused', turns: 1 })
+    expect(goals.events(id).filter(e => e.kind === 'delivery')).toEqual([])
+  })
+
   it('still knows what a turn did when the next one is cut off too, and what it was told', async () => {
     const id = begin()
     work = async (_turn, update) => { await update({ state: 'done', text: 'Ready.', notes: 'The menu is written.' }); return '' }

@@ -8,6 +8,7 @@
   const app = window.nyxAndroid
   if (window !== window.top || app === undefined) return
   const tell = (message) => { app.postMessage(JSON.stringify(message)) }
+  window.openNyxInBrowser = () => tell({ do: 'voiceBrowser' })
   /** @type {Map<string, (message: any) => void>} */
   const heard = new Map()
   app.onmessage = ({ data }) => {
@@ -67,8 +68,6 @@
       return
     }
     away = setTimeout(() => {
-      // A call goes on.
-      if (document.querySelector('dialog.call[open]') !== null) return
       for (const line of lines) {
         if (line.readyState === Line.CLOSED) continue
         line.close()

@@ -4,9 +4,10 @@
  * @module @nyx-os/web/provider-routes
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import { randomBytes } from 'node:crypto'
-import type { CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import { PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol, type ResolvedEndpoint } from '@nyx-os/llm'
+import type { SettingsStore, CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
+import { readInferencePolicy, saveInferencePolicy, PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol, type ResolvedEndpoint } from '@nyx-os/llm'
 import { DEFAULT_ROLE_ROUTES, EFFORTS, type ModelRoleId, type NyxRouterService, type WorkKind } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, everyPair, providerName, routeForChoice, settleOldRoutes } from './model-choice.ts'
@@ -123,6 +124,9 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
   const read = (): object => {
     const saved = new Map(router().listRoleRoutes().map(item => [item.role, item]))
     return {
+      recordOrigins: router().recordOrigins,
+      privacy: readInferencePolicy(kernel.get<SettingsStore>('settings')),
+      activity: router().modelActivity(),
       learns: router().learns,
       lately: router().recentRuns(8).map(({ at, kind, route, effort, why }) => ({ at, work: KINDS[kind], model: modelName(route), effort, why })),
       work: WORK.map(([id, label]) => {
@@ -304,6 +308,19 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       if (effort === undefined) throw new RequestError('Choose a thinking level.')
       for (const role of roles) router().setRoleRoute(role, { effort })
       return { words: 'Saved' }
+    }),
+    post('/api/models/history', body => {
+      if (body.clear === true && body.enabled === undefined) router().clearOriginHistory()
+      else if (typeof body.enabled === 'boolean' && body.clear === undefined && body.previous === router().recordOrigins) router().setOriginHistory(body.enabled)
+      else throw new RequestError('Settings changed. Refresh and check again.', 409)
+      return { enabled: router().recordOrigins }
+    }),
+    post('/api/models/privacy', body => {
+      const settings = kernel.require<SettingsStore>('settings')
+      if (!isDeepStrictEqual(body.previous, readInferencePolicy(settings))) throw new RequestError('Settings changed. Refresh and check again.', 409)
+      try { saveInferencePolicy(settings, body.policy) }
+      catch { throw new RequestError('Cannot save model privacy settings. Use one exact origin per line, without paths or credentials.') }
+      return { policy: readInferencePolicy(settings) }
     }),
     post('/api/models/learns', (body) => {
       router().setLearns(body.on === true)

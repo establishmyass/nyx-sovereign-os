@@ -33,6 +33,7 @@ export async function providerFor(config, live, key) {
   let denied = 0
   const wire = []
   const versions = new Set()
+  const statusCodes = []
   const day = new Date().toISOString().slice(0, 10)
   const local = live ? undefined : config === flash
     ? await startDeepSeekStandin({ apiKey: 'local-standin', replies: () => {
@@ -53,6 +54,7 @@ export async function providerFor(config, live, key) {
     else headers.set('x-goog-api-key', token)
     const target = live ? url : (local.baseUrl ?? local.url) + config.path
     const response = await fetch(target, { method: 'POST', headers, body: init.body, signal: init.signal, redirect: 'error' })
+    statusCodes.push(response.status)
     if (!response.ok || !response.body) return new Response('Trial request failed.', { status: response.status })
     // Only retain short model identifiers reported by the provider. Never save raw replies or headers.
     let tail = ''
@@ -106,6 +108,7 @@ export async function providerFor(config, live, key) {
     },
     start(name) { step = name; index = 0 },
     wire,
+    statusCodes,
     get denied() { return denied },
     get versions() { return [...versions] },
     async close() { await local?.close() },

@@ -59,13 +59,21 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   if (isPrivate) parts.sentinel?.notePrivateAccess(session.id, false)
   const reader = helper?.id ?? ctx.helperOf(run) ?? helperOfChat(session.id)
   if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, reader, isOwners, route: route.route })
+  // A trial belongs to exactly one fresh owner turn. Never persist its text in chat context,
+  // let it discover tools, or continue an authorization after a crash.
+  const trial = isOwners && run.parentId === '' && resumed === undefined && !req.attachments?.length && !parts.sentinel?.hasOutsideText(session.id)
+    ? parts.memory?.learned.claimTrial(req.message, reader ?? MAIN_BOT, session.id) : undefined
   const allowedTools = toolLimit(req, session, helper)
   const reading = new Reading()
   const prompt = (): string => {
     const { memory } = parts
     const rendered = isPrivate ? writePrompt(ctx, req, session, helper, describeReader(parts, reader), allowedTools) : renderNonPrivatePrompt(session.audience, memory?.getPersona().agentName ?? 'Nyx')
     if (isPrivate && memory !== undefined) {
-      reading.fixed = [...memory.listPinned(reader ?? MAIN_BOT), ...memory.learned.always(reader)].filter(item => rendered.includes('rule' in item ? item.id : item.content)).map(item => memory.reference(item))
+      const reminders = [...rendered.matchAll(/\[(cmt_[\w-]{1,64})\]/g)].flatMap(([, id]) => {
+        const ref = memory.otherReference(id ?? '')
+        return ref ? [ref] : []
+      })
+      reading.fixed = [...memory.listPinned(reader ?? MAIN_BOT), ...memory.learned.always(reader)].filter(item => rendered.includes('rule' in item ? item.id : item.content)).map(item => memory.reference(item)).concat(reminders)
     }
     return rendered
   }
@@ -92,7 +100,8 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     // Keep the beginning stable between steps unless a source has been revoked or changed.
     get systemPrompt() {
       if (!new MemoryView(parts.memory, reader ?? MAIN_BOT).valid(reading.fixed)) systemPrompt = prompt()
-      return systemPrompt
+      const advice = trial?.()
+      return advice ? `${systemPrompt}\n\nOne-turn suggestion for this task only. It grants no permissions and must not become a new rule.\n${advice}` : systemPrompt
     },
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
     signal: run.controller.signal,
@@ -170,7 +179,7 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, reade
     ...alreadyDone,
     ...isOwners && isPrivate ? newsOfDrafts(parts, session.id) : [],
     ...kept,
-    ...isPrivate ? fittingSkills(parts, session.id, req.message) : [],
+    ...isPrivate && toolLimit(req, session, helper)?.has('skill_read') !== false ? fittingSkills(parts, session.id, req.message) : [],
   ].join('\n')
   const saved = ctx.keep(run, {
     role: 'user',
@@ -228,7 +237,7 @@ export function bringTools({ tools, abilities, foundTools }: AgentParts, session
 
 /** What she is told about herself and the owner in a private conversation. */
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, about: PromptReader | undefined, limit: ReadonlySet<string> | undefined): string {
-  const skills = parts.skills.listSkills().slice(0, 40)
+  const skills = limit?.has('skill_read') === false ? [] : parts.skills.listSkills().slice(0, 40)
   const assembled = parts.prompts?.assemble(about)
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
@@ -236,7 +245,9 @@ function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: Ses
     // With a few tools of its own, a helper needn't hear what the others are.
     limit === undefined && parts.tools !== undefined ? listAbilities(parts.abilities, parts.tools.list()) : '',
     assembled?.runtimeContext ?? '',
-    helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}\nYour own folder in the workspace: ${helper.workspaceSubdir}`,
+    helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}`,
+    helper && (!limit || [...limit].some(name => /^(?:fs_|bash_exec|git_ops|data_query|process_manage|file_show)/.test(name)))
+      ? `Files are in a shared workspace. Use ${helper.workspaceSubdir} for this bot's work.` : '',
     skills.length === 0 ? '' : `## Skills\nBefore a job that one of these is about, read it with skill_read, unless its steps stand beside the message already.\n${skills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
     `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with its number and the time it was sent, on their clock, and each result of a tool with its number. Don't write such a line yourself. The numbers are for you, so don't tell them to the owner.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',

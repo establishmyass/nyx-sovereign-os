@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -36,6 +36,72 @@ describe('the library', () => {
     await os.shutdown()
     await standin.close()
     rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('isolates library entries by bot across restarts, including tracker references, edits, links and deletion', async () => {
+    await boot()
+    const main = 'app-main'
+    const one = 'app-with-atlas--main'
+    const two = 'app-with-river--main'
+    for (const id of ['atlas', 'river']) os.agent.upsertTeammate({ id, name: id, personaPrompt: 'Research.', role: 'companion' })
+    const tracker = await use('tracker_make', { title: 'Unlisted payments', columns: ['Payee'], rows: [{ Payee: 'Juniper' }] }, one)
+    const make = { title: 'Atlas accounts', content: '<strong>Entries</strong>', kind: 'html-dashboard', uses: [tracker.id] }
+    const page = await use('artifact_publish', make, one)
+    expect(os.agent.library.render(page.id)?.html).toContain('Juniper')
+    expect(os.prompts.assemble().runtimeContext).not.toContain('Unlisted payments')
+    expect(os.prompts.assemble({ id: 'atlas', name: 'Atlas', job: 'Research.' }).runtimeContext).toContain('Unlisted payments')
+    expect(os.prompts.assemble({ id: 'river', name: 'River', job: 'Research.' }).runtimeContext).not.toContain('Unlisted payments')
+    const own = await use('artifact_publish', { title: 'River essay', kind: 'html-dashboard', content: '<p>River</p>' }, two)
+    await os.shutdown()
+    await standin.close()
+    await boot()
+    expect((await use('library_look', { id: tracker.id }, one)).rows[0].values.Payee).toBe('Juniper')
+    expect((await get('/api/library')).items).toHaveLength(3)
+    expect((await get('/api/library/item?id=' + page.id)).item.ownerBot).toEqual('atlas')
+    for (const other of [two, main]) {
+      const visible = JSON.stringify(await use('library_look', {}, other))
+      expect(visible).not.toMatch(/Atlas accounts|Unlisted payments|Juniper/)
+      for (const item of [page, tracker]) {
+        expect(await use('library_look', { id: item.id }, other)).toMatchObject({ ok: false })
+        expect(await use('library_share', { id: item.id }, other)).toMatchObject({ ok: false })
+        expect(os.agent.library.shareOf(item.id).until).toBe(0)
+        expect(os.agent.library.remove(item.id, 'river')).toBe(false)
+      }
+      expect(await use('tracker_change', { id: tracker.id, title: 'Other' }, other)).toMatchObject({ ok: false })
+      expect(await use('artifact_publish', { id: page.id, content: 'Changed' }, other)).toMatchObject({ ok: false })
+      expect(await use('artifact_publish', make, other)).toMatchObject({ ok: false })
+    }
+    expect(await use('artifact_publish', { id: own.id, uses: [tracker.id] }, two)).toMatchObject({ ok: false })
+    expect(os.agent.library.render(own.id)?.html).not.toContain('Juniper')
+    expect(os.agent.library.render(page.id)?.html).toContain('Juniper')
+    expect((await post('/api/library/delete', { id: tracker.id })).ok).toBe(true)
+    expect(os.agent.library.render(page.id)?.html).not.toContain('Juniper')
+    expect((await post('/api/library/delete', { id: page.id })).ok).toBe(true)
+    expect((await use('library_look', {}, one)).pages).toEqual([])
+  })
+
+  it('keeps completed and archived work searchable by task, file and bot without disclosing active work', async () => {
+    await boot()
+    const results = '/api/library/results'
+    expect((await fetch(os.http.baseUrl + results, {method:'POST', body:'{}'})).ok).toBe(false)
+    const { goals } = os
+    goals.begin({ title:'Unfinished', wish:'private-in-progress' })
+    for (let i=0; i<13; i++) {
+      const item = goals.begin({title:'Report ' + i, wish:'Quarterly review', files:['history-' + i + '.csv'], helper:i===0?'atlas':''})
+      const done = goals.finish(item.id)
+      if (!i) goals.review(item.id, done.revision,'archive')
+    }
+    expect((await post(results)).items).toHaveLength(12)
+    expect((await post(results,{offset:12})).items).toHaveLength(1)
+    expect((await post(results,{offset:-1})).ok).toBe(false)
+    expect((await post(results,{search:'private-in-progress'})).items).toHaveLength(0)
+    expect((await post(results,{search:'history-0.csv',bot:''})).items).toHaveLength(0)
+    const {items} = await post(results,{bot:'atlas', search:'QUARTERLY'})
+    expect(items).toHaveLength(1)
+    expect(items[0].archivedAt).toBeGreaterThan(0)
+    expect(items[0].files).toEqual(['history-0.csv'])
+    goals.review(items[0].id,items[0].revision,'revise','Include December')
+    expect((await post(results,{bot:'atlas'})).items).toHaveLength(0)
   })
 
   it('keeps a page for the owner alone, until they share it and until they stop', async () => {
@@ -173,6 +239,24 @@ describe('the library', () => {
     for (const path of ['../outside.txt', join(folder, 'outside.txt'), 'link.txt', '.secret', '.', '']) expect((await file(path)).status).toBe(404)
   })
 
+  it('binds sealed revisions to their page and version and verifies before rollback', async () => {
+    await boot()
+    const lib = os.agent.library
+    const one = lib.addPage({ title: 'One', kind: 'markdown-report', content: 'sensitive draft' })
+    const two = lib.changePage(one.id, { content: 'sensitive revision' })
+    const three = lib.addPage({ title: 'Another', kind: 'csv-table', content: 'another secret' })
+    expect(readFileSync(two.filePath, 'utf8')).not.toContain('sensitive')
+    const original = readFileSync(one.filePath)
+    writeFileSync(one.filePath, readFileSync(three.filePath))
+    expect(() => lib.undoPage(one.id)).toThrow(/authenticate/)
+    writeFileSync(one.filePath, readFileSync(two.filePath))
+    expect(() => lib.undoPage(one.id)).toThrow(/authenticate/)
+    expect(lib.readPage(two)).toBe('sensitive revision')
+    writeFileSync(one.filePath, original)
+    expect(lib.readPage(lib.undoPage(one.id))).toBe('sensitive draft')
+    expect(existsSync(two.filePath)).toBe(false)
+  })
+
   it('takes pages from before along, also into another folder', async () => {
     mkdirSync(join(home, 'state'), { recursive: true })
     mkdirSync(join(home, 'artifacts'))
@@ -192,6 +276,7 @@ describe('the library', () => {
     expect(item).toMatchObject({ id: 'art_old', title: 'Old' })
     expect(item.sharedUntil).toBeGreaterThan(Date.now())
     expect(await (await fetch(`${os.http.baseUrl}/api/library/view?id=art_old`, { headers })).text()).toContain('From before')
-    expect(existsSync(join(home, 'artifacts', 'art_old.md'))).toBe(true)
+    expect(existsSync(join(home, 'artifacts', 'art_old.md'))).toBe(false)
+    expect(readFileSync(join(home, 'artifacts', 'art_old.v1.sealed'), 'utf8')).not.toContain('From before')
   })
 })

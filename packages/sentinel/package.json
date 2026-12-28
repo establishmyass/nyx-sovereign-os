@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/sentinel",
-  "version": "4.2.0",
+  "version": "5.0.0",
   "description": "Decides which steps need a yes, marks text from outside, and keeps a log whose entries are chained by SHA-256.",
   "type": "module",
   "license": "MIT",

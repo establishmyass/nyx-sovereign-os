@@ -5,9 +5,10 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { existsSync, mkdirSync, lstatSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { replacePrivate } from './sealed-pages.ts'
+import { defineTool, type CredentialsVault, type NyxTool } from '@nyx-os/kernel'
 
 /** What isn't used by then is attached again more quickly than it is found. */
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000
@@ -22,9 +23,24 @@ export interface ReceivedFile {
 export class ReceivedFiles {
   private readonly folder: string
 
-  constructor(folder: string) {
+  constructor(folder: string, private readonly vault?: CredentialsVault) {
     this.folder = folder
     this.sweep()
+    if (vault && existsSync(folder)) for (const dir of readdirSync(folder, { withFileTypes: true })) {
+      if (!dir.isDirectory() || !/^[0-9a-f]{32}$/.test(dir.name)) continue
+      const path = join(folder, dir.name)
+      const { atime, mtime } = statSync(path)
+      for (const file of readdirSync(path)) {
+        if (!/^[1-9]\d*\.name$/.test(file)) continue
+        const number = Number.parseInt(file, 10)
+        const stem = join(path, String(number))
+        if (![file, number + '.file'].every(name => lstatSync(join(path, name)).isFile())) throw new Error('Invalid attachment.')
+        this.save(path, number, readFileSync(stem + '.name', 'utf8'), readFileSync(stem + '.file'))
+        rmSync(stem + '.name')
+        rmSync(stem + '.file')
+        utimesSync(path, atime, mtime)
+      }
+    }
   }
 
   private folderOf(sessionId: string): string {
@@ -37,21 +53,52 @@ export class ReceivedFiles {
     const folder = this.folderOf(sessionId)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const number = (this.list(sessionId).at(-1)?.number ?? 0) + 1
-    writeFileSync(join(folder, `${number}.file`), content, { mode: 0o600 })
-    // Last, so that a file without a name is one that didn't arrive whole.
-    writeFileSync(join(folder, `${number}.name`), name, { mode: 0o600 })
+    this.save(folder, number, name, content)
     return { number, name, size: content.length }
+  }
+
+  private save(folder: string, number: number, name: string, content: Buffer): void {
+    const stem = join(folder, String(number))
+    if (!this.vault) {
+      writeFileSync(stem + '.file', content, { mode: 0o600 })
+      writeFileSync(stem + '.name', name, { mode: 0o600 })
+      return
+    }
+    const purpose = 'attachment:' + basename(folder) + ':' + number
+    const sealed = this.vault.sealBytes(content, purpose)
+    const digest = createHash('sha256').update(sealed).digest('hex')
+    replacePrivate(stem + '.sealed', sealed)
+    replacePrivate(stem + '.meta', this.vault.seal(JSON.stringify({ name, size: content.length, digest }), purpose + ':meta'))
+  }
+
+  private meta(folder: string, number: number): { name: string, size: number, digest: string } {
+    const value = this.vault?.unseal(readFileSync(join(folder, number + '.meta'), 'utf8'), 'attachment:' + basename(folder) + ':' + number + ':meta')
+    if (value === undefined) throw new Error('Cannot authenticate attachment metadata.')
+    return JSON.parse(value) as { name: string, size: number, digest: string }
   }
 
   list(sessionId: string): ReceivedFile[] {
     const folder = this.folderOf(sessionId)
     if (!existsSync(folder)) return []
-    return readdirSync(folder).filter(name => name.endsWith('.name')).map(name => Number.parseInt(name, 10)).sort((a, b) => a - b)
-      .map(number => ({ number, name: readFileSync(join(folder, `${number}.name`), 'utf8'), size: statSync(join(folder, `${number}.file`)).size }))
+    const pattern = this.vault ? /^[1-9]\d*\.meta$/ : /^[1-9]\d*\.name$/
+    return readdirSync(folder).filter(name => pattern.test(name)).map(name => Number.parseInt(name, 10)).sort((a, b) => a - b)
+      .map(number => {
+        if (this.vault) {
+          const { name, size } = this.meta(folder, number)
+          return { number, name, size }
+        }
+        return { number, name: readFileSync(join(folder, number + '.name'), 'utf8'), size: statSync(join(folder, number + '.file')).size }
+      })
   }
 
   read(sessionId: string, number: number): Buffer {
-    return readFileSync(join(this.folderOf(sessionId), `${number}.file`))
+    const folder = this.folderOf(sessionId)
+    if (!this.vault) return readFileSync(join(folder, number + '.file'))
+    const meta = this.meta(folder, number)
+    const sealed = readFileSync(join(folder, number + '.sealed'))
+    const data = this.vault.unsealBytes(sealed, 'attachment:' + basename(folder) + ':' + number)
+    if (data === undefined || data.length !== meta.size || createHash('sha256').update(sealed).digest('hex') !== meta.digest) throw new Error('Cannot authenticate attachment.')
+    return data
   }
 
   forget(sessionId: string): void {
@@ -61,9 +108,10 @@ export class ReceivedFiles {
   /** Let go of the chats whose last file is old, and of the oldest ones when it gets too much. */
   private sweep(): void {
     if (!existsSync(this.folder)) return
-    const chats = readdirSync(this.folder).map((name) => {
+    const chats = readdirSync(this.folder, { withFileTypes: true })
+      .filter(dir => dir.isDirectory() && /^[0-9a-f]{32}$/.test(dir.name)).map(({ name }) => {
       const path = join(this.folder, name)
-      return { path, at: statSync(path).mtimeMs, size: readdirSync(path).reduce((sum, file) => sum + statSync(join(path, file)).size, 0) }
+      return { path, at: statSync(path).mtimeMs, size: readdirSync(path).reduce((sum, file) => sum + lstatSync(join(path, file)).size, 0) }
     }).sort((a, b) => b.at - a.at)
     let total = 0
     for (const { path, at, size } of chats) {

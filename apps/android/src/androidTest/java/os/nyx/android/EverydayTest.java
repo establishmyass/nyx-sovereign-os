@@ -240,6 +240,10 @@ public final class EverydayTest {
         phone.answer(allow);
         phone.untilPage("Sound from the microphone", "window.testBlocks > 20");
         phone.js("window.testClose()");
+        phone.js("window.openNyxInBrowser('https://untrusted.invalid/')");
+        phone.sees(By.textContains(Phone.SERVER));
+        phone.answer(By.res("android", "button2"));
+        phone.untilPage("Cancelling the browser handoff stays on Nyx", "location.origin === '" + Phone.SERVER + "'");
         assertTrue(phone.jsLater("return await navigator.mediaDevices.getUserMedia({ video: true }).then(() => 'open', error => error.name)").contains("NotAllowed"));
         assertTrue(phone.jsLater("return await new Promise(done => navigator.geolocation.getCurrentPosition(() => done('open'), error => done('code ' + error.code)))").contains("code"));
         // A phone without any voice says so. It may never hang.

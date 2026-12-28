@@ -500,13 +500,13 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
 
   importFacts(lines: readonly string[], change: Change): number {
     return this.importTogether(() => {
-      const rows = this.db.prepare("SELECT content FROM memories WHERE scope = 'shared' AND superseded_by IS NULL").all()
+      const rows = this.db.prepare("SELECT content FROM memories WHERE scope IN ('shared', 'private:primary') AND superseded_by IS NULL").all()
       const known = new Set(rows.map(row => asString(row.content).toLowerCase()))
       return lines.flatMap(content => {
         const key = content.toLowerCase()
         if (known.has(key)) return []
         known.add(key)
-        return [this.rememberInternal({ category: 'knowledge', content, source: 'app-import', trustTier: 'owner-verified' }, change)]
+        return [this.rememberInternal({ category: 'knowledge', scope: 'private:primary', content, source: 'app-import', trustTier: 'owner-verified' }, change)]
       })
     })
   }
@@ -517,23 +517,26 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     // Include boundaries in the check, even when the two halves would each pass on their own.
     assertCleanSecret('document', chunks.join(''))
     assertCleanSecret('filename', filename)
-    const named = this.db.prepare("SELECT * FROM memories WHERE source = 'kb-ingest' AND scope = 'shared' AND superseded_by IS NULL AND instr(content, ?) = 1").all(`[KB ${filename} #`) as SqlRow[]
+    const named = this.db.prepare("SELECT * FROM memories WHERE source = 'kb-ingest' AND scope IN ('shared','private:primary') AND superseded_by IS NULL AND instr(content, ?) = 1").all(`[KB ${filename} #`) as SqlRow[]
     const previous = versionsOfDocument(filename, named.map(rowToMemory))
     const info = { chars, chunks: chunks.length, coverage: 100 }
     if (input.preview === true) {
       return { ...info, chunksStored: 0, previous: [...previous].map(([documentId, items]) => ({
-        documentId, chunks: items.length, beginning: items[0]?.content.split('\n')[1]?.slice(0, 80).toWellFormed() ?? '',
+        documentId, shared: items.some(item => item.scope === 'shared'), chunks: items.length, beginning: items[0]?.content.split('\n')[1]?.slice(0, 80).toWellFormed() ?? '',
         updatedAt: Math.max(...items.map(item => item.updatedAt)),
       })) }
     }
     const old = replaceId === undefined ? [] : previous.get(replaceId)
     if (old === undefined) throw new MemoryValidationError('This copy has changed. Check the file again before replacing it.')
+    const scope = old[0]?.scope ?? 'private:primary'
+    if (old.some(item => item.scope !== scope)) throw new MemoryValidationError('This document has mixed visibility. Recheck before replacing it.')
+    if (scope === 'shared' && input.allowSharedReplacement !== true) throw new MemoryValidationError('Replacing this copy shares the new document with all bots. Review the file first.')
     const documentId = replaceId ?? randomBytes(12).toString('hex')
     const chunksStored = this.importTogether(() => {
       const records = chunks.map((chunk, i) => {
         const key = `kb:doc:${documentId}:${i + 1}`
-        if (this.rowWithKey(key, 'shared')?.id !== old[i]?.id) throw new MemoryValidationError('This copy has changed. Check the file again before replacing it.')
-        return this.rememberInternal({ key, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, source: 'kb-ingest' }, change)
+        if (this.rowWithKey(key, scope)?.id !== old[i]?.id) throw new MemoryValidationError('This copy has changed. Check the file again before replacing it.')
+        return this.rememberInternal({ key, scope, category: 'knowledge', content: `[KB ${filename} #${i + 1}/${chunks.length}]\n${chunk}`, source: 'kb-ingest' }, change)
       })
       for (const item of old.slice(chunks.length)) this.letGo(item.id, change)
       return records
@@ -787,7 +790,7 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
       graphBoost: number
     }>()
     const now = Date.now()
-    const neighborLower = rawQuery.length > 0 ? this.relations.near(rawQuery) : []
+    const neighborLower = rawQuery.length > 0 ? this.relations.near(rawQuery, query.bot) : []
     const seen = seenBy(query.bot)
     const seenInJoin = seenBy(query.bot, 'm.scope')
 

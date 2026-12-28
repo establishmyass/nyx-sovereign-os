@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import type { SettingsStore } from '@nyx-os/kernel'
+import { saveInferencePolicy } from '@nyx-os/llm'
 import { startImapStandin, type ImapStandin } from '../../forge/tests/support/imap-standin.ts'
 import { startSmtpStandin, type SmtpStandin } from '../../forge/tests/support/smtp-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply, type StandinRequest } from '../../llm/tests/support/deepseek-standin.ts'
@@ -73,6 +75,23 @@ describe('plans', () => {
     expect(await post('/api/plans/delete', { id: plan.id })).toMatchObject({ removed: true })
     expect((await post('/api/plans/delete', { id: plan.id })).ok).toBe(false)
     expect((await post('/api/plans/save', { prompt: '', when: { kind: 'hook' } })).ok).toBe(false)
+  })
+
+  it('applies the tool-result restriction to the separate scheduled mail reader before sending raw mail', async () => {
+    await boot()
+    await post('/api/nyx/account', { provider: 'other', address: 'owner@example.com', password: 'app-pass', imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}` })
+    await post('/api/plans/save', { title: 'Shop', prompt: 'Tell me.', when: { kind: 'mail', from: '@shop.example', subject: '' } })
+    await os.agent.runDueScheduledTasks(Date.now() + 86_400_000)
+    const settings = os.kernel.require<SettingsStore>('settings')
+    const policy = { restricted: false, origins: [], noAttachments: false, noToolResults: true }
+    saveInferencePolicy(settings, policy)
+    imap.put('INBOX', 'From: a@shop.example\r\nSubject: Delivery\r\n\r\nprivate-fixture')
+    await os.agent.runDueScheduledTasks(Date.now() + 2 * 86_400_000)
+    expect(os.router.modelActivity().attempts.some(attempt => attempt.blocked && attempt.kinds.includes('tool'))).toBe(true)
+    expect(standin.requests).toHaveLength(0)
+    saveInferencePolicy(settings, { ...policy, noToolResults: false })
+    await os.agent.runDueScheduledTasks(Date.now() + 3 * 86_400_000)
+    expect(wordsIn(readers()[0])).toContain('private-fixture')
   })
 
   it('wakes her for the mail that the owner waits for, and for no other', async () => {

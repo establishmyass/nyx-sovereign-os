@@ -12,7 +12,7 @@ import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
 import { stepName } from './turn.js'
 
 /** @type {[string, string][]} */
-const REACH = [['all', 'All approved tools'], ['files', 'Web, library and files'], ['web', 'Search and read pages'], ['browser', 'Browser only']]
+const REACH = [['private', 'Web, private library and memory'], ['all', 'All approved tools'], ['files', 'Web, library and files'], ['web', 'Search and read pages'], ['browser', 'Browser only']]
 /** @type {[string, string][]} */
 const THINKS = [['usual', 'As usual'], ['strong', 'Harder, for more money']]
 
@@ -58,13 +58,16 @@ function create() {
   const name = h('input.name-field', { type: 'text', maxlength: 40, placeholder: 'Name', 'aria-label': 'Name', autocomplete: 'off', oninput: () => check() })
   const job = h('textarea', { rows: 4, maxlength: 8000, placeholder: 'What should it do for you?', 'aria-label': 'Its job', oninput: () => check() })
   let thinks = 'usual'
-  let reach = 'all'
+  let reach = 'private'
+  const access = h('select', { 'aria-label': 'What it may use', onchange: () => { reach = access.value } },
+    REACH.map(([value, label]) => h('option', { value }, label)))
   const ideas = h('div.chips', { role: 'group', 'aria-label': 'Ideas for a job' }, JOBS.map(([title, about, words, itsThinking, itsReach, shape]) => h('button', { type: 'button', title: about, onclick: (/** @type {any} */ event) => {
     for (const other of ideas.children) other.setAttribute('aria-pressed', String(other === event.currentTarget))
     if (name.value.trim() === '' || JOBS.some(idea => t(idea[0]) === name.value)) name.value = t(title)
     job.value = t(words)
     thinks = itsThinking
     reach = itsReach
+    access.value = reach
     if (!hasOwnShape) { draft.shape = shape; picker.draw() }
     check()
   }, 'aria-pressed': 'false' }, title)))
@@ -85,7 +88,7 @@ function create() {
   check()
   return {
     el: h('div.scroll.create', {}, bar({ title: h('span', {}, 'Set up manually'), back: '/bots' }), h('div.page', {}, picker.preview, name, picker.shapes, picker.colors,
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), ideas, job, h('p.note', {}, 'The initial budget is $1 per day. Your approval rules apply to every bot.')),
+      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), ideas, job, h('label.row', {}, h('span.main', {}, 'May use'), access), h('p.note', {}, 'File tools and all tools give access to the shared workspace.'), h('p.note', {}, 'The initial budget is $1 per day. Your approval rules apply to every bot.')),
       picker.more), h('div.foot', {}, button)),
     close() { /* Nothing goes on here. */ },
   }

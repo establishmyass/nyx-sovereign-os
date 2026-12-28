@@ -25,7 +25,7 @@ export { ReceivedFiles } from './received-files.ts'
 export { AgentSessionStore, repairToolTranscript, type PlanTrigger, type ScheduleKind, type ScheduledTaskRecord, type SessionRecord, type StoredMessageRecord } from './session-store.ts'
 export { SkillStore, parseSkillMd, type PendingSkillDiff, type SkillEntry, type SkillInput } from './skills.ts'
 export { withoutSources } from './sources.ts'
-export { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
+export { DEFAULT_BOT_TOOLS, TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 export { THINKS, readThinks, thinksOf, workFor, type Thinks } from './thinking.ts'
 export { ALWAYS_THERE, searchToolSchemas } from './tool-router.ts'
 export { createCoreWeapons } from './weapons/core-weapons.ts'
@@ -45,3 +45,4 @@ export {
   type ExtractedDocument,
   type WorkspaceFile,
 } from '@nyx-os/workspace'
+export { extractFields, describeShape, readFields, type FieldType, type ReportShape, type FieldValues } from './structured.ts'

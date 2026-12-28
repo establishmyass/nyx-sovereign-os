@@ -69,6 +69,7 @@ export class NyxAgentService extends BaseNyxService {
     super.start(kernel)
     const dbPath = this.opts.dbPath ?? ':memory:'
     const root = this.opts.workspaceRoot ?? this.opts.workspace?.root ?? process.cwd()
+    const fileVault = kernel.get<CredentialsVault>('vault')
     const parts: AgentParts = new AgentParts({
       kernel,
       options: this.opts,
@@ -77,9 +78,9 @@ export class NyxAgentService extends BaseNyxService {
       runs: new RunStore(dbPath),
       teammates: new TeammateStore(dbPath, (): string => dayKey(parts.ownerTimeZone())),
       skills: new SkillStore({ skillsDir: this.opts.skillsDir ?? join(root, '.nyx-skills'), dbPath }),
-      library: new LibraryStore({ artifactsDir: this.opts.artifactsDir ?? join(root, '.nyx-artifacts'), dbPath }),
+      library: new LibraryStore({ vault: fileVault, artifactsDir: this.opts.artifactsDir ?? join(root, '.nyx-artifacts'), dbPath }),
       sources: new SourceBook(dbPath),
-      received: this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir),
+      received: this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir, fileVault),
     })
     const chat = async (req: AgentChatRequest): Promise<AgentChatResult> => this.chat(req)
     const helpers = new Helpers(parts, chat, runId => live.depthOf(runId))

@@ -149,6 +149,7 @@ function index() {
         row({ title: 'Capabilities', href: '/settings?page=can' }),
       ]),
       group('Permissions and security', [
+        row({ title: 'Privacy center', sub: 'Model privacy', href: '/settings?page=privacy' }),
         switchRow({ title: 'Keep chats offline on this device', sub: 'Turn off to remove local reading copies. Unsent messages stay queued until sent or removed.', on: keepsChats(), change: keepChats }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
@@ -255,6 +256,7 @@ const PAGES = {
   server: { title: 'Server', about: 'Check server access and authorize changes from this device.', build: ({ isClosed }) => serverPage(isClosed) },
   'way-out': { title: 'Network and proxies', about: 'Route model, workspace and browser traffic independently.', build: ({ isClosed }) => wayOutPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
+  privacy: { title: 'Privacy center', about: 'Choose where model requests can go and review recent attempts.', build: ({ isClosed }) => providersPage(isClosed, true) },
   providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
   keys: { title: 'Saved keys', about: 'API keys for models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
   log: { title: 'Log', about: 'Review actions, permissions and results.', build: ({ isClosed }) => logPage(isClosed) },

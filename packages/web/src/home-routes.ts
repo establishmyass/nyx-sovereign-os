@@ -33,7 +33,7 @@ function rememberDocument(memory: NyxMemoryService, payload: JsonBody): object {
   const { text: read, kind } = isDocument ? extractDocumentText(bytes, filename) : { text: bytes.toString('utf8'), kind: 'text' }
   const replaceId = text(payload.replaceId)
   return { filename, documentKind: kind, ...memory.importDocument({
-    filename, text: read, preview: payload.preview === true, ...(replaceId === '' ? {} : { replaceId }),
+    filename, text: read, preview: payload.preview === true, allowSharedReplacement: payload.allowSharedReplacement === true, ...(replaceId === '' ? {} : { replaceId }),
   }, OWNER) }
 }
 

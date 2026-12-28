@@ -1,0 +1,106 @@
+{
+  "android": "plugins {\n    id 'com.android.application' version '9.5.3'\n}\n\nandroid {\n    namespace = 'os.nyx.android'\n    compileSdk = 37\n    buildToolsVersion = '37.0.0'\n\n    defaultConfig {\n        applicationId = 'os.nyx.android'\n        minSdk = 29\n        targetSdk = 37\n        // Only the neighbouring versions in the emulator upgrade test set this.\n        versionCode = (System.getenv('NYX_TEST_VERSION_CODE') ?: '3').toInteger()\n        versionName = '4.2.0'\n        testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'\n    }\n\n    ",
+  "root": {
+    "name": "nyx-os-monorepo",
+    "version": "4.2.0",
+    "private": true,
+    "type": "module",
+    "license": "MIT",
+    "packageManager": "pnpm@11.28.5",
+    "engines": {
+      "node": ">=24.0.0"
+    },
+    "scripts": {
+      "build": "tsc -b tsconfig.build.json",
+      "typecheck": "tsc -b tsconfig.build.json && tsc --noEmit -p tsconfig.tests.json && tsc -p packages/web/tsconfig.app.json",
+      "test": "vitest run",
+      "lint": "oxlint --config .oxlintrc.json packages apps scripts",
+      "verify:pure": "node scripts/verify-pure-nyx.mjs",
+      "nyx": "node packages/cli/dist/bin.js"
+    },
+    "devDependencies": {
+      "@types/node": "^24.19.5",
+      "oxlint": "1.81.0",
+      "typescript": "^6.0.3",
+      "vitest": "^4.1.12"
+    }
+  },
+  "desktop": {
+    "name": "nyx-desktop",
+    "productName": "Nyx",
+    "version": "4.2.0",
+    "description": "Nyx desktop client with a tray icon, keyboard shortcut and voice calls.",
+    "private": true,
+    "type": "module",
+    "license": "MIT",
+    "main": "src/main.js",
+    "scripts": {
+      "start": "electron .",
+      "test": "node --test tests/*.test.js",
+      "package": "node scripts/package.js"
+    },
+    "devDependencies": {
+      "electron": "45.8.2",
+      "resedit": "3.1.1"
+    }
+  },
+  "install": "# Nyx on a server\n\n## 1. One line\n\nUse a full Ubuntu or Debian VPS with systemd, cgroup v2, user namespaces, at least 10 GB of free space and a domain you control. Allow 4 GB of RAM for Chromium or 2 GB without it. No GPU is required. Use a private SSH session with root or sudo access. Disable terminal recording and clipboard sync before you start.\n\n```sh\ncurl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash\n```\n\nIf needed, install curl with `sudo apt-get update && sudo apt-get install -y curl` first. The terminal shows a step-by-step guide with progress for long operations. Set `NO_COLOR=1` before `bash` for plain text.\n\n1. **Review the changes.** Check the reported OS, RAM, engine and browser selection. Confirm before the installer makes changes.\n2. **Prepare the runtime.** The installer checks ports, downloads the code to `/opt/nyx`, installs host packages including `age` for backups and builds the containers. A failed interactive build leaves a private diagnostic log at the path shown.\n3. **Connect a domain.** Point DNS at the VPS. Enter only the hostname when prompted. You can also set `NYX_DOMAIN` before `bash`. Updates keep your existing domain.\n4. **Check network access.** Review the firewall summary and keep a second SSH connection available. Open TCP 80 and 443 at your provider. HTTPS may need a minute. For a failed check, verify DNS and firewall settings and run `nyx link`.\n5. **Connect to Nyx.** The first link is private and expires after ten minutes. Anyone with it can attempt to become the owner. The QR is public and contains only `https://your-domain/download`. Verify the domain in the browser or paste the private link into the app. Set a password, connect your authenticator and save the ten recovery codes privately. Connect an AI model to start chatting. Add other services later.\n\nRun `nyx link` to replace an expired link, or `nyx link --revoke` to invalidate one. If the terminal cannot safely display a link, use `nyx setup password` in a trusted terminal. For unattended setup, review the changes first, then set `NYX_DOMAIN=nyx.example.com NYX_YES=1` before `bash`. This approves installation and firewall setup and prints only the public address. Afterwards, run `nyx link` in a private SSH session.\n\n### Runtime and firewall\n\n- A ",
+  "removal": "\n\nRun `nyx uninstall` in an interactive terminal on the VPS. The command checks the default one-line installation at `/opt/nyx`, shows its resources and requires a typed confirmation. Enter cancels. Finish any updates or maintenance first.\n\n| Choice | Direct command | Confirmation | What remains |\n| --- | --- | --- | --- |\n| 1 | `nyx uninstall purge` | `PURGE` | No new backup. Deletes the local recovery key, which may also be needed by older encrypted backups. |\n| 2 | `nyx uninstall backup` | `BACKUP` | One verified encrypted snapshot in a new private directory under `/var/backups/nyx-*` and the separate key at `/root/.config/nyx/server.agekey`. |\n\nBoth modes delete **everything in /opt/nyx**, including older backups and local changes. They remove Nyx containers, volumes, host units, server management state and logs, and the command. The dedicated `nyx-podman` account and its entire home are removed. Legacy Docker installations remove only identified project resources and project image tags. Shared packages, Docker build cache, unrelated images, SSH access and copies outside the installation are preserved. Custom paths and native systemd installations require manual removal.\n\nFor choice 2, allow disk space for the snapshot. On backup failure the script stops before deleting data and attempts to restart previously active services. Check `nyx status`. Store the snapshot and recovery key separately off the VPS. Check the files with `sha256sum -c SHA256SUMS` in the snapshot directory. Follow [server recovery](#server-recovery) with the `sovereign-backup-*.tar.gz.age` file to restore application data and workspace. The encrypted `config.tgz.age` and optional `volumes.tgz.age` contain the deployment configuration and auxiliary storage such as browser profiles. These require separate manual recovery. Server management pairings must be recreated.\n\n",
+  "controls": "\n\n| Need | Command |\n| --- | --- |\n| Show services, firewall and diagnostics | `nyx status`, `nyx doctor` |\n| Resume setup or change one item | `nyx setup`, `nyx setup domain`, `nyx setup model` |\n| Enable or disable Chromium | `nyx browser on`, `nyx browser off` |\n| Enable or disable the server desktop | `nyx desktop on`, `nyx desktop off` |\n| Stop and start the stack, preserving data | `nyx stop`, `nyx start` |\n| Read logs | `nyx logs`, `nyx logs browser-vault` |\n\nServers below about 4 GB start without Chromium. Set `NYX_BROWSER=no` before `bash` to skip it explicitly. Disabling it preserves the browser profile. The [container details](#2-by-hand-docker-compose) describe the browser sandbox, desktop and workspace.\n\n",
+  "host": "\n\nServer management is off by default. Enable it over SSH with `nyx server-care on`. Read the access summary and confirm. The command checks the service and socket before showing the one-time code. Within 15 minutes, sign in on the device you want to authorize and enter the code under **Settings → Server**. Run `nyx server-care device` to get a new code, `nyx server-care devices` to list devices, and `nyx server-care remove-device <id>` to revoke one.\n\n| Access | Scope |\n| --- | --- |\n| Read without a separate approval | Resource usage, packages, services, containers, selected logs, firewall status and an SSH sign-in summary |\n| Approve each change on a paired device | Install listed package updates, restart eligible services or Nyx containers, clean unused files, update Nyx to the reviewed commit, back up, or schedule a reboot |\n| Unavailable | Arbitrary host shell access, modifying users, keys, SSH or firewall rules, or restarting protected services |\n\nA restricted **root service** checks the caller’s host UID and container cgroup over a Unix socket. It creates each approval request, then verifies a one-time signature over the action from a paired device. Approvals expire in five minutes. A chat app can only decline. Lock screens only show a reminder. Inspect the action before approving. A compromised app could misrepresent a request. Log",
+  "androidBuild": "\n      fail-fast: false\n      matrix:\n        include:\n          - { android: 17, tools: '37.0' }\n          - { android: 16, tools: 36 }\n          - { android: 13, tools: 33 }\n          - { android: 10, tools: 29 }\n    name: on Android ${{ matrix.android }}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n        with:\n          persist-credentials: false\n      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1\n        with:\n          version: 11.28.5\n      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0\n        with:\n          node-ve",
+  "sizes41": {
+    "nyx-android.apk": 3137551,
+    "nyx-desktop-4.1.0-linux-amd64.AppImage": 125123064,
+    "nyx-desktop-4.1.0-linux-amd64.deb": 105789000,
+    "nyx-desktop-4.1.0-windows-x64-setup.exe": 142785963,
+    "nyx-desktop-4.1.0-windows-x64.zip": 158756022,
+    "SHA256SUMS.txt": 493
+  },
+  "sizes42": {
+    "nyx-android.apk": 3137495,
+    "nyx-desktop-4.2.0-linux-amd64.AppImage": 125123064,
+    "nyx-desktop-4.2.0-linux-amd64.deb": 105790540,
+    "nyx-desktop-4.2.0-windows-x64-setup.exe": 142786957,
+    "nyx-desktop-4.2.0-windows-x64.zip": 158757146,
+    "SHA256SUMS.txt": 493
+  },
+  "ci": {
+    "pushJobs": [
+      "screens",
+      "upgrade",
+      "mac-scope",
+      "way-out",
+      "verify",
+      "browser",
+      "desktop / linux",
+      "service",
+      "server",
+      "one line (ubuntu:26.04, new)",
+      "one line (ubuntu:24.04, other-ssh-port)",
+      "mail",
+      "one line (debian:12, older)",
+      "one line (debian:13, own-rules)",
+      "desktop / windows",
+      "Build and verify hybrid APKs",
+      "on Android 16",
+      "on Android 13",
+      "on Android 17",
+      "on Android 10"
+    ],
+    "releaseJobs": [
+      "check",
+      "android / Build and verify hybrid APKs",
+      "desktop / linux",
+      "desktop / windows",
+      "android / on Android 16",
+      "android / on Android 13",
+      "android / on Android 17",
+      "android / on Android 10",
+      "sign",
+      "release"
+    ]
+  },
+  "week": "# Synthetic week replay\n\n## Nyx 4.2.0\n\nWe ran `node scripts/try-day/week.mjs --research --ablate --rounds=3` with local adapters on the 4.2.0 candidate. Each arm used three disposable data directories. Each run completed 28 checks across seven simulated days with nine owner turns, 13 simulated model requests and six scripted owner interventions. The 12 runs had zero unexpected calls, outstanding holds or provider charges.\n\n| Simulated route | Tool set | Passing weeks | Median total request bytes | Reduction versus baseline |\n| --- | --- | --- | --- | --- |\n| DeepSeek Flash max | Baseline | 3/3 | 112,280 | — |\n| DeepSeek Flash max | Reduced | 3/3 | 88,457 | 21.2% |\n| Gemini 4 Neon xhigh | Baseline | 3/3 | 108,721 | — |\n| Gemini 4 Neon xhigh | Reduced | 3/3 | 87,637 | 19.4% |\n\nThe [paired experiment](WEEK.md) removes four optional tools from a known workload. Fewer bytes crossed the model boundary in both simulations. The responses are scripted, so these results cannot establish real-model reliability, latency, token cost or the number of interruptions a person would experience. Keep the full production tool set available. A real comparison needs tasks that sometimes depend on the omitted operations and tests for recovery when a new tool becomes necessary.\n\n",
+  "limits": "\n\n- Nyx supports one owner. Shared rooms have limited access to private data and tools.\n- There is no integrated payment processor. Browser purchases still require approval.\n- WeChat and iMessage are unavailable. On iPhone, use the web app.\n- Wayland control is limited to GNOME without screenshots. Local workspace isolation requires Linux. Windows and macOS may warn about an unsigned desktop package.\n- Voice uses transcription, a text model and speech synthesis. The microphone can interrupt playback. Continuous screen streaming and native speech-to-speech models are outside this flow.\n\n"
+}

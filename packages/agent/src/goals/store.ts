@@ -112,6 +112,15 @@ export class GoalStore {
     return this.db.prepare(`SELECT * FROM goals ORDER BY status IN ('done', 'dropped'), CASE WHEN status IN ('done', 'dropped') THEN 0 ELSE priority END DESC, updated_at DESC LIMIT 200`).all().map(read)
   }
 
+  /** The archive includes completed work beyond the activity feed. Search the actual
+   * stored rows, without copying private content into a second long-lived index. */
+  completed(words: string, bot: string | undefined, offset: number): Goal[] {
+    return this.db.prepare(`SELECT * FROM goals WHERE status='done'
+      AND (? IS NULL OR helper=?)
+      AND (?='' OR instr(lower(title || char(10) || wish || char(10) || result || char(10) || files || char(10) || receipt), lower(?)) > 0)
+      ORDER BY updated_at DESC, id LIMIT 13 OFFSET ?`).all(bot ?? null, bot ?? null, words, words, offset).map(read)
+  }
+
   change(id: string, change: GoalChange, now: number = Date.now()): Goal {
     const entries = Object.entries({ updatedAt: now, ...change }).map(([key, value]) =>
       [COLUMNS[key as keyof typeof COLUMNS], typeof value === 'object' ? JSON.stringify(value) : value] as const)
@@ -140,6 +149,13 @@ export class GoalStore {
   /** The newest last. */
   events(id: string, limit: number = 20): GoalEvent[] {
     return (this.db.prepare('SELECT n, at, kind, text FROM goal_events WHERE goal_id = ? ORDER BY n DESC LIMIT ?').all(id, limit) as unknown as GoalEvent[]).toReversed()
+  }
+
+  /** Recovery must not lose an unfinished send behind the short, user-facing event window. */
+  unfinished(id: string): GoalEvent[] {
+    return this.db.prepare(`SELECT n, at, kind, text FROM goal_events WHERE goal_id=? AND kind IN ('began','checked')
+      AND n > (SELECT coalesce(max(n), 0) FROM goal_events WHERE goal_id=? AND kind='ended') ORDER BY n`)
+      .all(id, id) as unknown as GoalEvent[]
   }
 
   /** Preserve every prior check in the append-only log. Keep chat responses bounded. */

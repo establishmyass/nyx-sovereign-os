@@ -27,8 +27,9 @@ const MOST_LINES = 100
 const TAKE_FILES = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './door/take-files.ts' : './door/take-files.js', import.meta.url))
 
 export class WorkspaceAwayError extends Error {
-  constructor(why: string) {
-    super(`The workspace doesn't answer (${why}), so nothing was done. It may be starting. If it stays away, the owner sees why on the server with: nyx logs workspace`)
+  constructor(why: string, unsent = false) {
+    const outcome = unsent ? 'The request was not sent, so nothing was done.' : 'The result is unknown. Check the workspace before repeating the action.'
+    super(`The workspace doesn't answer (${why}). ${outcome} See nyx logs workspace on the server.`)
   }
 }
 
@@ -127,9 +128,11 @@ export class DoorWorkspace implements Workspace {
     const socketPath = join(this.door, `${socket}.sock`)
     return new Promise((resolve, reject) => {
       // Only the socket itself. A link could lead to another program of the server.
-      if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket() !== true) { reject(new WorkspaceAwayError('it isn\'t there')); return }
+      if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket() !== true) { reject(new WorkspaceAwayError('it isn\'t there', true)); return }
       const req = request({
-        socketPath, method, path: `${path}?${new URLSearchParams(query).toString()}`,
+        // The same socket path can front a different worker after a change of permissions.
+        // Never reuse a pooled stream connected under the previous grants.
+        agent: false, socketPath, method, path: `${path}?${new URLSearchParams(query).toString()}`,
         headers: { host: 'workspace', 'x-nyx-boot': this.last?.status.boot ?? '', ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }), ...(isLine ? { connection: 'upgrade', upgrade: 'nyx-program' } : {}) },
         ...(signal === undefined ? {} : { signal }),
       }, (answer) => {

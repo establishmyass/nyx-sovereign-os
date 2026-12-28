@@ -9,6 +9,7 @@
 
 import { NYX_VERSION } from '@nyx-os/slots'
 import { X_TOKEN } from './x-account.ts'
+import { gmailId, type DeliveryAttempt } from './delivery.ts'
 
 export type ProductivityConnectorKind =
   | 'gmail'
@@ -215,6 +216,7 @@ export async function runProductivityConnector(
   op: string,
   params: Record<string, unknown>,
   ctx: ConnectorExecContext,
+  attempt?: DeliveryAttempt,
 ): Promise<unknown> {
   const fetchFn = ctx.fetchFn ?? fetch
   const timeoutMs = ctx.timeoutMs ?? 15_000
@@ -236,14 +238,23 @@ export async function runProductivityConnector(
       const to = String(params.to ?? '')
       const subject = String(params.subject ?? '')
       const body = String(params.body ?? '')
-      const rawMime = Buffer.from(`To: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`).toString('base64url')
+      if (/[\r\n\0]/.test(to + subject)) throw new Error('Gmail headers must fit on a single line.')
+      const messageId = attempt === undefined ? '' : `Message-ID: ${gmailId(attempt.marker)}\r\n`
+      const rawMime = Buffer.from(`${messageId}To: ${to}\r\nSubject: ${subject}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`).toString('base64url')
       const path = op === 'create_draft' ? 'drafts' : 'messages/send'
       const payload = op === 'create_draft' ? { message: { raw: rawMime } } : { raw: rawMime }
-      return fetchJson(fetchFn, `https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+      if (token) attempt?.bind(token)
+      const sent = await fetchJson(fetchFn, `https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: JSON.stringify(payload),
-      }, timeoutMs)
+      }, timeoutMs) as { id?: unknown, labelIds?: unknown }
+      if (attempt) {
+        if (!sent?.id || typeof sent.id !== 'string' || !Array.isArray(sent.labelIds) || !sent.labelIds.includes('SENT') || sent.labelIds.includes('DRAFT')) throw new Error('Gmail acceptance could not be confirmed.')
+        attempt.record('gmail-sent')
+      }
+      return sent
     }
   }
 
@@ -273,16 +284,25 @@ export async function runProductivityConnector(
       return { eventsCount: items.length, conflicts }
     }
     if (op === 'create_event') {
-      return fetchJson(fetchFn, `https://www.googleapis.com/calendar/v3/calendars/${calId}/events`, {
+      if (calId === '.' || calId === '..' || !calId) throw new Error('Invalid calendar id.')
+      if (token) attempt?.bind(token)
+      const event = await fetchJson(fetchFn, `https://www.googleapis.com/calendar/v3/calendars/${calId}/events`, {
         method: 'POST',
+        redirect: 'error',
         headers,
         body: JSON.stringify({
+          ...(attempt ? { id: attempt.marker } : {}),
           summary: String(params.summary ?? 'Nyx Event'),
           description: typeof params.description === 'string' ? params.description : '',
           start: { dateTime: String(params.startIso ?? '') },
           end: { dateTime: String(params.endIso ?? '') },
         }),
-      }, timeoutMs)
+      }, timeoutMs) as { id?: unknown, status?: unknown }
+      if (attempt) {
+        if (event?.id !== attempt.marker || event.status !== 'confirmed') throw new Error('Calendar event could not be confirmed.')
+        attempt.record('calendar-confirmed')
+      }
+      return event
     }
   }
 

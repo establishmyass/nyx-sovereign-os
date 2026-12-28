@@ -363,6 +363,23 @@ case "$cmd" in
     . "$SCRIPT_DIR/recovery.sh"
     server_backup
     ;;
+  restore-update)
+    # Internal recovery after a failed startup. Keep a separate encrypted copy of the newer
+    # state, then restore only the exact archive pinned by the installer.
+    archive="${1:-}"
+    expected="${2:-}"
+    if [[ "$archive" != "$BACKUP_DIR"/sovereign-backup-*.tar.gz.age ]] ||
+       [ "$(dirname "$archive")" != "$BACKUP_DIR" ] || [ ! -f "$archive" ] || [ -L "$archive" ] ||
+       ! [[ "$expected" =~ ^[a-f0-9]{64}$ ]] || [ "$(sha256sum <"$archive")" != "$expected  -" ]; then
+      echo "Missing or changed update snapshot. No data changed." >&2
+      exit 1
+    fi
+    # shellcheck source=recovery.sh
+    . "$SCRIPT_DIR/recovery.sh"
+    stop_writers
+    server_backup
+    server_restore "$archive" "$expected"
+    ;;
   restore)
     archive="${1:-}"
     if [ -z "$archive" ] || { [ ! -f "$archive" ] && ! [[ "$archive" =~ ^nyx-[0-9TZ-]+\.nyxbak$ ]]; }; then

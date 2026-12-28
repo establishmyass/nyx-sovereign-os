@@ -41,6 +41,7 @@ import {
   type ProductivityConnectorKind,
 } from './connectors.ts'
 import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
+import type { DeliveryAttempt, DeliveryProof, DeliveryStep } from './delivery.ts'
 import { ForgeValidationError, secretsOf } from './checks.ts'
 import { changedTools, pinOf } from './mcp-pinning.ts'
 import { PluginSignIns } from './mcp-sign-in.ts'
@@ -314,7 +315,7 @@ export class NyxForgeService extends BaseNyxService {
 
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
-        for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people) => this.prepare(draft, what, sessionId, people))) this.disposers.push(tools.register(tool))
+        for (const tool of createAccountTools(this.book, timeZone, (draft, what, sessionId, people, callId) => this.prepare(draft, what, sessionId, people, callId))) this.disposers.push(tools.register(tool))
         const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 110, render: () => kernel.get<AbilityRegistry>('abilities')?.isOn('mail') === false ? '' : this.accounts.aboutMailboxes() })
         if (mailbox !== undefined) this.disposers.push(mailbox)
       }
@@ -424,12 +425,12 @@ export class NyxForgeService extends BaseNyxService {
               const payload = this.payloadOf(draft, typeof args.editedPayloadJson === 'string' ? args.editedPayloadJson : undefined)
               return `${String(args.decision)}: ${draft.kind}\n${draft.title}\nTo: ${draft.target}\n\n${payload}`
             },
-            execute: async args => this.decideDraft({
+            execute: async (args, { sessionId, callId }) => this.runDecision({
               id: String(args.id ?? ''),
               decision: args.decision === 'approve' ? 'approve' : 'reject',
               ...(typeof args.editedPayloadJson === 'string' ? { editedPayloadJson: args.editedPayloadJson } : {}),
               actor: typeof args.actor === 'string' ? args.actor : 'owner',
-            }),
+            }, callId ? { sessionId, callId, tool: 'draft_decide' } : undefined),
           })),
           tools.register(defineTool({
             name: 'connector_execute',
@@ -441,7 +442,7 @@ export class NyxForgeService extends BaseNyxService {
               op: { type: 'string', required: true, description: `The step, with its fields for paramsJson. ${CONNECTOR_STEPS}` },
               paramsJson: { type: 'string', description: 'The fields as JSON, such as {"query": "budget"}.' },
             },
-            execute: async (args, { sessionId }) => {
+            execute: async (args, { sessionId, callId }) => {
               const params = parseJsonObject<Record<string, unknown>>(
                 'paramsJson',
                 typeof args.paramsJson === 'string' ? args.paramsJson : undefined,
@@ -452,6 +453,7 @@ export class NyxForgeService extends BaseNyxService {
                 String(args.op ?? ''),
                 params,
                 sessionId,
+                callId,
               )
             },
           })),
@@ -685,7 +687,7 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   /** The owner chose what goes out without a question. Everything else waits for their yes as a draft. */
-  private async prepare(input: StageDraftInput, what: string, sessionId: string, people: readonly string[] = []): Promise<object> {
+  private async prepare(input: StageDraftInput, what: string, sessionId: string, people: readonly string[] = [], callId?: string): Promise<object> {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     const group = /^(?:calendar|google_calendar):/.test(input.kind) ? 'mailbox' : 'messages'
     const waits = ({ id }: ActionDraftRecord, problem?: string): object => ({
@@ -694,8 +696,12 @@ export class NyxForgeService extends BaseNyxService {
     })
     // Asking the mail server takes a moment, so it comes only when the answer matters.
     if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input, sessionId))
+    const previous = this.store.delivery.previous(sessionId, input.kind, input.payload)
+    if (previous === 'same') return { alreadyAccepted: true, say: 'This goal already has a matching acceptance receipt. Nothing was sent again.' }
+    if (previous === 'unknown') return waits(this.stageDraft(input, sessionId), 'An earlier operation has no receipt. Verify it before approving another attempt.')
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
-    const draft = await this.decideDraft({ id: this.store.createDraft(input).id, decision: 'approve', actor: 'nyx' })
+    const step = callId ? { sessionId, callId, tool: input.kind === 'mail:send' ? 'mail_draft' : 'connector_execute' } : undefined
+    const draft = await this.runDecision({ id: this.store.createDraft(input).id, decision: 'approve', actor: 'nyx' }, step)
     if (draft.status === 'executed') return { done: true, result: draft.resultOutput, say: 'It is done, because the owner lets you do this by yourself. Tell them in a few words what you did.' }
     if (draft.status === 'failed') throw new ForgeValidationError(`${draft.resultOutput} Look what became of it before you try again.`)
     this.kernelRef?.emit('forge:draft-staged', { ...draft, sessionId })
@@ -713,18 +719,28 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   async decideDraft(input: DraftDecision): Promise<ActionDraftRecord> {
-    const draft = await this.carryOut(input)
+    return this.runDecision(input)
+  }
+
+  private async runDecision(input: DraftDecision, step?: DeliveryStep): Promise<ActionDraftRecord> {
+    const draft = await this.carryOut(input, step)
     // Every screen that still shows it gets the news, without what is in it.
     this.kernelRef?.emit('forge:draft-decided', { id: draft.id, status: draft.status })
     return draft
   }
 
-  private async carryOut(input: DraftDecision): Promise<ActionDraftRecord> {
+  private async carryOut(input: DraftDecision, step?: DeliveryStep): Promise<ActionDraftRecord> {
     const existing = this.store.getDraft(input.id)
     if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
     const actor = input.actor ?? 'owner'
     const off = input.decision === 'reject' ? undefined : this.offReasonOf(existing.kind)
     if (off !== undefined) throw new ForgeValidationError(off)
+    if (step?.tool === 'draft_decide' && input.decision === 'approve') {
+      const params = JSON.parse(this.payloadOf(existing, input.editedPayloadJson)) as Record<string, unknown>
+      if (this.store.delivery.previous(step.sessionId, existing.kind, params)) {
+        throw new ForgeValidationError('This goal has an accepted or uncertain operation. Only the owner can approve another attempt.')
+      }
+    }
     // One decision counts, however many buttons for it are still on some screen.
     if (!this.store.claimDraft(input.id, actor)) {
       throw new ForgeValidationError(`This was decided before (${this.store.getDraft(input.id)?.status ?? existing.status}), so nothing happened now.`)
@@ -744,11 +760,15 @@ export class NyxForgeService extends BaseNyxService {
     if (parts.length === 2 && parts[0] && parts[1]) {
       try {
         const params = JSON.parse(effectiveJson) as Record<string, unknown>
-        const out = isOwnKind ? await this.runOwn(existing.kind, params) : await runProductivityConnector(
+        const attempt = this.store.delivery.start(step, input.id, existing.kind, params)
+        // Preserve exactly what the owner approved if a transport accepts before the tool returns.
+        if (attempt) this.store.updateDraftDecision(input.id, { status: 'approved', editedPayloadJson: effectiveJson, decidedBy: actor })
+        const out = isOwnKind ? await this.runOwn(existing.kind, params, attempt) : await runProductivityConnector(
           parts[0] as ProductivityConnectorKind,
           parts[1],
           params,
           this.connectorContext(),
+          attempt,
         )
         const executed = this.store.updateDraftDecision(input.id, {
           status: 'executed',
@@ -759,6 +779,8 @@ export class NyxForgeService extends BaseNyxService {
         if (executed === undefined) throw new ForgeValidationError('Draft update failed.')
         return executed
       } catch (error) {
+        const accepted = this.store.getDraft(input.id)
+        if (accepted?.status === 'executed') return accepted
         const canTryAgain = isOwnKind && !(error instanceof MaybeSentError)
         const failed = this.store.updateDraftDecision(input.id, {
           // Nothing went out, so the draft waits again, with the reason.
@@ -793,8 +815,8 @@ export class NyxForgeService extends BaseNyxService {
     return tool === undefined ? undefined : this.kernelRef?.get<AbilityRegistry>('abilities')?.offReason(tool)
   }
 
-  private runOwn(kind: string, payload: Record<string, unknown>): Promise<unknown> {
-    if (kind === 'mail:send') return this.accounts.send(payload)
+  private runOwn(kind: string, payload: Record<string, unknown>, attempt?: DeliveryAttempt): Promise<unknown> {
+    if (kind === 'mail:send') return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')))
     if (kind === 'calendar:add') return this.accounts.addEvent(payload)
     if (kind === 'calendar:remove') return this.accounts.removeEvent(payload)
     throw new ForgeValidationError(`Nobody knows how to do "${kind}".`)
@@ -802,11 +824,23 @@ export class NyxForgeService extends BaseNyxService {
 
   getDraft(id: string): ActionDraftRecord | undefined { return this.store.getDraft(id) }
 
+  unresolvedDelivery(sessionId: string, callId?: string): boolean {
+    return this.store.delivery.unresolved(sessionId, callId)
+  }
+
+  /** Called by recovery, never exposed as a tool. Fresh reads need the same still-enabled connection and permission. */
+  async checkDelivery(step: DeliveryStep, signal: AbortSignal, allowProbe: boolean): Promise<DeliveryProof | undefined> {
+    return this.store.delivery.check(step, this.connectorContext(), signal, kind =>
+      allowProbe && step.tool === 'connector_execute' && !this.offReasonOf(kind) &&
+      this.kernelRef?.get<NyxSentinelService>('sentinel')?.mayGoAhead(kind === 'gmail:send_email' ? 'messages' : 'mailbox', step.sessionId, true) === true)
+  }
+
   async executeConnector(
     connector: ProductivityConnectorKind,
     op: string,
     params: Record<string, unknown>,
     sessionId: string = '',
+    callId?: string,
   ): Promise<unknown> {
     const key = `${connector}:${op}`
     // Otherwise the owner says yes to a draft that can't go anywhere.
@@ -817,7 +851,7 @@ export class NyxForgeService extends BaseNyxService {
       // A number says nothing to the owner, so the card also names who gets the message.
       const payload = key === 'x:send_message' ? { ...params, person: await this.x.nameOf(String(params.to)) } : params
       const target = String(payload.person ?? params.to ?? params.summary ?? params.text ?? connector)
-      return this.prepare({ kind: key, title: X_TITLES[key] ?? `${connector} ${op}`, target, payload }, 'It is ready.', sessionId)
+      return this.prepare({ kind: key, title: X_TITLES[key] ?? `${connector} ${op}`, target, payload }, 'It is ready.', sessionId, [], callId)
     }
     return runProductivityConnector(connector, op, params, this.connectorContext())
   }

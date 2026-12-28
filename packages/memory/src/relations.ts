@@ -3,7 +3,8 @@
  * that Anna, who works at Acme again, has both times.
  *
  * The table `entity_relations` has one row for each pair, as older versions know it, with the latest time. The times
- * before that stand in `past_relations`.
+ * before that stand in `past_relations`. Scoped rows use a separate table. This preserves both the
+ * original shared key and older clients' view when several bots link the same two names.
  * @module @nyx-os/memory/relations
  */
 
@@ -12,16 +13,17 @@ import { brandString } from '@nyx-os/kernel'
 import { MemoryValidationError } from './errors.ts'
 import { newId, type MemoryFiles, type Standing, type Times } from './files.ts'
 import { firstWords, isTime, plain, readTime, showTime, type Page } from './page.ts'
+import { folderOfScope, readFolder, seenBy, toScope, type MemoryScope } from './scopes.ts'
 import { PlainShelf, type Check } from './shelf.ts'
 import type { EntityId, EntityRecord, EntityRelationRecord } from './types.ts'
 
 type Row = Readonly<Record<string, SQLOutputValue>>
 const COLUMNS = 'from_entity_id, relation, to_entity_id, note, valid_from, valid_until, updated_at'
-const BOTH = `(SELECT id, ${COLUMNS}, 1 AS is_last FROM entity_relations UNION ALL SELECT id, ${COLUMNS}, 0 FROM past_relations)`
+const BOTH = `(SELECT id, ${COLUMNS}, 'shared' AS scope FROM entity_relations UNION ALL SELECT id, ${COLUMNS}, 'shared' FROM past_relations UNION ALL SELECT id, ${COLUMNS}, scope FROM scoped_relations)`
 const NAMED = `SELECT r.*, f.name AS from_name, t.name AS to_name FROM ${BOTH} r JOIN entities f ON f.id = r.from_entity_id JOIN entities t ON t.id = r.to_entity_id`
 
 export interface ThingState { readonly name: string, readonly kind: string, readonly summary: string }
-export interface RelationState { readonly from: string, readonly relation: string, readonly to: string, readonly note: string, readonly since?: number, readonly until?: number }
+export interface RelationState { readonly scope?: MemoryScope, readonly from: string, readonly relation: string, readonly to: string, readonly note: string, readonly since?: number, readonly until?: number }
 
 /** People and things that something is known about beside their relations. Most have only a name, and need no file. */
 export class ThingStore extends PlainShelf<ThingState> {
@@ -120,6 +122,19 @@ export class RelationStore extends PlainShelf<RelationState> {
         valid_until INTEGER,
         updated_at INTEGER NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS scoped_relations (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL,
+        from_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        relation TEXT NOT NULL,
+        to_entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+        note TEXT NOT NULL,
+        valid_from INTEGER NOT NULL,
+        valid_until INTEGER,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE UNIQUE INDEX IF NOT EXISTS scoped_relation_current
+        ON scoped_relations (scope, from_entity_id, relation, to_entity_id) WHERE valid_until IS NULL;
     `)
     const columns = new Set((db.prepare('PRAGMA table_info(entity_relations)').all() as Row[]).map(row => String(row.name)))
     if (!columns.has('valid_from')) db.exec('ALTER TABLE entity_relations ADD COLUMN valid_from INTEGER NOT NULL DEFAULT 0')
@@ -131,8 +146,8 @@ export class RelationStore extends PlainShelf<RelationState> {
   }
 
   /** Two belong together from now on. When they do already, only the note is new. */
-  link(from: string, relation: string, to: string, note: string = '', since: number = Date.now()): EntityRelationRecord {
-    const state = { from: plain(from), relation: plain(relation), to: plain(to), note: plain(note), since }
+  link(from: string, relation: string, to: string, note: string = '', since: number = Date.now(), scope?: MemoryScope): EntityRelationRecord {
+    const state = { ...(scope ? { scope: toScope(scope) } : {}), from: plain(from), relation: plain(relation), to: plain(to), note: plain(note), since }
     if (state.relation === '') throw new MemoryValidationError('A relation needs two names and what they are to each other.')
     this.check('relation', state.relation)
     this.check('note', state.note)
@@ -147,31 +162,36 @@ export class RelationStore extends PlainShelf<RelationState> {
   }
 
   /** It isn't true any more. @returns whether it was. */
-  end(from: string, relation: string, to: string, until: number = Date.now()): boolean {
-    const last = this.last({ from: plain(from), relation: plain(relation), to: plain(to) })
+  end(from: string, relation: string, to: string, until: number = Date.now(), scope?: MemoryScope): boolean {
+    const last = this.last({ ...(scope ? { scope } : {}), from: plain(from), relation: plain(relation), to: plain(to) })
     const now = last === undefined || last.valid_until !== null ? undefined : this.now(String(last.id))
     if (now !== undefined) this.put(String(last?.id), { ...now.state, until }, { by: 'nyx' })
     return now !== undefined
   }
 
   /** A person or thing with all that belongs to it. With `isAll` also what is over. */
-  about(name: string, isAll: boolean = false): { entity: EntityRecord, relations: EntityRelationRecord[] } | undefined {
+  about(name: string, isAll: boolean = false, bot?: string): { entity: EntityRecord, relations: EntityRelationRecord[] } | undefined {
     const entity = this.things.find(name)
     if (entity === undefined) return undefined
-    const rows = this.db.prepare(`${NAMED} WHERE (r.from_entity_id = ? OR r.to_entity_id = ?) ${isAll ? '' : 'AND r.valid_until IS NULL'} ORDER BY r.updated_at DESC, r.valid_from DESC`).all(entity.id, entity.id) as Row[]
+    const visible = seenBy(bot, 'r.scope')
+    const rows = this.db.prepare(`${NAMED} WHERE ${visible.sql} AND (r.from_entity_id = ? OR r.to_entity_id = ?) ${isAll ? '' : 'AND r.valid_until IS NULL'} ORDER BY r.updated_at DESC, r.valid_from DESC`).all(...visible.params, entity.id, entity.id) as Row[]
+    if (bot && !rows.length && entity.kind === 'entity' && !entity.summary) {
+      // A name used only by another bot must be indistinguishable from an unknown name.
+      if (isAll || !this.about(name, true, bot)) return undefined
+    }
     return { entity, relations: rows.map(toRecord) }
   }
 
   /** The names that belong to a name in a text now. */
-  near(text: string): string[] {
+  near(text: string, bot?: string): string[] {
     const words = text.toLowerCase()
     const names = (this.db.prepare('SELECT id, name FROM entities').all() as Row[]).filter(({ name }) => plain(name).length >= 2 && words.includes(plain(name).toLowerCase()))
-    return [...new Set(names.flatMap(({ name }) => this.about(String(name))?.relations.map(({ fromName, toName }) => (fromName === name ? toName : fromName).trim().toLowerCase()) ?? []).filter(name => name.length >= 2))]
+    return [...new Set(names.flatMap(({ name }) => this.about(String(name), false, bot)?.relations.map(({ fromName, toName }) => (fromName === name ? toName : fromName).trim().toLowerCase()) ?? []).filter(name => name.length >= 2))]
   }
 
   /** The names that no relation needs any more. A deleted one that comes back brings its own. */
   dropNames(): void {
-    this.db.exec("DELETE FROM entities WHERE kind = 'entity' AND summary = '' AND id NOT IN (SELECT from_entity_id FROM entity_relations UNION SELECT to_entity_id FROM entity_relations UNION SELECT from_entity_id FROM past_relations UNION SELECT to_entity_id FROM past_relations)")
+    this.db.exec("DELETE FROM entities WHERE kind = 'entity' AND summary = '' AND id NOT IN (SELECT from_entity_id FROM entity_relations UNION SELECT to_entity_id FROM entity_relations UNION SELECT from_entity_id FROM past_relations UNION SELECT to_entity_id FROM past_relations UNION SELECT from_entity_id FROM scoped_relations UNION SELECT to_entity_id FROM scoped_relations)")
   }
 
   record(id: string): EntityRelationRecord | undefined {
@@ -179,7 +199,9 @@ export class RelationStore extends PlainShelf<RelationState> {
     return row === undefined ? undefined : toRecord(row)
   }
 
-  private last({ from, relation, to }: Pick<RelationState, 'from' | 'relation' | 'to'>): Row | undefined {
+  private last({ from, relation, to, scope }: Pick<RelationState, 'from' | 'relation' | 'to' | 'scope'>): Row | undefined {
+    if (scope && scope !== 'shared') return this.db.prepare('SELECT * FROM scoped_relations WHERE scope = ? AND from_entity_id = ? AND relation = ? AND to_entity_id = ? AND valid_until IS NULL')
+      .get(scope, this.things.find(from)?.id ?? '', relation, this.things.find(to)?.id ?? '') as Row | undefined
     return this.db.prepare('SELECT * FROM entity_relations WHERE from_entity_id = ? AND relation = ? AND to_entity_id = ?').get(this.things.find(from)?.id ?? '', relation, this.things.find(to)?.id ?? '') as Row | undefined
   }
 
@@ -189,29 +211,34 @@ export class RelationStore extends PlainShelf<RelationState> {
     const row = this.db.prepare(`${NAMED} WHERE r.id = ?`).get(id) as Row | undefined
     if (row === undefined) return undefined
     const [since, until, updated] = [Number(row.valid_from), row.valid_until, Number(row.updated_at)]
-    return { state: { from: plain(row.from_name), relation: plain(row.relation), to: plain(row.to_name), note: plain(row.note), ...(isTime(since) ? { since } : {}), ...(isTime(until) ? { until } : {}) }, created: isTime(since) ? since : updated, updated }
+    return { state: { ...(row.scope === 'shared' ? {} : { scope: toScope(String(row.scope)) }), from: plain(row.from_name), relation: plain(row.relation), to: plain(row.to_name), note: plain(row.note), ...(isTime(since) ? { since } : {}), ...(isTime(until) ? { until } : {}) }, created: isTime(since) ? since : updated, updated }
   }
 
-  page({ from, relation, to, note, since, until }: RelationState): Page {
-    return { folder: 'relations', name: `${from} ${relation} ${to}`, head: { from, relation, to, since: showTime(since), until: showTime(until) }, text: note }
+  page({ scope, from, relation, to, note, since, until }: RelationState): Page {
+    return { folder: folderOfScope(scope ?? 'shared') + 'relations', name: `${from} ${relation} ${to}`, head: { from, relation, to, since: showTime(since), until: showTime(until) }, text: note }
   }
 
-  read(head: Readonly<Record<string, string>>, text: string, _folder: string, before: RelationState | undefined): RelationState {
+  read(head: Readonly<Record<string, string>>, text: string, folder: string, before: RelationState | undefined): RelationState {
     const old = Object.keys(head).length === 0 ? before : undefined
     const [from, relation, to] = [head.from ?? old?.from ?? '', head.relation ?? old?.relation ?? '', head.to ?? old?.to ?? '']
     if (from === '' || relation === '' || to === '') throw new MemoryValidationError('It needs three lines at the top: from, relation and to.')
     for (const part of [from, relation, to, text]) this.check('relation', part)
     const [since, until] = [readTime(head.since) ?? old?.since, readTime(head.until) ?? old?.until]
-    return { from, relation, to, note: text, ...(since === undefined ? {} : { since }), ...(until === undefined ? {} : { until }) }
+    const { scope } = readFolder(folder)
+    return { ...(scope === 'shared' ? {} : { scope }), from, relation, to, note: text, ...(since === undefined ? {} : { since }), ...(until === undefined ? {} : { until }) }
   }
 
   line({ from, relation, to, note, until }: RelationState): string { return `${firstWords(`${from} ${relation} ${to}${note === '' ? '' : `: ${note}`}`)}${until === undefined ? '' : ` (until ${new Date(until).toISOString().slice(0, 10)})`}` }
 
   protected row(id: string, state: RelationState | undefined, { updated }: Times): void {
-    for (const table of ['entity_relations', 'past_relations']) this.db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id)
+    for (const table of ['entity_relations', 'past_relations', 'scoped_relations']) this.db.prepare(`DELETE FROM ${table} WHERE id = ?`).run(id)
     if (state === undefined) return
     const [from, to] = [this.things.named(state.from).id, this.things.named(state.to).id]
     const values = [id, from, state.relation, to, state.note, state.since ?? 0, state.until ?? null, updated]
+    if (state.scope && state.scope !== 'shared') {
+      this.db.prepare(`INSERT INTO scoped_relations (id, ${COLUMNS}, scope) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(...values, state.scope)
+      return
+    }
     const add = (table: string, row: readonly SQLOutputValue[]): void => { this.db.prepare(`INSERT INTO ${table} (id, ${COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(...row as (string | number | null)[]) }
     const other = this.last(state)
     // The latest one stands in the first table. One that is still true is later than every one that is over.
@@ -225,6 +252,7 @@ export class RelationStore extends PlainShelf<RelationState> {
 }
 
 const toRecord = (row: Row): EntityRelationRecord => ({
+  ...(row.scope === 'shared' ? {} : { scope: toScope(String(row.scope)) }),
   id: String(row.id), fromEntityId: brandString<EntityId>(String(row.from_entity_id)), fromName: String(row.from_name), relation: String(row.relation),
   toEntityId: brandString<EntityId>(String(row.to_entity_id)), toName: String(row.to_name), note: String(row.note), validFrom: Number(row.valid_from),
   ...(typeof row.valid_until === 'number' ? { validUntil: row.valid_until } : {}), updatedAt: Number(row.updated_at),

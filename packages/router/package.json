@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/router",
-  "version": "4.2.0",
+  "version": "5.0.0",
   "description": "Chooses a model for each kind of work, counts what it costs, and keeps the daily limit.",
   "type": "module",
   "license": "MIT",

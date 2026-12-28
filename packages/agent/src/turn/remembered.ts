@@ -23,7 +23,11 @@ export function sourcesOf(rows: readonly Linked[]): MemoryReference[] {
 /** Search tools return addresses or message numbers. Carry the same links forward when a result is read again. */
 export function recallSources({ memory, store }: AgentParts, name: string, output: string): MemoryReference[] {
   if (memory === undefined || !/^(?:memory_|session_recall$)/.test(name)) return []
-  const records = [...new Set(output.match(/\b(?:mem|lrn)_[\w-]{1,64}\b/g))].flatMap(id => {
+  const records = [...new Set(output.match(/\b(?:mem|lrn|rel|cmt)_[\w-]{1,64}\b/g))].flatMap(id => {
+    if (id.startsWith('rel_') || id.startsWith('cmt_')) {
+      const ref = memory.otherReference(id)
+      return ref ? [ref] : []
+    }
     const item = id.startsWith('lrn_') ? memory.learned.get(id) : memory.read(id)
     return item === undefined ? [] : [memory.reference(item)]
   })

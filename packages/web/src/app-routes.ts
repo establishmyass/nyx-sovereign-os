@@ -29,7 +29,7 @@ import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
 import { registerVoiceRoutes, voiceStatus } from './voice-routes.ts'
-import { decideGoal, goalRows } from './goal-routes.ts'
+import { completedWork, decideGoal, goalRows } from './goal-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { OWNER } from './version-routes.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, activePair, chooseModels, pinnedModel, normalizeTierProvider, readModelChoice, tiersOf, type ModelChoiceId, thinksWith } from './model-choice.ts'
@@ -156,6 +156,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }, 1_048_576),
     post('/api/activity/finish-commitment', body => ({ finished: memory().completeCommitment(text(body.id), 'owner') })),
 
+    post('/api/library/results', body => completedWork(kernel, body)),
     get('/api/goals', url => goalRows(kernel, url.searchParams.get('chat'))),
     post('/api/activity/goal', body => decideGoal(kernel.require<NyxGoalsService>('goals'), body)),
 
@@ -291,7 +292,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const id = text(body.id)
       return inWords(async () => {
         const input = { category, content, pinned: body.pinned === true, source: 'app', trustTier: 'owner-verified' as const, ...(text(body.scope) === '' ? {} : { scope: toScope(text(body.scope)) }) }
-        if (id === '') return { memory: memory().remember(input, OWNER) }
+        if (id === '') return { memory: memory().remember({ scope: 'private:primary', ...input }, OWNER) }
         const saved = memory().remember({ ...input, id }, OWNER)
         // They read it and wrote it, so it is theirs now.
         kernel.get<NyxSentinelService>('sentinel')?.trustItem(id)

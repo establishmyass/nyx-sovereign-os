@@ -4,8 +4,8 @@
  * @module @nyx-os/agent/learning
  */
 
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import { LEARNED_FROM, MAIN_BOT, membersOf, type LearnInput, type LearnedFrom, type LearnedRecord, type LearnedStore } from '@nyx-os/memory'
+import { defineTool, helperOfChat, type NyxTool } from '@nyx-os/kernel'
+import { LEARNED_FROM, MAIN_BOT, membersOf, privateTo, type LearnInput, type LearnedFrom, type LearnedRecord, type LearnedStore } from '@nyx-os/memory'
 
 const plain = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/["'`´‘’“”„«»…]+/g, '').replace(/\s+/g, ' ').trim()
 
@@ -44,8 +44,8 @@ export interface LearningSources {
   readonly learned: () => LearnedStore
   /** The owner's messages in a chat. Empty where nobody but she writes. */
   readonly wordsOf: (sessionId: string) => readonly string[]
-  /** What the steps in a chat answered. */
-  readonly answersOf: (sessionId: string) => readonly string[]
+  /** Only actual failed or blocked steps can supply evidence. */
+  readonly answersOf: (sessionId: string, kind: 'mistake' | 'turned_down', helper?: string) => readonly string[]
   readonly hasOutsideText: (sessionId: string) => boolean
   /** Whether a sentence says no more than the owner said in this chat. */
   readonly isInTheirWords: (sessionId: string, sentence: string) => boolean
@@ -57,31 +57,33 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
     description: 'Keep how the owner wants you to work, so that you do it right by yourself the next time: when they correct you, say how they want something, turn a step down, praise how you did it, or after a mistake of yours. Facts about them and their life go into memory_remember instead. With id you change a rule that you have, or take it back.',
     parameters: {
       rule: { type: 'string', description: 'What you do from now on, in one sentence, such as "Put the total first when you sum up a bill."' },
-      from: { type: 'string', enum: LEARNED_FROM.filter(item => item !== 'written' && item !== 'repeated'), description: 'What taught you.' },
+      from: { type: 'string', enum: LEARNED_FROM.filter(item => item !== 'written' && item !== 'repeated'), description: 'Use decision for a lasting choice and its rationale. A mistake proposes a private lesson for owner review, with the exact failed-step quote and a specific fits.' },
       quote: { type: 'string', description: 'Their own words in this chat that show it, copied exactly. After a mistake or a press on Deny, the line in the answer of the step.' },
       fits: { type: 'string', description: 'The kind of job it is for, in a few words, such as "bills, invoices". Leave it out when it counts for everything.' },
       id: { type: 'string', description: 'A rule that you have already.' },
       takeBack: { type: 'boolean', description: 'True to drop the rule with this id, when they don\'t want it any more.' },
+      validUntil: { type: 'integer', description: 'For a time-bound instruction, its expiry in milliseconds since 1970. Decisions are due for review in 90 days by default.' },
       list: { type: 'boolean', description: 'True to see everything that you learned, with nothing else. For when they ask what you learned about them.' },
     },
     // What the owner taught her goes, or gets other words. A page or a mail in this chat could want exactly that.
     needsYes: (args, about) => {
       const old = args.list === true || typeof args.id !== 'string' ? undefined : learned().get(args.id.trim())
-      return old === undefined || !hasOutsideText(about?.sessionId ?? '') ? undefined
+      return old === undefined || old.scope !== privateTo(about?.helperId ?? helperOfChat(about?.sessionId ?? '')) || !learned().active(old) || !hasOutsideText(about?.sessionId ?? '') ? undefined
         : `Nyx read outside content in this chat, and now wants to ${args.takeBack === true ? 'drop' : 'change'} a preference learned from you: "${old.rule}"`
     },
-    execute: (args, { sessionId, helperId: helper }) => {
+    execute: (args, { sessionId, helperId }) => {
+      const helper = helperId ?? helperOfChat(sessionId)
       const text = (name: string): string => typeof args[name] === 'string' ? (args[name] as string).trim() : ''
       const store = learned()
-      // What the owner tells a helper is for that helper alone. What they tell her is for all.
-      const scope = helper === undefined ? 'shared' : `private:${helper}` as const
+      // The owner can explicitly share in Memory. No bot may publish its own context.
+      const scope = privateTo(helper)
       const isMine = (item: LearnedRecord): boolean => item.scope === 'shared' || membersOf(item.scope).includes(helper ?? MAIN_BOT)
       if (args.list === true) {
-        return { learned: store.list().filter(item => item.isOn && item.kind === 'rule' && isMine(item)).map(({ id, rule, fits, from, quote }) => ({ id, rule, ...(fits === '' ? {} : { fits }), from, quote })) }
+        return { learned: store.list().filter(item => store.active(item) && item.kind === 'rule' && isMine(item)).map(({ id, rule, fits, from, quote }) => ({ id, rule, ...(fits === '' ? {} : { fits }), from, quote })) }
       }
       const old = text('id') === '' ? undefined : store.get(text('id'))
-      if (text('id') !== '' && (old === undefined || !isMine(old))) throw new Error('There is no rule with this id.')
-      if (helper !== undefined && old?.scope === 'shared') throw new Error('This rule counts for everybody, so only Nyx changes it. Keep one of your own instead: it counts for you beside this one.')
+      if (text('id') !== '' && (old === undefined || !store.active(old) || !isMine(old))) throw new Error('There is no rule with this id.')
+      if (old && old.scope !== scope) throw new Error('Only the owner can edit a shared rule. Keep a private rule for this bot instead.')
       if (args.takeBack === true) {
         if (old === undefined) throw new Error('Say which rule, with its id.')
         store.switch(old.id, false)
@@ -91,7 +93,7 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
       const quote = text('quote')
       const words = from === 'mistake' ? [] : wordsOf(sessionId)
       // A no can be a press on Deny, which only the answer of the step shows.
-      const answers = from === 'mistake' || from === 'turned_down' ? answersOf(sessionId) : []
+      const answers = from === 'mistake' || from === 'turned_down' ? answersOf(sessionId, from, helper) : []
       const shows = [...answers, ...words].findLast(item => holdsQuote(item, quote))
       if (shows === undefined) {
         throw new Error(from === 'mistake' ? 'No step in this chat says that. Copy the line of the error exactly, or don\'t keep it.' : 'The owner didn\'t write that in this chat. Copy their words exactly, or don\'t keep it.')
@@ -110,7 +112,12 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
         if (fits === '' && text('fits') !== '') return { kept: false, needsConfirmation: true, note: 'Ask the owner which tasks this applies to before keeping it.' }
         isShortened = true
       }
-      const input: LearnInput = { rule, from, quote, fits, sessionId, scope }
+      const input: LearnInput = { rule, from, quote, fits, sessionId, scope, ...(typeof args.validUntil === 'number' ? { validUntil: args.validUntil } : {}) }
+      if (from === 'mistake') {
+        if (old) throw new Error('Propose a separate lesson after a mistake.')
+        const proposal = store.propose(input)
+        return { kept: false, proposed: proposal.trial === 'proposal', note: 'Only the owner can test and adopt a lesson in Memory. Do not repeat this request.' }
+      }
       const note = isShortened ? { note: 'You read text from outside in this chat, so their own words are kept as the rule. That is enough, so don\'t send it again.' } : {}
       if (old !== undefined) return { ...show(store.change(old.id, input)), ...note }
       const { record, outcome } = store.keep(input)
