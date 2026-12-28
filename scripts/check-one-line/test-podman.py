@@ -27,6 +27,31 @@ care = load('care', VPS / 'server-care/helper.py')
 
 
 class Runtime(unittest.TestCase):
+    def test_legacy_network_mountpoint(self):
+        # Exercise the bootstrap in a disposable directory. Never use system package managers.
+        src = (ROOT / 'install.sh').read_text()
+        body = src[src.index('nyx_install_podman() {'):].split('\n}', 1)[0] + '\n}'
+        script = body.replace('/var/lib/cni', './cni') + '''
+nyx_apt() { echo "$*"; }
+dpkg-query() { echo "$PODMAN_VERSION"; }
+command() { if [ "$1" = -v ]; then return 1; fi; return 2; }
+umask 077
+nyx_install_podman
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            mountpoint = Path(folder) / 'cni'
+            def bootstrap(version):
+                return subprocess.run(['bash', '-eu', '-c', script], cwd=folder, check=True,
+                                      env=dict(PATH='/usr/bin:/bin', PODMAN_VERSION=version),
+                                      capture_output=True, text=True).stdout
+            self.assertIn('passt', bootstrap('5.4.2+ds1-2'))
+            self.assertFalse(mountpoint.exists())
+            self.assertIn('iptables', bootstrap('4.9.3+ds1-1ubuntu0.1'))
+            self.assertEqual(mountpoint.stat().st_mode & 0o777, 0o755)
+            mountpoint.chmod(0o700)
+            bootstrap('1:4.9.3')
+            self.assertEqual(mountpoint.stat().st_mode & 0o777, 0o700)
+
     def firewall(self, values, interface='10.90.1.3/24', fallback=False):
         """Capture the actual rules for a simulated container without touching the host firewall."""
         with tempfile.TemporaryDirectory() as folder:

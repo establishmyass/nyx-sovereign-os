@@ -55,6 +55,10 @@ const engine = kind === 'older' ? 'engine() { docker "$@"; }' : `engine() {
 }`
 const callback = kind === 'older' ? server : '192.0.2.77' // test-ca-address.service in the disposable guest
 const config = kind === 'older' ? 'Caddyfile' : 'Caddyfile.podman'
+function checkRevision() {
+  if (process.env.COMMIT) check(run('git -C /opt/nyx rev-parse HEAD').trim() === process.env.COMMIT,
+    'installer and deployed code match the exact CI revision')
+}
 const dataVolume = kind === 'older' ? '/var/lib/docker/volumes' : '/var/lib/nyx-podman/.local/share/containers/storage/volumes'
 
 /** A command as root, without a terminal. */
@@ -296,6 +300,7 @@ try {
     check(run('engine exec -u 10003 sovereign-workspace sh -c "cat /data/sovereign/workspace/trip/plan.md; test -O /workspace/trip/plan.md && echo hers"').trim() === 'Lisbon\nhers'
       && run('engine exec sovereign-agent sh -c "test -e /data/sovereign/workspace || echo gone"').trim() === 'gone', 'and her files move into her workspace')
   }
+  checkRevision()
   check(shownAtTheEnd.includes('Open your Nyx') && shownAtTheEnd.includes(`${HOME}/`) && shownAtTheEnd.includes('Scan to download the app'), 'it ends with her address and a public download QR')
   const token = /\/#claim=([\w-]{43})/.exec(shownAtTheEnd)?.[1] ?? ''
   const codesShown = shownAtTheEnd.match(/[A-Z2-7]{4}(?:-[A-Z2-7]{4}){3}/g)?.length ?? 0
@@ -408,6 +413,7 @@ try {
   // "nyx update" works with the command from back then, and only the line heals it.
   if (kind === 'older') run('chmod a-x /opt/nyx/deploy/vps/sovereignctl')
   const again = await talk(kind === 'older' ? 'NYX_REPO=/srv/nyx.git NYX_BRANCH=main bash /opt/nyx/install.sh' : line, [['Go on? [Y/n]', '']], 1200)
+  checkRevision()
   check(again.includes('Backup created') && !again.includes('#claim=') && !again.includes('call you') && !again.includes('AI provider') && !again.includes('Your domain'), 'the line updates her, and asks nothing again')
   // Even on the older machine, this invocation now uses the current installer and installs age before backing up.
   check(again.includes('.tar.gz.age') && run('stat -c %u:%a /root/.config/nyx/server.agekey').trim() === '0:600', 'the root recovery key stays private across sudo and updates')

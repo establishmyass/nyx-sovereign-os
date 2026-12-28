@@ -127,8 +127,15 @@ nyx_install_podman() {
     nyx_apt install --no-remove -y podman uidmap slirp4netns fuse-overlayfs netavark aardvark-dns \
       dbus-user-session libpam-systemd catatonit python3-yaml crun iproute2 iptables
   fi
-  # Podman 5 defaults to pasta. Minimal hosts often skip recommended packages.
-  if ! command -v pasta >/dev/null && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' podman)" ge 5; then
+  local version
+  version="$(dpkg-query -W -f='${Version}' podman)"
+  if dpkg --compare-versions "${version#*:}" lt 5; then
+    # Podman 4 masks /var/lib inside the rootless network namespace when
+    # this mount point is missing, hiding the service account's networks
+    # even under Netavark (podman-container-tools/podman#22227).
+    [ -d /var/lib/cni ] || mkdir -m 0755 /var/lib/cni
+  elif ! command -v pasta >/dev/null; then
+    # Podman 5 defaults to pasta. Minimal hosts often skip recommended packages.
     nyx_apt update
     nyx_apt install --no-remove -y passt
   fi
