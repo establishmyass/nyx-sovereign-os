@@ -171,6 +171,7 @@ jobs:
           [[ "$APK_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  files/nyx-android.apk\n' "$APK_DIGEST" | sha256sum --check -
           JAVA_HOME=$JAVA_HOME_25_X64 scripts/sign-android.sh verify files/nyx-android.apk
+          GITHUB_REF_NAME="$TAG" scripts/release.sh --check-signers
           [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" ] || { echo '::error::Main changed during the build.'; exit 1; }
           existing="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
           if [ -z "$existing" ]; then git push origin "$GITHUB_SHA:refs/tags/$TAG"; else [ "$existing" = "$GITHUB_SHA" ]; fi

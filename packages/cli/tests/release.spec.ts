@@ -34,6 +34,29 @@ const release = ({ macos, pqc = 'c'.repeat(64) }: { macos?: string, pqc?: string
 })
 
 describe('a release', () => {
+  it('checks the previous official signing identities before creating a tag or draft', () => {
+    const pins = {
+      NYX_ANDROID_CERT_SHA256: '0dc552b2057084c7ce90ff7739c5f5f35893150990307227c28a55c72f69b0c2',
+      NYX_ANDROID_CLASSICAL_CERT_SHA256: 'aacd46ae7f8bda502390bf146ae117fe3f263c1a6137c5bd912a029fad91d6b8',
+      NYX_ANDROID_PQC_CERT_SHA256: 'c75f4173c01c03c4ba0472c5df4691c56a4726b241a9fef166bf40529f06f469',
+    }
+    const run = (args: string, change: Record<string, string>) => spawnSync('bash', [SCRIPT, args], {
+      env: { PATH: `${at('bin')}:${process.env.PATH}`, GITHUB_REPOSITORY: 'establishmyass/nyx-sovereign-os',
+        GITHUB_SERVER_URL: 'https://github.com', GITHUB_REF_NAME: 'v4.2.0', ...pins, ...change },
+    }).status
+    expect(run('--check-signers', {})).toBe(0)
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    for (const name of Object.keys(pins)) {
+      const replacement = { [name]: 'e'.repeat(64) }
+      expect(run('--check-signers', replacement)).toBe(1)
+      expect(run(at('files'), replacement)).toBe(1)
+    }
+    expect(existsSync(at('asked'))).toBe(false)
+    expect(existsSync(at('files/SHA256SUMS.txt'))).toBe(false)
+    const workflow = readFileSync(join(import.meta.dirname, '../../../.github/workflows/release.yml'), 'utf8')
+    expect(workflow).toMatch(/sign-android\.sh verify [^\n]+\n +GITHUB_REF_NAME="\$TAG" scripts\/release\.sh --check-signers[\s\S]*git push origin/)
+  })
+
   it('lists all required clients and their checksums', () => {
     writeFileSync(at('files/nyx-android.apk'), 'apk')
     expect(release().status).toBe(0)

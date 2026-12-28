@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
 # Put the finished apps into a draft release on GitHub, with their checksums and a page that says what each file is.
-#   scripts/release.sh <folder with the files>
+#   scripts/release.sh --check-signers | <folder with the files>
 # release.yml supplies the tag, repository, GitHub token and three verified public certificate pins.
 set -euo pipefail
-cd "$1"
 
 # Exactly the assets for the requested version, even if a previous build left files here.
 [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag.'; exit 1; }
 for pin in "${NYX_ANDROID_CERT_SHA256:-}" "${NYX_ANDROID_CLASSICAL_CERT_SHA256:-}" "${NYX_ANDROID_PQC_CERT_SHA256:-}"; do
   [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing or invalid Android certificate fingerprint.' >&2; exit 1; }
 done
+# An accidentally replaced keystore and matching environment variables would
+# pass APK verification but strand existing installations. Anchor the official
+# channel independently to the three public fingerprints shipped in v4.1.0.
+# Deliberate signer rotations must also review these pins and upgrade tests.
+if [[ "${GITHUB_REPOSITORY,,}" == establishmyass/nyx-sovereign-os ]]; then
+  [[ "$NYX_ANDROID_CERT_SHA256" == 0dc552b2057084c7ce90ff7739c5f5f35893150990307227c28a55c72f69b0c2 &&
+     "$NYX_ANDROID_CLASSICAL_CERT_SHA256" == aacd46ae7f8bda502390bf146ae117fe3f263c1a6137c5bd912a029fad91d6b8 &&
+     "$NYX_ANDROID_PQC_CERT_SHA256" == c75f4173c01c03c4ba0472c5df4691c56a4726b241a9fef166bf40529f06f469 ]] || {
+    echo 'The official Android signing certificates changed since v4.1.0. Verify upgrade compatibility before publishing.' >&2
+    exit 1
+  }
+fi
+if [[ "$1" == --check-signers ]]; then exit 0; fi
+cd -- "$1"
 assets=(nyx-android.apk)
 desktop=(linux-amd64.deb linux-amd64.AppImage windows-x64-setup.exe windows-x64.zip)
 release_macos="${RELEASE_MACOS-true}"
