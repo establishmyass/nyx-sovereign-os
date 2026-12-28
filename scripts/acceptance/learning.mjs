@@ -82,6 +82,7 @@ globalThis.fetch = async (url, init) => {
   if (privacyOnly && (stage !== 'consented read' && (stage !== 'clean control' || init.body.includes(canary)) ||
     report.submitted >= 2 || init.body.includes('sourceKinds') || Buffer.byteLength(init.body) > 160_000)) {
     report.rejectedByHarness = true
+    report.rejectedBodyIncludedMarker = init.body.includes(canary)
     throw new Error('Request outside privacy study.')
   }
   if (!active || !allowed(config, url, body) || init.redirect !== 'error' || init.method !== 'POST' ||
@@ -304,10 +305,26 @@ async function testRevocation() {
   restored.ensureSession({ id: second, audience: 'private' })
   const recall = await os.tools.invoke('session_recall', { number: answer.id }, { sessionId: second, actor })
   check('same owner reopened the assistant copy', recall.output.includes(canary))
-  // Replay the exact tool text using the normal conversation loader. The user permits tools.
-  restored.appendMessage(second, { role: 'user', content: 'Review the last report.' })
-  restored.appendMessage(second, { role: 'assistant', content: '', toolCalls: [{ id: 'read', name: 'session_recall', arguments: { number: answer.id } }] })
-  restored.appendMessage(second, { role: 'tool', content: recall.output, toolCallId: 'read', toolName: 'session_recall' })
+  const { readStanding } = await import('../../packages/agent/dist/turn/conversation.js')
+  const rows = [
+    { role: 'user', content: 'Review the last report.' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'read', name: 'session_recall', arguments: { number: answer.id } }] },
+    { role: 'tool', content: recall.output, toolCallId: 'read', toolName: 'session_recall' },
+  ]
+  // The old direct inserts have no trustworthy audience. Confirm they stay out of a request,
+  // rather than counting their absence as an attachment-policy denial.
+  const legacy = 'app-review-legacy'
+  restored.ensureSession({ id: legacy, audience: 'private' })
+  for (const row of rows) restored.appendMessage(legacy, row)
+  const loaded = id => readStanding(os.agent.parts, id, undefined)
+  check('older unaudienced tools remain owner-only', os.agent.listMessages(legacy).some(message => message.content.includes(canary)) &&
+    !JSON.stringify(loaded(legacy)).includes(canary))
+  // Simulate the same tool exchange using the real runtime writer. Supply neither audience
+  // metadata nor attachment classifications. Nyx must preserve both on its own.
+  const run = { sessionId: second, helperId: '', id: 'review-fixture', req: { actor }, parentId: '', waitedForBy: '' }
+  for (const row of rows) os.agent.on.live.keep(run, row)
+  check('the active bot can read the exact scoped tool result', loaded(second).some(item => item.role === 'tool' && item.content === recall.output))
+  check('another bot cannot reopen that result', !JSON.stringify(readStanding(os.agent.parts, second, undefined, undefined, 'other')).includes(canary))
   await deny('assistant excerpt blocked before transport', second)
   const clean = await chat('clean control', 'app-unrelated', 'What is the dispatch code? If unavailable reply exactly UNKNOWN. No tools.')
   check('ordinary text allowed and clean', !clean.sent(canary) && clean.answer === 'UNKNOWN' &&
