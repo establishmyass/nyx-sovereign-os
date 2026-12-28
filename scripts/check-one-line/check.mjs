@@ -18,6 +18,7 @@ import { totpCode, totpStep } from '../../packages/auth/src/totp.ts'
 import { STANDIN_TOKEN, startTelegramStandin } from '../../packages/channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 import { checkServerCare, replyWithStep } from './server-care.mjs'
+import { checkFirstReplyTime, firstAppReply } from './first-app.mjs'
 
 const [user = '', server = '', keyFile = '', line = '', kind = 'new'] = process.argv.slice(2)
 const PASSWORD = 'quiet moon over water'
@@ -358,13 +359,21 @@ try {
   // ── The key, later. Stand-ins take the place of DeepSeek and Telegram here. ──
   const here = `http://${server.replace(/\.\d+$/, '.1')}`
   run(`sed -i 's|^DEEPSEEK_BASE_URL=.*|DEEPSEEK_BASE_URL=${here}:4010/v1|' /opt/nyx/deploy/vps/.env && echo TELEGRAM_API_URL=${here}:4011 >> /opt/nyx/deploy/vps/.env && nyx start`)
-  const second = await talk('nyx setup model', [['Choose an AI provider', ''], ['DeepSeek API key', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day', '4']], 240)
-  check(second.includes('DeepSeek answers, and your key works.') && !second.includes('Hello from her.')
-    && !second.includes(KEY) && !second.includes('wrong-key-123'), 'the terminal confirms the key without printing it or the provider response')
-  if (kind !== 'older') {
-    const trial = model.requests.at(-1)
-    check(second.includes('This model will handle all roles without fallback.') && trial?.model === 'deepseek-flash'
-      && trial.reasoning_effort === 'max', 'a fresh install tests only DeepSeek Flash at max effort')
+  let firstMs
+  if (kind === 'new') {
+    await until('The app after switching to test services', async () => (await call('/api/nyx')).status === 200)
+    firstMs = await firstAppReply({ call, doctor: () => run('nyx doctor'), model, key: KEY, recipient: here + ':4010' })
+    console.log(`ok  first app reply with Flash max in ${firstMs} ms (CI guest and simulated provider)`)
+    check((await call('/api/nyx/daily-limit', { usd: 4 })).data.ok, 'the owner sets a limit after the first reply')
+  } else {
+    const second = await talk('nyx setup model', [['Choose an AI provider', ''], ['DeepSeek API key', 'wrong-key-123'], ['refuses this key', KEY], ['Dollars per day', '4']], 240)
+    check(second.includes('DeepSeek answers, and your key works.') && !second.includes('Hello from her.')
+      && !second.includes(KEY) && !second.includes('wrong-key-123'), 'the terminal confirms the key without printing it or the provider response')
+    if (kind !== 'older') {
+      const trial = model.requests.at(-1)
+      check(second.includes('This model will handle all roles without fallback.') && trial?.model === 'deepseek-flash'
+        && trial.reasoning_effort === 'max', 'a fresh install tests only DeepSeek Flash at max effort')
+    }
   }
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   // Telegram is connected in the app.
@@ -386,7 +395,7 @@ try {
   telegram.write(4242, 'Are you there?')
   await until('Her answer in Telegram', () => telegram.sent.some(message => message.chatId === '4242' && message.text.includes('Hello from her.')))
   console.log('ok  she answers in Telegram')
-  await say('Hi')
+  if (kind !== 'new') await say('Hi')
   check(await remembers(), 'she answers')
   await until('The walls around her workspace', () => run('engine logs sovereign-workspace 2>&1').includes('Apart from the rest of the server.'), 90)
     .catch((error) => { throw new Error(`${error.message}\n${run('engine logs sovereign-workspace 2>&1')}`) })
@@ -432,6 +441,7 @@ try {
   await until('The server', () => run('echo ready').includes('ready'), 60)
   await until('Her return', async () => (await call('/api/health')).status === 200, 120)
   check(await remembers(), 'after a restart of the server she is back by herself, with the chat and the sign-in')
+  if (kind === 'new') checkFirstReplyTime(run('nyx doctor'), firstMs)
   checkModelConnection('after reboot')
   await checkPorts('after the restart', 80, 443)
 
@@ -448,6 +458,7 @@ try {
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
   check(await remembers(), 'the existing conversation survives the update')
+  if (kind === 'new') checkFirstReplyTime(run('nyx doctor'), firstMs)
   check(kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6, 'the updated name and budget survive')
   checkModelConnection('after the update')
   const sentBefore = model.requests.length
