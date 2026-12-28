@@ -213,7 +213,7 @@ async function beginAgain() {
   for (const { id, name } of (await api('/api/auth/devices')).devices) if (name !== 'The check') await api('/api/auth/devices/remove', { id })
   asked.length = 0
   isOld = false
-  adb('install', '-r', resolve(appFile))
+  adb('install', '--no-streaming', '-r', resolve(appFile))
 }
 const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${APP}' || true`)
 
@@ -236,8 +236,8 @@ try {
     return !slow
   })
   shell('mkdir -p /data/local/tmp/pictures && chmod 777 /data/local/tmp/pictures')
-  adb('install', '-r', resolve(appFile))
-  adb('install', '-r', resolve(testFile))
+  adb('install', '--no-streaming', '-r', resolve(appFile))
+  adb('install', '--no-streaming', '-r', resolve(testFile))
   console.log(`Android ${shell('getprop ro.build.version.release').trim()}, web view ${/versionName=(\S+)/.exec(shell('dumpsys package com.google.android.webview'))?.[1]}`)
 
   if (!await onPhone('EverydayTest', true)) {
