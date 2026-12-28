@@ -77,6 +77,9 @@ describe('@nyx-os/mesh', () => {
 
       const desk = await pair('Desk')
       const laptop = await pair('Laptop')
+      const sameName = await pair('Desk')
+      expect(sameName.nodeId).not.toBe(desk.nodeId)
+      expect(sameName.nodeId).not.toBe(laptop.nodeId)
       expect(desk.nodeId).toBe('home-pc')
       // Both suggest the same id, and neither pushes the other out.
       expect(laptop.nodeId).toMatch(/^home-pc-[0-9a-f]{4}$/)

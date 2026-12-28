@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -9,6 +9,37 @@ describe('conversations from before', () => {
   let folder = ''
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-store-')) })
   afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
+
+  it('removes stale search terms on upgrade and clears retired messages from storage', () => {
+    const path = join(folder, 'agent.sqlite')
+    const before = new AgentSessionStore(path)
+    before.ensureSession({ id: 's' })
+    before.appendMessage('s', { role: 'user', content: 'savedmessagevalue' })
+    before.close()
+    const legacy = new DatabaseSync(path)
+    legacy.exec(`
+      DROP TABLE nyx_maintenance;
+      INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 0);
+      DELETE FROM messages_fts;
+      INSERT INTO messages_fts(content, session_id, message_id) VALUES ('stalemessagevalue', 's', 70)
+    `)
+    legacy.close()
+    const store = new AgentSessionStore(path)
+    try {
+      const db = new DatabaseSync(path, { readOnly: true })
+      try {
+        expect(db.prepare('SELECT content FROM messages_fts').all()).toEqual([{ content: 'savedmessagevalue' }])
+        expect(db.prepare("SELECT v FROM messages_fts_config WHERE k = 'secure-delete'").get()?.v).toBe(1)
+      } finally { db.close() }
+      const { id } = store.appendMessage('s', { role: 'user', content: 'withdrawnmessagevalue' })
+      expect(store.takeBackFrom('s', id)).toHaveLength(1)
+      expect(statSync(path + '-wal').size).toBe(0)
+      expect(store.deleteSession('s')).toBe(true)
+      expect(statSync(path + '-wal').size).toBe(0)
+    } finally { store.close() }
+    const bytes = readFileSync(path)
+    for (const text of ['stalemessagevalue', 'withdrawnmessagevalue', 'savedmessagevalue']) expect(bytes.includes(text)).toBe(false)
+  })
 
   it('keeps every message of an older database, and has room for what a provider seals in a new one', () => {
     const path = join(folder, 'agent.sqlite')

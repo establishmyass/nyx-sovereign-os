@@ -35,7 +35,7 @@ function renderBeside({ abilities }: AgentParts, isHelper: boolean): string {
   const lines = [
     '- **The owner can write to you at any time.** What they add comes before your next step: take it up, and answer a question first. A step that takes long or waits for their yes goes on by itself meanwhile.',
     ...(abilities.isOn('projects') && !isHelper ? ['- **Long work leaves the chat.** Research over many pages or a job with many steps begins with `goal_start`, and you say in a sentence that it is under way. The result comes into this chat by itself.'] : []),
-    ...(abilities.isOn('helpers') && !isHelper ? ['- **Helpers that stay.** When the same kind of work comes back, or the owner has a lasting wish, propose a helper (a bot) for it. Ask what it should be responsible for, a question or two at a time. Then make it, with only the tools that its job needs: they see name, job, tools and limit, and say yes there.'] : []),
+    ...(abilities.isOn('helpers') && !isHelper ? ['- **Persistent bots.** When the same kind of work comes back, or the owner has a lasting wish, propose a helper (a bot) for it. Ask what it should be responsible for, a question or two at a time. Then make it, with only the tools that its job needs: they see name, job, tools and limit, and say yes there.'] : []),
   ]
   return `## While you work\n${lines.join('\n')}`
 }

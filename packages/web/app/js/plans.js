@@ -20,7 +20,7 @@ const sameDays = (/** @type {number[]} */ a, /** @type {number[]} */ b) => a.len
 export const IDEAS = [
   ['moon', 'Morning brief', 'Your day, before it starts', 'Write my morning brief. Look at today\'s events in my calendar and where they overlap, new mail that needs an answer from me, promises and plans that are due today, and the weather where I am if you know the place. Start with what matters most. Leave out what doesn\'t need me, and don\'t mention what isn\'t connected. Short lines, no greeting.', { kind: 'days', time: '07:30', days: EVERY_DAY }],
   ['activity', 'Check-ins', 'Only when something needs you', 'Check whether I should know something right now: mail that can\'t wait, an event in the next few hours that I have to prepare for, something that is due, or a project that is stuck. Tell me only what is new since your last check-in and changes what I do next, in at most three short lines.', { kind: 'hours', from: 9, to: 18, every: 3, days: WEEKDAYS }],
-  ['mail', 'When mail comes', 'She reads it first', 'Read this mail. If it needs something from me, tell me in one or two lines what and until when, and prepare an answer when one is due.', { kind: 'mail', from: '', subject: '' }],
+  ['mail', 'When mail comes', 'Read incoming email', 'Read this mail. If it needs something from me, tell me in one or two lines what and until when, and prepare an answer when one is due.', { kind: 'mail', from: '', subject: '' }],
   ['calendar', 'Look at tomorrow', 'In the evening, so the morning is easy', 'Look at tomorrow in my calendar. Tell me when it starts, what I should prepare tonight, and where events overlap or leave no time to get there. If the day is empty, tell me only that.', { kind: 'days', time: '20:00', days: [0, 1, 2, 3, 4] }],
   ['check', 'Weekly review', 'What got done, what is next', 'Write my weekly review: what we got done this week, what is still open or promised, and the three things that matter most next week. Use our chats, my calendar and the open projects.', { kind: 'days', time: '16:00', days: [5] }],
   ['edit', 'Something else', 'Your own words, your own time', '', { kind: 'days', time: '09:00', days: EVERY_DAY }],
@@ -62,12 +62,12 @@ function timeFields(start, { hasMail, isNew }) {
       month: () => [h('div.three', {}, field('Day', h('input', { id: 'plan-day', type: 'number', name: 'day', min: 1, max: 31, required: true, value: time.day ?? 1 })), field('Time', h('input', { id: 'plan-time', type: 'time', name: 'time', required: true, value: time.time ?? '09:00' }))), h('small', {}, 'A month that doesn\'t have this day is left out.')],
       every: () => [field('Minutes', h('input', { id: 'plan-minutes', type: 'number', name: 'minutes', min: 5, required: true, value: time.minutes ?? 60 }))],
       mail: () => [
-        hasMail ? '' : h('p', {}, 'She sees no mail yet. ', h('a', { href: '/nyx?go=accounts', data: { nav: '1' }, onclick: (/** @type {any} */ event) => event.target.closest('dialog').close() }, 'Connect your mail'), ' first.'),
+        hasMail ? '' : h('p', {}, 'Nyx sees no mail yet. ', h('a', { href: '/nyx?go=accounts', data: { nav: '1' }, onclick: (/** @type {any} */ event) => event.target.closest('dialog').close() }, 'Connect your mail'), ' first.'),
         field('Only from', h('input', { id: 'plan-from', type: 'text', name: 'from', placeholder: 'Anyone. Or: school, lan@example.com', value: time.from ?? '' })),
         field('Only about', h('input', { id: 'plan-subject', type: 'text', name: 'subject', placeholder: 'Anything. Or: invoice, contract', value: time.subject ?? '' })),
       ],
-      hook: () => [h('p', {}, isNew ? 'After saving you get a secret address. When another service sends something there, she works on it. She does that without your memory, files and accounts, because the text can come from anyone.' : 'She works on what is sent there without your memory, files and accounts, because it can come from anyone.')],
-      custom: () => [h('p', {}, 'She set a time of its own kind for this plan. It stays as it is.')],
+      hook: () => [h('p', {}, isNew ? 'After saving you get a secret address. When another service sends something there, Nyx works on it. Nyx does that without your memory, files and accounts, because the text can come from anyone.' : 'Nyx works on what is sent there without your memory, files and accounts, because it can come from anyone.')],
+      custom: () => [h('p', {}, 'Nyx set a time of its own kind for this plan. It stays as it is.')],
     }[/** @type {'once'} */ (time.kind)]().filter(Boolean))
   }
   /** @type {[string, string][]} */
@@ -95,12 +95,12 @@ export async function editPlan(plan, { hasMail, refresh }) {
     title: isNew ? 'New plan' : 'This plan',
     fields: [
       h('div', {}, h('label', { for: 'plan-title' }, 'Name'), h('input', { id: 'plan-title', type: 'text', name: 'title', maxlength: 100, value: plan.title ?? '' })),
-      h('div', {}, h('label', { for: 'plan-prompt' }, 'What she does'), h('textarea', { id: 'plan-prompt', name: 'prompt', rows: 5, maxlength: 8000, required: true, value: plan.prompt ?? '' })),
+      h('div', {}, h('label', { for: 'plan-prompt' }, 'Task instructions'), h('textarea', { id: 'plan-prompt', name: 'prompt', rows: 5, maxlength: 8000, required: true, value: plan.prompt ?? '' })),
       ...timeFields(plan.when.kind === 'once' && plan.nextRunAt !== undefined ? { ...plan.when, at: local(new Date(plan.nextRunAt)) } : plan.when, { hasMail, isNew }),
       isNew ? '' : h('p', {}, plan.lastRunAt === undefined ? 'It has not run yet.' : `Last time: ${when(plan.lastRunAt)}${plan.lastStatus.startsWith('error') ? `. It didn't work: ${plan.lastStatus.slice(7)}` : ''}`),
-      plan.address === undefined ? '' : h('div', {}, h('label', {}, 'Its secret address'), h('div.address', {}, h('code', {}, plan.address), iconButton('copy', 'Copy the address', () => copy(plan.address))), h('small', {}, 'Send a POST request there. Whoever knows it can wake her, so share it only with that service.', /^https?:\/\/(?:127\.|localhost|\[::1\])/.test(plan.address) ? ' For now only programs on her own computer reach it, because she has no web address yet.' : '')),
+      plan.address === undefined ? '' : h('div', {}, h('label', {}, 'Its secret address'), h('div.address', {}, h('code', {}, plan.address), iconButton('copy', 'Copy the address', () => copy(plan.address))), h('small', {}, 'Send a POST request there. Whoever knows it can wake Nyx, so share it only with that service.', /^https?:\/\/(?:127\.|localhost|\[::1\])/.test(plan.address) ? ' For now only programs on the dedicated computer reach it, because Nyx has no web address yet.' : '')),
       isNew ? '' : h('div.choices', {},
-        h('button', { type: 'button', onclick: then(() => call('/api/plans/run', { id: plan.id }).then(({ started }) => toast(started ? 'She is on it.' : 'She is working on it already.'))) }, 'Do it now'),
+        h('button', { type: 'button', onclick: then(() => call('/api/plans/run', { id: plan.id }).then(({ started }) => toast(started ? 'Started.' : 'Already running.'))) }, 'Do it now'),
         plan.enabled ? h('button', { type: 'button', onclick: then(() => call('/api/plans/pause', { id: plan.id, paused: true })) }, 'Pause') : h('button', { type: 'button', onclick: then(() => call('/api/plans/pause', { id: plan.id, paused: false })) }, 'Go on'),
         h('button.warn', { type: 'button', onclick: then(() => call('/api/plans/delete', { id: plan.id })) }, 'Delete')),
     ],
@@ -126,25 +126,25 @@ export function plansSide() {
       await load('/api/plans', (next) => { if (!closed) { data = next; show() } })
     } catch (error) {
       if (!(error instanceof OfflineError)) problem(error)
-      else if (list.childElementCount === 0) list.append(nothing('Her plans need a connection the first time.'))
+      else if (list.childElementCount === 0) list.append(nothing('Connect to the server to load plans.'))
     }
   }
   const edit = (/** @type {any} */ plan) => editPlan(plan, { hasMail: data.hasMail, refresh })
   const add = () => chooseFrom({
-    title: 'What should she do by herself?',
+    title: 'What would you like to schedule?',
     options: IDEAS.map(([image, name, sub, prompt, time]) => [image, name, () => edit({ title: prompt === '' ? '' : name, prompt, when: time }), { sub }]),
   })
   function show() {
     list.replaceChildren(...data.plans.map(plan => h(`button.row${plan.enabled ? '' : '.paused'}`, { type: 'button', onclick: () => edit(plan) },
       h('span.main', {}, h('b.short', { dir: 'auto' }, plan.title || plan.prompt), h('small', {}, `${plan.enabled ? '' : 'Paused. '}${plan.lastStatus.startsWith('error') ? 'Didn\'t work last time. ' : ''}${describePlan(plan)}`)), icon('arrow'))))
-    if (data.plans.length === 0) list.append(nothing('Nothing yet. She can brief you every morning, watch your mail, or do whatever you tell her.'))
+    if (data.plans.length === 0) list.append(nothing('Nothing yet. Nyx can brief you every morning, watch your mail, or do whatever you tell Nyx.'))
   }
   const offs = [live.on('agent:run', refresh), live.on('online', refresh)]
   void refresh()
   if (new URLSearchParams(location.search).has('new')) { history.replaceState(history.state, '', '/plans'); void add() }
   return {
-    el: h('div.stack', {}, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she does by herself'), h('button.small', { type: 'button', onclick: add }, 'New plan')), list,
-      h('p.note', {}, 'You can also tell her in a chat, like "every Sunday, plan my week".'))),
+    el: h('div.stack', {}, h('section.group', {}, h('div.label', {}, h('h2', {}, 'Scheduled tasks'), h('button.small', { type: 'button', onclick: add }, 'New plan')), list,
+      h('p.note', {}, 'You can also tell Nyx in a chat, like "every Sunday, plan my week".'))),
     close() { closed = true; for (const off of offs) off() },
   }
 }

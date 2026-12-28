@@ -5,22 +5,24 @@ set -eu
 as_user() { setpriv --reuid 10002 --regid 10002 --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- "$@"; }
 
 chown 10002:10002 /data/browser-profile
+as_user chmod 0700 /data/browser-profile /data/files
 # The socket in this folder belongs to the group of the app. Only the owner of a folder may set its rights, so root takes
 # it back for that.
 chown 0:0 /run/nyx-browser
 chmod 2750 /run/nyx-browser
 chown 10002:10001 /run/nyx-browser
 
-# With the way out, Chromium is told to use the router for everything, and pages can't open lines of another kind.
+# The keeper pins each Chromium to its own port on the private router.
+# Machine-wide proxy settings would silently override all of those ports.
+# close-network below independently denies traffic outside the router.
 if [ -n "${NYX_EGRESS:-}" ]; then
-  python3 -I - "$NYX_EGRESS" <<'PY'
+  python3 -I - <<'PY'
 import json
-import sys
 
 path = '/etc/chromium/policies/managed/nyx.json'
 with open(path) as file:
     policies = json.load(file)
-policies.update({'ProxyMode': 'fixed_servers', 'ProxyServer': sys.argv[1], 'ProxyBypassList': '<-loopback>', 'QuicAllowed': False, 'WebRtcIPHandling': 'disable_non_proxied_udp'})
+policies['QuicAllowed'] = False
 with open(path, 'w') as file:
     json.dump(policies, file)
 PY

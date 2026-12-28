@@ -1,10 +1,10 @@
 /**
- * Her tools for giving work to somebody else, and for a step that goes on beside the chat.
+ * Bot management, delegation and background tasks.
  * @module @nyx-os/agent/weapons/helper-tools
  */
 
 import { randomUUID } from 'node:crypto'
-import { defineTool, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, isOwnerActor, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { NyxGoalsService } from '../goals/index.ts'
 import { needOwner } from '../goals/tools.ts'
 import type { Helpers } from '../helpers.ts'
@@ -17,6 +17,8 @@ const HOW_WELL = '"strong" for hard work, which costs more.'
 const BACKGROUND = 'True for work of more than a few minutes. It goes on after your answer, you get back at once, and what comes out stands in this chat later.'
 const USUAL_BUDGET = 5
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+const botName = (value: unknown): string => words(value).replace(/\s+/g, ' ')
+type Caller = Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'helperId'>
 
 /** What the owner reads before a helper that stays is made or gets more. Each part is one line, so that no job can write a limit of its own below it. */
 const describeHelper = (args: Readonly<Record<string, unknown>>, old: TeammateRecord | undefined): string => {
@@ -33,7 +35,7 @@ const describeHelper = (args: Readonly<Record<string, unknown>>, old: TeammateRe
 
 const show = ({ role, ...helper }: TeammateRecord): object => ({ ...helper, thinks: thinksOf(role) })
 
-export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: LiveRuns['steer'], saveHelper: (input: UpsertTeammateInput) => TeammateRecord): NyxTool[] {
+export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: LiveRuns['steer'], saveHelper: (input: UpsertTeammateInput) => TeammateRecord, deleteHelper: (id: string) => boolean): NyxTool[] {
   /** Long work for somebody else is a goal of theirs: it has a limit, outlives a restart, and brings its result home. */
   const beginBeside = (task: string, helper: TeammateRecord | undefined, ctx: NyxToolCallContext): object => {
     needOwner(ctx)
@@ -49,7 +51,31 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
     parts.sentinel?.passMarks(ctx.sessionId, `project:${id}`)
     return { started: true, id, note: 'It goes on by itself, as one of the goals. What comes out stands in this chat later. Say in a short sentence that it is under way.' }
   }
-  const find = (args: Readonly<Record<string, unknown>>): TeammateRecord | undefined => parts.teammates.list().find(helper => helper.id === args.id || helper.name.toLowerCase() === (words(args.name) || words(args.id)).toLowerCase())
+  const find = (args: Readonly<Record<string, unknown>>): TeammateRecord | undefined => parts.teammates.get(words(args.id))
+  // Validate the actual caller before prompting and recheck the target after the owner answers.
+  const invalid = (args: Readonly<Record<string, unknown>>, ctx: Caller): string | undefined => {
+    const { op, allowedTools, handoffTargets, dailyBudgetUsd } = args
+    if (op === 'list') return
+    if (!isOwnerActor(ctx.actor) || ctx.helperId !== undefined || ctx.sessionId.startsWith('app-with-') || MACHINE_CHATS.test(ctx.sessionId) || (parts.store.getSession(ctx.sessionId)?.audience ?? 'private') !== 'private') {
+      return 'Only the owner can manage bots in a private conversation with the main Nyx bot.'
+    }
+    if (op !== 'create' && op !== 'update' && op !== 'delete') return 'Choose create, list, update or delete.'
+    if (op === 'create' && args.id !== undefined) return 'Omit id when creating a bot. Nyx assigns it.'
+    const old = op === 'create' ? undefined : find(args)
+    if (op !== 'create' && !old) return 'No bot has this id. Use op "list" to find it.'
+    if (op === 'delete') return
+    const name = botName(args.name ?? old?.name)
+    const job = words(args.personaPrompt ?? old?.personaPrompt)
+    if (!name || !job) return 'A bot needs a name and a job in `personaPrompt`. Work both out with the owner.'
+    if (name.length > 40 || job.length > 8000 || /[\p{Cc}\p{Bidi_Control}]/u.test(name) || /[\p{Bidi_Control}]/u.test(job)) return 'Use a name up to 40 characters and a job up to 8000 characters, without hidden controls.'
+    if (/^(?:primary|nyx)$/i.test(name) || name.toLowerCase() === parts.memory?.getPersona().agentName.toLowerCase()) return 'Choose a name distinct from the main bot.'
+    if (parts.teammates.list().some(bot => bot.id !== old?.id && bot.name.toLowerCase() === name.toLowerCase())) return `There is a bot "${name}" already. Use op "list" to find its id.`
+    if (dailyBudgetUsd !== undefined && (typeof dailyBudgetUsd !== 'number' || !Number.isFinite(dailyBudgetUsd) || dailyBudgetUsd < 0)) return 'Enter a nonnegative daily budget in dollars.'
+    if (args.thinks !== undefined && readThinks(args.thinks) === undefined) return 'Choose usual or strong.'
+    if (allowedTools !== undefined && (!Array.isArray(allowedTools) || allowedTools.some(tool => typeof tool !== 'string' || !parts.tools?.get(tool)))) return 'Use an array of registered tool names in allowedTools.'
+    if (handoffTargets !== undefined && (!Array.isArray(handoffTargets) || handoffTargets.some(id => typeof id !== 'string' || !parts.teammates.get(id)))) return 'Use an array of existing bot IDs in handoffTargets.'
+    return undefined
+  }
   return [
     defineTool({
       name: 'subagent_delegate',
@@ -80,36 +106,31 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
     }),
     defineTool({
       name: 'teammate_manage',
-      description: 'Create, change, list or remove helpers (bots) that stay: each with a name, a job, a chat with the owner, its own folder, the tools it may use and a daily limit. Work out with the owner first what it is responsible for. Then call this: they see name, job, tools and limit, and it is made after their yes. For one task now, subagent_delegate needs no such helper.',
+      description: 'Manage persistent bots in the sidebar. When the owner asks Nyx to create a bot and its job is clear, call with op "create", a short name, personaPrompt and only the tools needed. The app asks for approval. Report success only after the tool succeeds. Each bot has one ongoing chat across devices. Use subagent_delegate for one-off tasks.',
       parameters: {
         op: { type: 'string', required: true, enum: ['create', 'list', 'update', 'delete'] },
         id: { type: 'string', description: 'For update and delete: from op: list.' },
         name: { type: 'string' },
         personaPrompt: { type: 'string', description: 'Its job, in full sentences to it. Nothing else says what it is.' },
         thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
-        allowedTools: { type: 'array', items: { type: 'string' }, description: 'Names of tools. Without it, all of yours.' },
+        allowedTools: { type: 'array', items: { type: 'string' }, description: 'Tool names, e.g. ["web_search", "web_fetch"] for research. Omitted or empty grants all tools subject to existing permissions.' },
         dailyBudgetUsd: { type: 'number', description: 'Dollars that it may use in a day. 5 without it, and 0 is no limit.' },
         handoffTargets: { type: 'array', items: { type: 'string' }, description: 'Ids of the helpers to which it may hand work on. Without it, all.' },
       },
-      // Before the owner is asked about something that can't be.
-      missing: (args = {}) => {
-        const old = find(args)
-        if (args.op === 'create' && old !== undefined) return `There is a helper "${old.name}" already. Use op: update with the id ${old.id}, or another name.`
-        if (args.op === 'create' && (words(args.name) === '' || words(args.personaPrompt) === '')) return 'A helper needs a name and a job in `personaPrompt`. Work both out with the owner.'
-        return args.op === 'update' && old === undefined ? 'There is no such helper. See op: list.' : undefined
-      },
+      missing: (args, ctx) => args && ctx ? invalid(args, ctx) : undefined,
       // Whoever stays, may use tools and costs money every day is the owner's to decide.
-      needsYes: args => args.op === 'create' ? 'She wants to make a helper that stays.'
-        : args.op === 'update' && (args.allowedTools !== undefined || args.dailyBudgetUsd !== undefined || args.handoffTargets !== undefined) ? 'She wants to change what a helper may use or spend.' : undefined,
+      needsYes: args => args.op === 'create' ? 'Nyx wants to create a persistent bot.'
+        : args.op === 'update' && (args.allowedTools !== undefined || args.dailyBudgetUsd !== undefined || args.handoffTargets !== undefined) ? 'Nyx wants to change the tools or budget for a bot.' : undefined,
       describe: args => args.op === 'create' || args.op === 'update' ? describeHelper(args, args.op === 'update' ? find(args) : undefined) : undefined,
-      execute: (args) => {
-        const op = String(args.op ?? 'list')
-        if (op === 'list') return { teammates: parts.teammates.list().map(show) }
-        if (op === 'delete') return { deleted: parts.teammates.delete(String(args.id ?? '')) }
-        const old = find(args)
+      execute: (args, ctx) => {
+        const problem = invalid(args, ctx)
+        if (problem) throw new Error(problem)
+        if (args.op === 'list') return { teammates: parts.teammates.list().map(show) }
+        if (args.op === 'delete') return { deleted: deleteHelper(words(args.id)) }
+        const old = args.op === 'update' ? find(args) : undefined
         const saved = saveHelper({
-          ...(old === undefined ? typeof args.id === 'string' && args.id !== '' ? { id: args.id } : {} : { id: old.id }),
-          name: String(args.name ?? old?.name ?? args.id ?? 'Helper'),
+          ...(old === undefined ? {} : { id: old.id }),
+          name: botName(args.name ?? old?.name),
           role: readThinks(args.thinks) === undefined ? old?.role ?? workFor('usual') : workFor(readThinks(args.thinks) ?? 'usual'),
           personaPrompt: String(args.personaPrompt ?? old?.personaPrompt ?? ''),
           ...(Array.isArray(args.allowedTools) ? { allowedTools: args.allowedTools.map(String) } : {}),

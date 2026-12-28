@@ -8,7 +8,7 @@
 
 import { connect, type Socket } from 'node:net'
 import { openLine, readWayOut } from '@nyx-os/kernel'
-import { readWav, writeWav, type VoiceMaker } from '@nyx-os/slots'
+import { isSpeechEndpoint, readWav, writeWav, type VoiceMaker } from '@nyx-os/slots'
 
 const MOST_IN_A_HEAD = 100_000
 const MOST_DATA = 5_000_000
@@ -116,7 +116,7 @@ const number = (value: unknown, otherwise: number): number => typeof value === '
 
 export const wyoming: VoiceMaker = {
   id: 'wyoming', name: 'Your own voice program',
-  takes: address => /^tcp:\/\/(?:[^\s/:@]+|\[[\da-f:]+\]):\d{1,5}\/?$/i.test(address) && URL.canParse(address),
+  takes: address => /^tcp:\/\/(?:[^\s/:@]+|\[[\da-f:]+\]):\d{1,5}\/?$/i.test(address) && isSpeechEndpoint(address),
 
   async hear({ bytes, mimeType }, { language }, { address, signal }) {
     const sound = readWav(bytes)

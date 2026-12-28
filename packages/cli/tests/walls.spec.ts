@@ -77,7 +77,7 @@ describe('her programs on a computer without a container', () => {
       // What the owner chose still counts there.
       await post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
       expect(await asks('bash_exec', { command: 'touch x' })).toBe(true)
-      expect(asked[0]?.reason).toBe('She wants to run a command on the server.')
+      expect(asked[0]?.reason).toBe('Nyx wants to run a command on the server.')
     })
 
     it('see a folder only after the owner opened it in the app, and lose it again', async () => {
@@ -130,7 +130,7 @@ describe('her programs on a computer without a container', () => {
     expect(await get('/api/workspace')).toMatchObject({ kind: 'open', root: work })
     expect((await post('/api/workspace/folder', { path: work })).ok).toBe(false)
     expect(await asks('bash_exec', { command: 'touch x' })).toBe(true)
-    expect(asked[0]).toMatchObject({ canTrust: false, reason: 'She wants to run a command on the server. Nothing here keeps it from your files or from her own keys, so read it first.' })
+    expect(asked[0]).toMatchObject({ canTrust: false, reason: 'Nyx wants to run a command on the server. Nothing here keeps it from your files or from stored keys, so read it first.' })
     expect(existsSync(join(work, 'x'))).toBe(false)
     // Looking around in the owner's own folders is a question too, and at the state of the computer it isn't.
     const outside: [string, object][] = [['fs_read', { path: '/etc/hostname' }], ['fs_list', { path: folder }], ['fs_search', { path: '..', query: 'x' }], ['data_query', { filePath: '/etc/hostname', sql: 'select 1' }], ['git_ops', { op: 'status', cwd: folder }], ['fs_write', { path: join(folder, 'x'), content: 'x' }],

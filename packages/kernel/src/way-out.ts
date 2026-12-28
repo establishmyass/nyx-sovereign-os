@@ -75,6 +75,8 @@ export function openLine(door: Place, { host, port }: Place, { signal, timeoutMs
   })
 }
 
+export class RouterRejectedError extends Error {}
+
 /** Talk to the router: how it is, new rules, a try. The answer is what it says, or its reason why not. */
 export function askRouter<T>(socket: string, method: 'GET' | 'PUT' | 'POST', path: string, body?: unknown): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -87,6 +89,7 @@ export function askRouter<T>(socket: string, method: 'GET' | 'PUT' | 'POST', pat
         try {
           const read = JSON.parse(said) as T & { error?: string }
           if (answer.statusCode === 200) resolve(read)
+          else if (answer.statusCode === 400) reject(new RouterRejectedError(read.error ?? 'The way out said no.'))
           else reject(new Error(read.error ?? 'The way out said no.'))
         } catch { reject(new Error('The way out said something that can\'t be read.')) }
       })

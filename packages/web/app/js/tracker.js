@@ -160,7 +160,7 @@ export function trackerView(id, refresh) {
       const shown = showAll ? sorted : sorted.slice(0, 100)
       const top = el.scrollTop
       el.replaceChildren(h('div.page.tracker', {}, summary(columns, rows), chart(columns, rows),
-        rows.length === 0 ? h('p.none', {}, 'Nothing in it yet. Add the first row, or tell her in the chat.')
+        rows.length === 0 ? h('p.none', {}, 'Nothing in it yet. Add the first row, or tell Nyx in the chat.')
           : h('div.card.table', { tabindex: 0 }, h('table', {}, h('thead', {}, h('tr', {}, columns.map(column => h(`th${column.type === 'number' ? '.n' : ''}`, {}, column.name)), h('th.change', {}, h('span.visually-hidden', {}, 'Change')))),
             h('tbody', {}, shown.map(row => h(`tr${check !== undefined && row.values[check.name] === true ? '.done' : ''}`, { onclick: () => edit(row) }, columns.map(column => cell(row, column)), h('td.change', {}, iconButton('edit', 'Change this row', () => undefined))))))),
         rows.length > shown.length ? h('button.plain', { type: 'button', onclick: () => { showAll = true; view.show(item, rows) } }, `Show all ${rows.length} rows`) : ''),

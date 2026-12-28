@@ -5,12 +5,12 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import {
   BaseNyxService,
+  openPrivateDatabase,
   offerAbility,
   defineTool,
   publicAddress,
@@ -232,12 +232,12 @@ export class NyxChannelsService extends BaseNyxService {
     this.disposers.push(offerAbility(kernel, {
       id: 'messages', order: 50, name: 'Messages and alerts', about: 'Writes to you, and to others through your chat apps. Keeps drafts until you say yes.', tools: /^(?:channel_|pulse_notify$|draft_)/, isFixed: true, words: /\b(?:telegram|discord|slack|whatsapp|feishu|lark|qq|sms|(?:verification|one-time|sign-in) codes?|messages?|drafts?|notify|alerts?|(?:tell|write|text|send|let) (?!me\b|you\b)\w+)\b|消息|短信|验证码|草稿|通知|告诉|发给|微信|飞书/i,
       keys: [
-        { name: 'TELEGRAM_BOT_TOKEN', label: 'Telegram: token of her bot' },
-        { name: 'TELEGRAM_ALLOWED_USER_IDS', label: 'Telegram: accounts that she answers' },
-        { name: 'DISCORD_BOT_TOKEN', label: 'Discord: token of her bot' },
-        { name: 'DISCORD_ALLOWED_USER_IDS', label: 'Discord: accounts that she answers' },
+        { name: 'TELEGRAM_BOT_TOKEN', label: 'Telegram: bot token' },
+        { name: 'TELEGRAM_ALLOWED_USER_IDS', label: 'Telegram: allowed accounts' },
+        { name: 'DISCORD_BOT_TOKEN', label: 'Discord: bot token' },
+        { name: 'DISCORD_ALLOWED_USER_IDS', label: 'Discord: allowed accounts' },
         { name: 'DISCORD_WEBHOOK_URL', label: 'Discord: address for messages' },
-        { name: 'SLACK_BOT_TOKEN', label: 'Slack: token of her bot' },
+        { name: 'SLACK_BOT_TOKEN', label: 'Slack: bot token' },
         { name: 'SLACK_SIGNING_SECRET', label: 'Slack: signing secret' },
         { name: 'WHATSAPP_ACCESS_TOKEN', label: 'WhatsApp: access token' },
         { name: 'WHATSAPP_APP_SECRET', label: 'WhatsApp: app secret' },
@@ -250,10 +250,7 @@ export class NyxChannelsService extends BaseNyxService {
     }))
     const dbPath = this.opts.dbPath ?? ':memory:'
     const isNewHome = !existsSync(dbPath)
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true })
-    }
-    const db = new DatabaseSync(dbPath)
+    const db = openPrivateDatabase(dbPath)
     db.exec(`
       CREATE TABLE IF NOT EXISTS chat_receipts (
         channel TEXT PRIMARY KEY, account TEXT NOT NULL, request TEXT NOT NULL,
@@ -538,7 +535,7 @@ export class NyxChannelsService extends BaseNyxService {
    */
   async connectApp(channel: InboundChatChannel, given: Readonly<Record<string, string>>): Promise<string> {
     const plan = CHAT_APPS[channel]
-    if (plan.path !== undefined && this.address()?.startsWith('https://') !== true) throw new ChatProblem(`${plan.name} brings its messages to an address on the internet, so she needs a domain with https first.`)
+    if (plan.path !== undefined && this.address()?.startsWith('https://') !== true) throw new ChatProblem(`${plan.name} brings its messages to an address on the internet, so configure a domain with HTTPS first.`)
     const next: { name: string, value: string, isKey: boolean }[] = []
     for (const [field, { setting, isKey = false, isOptional = false, read }] of Object.entries(plan.fields)) {
       const typed = (given[field] ?? '').trim()
@@ -1054,7 +1051,7 @@ export class NyxChannelsService extends BaseNyxService {
     const { opts } = this
     if (channel === 'sms') {
       const goal = to ?? targetId
-      if (goal !== undefined && !this.mayText().has(digitsOf(goal))) return 'A text costs money, so she sends one only to numbers that the owner put on the list. They add one in the app under Connections, Chat apps, SMS.'
+      if (goal !== undefined && !this.mayText().has(digitsOf(goal))) return 'A text costs money, so Nyx sends one only to numbers that the owner put on the list. They add one in the app under Connections, Chat apps, SMS.'
     }
     const known = {
       telegram: 'the owner',

@@ -17,7 +17,7 @@
     { "src": "/app/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "New chat", "url": "/?new=1" },
+    { "name": "Nyx", "url": "/" },
     { "name": "Activity", "url": "/activity" }
   ],
   "share_target": {

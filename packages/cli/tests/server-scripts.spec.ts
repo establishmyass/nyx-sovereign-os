@@ -102,6 +102,7 @@ esac`)
     mkdirSync(at('sovereign'))
     writeFileSync(at('sovereign', 'settings.json'), '{}')
     program('docker', `case "$1" in
+  volume) echo sovereign_sovereign_data ;;
   run)
     printf '%s\\n' "$@" >> "$HOME/args"
     case " $* " in
@@ -151,16 +152,58 @@ esac`)
 
   it.skipIf(ageMissing)('hides partial backups, unpauses Nyx and refuses unreadable copies before stopping her', () => {
     program('docker', `echo "$*" >> "$HOME/asked"
-if [[ "$*" == *"ps --status running"* ]]; then echo sovereign; echo workspace; fi
+if [ "$1" = volume ]; then echo sovereign_sovereign_data; echo sovereign_workspace; fi
+if [[ "$*" == *"ps --status running"* ]]; then echo sovereign; echo workspace; echo desktop; fi
 if [ "$1" = run ]; then printf partial; exit 1; fi`)
     expect(sovereignctl('backup').code).toBe(1)
     expect(readdirSync(at('repo/deploy/vps/backups'))).toEqual(['.age-recipient'])
     const asked = readFileSync(at('asked'), 'utf8')
-    expect(asked).toContain('unpause sovereign workspace')
+    expect(asked).toContain('pause sovereign workspace desktop')
+    expect(asked).toContain('unpause sovereign workspace desktop')
     const copy = at('incomplete.tar.gz')
     writeFileSync(copy, 'incomplete')
     expect(sovereignctl('restore', copy).code).toBe(1)
     expect(readFileSync(at('asked'), 'utf8')).toBe(asked)
+  })
+
+  it.skipIf(ageMissing)('does not silently omit the workspace if volume inspection fails', () => {
+    program('docker', 'if [ "$1" = volume ]; then exit 125; fi')
+    const saved = sovereignctl('backup')
+    expect(saved.code).toBe(1)
+    expect(saved.out).toContain('Cannot verify data volumes')
+    program('docker', 'if [ "$1" = volume ]; then echo sovereign_workspace; fi')
+    expect(sovereignctl('backup').out).toContain('Application data volume missing')
+    expect(readdirSync(at('repo/deploy/vps/backups'))).toEqual(['.age-recipient'])
+  })
+
+  it('rolls back a failed first management probe and preserves an existing pairing on a failed retry', () => {
+    const source = readFileSync(join(ROOT, 'deploy/vps/server-care.sh'), 'utf8')
+    writeFileSync(at('care.sh'), source.replace('/run/systemd/system', folder))
+    const probe = (enabled: boolean) => {
+      const result = spawnSync('bash', ['-c', `set -euo pipefail
+        SCRIPT_DIR="$HOME"; . "$1"
+        ME=nyx; ENV_FILE="$1"; enabled="$2"
+        python3() { :; }
+        openssl() { :; }
+        care_is_on() { [ "$enabled" = 1 ]; }
+        care_files_are_safe() { :; }
+        care_start() { :; }
+        care() { :; }
+        compose() { echo "compose $*"; [ "$1" != exec ]; }
+        wait_for_her() { :; }
+        set_env() { echo "$1=$2"; enabled=1; }
+        systemctl() { echo "systemctl $*"; }
+        care_on --yes`, 'bash', at('care.sh'), enabled ? '1' : '0'], { env: env(), encoding: 'utf8' })
+      expect(result.status).toBe(1)
+      return result.stdout + result.stderr
+    }
+    const fresh = probe(false)
+    expect(fresh).toContain('systemctl disable -q --now nyx-server-care.service')
+    expect(fresh).toContain('NYX_SERVER_CARE_DOOR=./server-care/closed')
+    const retry = probe(true)
+    expect(retry).toContain('Could not verify')
+    expect(retry).not.toContain('systemctl disable')
+    expect(retry).not.toContain('NYX_SERVER_CARE_DOOR=')
   })
 
   it('installs a readable production tree from a private checkout, preserving the service directory mode', () => {

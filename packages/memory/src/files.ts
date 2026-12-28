@@ -103,7 +103,7 @@ export class MemoryFiles {
   open(history: MemoryHistory | undefined): void {
     if (this.root === undefined) return
     // She starts without her files rather than not at all. The index has everything, and the owner hears what is wrong.
-    try { this.look() } catch (error) { this.found.push({ why: `The folder of her memory can't be used: ${error instanceof Error ? error.message : String(error)}` }) }
+    try { this.look() } catch (error) { this.found.push({ why: `The memory folder can't be used: ${error instanceof Error ? error.message : String(error)}` }) }
     this.history = history
     history?.begin()
   }
@@ -379,9 +379,9 @@ export class MemoryFiles {
       const { head, text } = readPage(raw)
       if (this.shelfOf(head.id) !== undefined) id = head.id
       const secret = detectEmbeddedSecret(raw)
-      if (secret !== undefined) return bad(`${HOLDS} ${secret}, so she doesn't read it. Keys belong under Settings, Saved keys.`)
+      if (secret !== undefined) return bad(`${HOLDS} ${secret}, so Nyx skipped it. Keys belong under Settings, Saved keys.`)
       const shelf = this.shelfOf(id) ?? this.shelfFor(folderOf(path))
-      if (shelf === undefined) return bad('She doesn\'t know this folder.')
+      if (shelf === undefined) return bad('Unknown memory folder.')
       return { id, path, stamp, ...(id !== undefined && head.id !== id ? { hasNoId: true } : {}), hash: hashOf(shelf.read(head, text, folderOf(path), id === undefined ? undefined : shelf.now(id)?.state)) }
     } catch (error) {
       return bad(error instanceof Error ? error.message : String(error))
@@ -420,7 +420,7 @@ export class MemoryFiles {
       return path === undefined || this.readFile(path, id)?.hash !== hashOf(now.state)
     }))
     if (missing.length === 0) return true
-    this.found.push({ why: `${missing.length} of the things that she knows couldn't be written into files yet. She has them all, and tries again at the next start.` })
+    this.found.push({ why: `${missing.length} memories could not be written to disk. Nyx will retry on startup.` })
     return false
   }
 

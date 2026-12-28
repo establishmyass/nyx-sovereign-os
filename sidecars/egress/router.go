@@ -16,6 +16,8 @@ import (
 // and each network has only one container and the router in it.
 type door struct {
 	name string
+	// A non-zero port identifies a fixed internal listener, never a client-supplied header.
+	port int
 	// mayBeInside is only for what the owner set up in the app, such as a model at home. Never for an address that a page
 	// or a model named.
 	mayBeInside bool
@@ -23,8 +25,9 @@ type door struct {
 
 // router holds the rules, what is open right now, and how the proxies are.
 type router struct {
-	path  string
-	doors []string
+	path     string
+	doors    []string
+	profiles profileDoors
 	// The server's own addresses on the internet. From inside, only the owner's door leads back to them.
 	server    []netip.Addr
 	checkHost string
@@ -48,7 +51,7 @@ type router struct {
 }
 
 type tunnel struct {
-	door  string
+	from  door
 	names []string // the host that was asked for, and the name that the program said inside the line
 	route route
 	at    netip.Addr // where a direct line leads
@@ -57,8 +60,8 @@ type tunnel struct {
 
 func (t *tunnel) stillFits(settings *Settings) bool {
 	return !slices.ContainsFunc(t.names, func(name string) bool {
-		now := settings.routeOf(t.door, name)
-		return !now.isSame(t.route) || now.proxy == nil && settings.sendsElsewhere(t.door, now.rule, t.at)
+		now := settings.routeFor(t.from, name)
+		return !now.isSame(t.route) || now.proxy == nil && settings.sendsElsewhere(t.from.name, now.rule, t.at)
 	})
 }
 
@@ -88,11 +91,19 @@ func newRouter(path string, doors []string) *router {
 
 // change puts new settings in place. Whatever is open and would go another way now is closed.
 func (r *router) change(settings *Settings) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// The general settings editor cannot clear a profile or remove a proxy it still needs.
+	if r.settings != nil {
+		settings.Bindings = r.settings.Bindings
+	}
+	return r.applyLocked(settings)
+}
+
+func (r *router) applyLocked(settings *Settings) error {
 	if err := settings.check(r.doors); err != nil {
 		return err
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	if err := settings.save(r.path); err != nil {
 		return errors.New("the settings could not be written down, so everything stays as it was")
 	}
@@ -123,6 +134,7 @@ func (r *router) reset() error {
 		return errors.New("the settings could not be put aside, so everything stays as it was")
 	}
 	r.settings, r.problem = nil, errNotSetUp
+	r.profiles.close()
 	clear(r.health)
 	for open := range r.tunnels {
 		open.close()
@@ -135,13 +147,17 @@ func (r *router) decide(from door, host string) (route, error) {
 	r.mu.Lock()
 	settings, problem := r.settings, r.problem
 	r.mu.Unlock()
+	return r.decideWith(settings, problem, from, host)
+}
+
+func (r *router) decideWith(settings *Settings, problem error, from door, host string) (route, error) {
 	if errors.Is(problem, errNotSetUp) {
 		return route{}, refuse("not-set-up", "The way out has no settings yet, so %s was not opened.", host)
 	}
 	if problem != nil || settings == nil {
 		return route{}, refuse("not-set-up", "The settings of the way out can't be read, so %s was not opened.", host)
 	}
-	found := settings.routeOf(from.name, host)
+	found := settings.routeFor(from, host)
 	if found.via == stop {
 		return route{}, refuse("stopped", "The owner's rules for the way out keep %s closed.", host)
 	}
@@ -165,13 +181,13 @@ func (r *router) hasRules() bool {
 
 // open connects to a host on the one way that the rules allow. When that way is closed, there is no other.
 func (r *router) open(ctx context.Context, from door, host string, port int) (net.Conn, route, error) {
-	way, err := r.decide(from, host)
+	r.mu.Lock()
+	settings, problem := r.settings, r.problem
+	r.mu.Unlock()
+	way, err := r.decideWith(settings, problem, from, host)
 	if err != nil {
 		return nil, way, err
 	}
-	r.mu.Lock()
-	settings := r.settings
-	r.mu.Unlock()
 	itself := refuse("stopped", "%s is the owner's proxy itself, and only the router may use it.", host)
 	if !from.mayBeInside && slices.ContainsFunc(settings.Proxies, func(proxy Proxy) bool { return proxy.Host == host && proxy.Port == port }) {
 		return nil, way, itself
@@ -340,6 +356,9 @@ func (r *router) due(now time.Time) (proxies []Proxy) {
 	used := map[string]bool{}
 	for _, rule := range r.settings.Rules {
 		used[rule.Via] = true
+	}
+	for _, b := range r.settings.Bindings {
+		used[b.Via] = true
 	}
 	for _, proxy := range r.settings.Proxies {
 		seen := r.health[proxy.Name]

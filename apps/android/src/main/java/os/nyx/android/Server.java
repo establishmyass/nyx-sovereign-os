@@ -28,28 +28,27 @@ final class Server {
 
     /** @return the sign-in of this phone, or {@code null} when it has none */
     static String signIn(String server) {
-        String cookies = CookieManager.getInstance().getCookie(server + "/");
-        return cookies != null && cookies.contains("nyx_session=") ? cookies : null;
+        if (server.isEmpty()) return null;
+        return NotificationSession.cookie(CookieManager.getInstance().getCookie(server + "/"));
     }
 
     /** A request that never follows the server to another address. */
-    static HttpURLConnection open(String server, String path, boolean isSignedIn) throws IOException {
+    static HttpURLConnection open(String server, String path, String cookie) throws IOException {
         HttpURLConnection connection = (HttpURLConnection) new URL(server + path).openConnection();
         connection.setInstanceFollowRedirects(false);
         connection.setConnectTimeout(SHORT_WAIT);
         connection.setReadTimeout(SHORT_WAIT);
         connection.setUseCaches(false);
         connection.setRequestProperty("User-Agent", userAgent());
-        if (isSignedIn) {
-            String cookies = signIn(server);
-            if (cookies != null) connection.setRequestProperty("Cookie", cookies);
-        }
+        if (cookie != null) connection.setRequestProperty("Cookie", cookie);
         return connection;
     }
 
     /** @return what the server says, or an exception when it refuses */
     static JSONObject post(String server, String path, JSONObject body) throws IOException, JSONException {
-        HttpURLConnection connection = open(server, path, true);
+        String cookie = signIn(server);
+        if (cookie == null) throw new IOException("Signed out");
+        HttpURLConnection connection = open(server, path, cookie);
         try {
             send(connection, server, body);
             return new JSONObject(readText(connection.getInputStream()));
@@ -60,9 +59,8 @@ final class Server {
 
     /** Remove this phone from her devices. Its cookies are deleted already, so they come along. */
     static void signOut(String server, String cookies) throws IOException {
-        HttpURLConnection connection = open(server, "/api/auth/sign-out", false);
+        HttpURLConnection connection = open(server, "/api/auth/sign-out", cookies);
         try {
-            connection.setRequestProperty("Cookie", cookies);
             send(connection, server, new JSONObject());
         } finally {
             connection.disconnect();
@@ -84,7 +82,7 @@ final class Server {
     static int check(String server) {
         HttpURLConnection connection = null;
         try {
-            connection = open(server, "/api/health", false);
+            connection = open(server, "/api/health", null);
             if (connection.getResponseCode() == 502 || connection.getResponseCode() == 503) return R.string.wrong_nobody;
             if (connection.getResponseCode() != 200) return R.string.wrong_not_nyx;
             return "Nyx OS".equals(new JSONObject(readText(connection.getInputStream())).optString("name")) ? 0 : R.string.wrong_not_nyx;

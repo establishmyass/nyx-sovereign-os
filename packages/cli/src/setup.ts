@@ -148,7 +148,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const report = ({ state, words }: CheckResult): void => { if (state === 'works') questions.good(words); else questions.bad(words) }
   const reasonOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
   const nowAsking = (): string => AUTONOMY_PRESETS.find(item => item.id === settings.get('autonomyPreset'))?.label
-    ?? (settings.get(OUTSIDE_SETTING) === 'go' ? 'she writes to others by herself' : 'she asks before risky steps')
+    ?? (settings.get(OUTSIDE_SETTING) === 'go' ? 'outgoing messages allowed' : 'approval before risky steps')
 
   const askKey = async (label: string, about = 'Enter to go back'): Promise<string> => {
     for (;;) {
@@ -177,12 +177,12 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       }
       const domain = parseDomain(answer)
       if (domain === undefined) {
-        questions.bad(answer === '' ? 'She needs a domain here. Ctrl-C leaves, and "nyx setup" goes on when you have one.' : 'Please type only the hostname, for example nyx.example.com.')
+        questions.bad(answer === '' ? 'A domain is required. Ctrl-C leaves, and "nyx setup" goes on when you have one.' : 'Please type only the hostname, for example nyx.example.com.')
         continue
       }
       if (domain !== current && isServer) await checkRecord(domain, address)
       settings.set(DOMAIN_SETTING, domain)
-      questions.good(`Her address is https://${domain}`)
+      questions.good(`Server address is https://${domain}`)
       return
     }
   }
@@ -199,7 +199,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         ? `${domain} leads nowhere yet. A new record can take a few minutes.`
         : `${domain} leads to ${found[0]}, but this server has ${address}. Look at your A record.`)
       if (!await questions.askYes('Look again?')) {
-        questions.tell('Fine. She gets her certificate by herself as soon as it leads here.')
+        questions.tell('The server will request a TLS certificate when the domain points here.')
         return
       }
     }
@@ -222,7 +222,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         if (questions.canGoBack) throw new WentBack()
         continue
       }
-      const problem = first === '' ? 'She needs a password. Ctrl-C leaves, and "nyx setup" goes on later.' : describePasswordProblem(first)
+      const problem = first === '' ? 'A password is required. Ctrl-C leaves, and "nyx setup" goes on later.' : describePasswordProblem(first)
       if (problem !== undefined) { questions.bad(problem); continue }
       const second = await questions.askHidden('The same password again')
       if (second === first) return first
@@ -257,7 +257,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   }
 
   async function askName(): Promise<void> {
-    const name = await questions.ask('What should she call you? (Enter to leave it out)')
+    const name = await questions.ask('What should Nyx call you? (Enter to leave it out)')
     // Somebody pasted a key here once.
     if (name.length > LONGEST_NAME || /^sk-\S{8,}|\p{Cc}/u.test(name)) questions.bad('That does not look like a name. You can set it in the app.')
     else if (name !== '') memory.updatePersona({ ownerTitle: name })
@@ -333,7 +333,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   }
 
   async function setLimit(): Promise<void> {
-    questions.tell('If you like, set a limit for each day. Without one she never stops for the cost.')
+    questions.tell('If you like, set a limit for each day. Without one, spending is unlimited.')
     for (;;) {
       const answer = await questions.ask('Dollars per day, 0 for no limit', String(readDailyLimit(settings, vault)))
       const usd = Number(answer.replace(/^\$/, '').replace(',', '.'))
@@ -364,7 +364,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         }
         vault.setSecret(service.name, value)
         report(record.keep('search', judgeSearch(trial, true), searchChoices(SEARCH_MAKERS).map(item => item.name).filter(name => vault.has(name)).join()))
-        if (trial.found !== '') questions.tell(`The first page that she found: ${trial.found}`)
+        if (trial.found !== '') questions.tell(`First result: ${trial.found}`)
         return
       }
     }
@@ -375,7 +375,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     const chosen = await questions.select(
       AUTONOMY_PRESETS,
       ({ label, summary, warning }, index) => ({ label: label.padEnd(16), hint: summary, ...(index === saved ? { badge: 'now' } : {}), ...(warning === undefined ? {} : { warning }) }),
-      'What may she do without asking you?',
+      'What can Nyx do without approval?',
       { startsAt: Math.max(0, saved), skipLabel: `Keep it as it is (${nowAsking()})` },
     )
     if (chosen === undefined) return
@@ -474,7 +474,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     } else if (answer.sure !== undefined) {
       questions.card('A program of somebody else', [answer.sure], 'amber')
       if (!await questions.askYes('Do you trust this program?', false)) return
-      const place = answer.needsHome === true ? { isBesideHer: await questions.askYes('May it reach your home network? It can then also reach her memory and keys', false) } : {}
+      const place = answer.needsHome === true ? { isBesideHer: await questions.askYes('May it reach your home network? It can then also reach storage for memory and keys', false) } : {}
       await addPlugin({ ...wanted, isSure: true, ...place })
     } else if (answer.plugin !== undefined) {
       const { name, tools } = answer.plugin
@@ -485,7 +485,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
   const parts: readonly Part[] = [
     {
       id: 'domain', title: 'Domain', isRequired: isServer, run: setUpAddress,
-      about: isServer ? 'Your browser and your phone reach her at a domain of yours, over https and from anywhere.' : 'With a domain that leads to her you reach her from anywhere. Without one, only this computer does.',
+      about: isServer ? 'Use your domain to reach the server securely from a browser or phone.' : 'Use a domain for remote access. Without one, access is limited to this computer.',
       now: () => herDomain(settings, vault) ?? '', without: isServer ? 'missing' : 'only this computer',
     },
     {
@@ -495,8 +495,8 @@ export async function runSetup(options: SetupOptions): Promise<void> {
     },
     {
       id: 'model', title: 'AI model', isRequired: true, run: setUpModel,
-      about: 'It does the thinking, with a key from your own account. She tries the key before she keeps it.',
-      now: () => herModel(router, llm), without: 'none, so she can\'t answer yet',
+      about: 'Connect a model with your own API key. Nyx tests the key before saving it.',
+      now: () => herModel(router, llm), without: 'none, so Nyx can\'t answer yet',
     },
     {
       id: 'search', title: 'Web search', run: setUpSearch,
@@ -504,13 +504,13 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       now: () => searchChoices(SEARCH_MAKERS).filter(item => vault.has(item.name)).map(item => item.label).join(', '), without: 'Keenable, without a key',
     },
     {
-      id: 'autonomy', title: 'What she may do', run: setUpAsking,
+      id: 'autonomy', title: 'Permissions', run: setUpAsking,
       about: 'You can change it at any time, also for each kind of step in the app.',
       now: () => AUTONOMY_PRESETS.find(item => item.id === settings.get('autonomyPreset'))?.label ?? (settings.get(OUTSIDE_SETTING) === 'go' ? nowAsking() : ''), without: nowAsking(),
     },
     {
       id: 'mail', title: 'Mail and calendar', run: setUpAccounts,
-      about: 'Then she can tell you what needs you today, and prepare answers.',
+      about: 'Nyx can summarize incoming mail and draft replies.',
       now: () => ownersAccounts(accounts).map(item => item.address || item.label).join(', '), without: 'not connected',
     },
     {
@@ -556,7 +556,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
         const domain = part.id === 'domain' ? parseDomain(options.value) : undefined
         if (domain === undefined) throw new SetupProblem(part.id === 'domain' ? 'Write only the name, for example nyx.example.com.' : 'Only the domain can be given like this. Everything else is asked, so that no key stands in the list of your commands.')
         settings.set(DOMAIN_SETTING, domain)
-        questions.good(`Her domain is ${domain}.`)
+        questions.good(`Domain: ${domain}.`)
         return
       }
       questions.canGoBack = true
@@ -564,7 +564,7 @@ export async function runSetup(options: SetupOptions): Promise<void> {
       return
     }
 
-    questions.say(renderBanner('NYX', 'Setting her up. Ctrl-C leaves, and what worked stays.', questions.color, questions.columns))
+    questions.say(renderBanner('NYX', 'Server setup. Ctrl-C exits and keeps saved settings.', questions.color, questions.columns))
     const isFirst = record.read().isFinished !== true && !record.isOlder
     await walk(parts.filter(part => !isDone(part) && (isFirst || part.isRequired === true)))
     for (;;) {

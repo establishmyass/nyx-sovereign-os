@@ -7,7 +7,7 @@ export default async function ({ page, api, answer, until }) {
     for (const item of helpers) await api('/api/crew/helper/forget', { id: item.id })
     await page.size(size)
     await page.open('/connections?part=skills')
-    await page.sees('Show her how you do something')
+    await page.sees('Show Nyx how you do something')
     await page.shot('70-nothing')
     await page.press('New skill')
     await page.shot('71-new')
@@ -19,20 +19,37 @@ export default async function ({ page, api, answer, until }) {
     await page.press('Save')
     await page.sees('Before every trip longer than a day')
 
+    const early = size === 'desktop'
     answer(/Pack for Da Lat/,
-      { toolCalls: [{ name: 'skill_crystallize', arguments: { name: 'Packing for a trip', description: 'Before every trip longer than a day', stepsMarkdown: '1. Look up the weather there.\n2. Start from my last packing list, and leave out what stayed in the bag.\n3. Make a tracker that I can tick.' } }] },
+      { delayMs: early ? 1800 : 0, toolCalls: [{ name: 'skill_crystallize', arguments: { name: 'Packing for a trip', description: 'Before every trip longer than a day', stepsMarkdown: '1. Look up the weather there.\n2. Start from my last packing list, and leave out what stayed in the bag.\n3. Make a tracker that I can tick.' } }] },
       { content: 'I packed the way you showed me. I would like to change one step of the skill; you find it under Skills.' })
-    await page.open('/?new=1')
+    // The old ?new=1 shortcut now resumes the same bot. Never match the
+    // previous screen size's completed answer while this one is pending.
+    const session = await page.openArchive('packing')
     await page.write('Pack for Da Lat')
-    await page.sees('change one step')
-    await page.open('/connections?part=skills')
-    await page.sees('She wants to change')
+    if (early) {
+      await until('The new packing task reached Nyx', async () => (await api(`/api/runs?sessionId=${session}`)).runs.length > 0)
+      await page.run('dispatchEvent(new CustomEvent("nyx:go", { detail: "/connections?part=skills" }))')
+    } else {
+      // This round trip includes a tool call and a second model request.
+      await page.sees('change one step', 40)
+      await page.open('/connections?part=skills')
+    }
+    await page.sees('Update skill', 40)
+    await page.sees('stayed in the bag')
+    const steps = async () => (await api('/api/crew')).playbooks.map(item => item.steps).join()
+    if ((await steps()).includes('stayed in the bag')) throw new Error('The change was applied before approval.')
     await page.shot('73-change')
     await page.press('Take it')
+    await until('Only the approved skill changes', async () => (await steps()).includes('stayed in the bag') && !(await page.text()).includes('Update skill'))
+    if (early) {
+      await page.open(`/?chat=${session}`)
+      await page.sees('change one step')
+      await page.open('/connections?part=skills')
+    }
     await page.sees('Before every trip longer than a day')
 
     // Both ways of taking something back: an earlier version, and a deleted one.
-    const steps = async () => (await api('/api/crew')).playbooks.map(item => item.steps).join()
     await page.press('Packing for a trip')
     await page.press('Earlier versions')
     await page.sees('Start from my last packing list.')
@@ -56,7 +73,7 @@ export default async function ({ page, api, answer, until }) {
 
     await page.open('/helpers')
     await page.sees('Nobody here yet')
-    await page.press('New helper', 'main')
+    await page.press('Set up manually', 'main')
     await page.press('Coach')
     await page.press('Hex')
     await page.press('Slate Cyan')

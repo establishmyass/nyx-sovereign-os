@@ -3,6 +3,7 @@
  * @module @nyx-os/agent/types
  */
 
+import type { NyxToolCallContext } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmToolCall, ReasoningEffort } from '@nyx-os/llm'
 import type { BrowserAddress } from '@nyx-os/browser'
 import type { ModelRoleId, WorkKind } from '@nyx-os/router'
@@ -97,6 +98,8 @@ export interface AgentChatRequest {
   readonly replaces?: number
   /** The owner said this in a voice call and will hear the answer. */
   readonly spoken?: boolean
+  /** Restrict a tool to the resource selected by the owner for this request. */
+  readonly toolTarget?: NyxToolCallContext['toolTarget']
   /** A key from the device that sent the message. Sending it again joins the first run. */
   readonly clientKey?: string
   readonly parentRunId?: string

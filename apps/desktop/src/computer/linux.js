@@ -14,7 +14,7 @@ const isOnWayland = env => (env['XDG_SESSION_TYPE'] || (env['WAYLAND_DISPLAY'] ?
 
 /** @param {NodeJS.ProcessEnv} env */
 async function connect(env) {
-  const session = await openBus(sessionBus(env)).catch(() => { throw new Error('Nyx doesn\'t find the desktop that you are signed in to. Start her app from the menu of your desktop.') })
+  const session = await openBus(sessionBus(env)).catch(() => { throw new Error('Desktop session unavailable. Start Nyx from the desktop applications menu.') })
   const tree = await openTree(session)
   const apps = openApps(env)
   const desktop = await (isOnWayland(env) ? openWaylandDesktop({ session, tree, apps, env }) : openX11Desktop({ display: env['DISPLAY'] ?? '', tree, apps }))

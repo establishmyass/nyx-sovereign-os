@@ -3,6 +3,7 @@
  * @module @nyx-os/web/push-routes
  */
 
+import type { IncomingMessage } from 'node:http'
 import { openSseStream, type CredentialsVault, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { keepStreamAlive } from './run-routes.ts'
@@ -13,7 +14,18 @@ const MOST_BYTES = 16_384
 export function registerPushRoutes(kernel: NyxKernel, http: NyxHttpServer, hub: WebPushHub): Disposer[] {
   const vault = (): CredentialsVault | undefined => kernel.get<CredentialsVault>('vault')
 
+  const auth = (): { isSetUp: boolean, isCurrent(principal: { id: string, name: string }): boolean } | undefined => kernel.get('auth')
+  const device = (req: IncomingMessage): string | undefined => auth()?.isSetUp ? http.principalOf(req)?.id : undefined
+  hub.bindDevices(id => {
+    const owner = auth()
+    return owner?.isSetUp ? id !== undefined && owner.isCurrent({ id, name: '' }) : id === undefined
+  })
+  const remove = (req: IncomingMessage, endpoint: string): object => ({
+    removed: endpoint !== '' && hub.unsubscribe(endpoint, vault(), device(req)), ...hub.status(vault()),
+  })
+
   return [
+    kernel.on('auth:device-removed', () => { hub.prune(vault()) }),
     http.register({
       kind: 'exact', method: 'GET', path: '/api/push/vapid-public-key', auth: 'required',
       handler: async (_req, res) => { await sendJson(res, () => hub.status(vault())) },
@@ -27,21 +39,33 @@ export function registerPushRoutes(kernel: NyxKernel, http: NyxHttpServer, hub: 
           const keys = (body.keys ?? {}) as JsonBody
           const [p256dh, auth] = [text(keys.p256dh), text(keys.auth)]
           if (!isPushEndpoint(endpoint) || p256dh === '' || auth === '') throw new RequestError('This device sent no address for alerts.')
-          // The server's own token is no device, so its alerts don't end with one.
-          const principalId = http.principalOf(req)?.id
-          const deviceId = kernel.get<{ listDevices(): readonly { readonly id: string }[] }>('auth')?.listDevices().find(device => device.id === principalId)?.id
-          hub.subscribe({ endpoint, keys: { p256dh, auth }, ...(deviceId === undefined ? {} : { deviceId }) }, vault())
+          const deviceId = device(req)
+          try {
+            hub.subscribe({ endpoint, keys: { p256dh, auth }, ...(deviceId === undefined ? {} : { deviceId }) }, vault())
+          } catch {
+            throw new RequestError('Could not register alerts for this device.', 409)
+          }
           return hub.status(vault())
         })
       },
     }),
     http.register({
+      kind: 'exact', method: 'POST', path: '/api/push/status', auth: 'required',
+      handler: async (req, res) => {
+        await sendJson(res, async () => ({ active: hub.hasSubscription(text((await readJson(req, MOST_BYTES)).endpoint), vault(), device(req)) }))
+      },
+    }),
+    http.register({
+      kind: 'exact', method: 'POST', path: '/api/push/unsubscribe', auth: 'required',
+      handler: async (req, res) => {
+        await sendJson(res, async () => remove(req, text((await readJson(req, MOST_BYTES)).endpoint)))
+      },
+    }),
+    // Compatibility with 4.1 clients. Current clients keep endpoints out of URLs.
+    http.register({
       kind: 'exact', method: 'DELETE', path: '/api/push/subscribe', auth: 'required',
-      handler: async (_req, res, url) => {
-        await sendJson(res, () => {
-          const endpoint = url.searchParams.get('endpoint') ?? ''
-          return { removed: endpoint !== '' && hub.unsubscribe(endpoint, vault()), ...hub.status(vault()) }
-        })
+      handler: async (req, res, url) => {
+        await sendJson(res, () => remove(req, url.searchParams.get('endpoint') ?? ''))
       },
     }),
     // The Android app has no push service behind it. It keeps this line open and shows the alerts itself.

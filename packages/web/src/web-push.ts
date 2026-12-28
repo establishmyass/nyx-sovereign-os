@@ -149,8 +149,6 @@ export interface PushMessage {
   readonly url?: string
   /** A new alert with the same tag replaces the old one. */
   readonly tag?: string
-  /** Shows Approve and Deny on the alert. Only for a question whose whole text fits on it. */
-  readonly approvalCode?: string
   readonly ttlSec?: number
   readonly urgent?: boolean
 }
@@ -175,6 +173,11 @@ export class WebPushHub {
   private lastId = 0
   private keys: VapidKeyPair | undefined
   private loaded = false
+  private current: (id: string | undefined) => boolean = () => true
+
+  bindDevices(current: (id: string | undefined) => boolean): void {
+    this.current = current
+  }
 
   private ensureLoaded(vault: CredentialsVault | undefined): VapidKeyPair {
     if (this.keys === undefined) {
@@ -214,6 +217,10 @@ export class WebPushHub {
   subscribe(input: { endpoint: string; keys: { p256dh: string; auth: string }; deviceId?: string }, vault: CredentialsVault | undefined): PushSubscriptionRecord {
     if (!isPushEndpoint(input.endpoint)) throw new Error('This device sent no address for alerts.')
     this.ensureLoaded(vault)
+    const existing = this.subscriptions.get(input.endpoint)
+    if (!this.current(input.deviceId) || (existing && existing.deviceId !== input.deviceId && this.current(existing.deviceId))) {
+      throw new Error('Enable alerts from the signed-in device.')
+    }
     const rec: PushSubscriptionRecord = {
       endpoint: input.endpoint,
       keys: { p256dh: input.keys.p256dh, auth: input.keys.auth },
@@ -225,17 +232,24 @@ export class WebPushHub {
     return rec
   }
 
-  unsubscribe(endpoint: string, vault: CredentialsVault | undefined): boolean {
+  hasSubscription(endpoint: string, vault: CredentialsVault | undefined, id?: string): boolean {
     this.ensureLoaded(vault)
+    const record = this.subscriptions.get(endpoint)
+    return record !== undefined && record.deviceId === id && this.current(id)
+  }
+
+  unsubscribe(endpoint: string, vault: CredentialsVault | undefined, id?: string): boolean {
+    if (!this.hasSubscription(endpoint, vault, id)) return false
     const removed = this.subscriptions.delete(endpoint)
     if (removed) this.persist(vault)
     return removed
   }
 
   /** Forget the devices that are no longer signed in, so that a lost phone gets no more alerts. */
-  keepDevices(isSignedIn: (deviceId: string) => boolean, vault: CredentialsVault | undefined): void {
+  prune(vault: CredentialsVault | undefined): void {
+    if (!this.loaded && !vault?.resolve('WEB_PUSH_SUBSCRIPTIONS') && this.subscriptions.size === 0) return
     this.ensureLoaded(vault)
-    const gone = [...this.subscriptions.values()].filter(sub => sub.deviceId !== undefined && !isSignedIn(sub.deviceId))
+    const gone = [...this.subscriptions.values()].filter(sub => !this.current(sub.deviceId))
     for (const sub of gone) this.subscriptions.delete(sub.endpoint)
     if (gone.length > 0) this.persist(vault)
   }
@@ -283,7 +297,6 @@ export class WebPushHub {
       body: message.body,
       url: message.url ?? '/',
       tag: message.tag ?? 'nyx-os',
-      ...(message.approvalCode === undefined ? {} : { approvalCode: message.approvalCode }),
     }
     this.tellApps('alert', payload.tag, payload, (message.ttlSec ?? 14_400) * 1000)
     if (this.subscriptions.size === 0) return { sent: this.appLines.size, failed: 0, pruned: 0 }
@@ -291,8 +304,15 @@ export class WebPushHub {
     let sent = this.appLines.size
     let failed = 0
     let pruned = 0
-    const toRemove: string[] = []
-    for (const sub of this.subscriptions.values()) {
+    const toRemove: PushSubscriptionRecord[] = []
+    // Recheck after each await. A revocation or a fresh subscription can arrive mid-broadcast.
+    const snapshot = [...this.subscriptions.values()]
+    for (const sub of snapshot) {
+      if (this.subscriptions.get(sub.endpoint) !== sub) continue
+      if (!this.current(sub.deviceId)) {
+        toRemove.push(sub)
+        continue
+      }
       try {
         if (!isPushEndpoint(sub.endpoint)) throw new Error('Invalid address for alerts.')
         const encrypted = encryptWebPushPayload(jsonPayload, sub.keys.p256dh, sub.keys.auth)
@@ -314,8 +334,7 @@ export class WebPushHub {
         const res = await (fetchFn ? fetchFn(sub.endpoint, init) : guardedFetch(new URL(sub.endpoint), init))
         await res.body?.cancel()
         if (res.status === 404 || res.status === 410) {
-          toRemove.push(sub.endpoint)
-          pruned += 1
+          toRemove.push(sub)
         } else if (res.ok) {
           sent += 1
         } else {
@@ -326,8 +345,10 @@ export class WebPushHub {
       }
     }
     if (toRemove.length > 0) {
-      for (const ep of toRemove) this.subscriptions.delete(ep)
-      this.persist(vault)
+      for (const sub of toRemove) {
+        if (this.subscriptions.get(sub.endpoint) === sub && this.subscriptions.delete(sub.endpoint)) pruned += 1
+      }
+      if (pruned > 0) this.persist(vault)
     }
     return { sent, failed, pruned }
   }

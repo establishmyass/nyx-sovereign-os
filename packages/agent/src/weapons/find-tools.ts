@@ -3,7 +3,7 @@
  * @module @nyx-os/agent/weapons/find-tools
  */
 
-import { MACHINE_CHATS, defineTool, toolToJsonSchema, type AbilityRegistry, type NyxTool, type NyxToolCallContext, type ToolRegistry } from '@nyx-os/kernel'
+import { MACHINE_CHATS, defineTool, helperOfChat, toolToJsonSchema, type AbilityRegistry, type NyxTool, type NyxToolCallContext, type ToolRegistry } from '@nyx-os/kernel'
 import { MAIN_BOT } from '@nyx-os/memory'
 import { MemoryView } from '../turn/remembered.ts'
 import { showAbilities, stateOf, type AbsentTool } from '../abilities.ts'
@@ -45,8 +45,9 @@ const wholeOf = ({ content, toolCalls }: StoredMessageRecord): string =>
 /** One message by its number, or the beginnings of several. It has the shape of a search, because the shield reads that. */
 function openMessages(parts: AgentParts, { sessionId, allowedTools, helperId }: NyxToolCallContext, number: number, to: number | undefined, piece: number): object {
   const { store } = parts
-  const reach = store.reachOf(sessionId, allowedTools?.has(ONLY_OWN_WORK) === true)
-  const view = new MemoryView(parts.memory, helperId ?? MAIN_BOT)
+  const bot = helperId ?? helperOfChat(sessionId)
+  const reach = store.reachOf(sessionId, allowedTools?.has(ONLY_OWN_WORK) === true, bot)
+  const view = new MemoryView(parts.memory, bot ?? MAIN_BOT)
   const message = store.getMessage(number)
   if (message === undefined || !reaches(reach, message.sessionId) || !view.mayRead(message)) return { hits: [], note: `There is no message #${number} that you can open from here.` }
   const show = (item: StoredMessageRecord): object => ({
@@ -85,7 +86,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         // A helper with a few tools of its own needn't hear what the others are.
         const others = callCtx.allowedTools === undefined ? absent : []
         const query = String(args.query ?? '').trim()
-        if (query === '') return showAbilities(abilities, usable, others)
+        if (query === '') return showAbilities(abilities, usable, others, callCtx)
         const off = callCtx.allowedTools === undefined ? registry.listAll().filter(({ name }) => abilities.offReason(name) !== undefined) : []
         const known = [...usable.filter(tool => tool.name !== 'tool_search'), ...others.map(({ tool, needs }) => ({ ...tool, missing: () => needs })), ...off.map(tool => ({ ...tool, missing: () => abilities.offReason(tool.name) }))]
         const limit = typeof args.limit === 'number' ? args.limit : 10
@@ -95,7 +96,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         // One with more tools than fit at once, such as many plugins, needs better words.
         const found = its.length > 0 ? its.slice(0, Math.max(limit, 16)) : searchToolSchemas(schemas, query, limit, name => abilityWords(abilities, name))
         parts.foundTools.add(callCtx.sessionId, found.map(({ name }) => name))
-        const hits = await Promise.all(found.map(async ({ name, description }) => ({ name, description, ...await stateOf(known.find(tool => tool.name === name) ?? { name }) })))
+        const hits = await Promise.all(found.map(async ({ name, description }) => ({ name, description, ...await stateOf(known.find(tool => tool.name === name) ?? { name }, callCtx) })))
         return { found: hits, ...(its.length > found.length ? { more: `${its.length - found.length} more: ${its.slice(found.length).map(({ name }) => name).join(', ')}. Search for one by its name.` } : {}), note: hits.length === 0 ? 'Nothing fits. Try other words, or no query to see everything.' : `You can call these now${hits.some(hit => 'missing' in hit) ? ', except where something is missing' : ''}.` }
       },
     }),
@@ -113,8 +114,9 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
       execute: (args, callCtx) => {
         const number = readNumber(args.number)
         if (number !== undefined) return openMessages(parts, callCtx, number, readNumber(args.to), readNumber(args.part) ?? 1)
-        const reach = parts.store.reachOf(callCtx.sessionId, callCtx.allowedTools?.has(ONLY_OWN_WORK) === true)
-        const view = new MemoryView(parts.memory, callCtx.helperId ?? MAIN_BOT)
+        const bot = callCtx.helperId ?? helperOfChat(callCtx.sessionId)
+        const reach = parts.store.reachOf(callCtx.sessionId, callCtx.allowedTools?.has(ONLY_OWN_WORK) === true, bot)
+        const view = new MemoryView(parts.memory, bot ?? MAIN_BOT)
         const hits = parts.store.searchMessages(String(args.query ?? ''), typeof args.limit === 'number' ? args.limit : 15, reach)
         return {
           hits: hits.flatMap((hit) => {

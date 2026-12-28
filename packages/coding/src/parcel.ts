@@ -83,7 +83,7 @@ g bundle create -q ${quoted(workspace.root)}/${ON_THE_WAY}/${id}.there "refs/nyx
 echo "given $given"
 `, signal)
   const given = /^given ([0-9a-f]{40,64})$/m.exec(said)?.[1]
-  if (given === undefined) throw new Error('Her workspace didn\'t say what it packed.')
+  if (given === undefined) throw new Error('The workspace didn\'t say what it packed.')
   try {
     const { content } = await workspace.take(`${ON_THE_WAY}/${id}.there`, MOST)
     return { bundle: content, given }
@@ -137,7 +137,7 @@ g diff --stat=100 --no-ext-diff --no-textconv "refs/nyx/${id}/base" "$work" | ta
 `)
     if (/^nyx nothing$/m.test(said)) return undefined
     const [whole = '', branch = '', commit = ''] = /^nyx landed (\S+) ([a-f0-9]{40,64})\n?/m.exec(said) ?? []
-    if (branch === '') throw new Error('Her workspace didn\'t say on which branch it is.')
+    if (branch === '') throw new Error('The workspace didn\'t say on which branch it is.')
     return { branch, commit, changed: said.slice(said.indexOf(whole) + whole.length).trimEnd().slice(0, 6000), left: /^nyx left (.*)$/m.exec(said)?.[1]?.trim().slice(0, 1000) ?? '' }
   } finally {
     await inProject(workspace, '.', `rm -f -- ${quoted(path)}`).catch(() => undefined)

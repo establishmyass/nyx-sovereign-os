@@ -4,6 +4,7 @@ import { OfflineError, call, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, leaveDialog, say, toast } from './dom.js'
 import { startChat } from './home.js'
 import { locale, t } from './i18n.js'
+import * as live from './live.js'
 import { copy } from './markdown.js'
 import { group, nothing, row } from './parts.js'
 import { earlierButton, goneRow } from './versions.js'
@@ -39,7 +40,7 @@ async function preview(pick) {
       title: pick.name, about: 'Saving these steps adds no permissions or schedule.',
       fields: [h('p.as-written', { dir: 'auto' }, pick.steps), share],
       action: 'Save skill', submit: () => call('/api/crew/skill/take', { id: pick.id }),
-    })) toast(`She knows "${t(pick.name)}" now.`)
+    })) toast(`Added "${t(pick.name)}" now.`)
     return
   }
   const info = await call('/api/crew/mail/preview', {})
@@ -69,18 +70,18 @@ async function preview(pick) {
   const future = 'Future runs use your model. Only mail search is available across connected mailboxes. Your restrictions still apply.'
   /** @param {'plan' | 'helper' | 'skill'} action */
   async function save(action) {
-    const title = action === 'plan' ? 'Schedule weekdays at 8 AM' : action === 'helper' ? 'Create a read-only helper' : 'Save skill'
+    const title = action === 'plan' ? 'Schedule weekdays at 8 AM' : action === 'helper' ? 'Create a read-only bot' : 'Save skill'
     const saved = await ask({
       title, about: action === 'skill' ? 'Saving these steps adds no permissions or schedule.' : future,
       fields: [
         h('p.as-written', { dir: 'auto' }, pick.steps),
         action === 'skill' ? '' : h('small', {}, estimate),
-        action === 'plan' ? [h('p', {}, planTime), h('small', {}, 'Results appear in a new chat. Pause or delete under Plans.')] : '',
+        action === 'plan' ? [h('p', {}, planTime), h('small', {}, 'Review results in Activity. Pause or delete under Plans.')] : '',
         action === 'helper' ? h('label', {}, 'Daily limit in USD', h('input', { type: 'number', min: '0.01', step: '0.01', required: true, name: 'budget' })) : '',
       ],
       action: title, submit: form => call('/api/crew/mail/reuse', { receipt, action, budget: form.get('budget') }),
     })
-    if (saved) toast(action === 'skill' ? 'Skill saved' : action === 'plan' ? 'Plan scheduled' : 'Helper created')
+    if (saved) toast(action === 'skill' ? 'Skill saved' : action === 'plan' ? 'Plan scheduled' : 'Bot created')
   }
   await chooseFrom({
     title: 'Inbox review',
@@ -94,7 +95,7 @@ async function preview(pick) {
     options: [
       info.saved ? undefined : ['book', 'Save skill', () => save('skill')],
       info.scheduled ? undefined : ['clock', 'Schedule weekdays at 8 AM', () => save('plan'), { sub: planTime }],
-      info.delegated ? undefined : ['helpers', 'Create a read-only helper', () => save('helper')],
+      info.delegated ? undefined : ['helpers', 'Create a read-only bot', () => save('helper')],
       ['copy', 'Preview a copy', () => copyTemplate(pick)],
     ],
   })
@@ -115,10 +116,10 @@ export function skillsPart() {
       title: isNew ? 'New skill' : skill.name,
       fields: [
         h('div', {}, h('label', { for: 'skill-name' }, 'Name'), h('input', { id: 'skill-name', name: 'name', type: 'text', maxlength: 80, required: true, value: skill.name ?? '' })),
-        h('div', {}, h('label', { for: 'skill-description' }, 'What it is for'), h('textarea', { id: 'skill-description', name: 'description', rows: 2, maxlength: 1000, placeholder: 'What it does and when it helps, in your own words. She decides by this whether to use it.', value: skill.description ?? '' })),
+        h('div', {}, h('label', { for: 'skill-description' }, 'What it is for'), h('textarea', { id: 'skill-description', name: 'description', rows: 2, maxlength: 1000, placeholder: 'What it does and when it helps, in your own words. Nyx decides by this whether to use it.', value: skill.description ?? '' })),
         h('div', {}, h('label', { for: 'skill-steps' }, 'How it is done'), h('textarea', { id: 'skill-steps', name: 'steps', rows: 10, required: true, value: skill.steps ?? '' })),
         isNew ? '' : earlierButton('skill', skill.id, refresh),
-        isNew ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => { next = () => ask({ title: `Delete "${skill.name}"?`, about: 'She won\'t know this way of doing it any more. You can bring it back for 30 days.', action: 'Delete', danger: true, submit: () => call('/api/crew/playbook/forget', { id: skill.id }) }); leaveDialog(event) } }, 'Delete this skill'),
+        isNew ? '' : h('button.plain.danger', { type: 'button', onclick: (/** @type {any} */ event) => { next = () => ask({ title: `Delete "${skill.name}"?`, about: 'Nyx won\'t know this way of doing it any more. You can bring it back for 30 days.', action: 'Delete', danger: true, submit: () => call('/api/crew/playbook/forget', { id: skill.id }) }); leaveDialog(event) } }, 'Delete this skill'),
       ],
       action: 'Save',
       submit: form => call('/api/crew/playbook', { id: skill.id, name: form.get('name'), description: form.get('description'), steps: form.get('steps') }),
@@ -136,27 +137,29 @@ export function skillsPart() {
     })
     await chooseFrom({
       title: 'New skill',
-      about: 'It says how you want a kind of job done. She follows it when it fits.',
+      about: 'It says how you want a kind of job done. Nyx follows it when it fits.',
       options: [
-        ['chat', 'Show her in a chat', () => startChat('I want to show you how I do something. Ask me about it step by step, then save it as a skill. It is about '), { sub: 'She asks, and writes it down' }],
+        ['chat', 'Explain in chat', () => startChat('I want to show you how I do something. Ask me about it step by step, then save it as a skill. It is about '), { sub: 'Describe the steps in your own words' }],
         ['edit', 'Write it yourself', () => editSkill({}), { sub: 'In your own words' }],
-        ['file', 'Open a file', () => file.click(), { sub: 'A SKILL.md from her or from another assistant' }],
+        ['file', 'Open a file', () => file.click(), { sub: 'A SKILL.md from Nyx or from another assistant' }],
       ],
     })
   }
 
   /** @param {any} change */
-  const changeCard = change => h('div.row.wrap', {}, h('div.main', {}, h('b', {}, change.before === '' ? `She would like to keep "${change.name}"` : `She wants to change "${change.name}"`),
-    change.reason === '' ? '' : [h('small', { dir: 'auto' }, change.reason), h('small', {}, 'Read it before you take it. For that job she may have read texts by others.')],
+  const changeCard = change => h('div.row.wrap', {}, h('div.main', {}, h('b', {}, change.before === '' ? `Save skill "${change.name}"` : `Update skill "${change.name}"`),
+    change.reason === '' ? '' : [h('small', { dir: 'auto' }, change.reason), h('small', {}, 'Read it before you take it. For that job Nyx may have read texts by others.')],
     change.before === '' ? h('div.compare', {}, h('p.as-written', { dir: 'auto' }, change.description), h('p.as-written', { dir: 'auto' }, change.steps)) : compare(change.before, change.after)),
     h('div.buttons', {}, [true, false].map(accept => h(`button.small${accept ? '.primary' : ''}`, { type: 'button', onclick: () => call('/api/crew/playbook/decide', { id: change.id, accept }).then(refresh, say) }, accept ? 'Take it' : change.reason ? 'Don’t suggest this skill again' : 'No'))))
 
   const guarded = (/** @type {() => Promise<unknown>} */ work) => () => { work().catch(say) }
 
+  let revision = 0
   async function refresh() {
+    const request = ++revision
     try {
       await load('/api/crew', (data) => {
-        if (closed) return
+        if (closed || request !== revision) return
         list.replaceChildren(...data.changes.map(changeCard), ...data.playbooks.map((/** @type {any} */ item) => h('button.row', { type: 'button', onclick: guarded(() => editSkill(item)) },
           h('span.main', {}, h('b.short', { dir: 'auto' }, item.name), h('small.short', { dir: 'auto' }, item.description)), icon('arrow'))))
         const open = data.picks.filter((/** @type {Template} */ pick) => typeof pick.steps === 'string' && (pick.id === 'mail' || !pick.isAdded))
@@ -166,16 +169,20 @@ export function skillsPart() {
             title: pick.name, sub: pick.about, lead: pick.id === 'mail' ? 'mail' : 'book',
             onclick: guarded(async () => { await preview(pick); await refresh() }),
           })))))
-        if (list.childElementCount === 0) list.append(nothing('None yet. Show her how you do something, and she does it your way from then on.'))
+        if (list.childElementCount === 0) list.append(nothing('None yet. Show Nyx how you do something, and Nyx does it your way from then on.'))
       })
     } catch (error) {
-      if (!(error instanceof OfflineError)) say(error)
+      if (!closed && request === revision && !(error instanceof OfflineError)) say(error)
     }
   }
+  // The owner can arrive while a bot is still proposing a change. Refresh
+  // the list after its tools finish, without replacing an open editor.
+  const offRun = live.on('agent:run', run => { if (run.endedAt && run.toolCalls) void refresh() })
+  const offOnline = live.on('online', online => { if (online) void refresh() })
   void refresh()
   return {
     el: h('div.stack', {}, h('section.group', { id: 'skills' }, h('div.label', {}, h('h2', {}, 'How you want things done'), h('button.small', { type: 'button', onclick: guarded(addSkill) }, 'New skill')), list,
-      h('p.note', {}, 'She follows one when it fits, and now and then offers to keep how a job went.')), gone.el, ready),
-    close() { closed = true },
+      h('p.note', {}, 'Nyx follows one when it fits, and now and then offers to keep how a job went.')), gone.el, ready),
+    close() { closed = true; offRun(); offOnline() },
   }
 }

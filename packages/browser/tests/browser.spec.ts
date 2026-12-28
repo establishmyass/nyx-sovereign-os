@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, describe, expect, it } from 'vitest'
-import { SettingsStore } from '@nyx-os/kernel'
-import { HerBrowser, type BrowserAddress, type LoginBook } from '../src/index.ts'
+import { NyxKernel, SettingsStore } from '@nyx-os/kernel'
+import { createBrowserTool, HerBrowser, type BrowserAddress, type LoginBook } from '../src/index.ts'
 import { startBrowserStandin, type BrowserStandin } from './support/browser-standin.ts'
 
 const SHOP = 'https://shop.example/'
@@ -36,6 +36,91 @@ describe('her browser', () => {
     await expect(her.go('one', 'back')).rejects.toThrow('no page to go back to')
     await expect(her.click('one', 7)).rejects.toThrow('There is no number 7')
   }, 15_000)
+
+  it('observes a transition without holding the mouse or asking for a handoff on a stale view', async () => {
+    const done = SHOP + 'done'
+    standin = await startBrowserStandin(join(folder, 'door'), { [SHOP]: { text: 'Loading…' }, [done]: { text: 'Done', marks: [{ name: 'Records' }] } })
+    const her = connect({ door: join(folder, 'door') })
+    const tool = createBrowserTool(her, { handOver: async () => { throw new Error('Unexpected handoff') } })
+    const pending = await her.open('one', SHOP)
+    const watching = her.follow(pending)
+    expect((await her.tab('two', 'list')).text).toContain('No page')
+    standin.move(done)
+    expect((await watching).text).toContain('Opened shop.example.\n"The page" https://shop.example/done\n\nDone')
+    standin.move(SHOP)
+    await her.look('one', false)
+    standin.move(done)
+    const answer = await tool.execute({ op: 'hand_over' }, { sessionId: 'one', actor: 'agent', kernel: new NyxKernel() })
+    expect(answer).toContain('No handoff was sent')
+    expect(answer).toContain('Done')
+    expect(standin.hand).toHaveLength(0)
+    expect(standin.told.filter(step => step.startsWith('Page.navigate'))).toHaveLength(1)
+    expect(standin.told.some(step => step.startsWith('Page.reload'))).toBe(false)
+  })
+
+  it('cancels passive observation and discards old reads even after the owner gives control back', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'), { [SHOP]: { text: '正在加载…' } })
+    const her = connect({ door: join(folder, 'door') })
+    const pending = await her.open('one', SHOP)
+    const stop = new AbortController()
+    const first = her.follow(pending, stop.signal)
+    stop.abort()
+    await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+    const watching = her.follow(await her.look('one', false))
+    await her.inOwnersHands('one', async () => {
+      await expect(her.frame(undefined, 'other')).rejects.toThrow('no longer active')
+    })
+    await expect(her.frame(undefined, 'one')).rejects.toThrow('no longer active')
+    await expect(watching).rejects.toThrow('Control of the page changed')
+    expect(standin.hand).toHaveLength(0)
+  })
+
+  it('stops observing at a real dialog without answering or replaying input', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'), { [SHOP]: { text: 'Please wait' } })
+    const her = connect({ door: join(folder, 'door') })
+    const watching = her.follow(await her.open('one', SHOP))
+    standin.tell('Page.javascriptDialogOpening', { type: 'confirm', message: 'Submit order?' })
+    expect((await watching).text).toContain('The page asks: "Submit order?"')
+    expect(standin.told.every(step => !step.startsWith('Page.handleJavaScriptDialog'))).toBe(true)
+  })
+
+  it('leaves the outcome unknown after a passive timeout and resumes on the next observation', async () => {
+    const done = SHOP + 'done'
+    standin = await startBrowserStandin(join(folder, 'door'), { [SHOP]: { text: 'Redirecting…' }, [done]: { text: 'Report ready' } })
+    const her = connect({ door: join(folder, 'door') })
+    const tool = createBrowserTool(her, { handOver: async () => { throw new Error('Unexpected handoff') } })
+    const ctx = { sessionId: 'one', actor: 'agent', kernel: new NyxKernel() }
+    const answer = await tool.execute({ op: 'open', url: SHOP }, ctx)
+    expect(answer).toContain('Opened shop.example.')
+    expect(answer).toContain('outcome is unknown')
+    expect(standin.hand).toHaveLength(0)
+    standin.move(done)
+    expect(await tool.execute({ op: 'look' }, ctx)).toContain('Report ready')
+    expect(standin.told.filter(step => step.startsWith('Page.navigate'))).toHaveLength(1)
+  }, 15_000)
+
+  it('keeps explicit waits cancellable and releases the mouse for other chats', async () => {
+    standin = await startBrowserStandin(join(folder, 'door'))
+    const her = connect({ door: join(folder, 'door') })
+    await her.open('one', SHOP)
+    const stop = new AbortController()
+    const waiting = her.wait('one', 30, 'no such text', stop.signal)
+    const aborted = expect(waiting).rejects.toMatchObject({ name: 'AbortError' })
+    try { expect((await her.tab('two', 'list')).text).toContain('No page') } finally { stop.abort() }
+    await aborted
+  })
+
+  it('rechecks handoffs even when only the text changes on the same form', async () => {
+    const page = { text: 'Form', marks: [{ name: 'Continue' }] }
+    standin = await startBrowserStandin(join(folder, 'door'), { [SHOP]: page })
+    const her = connect({ door: join(folder, 'door') })
+    const tool = createBrowserTool(her, { handOver: async () => { throw new Error('Unexpected handoff') } })
+    await her.open('one', SHOP)
+    page.text = 'Your report is ready'
+    const answer = await tool.execute({ op: 'hand_over' }, { sessionId: 'one', actor: 'agent', kernel: new NyxKernel() })
+    expect(answer).toContain('No handoff was sent')
+    expect(answer).toContain(page.text)
+  })
 
   it('waits for an answer when the page asks something', async () => {
     standin = await startBrowserStandin(join(folder, 'door'))
@@ -143,7 +228,7 @@ describe('her browser', () => {
   })
 
   it('says how to get one when there is none, and follows no link to another program', async () => {
-    expect((await connect({ door: join(folder, 'nobody') }).status()).why).toMatch(/isn't running.*4 GB of memory/)
+    expect((await connect({ door: join(folder, 'nobody') }).status()).why).toMatch(/nyx browser on.*4 GB.*nyx logs browser-vault/)
     expect((await connect({ url: 'http://127.0.0.1:9' }).status()).why).toContain('nothing answers at 127.0.0.1:9')
     standin = await startBrowserStandin(join(folder, 'door'))
     mkdirSync(join(folder, 'other'), { recursive: true })

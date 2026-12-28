@@ -32,7 +32,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
   const show = ({ sessionId, scope, ...item }: LearnedRecord): object => ({ ...item, onlyFor: namesOf(kernel, scope), chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' })
   const written = (body: JsonBody): string => {
     const rule = text(body.rule)
-    if (rule === '') throw new RequestError('Write what she should do.')
+    if (rule === '') throw new RequestError('Enter the task for Nyx.')
     return rule
   }
 
@@ -88,7 +88,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     post('/api/nyx/her', (body) => {
       const now = memory().getPersona()
       const charter = typeof body.customCharter === 'string' ? body.customCharter.trim().slice(0, 4000) : now.customCharter
-      if (typeof body.agentName === 'string' && text(body.agentName) === '') throw new RequestError('She needs a name.')
+      if (typeof body.agentName === 'string' && text(body.agentName) === '') throw new RequestError('Enter a name.')
       const patch: PersonaProfilePatch = {
         ...(typeof body.agentName === 'string' ? { agentName: text(body.agentName).slice(0, 40) } : {}),
         ...(typeof body.ownerTitle === 'string' ? { ownerTitle: text(body.ownerTitle).slice(0, 40) } : {}),

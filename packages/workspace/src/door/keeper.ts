@@ -68,10 +68,10 @@ const note = (text: string): void => { console.log(`${new Date().toISOString()} 
 async function prove(): Promise<void> {
   if (problem !== '') return
   try {
-    const { stdout } = await run('/usr/local/lib/nyx/try-network', [], { uid: HER, gid: HER, env: { PATH: '/usr/bin:/bin', NYX_SERVER_ADDRESSES: process.env.NYX_SERVER_ADDRESSES ?? '', NYX_EGRESS: WAY_OUT }, timeout: 60_000 })
+    const { stdout } = await run('/usr/local/lib/nyx/try-network', [], { uid: HER, gid: HER, env: { PATH: '/usr/bin:/bin', NYX_SERVER_ADDRESSES: process.env.NYX_SERVER_ADDRESSES ?? '', NYX_EGRESS: WAY_OUT, NYX_NETAVARK_DNS: process.env.NYX_NETAVARK_DNS ?? '' }, timeout: 60_000 })
     const last = stdout.trim().split('\n').at(-1) ?? ''
     if (last === 'closed') isProven = true
-    else problem = `from here she could reach ${last.slice(0, 200)}`
+    else problem = `the workspace could reach ${last.slice(0, 200)}`
   } catch (error) {
     problem = `it could not be tried: ${error instanceof Error ? error.message.slice(0, 200) : String(error)}`
   }
@@ -149,13 +149,13 @@ function watch(): void {
     lowest = Infinity
     if (free > 4 * FLOOR && !existsSync(RESERVE)) void run('/usr/bin/fallocate', ['-l', String(FLOOR / 2), RESERVE]).catch(() => { rmSync(RESERVE, { force: true }) })
   } else if (free < lowest - 10_000_000) {
-    note('The disk is nearly full, so her programs and those of plugins stop.')
+    note('The disk is nearly full, so workspace and plugin processes stopped.')
     endEverything()
     rmSync(RESERVE, { force: true })
     lowest = Math.min(lowest, freeBytes())
   }
   const [now, most] = crowd()
-  if (most > 0 && now > 0.95 * most) { note(`${now} programs run at once, so all of hers and of plugins stop.`); endEverything() }
+  if (most > 0 && now > 0.95 * most) { note(`${now} programs run at once, so all workspace and plugin processes stopped.`); endEverything() }
 }
 
 // The shared system image is visible to every plugin user. Only the host can opt a package into it.

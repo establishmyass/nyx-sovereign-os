@@ -1,5 +1,5 @@
 /**
- * An address in her workspace that leads to the app. Nothing in there can open a line to the app, so the app opens some
+ * An address in the workspace that leads to the app. Nothing in there can open a line to the app, so the app opens some
  * itself and leaves them here. A program that comes gets one of them. Who it is, the app has to find out.
  * @module @nyx-os/workspace/door/inward
  */

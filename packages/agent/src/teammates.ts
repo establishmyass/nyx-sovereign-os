@@ -1,13 +1,12 @@
 /**
- * The helpers that stay. They are a family in one home: all of them share the workspace, the browser and what is known
+ * The helpers that stay. They are a family in one home: each has a private browser. They share the workspace and what is known
  * about the owner. Each has a name, a job, a face, a chat, the tools that it may use and a limit for the day.
  * @module @nyx-os/agent/teammates
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase, helperOfChat } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -88,8 +87,7 @@ export class TeammateStore {
    * @param today the owner's day, with which the limit of a helper starts again, like the one for all of them
    */
   constructor(dbPath: string, private readonly today: () => string) {
-    if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
-    this.db = new DatabaseSync(dbPath)
+    this.db = openPrivateDatabase(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS teammates (
@@ -107,7 +105,37 @@ export class TeammateStore {
         created_at INTEGER NOT NULL
       );
     `)
+    this.reserveDeletedIds()
     this.movedFromHome = (this.db.prepare("SELECT name FROM teammates WHERE role = 'private-local' ORDER BY created_at ASC").all() as SqlRow[]).map(row => asStr(row.name))
+  }
+
+  /** Chats, memory, plans and folders outlive a bot. Reserve its ID in the same transaction as deletion. */
+  private reserveDeletedIds(): void {
+    if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='retired_teammates'").get()) return
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS retired_teammates (id TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TRIGGER IF NOT EXISTS retire_teammate AFTER DELETE ON teammates BEGIN
+          INSERT OR IGNORE INTO retired_teammates (id) VALUES (old.id);
+        END;
+      `)
+      // One-time upgrade. A standalone TeammateStore may not have session tables.
+      if (this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sessions'").get()) {
+        const retire = this.db.prepare('INSERT OR IGNORE INTO retired_teammates (id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM teammates WHERE id = ?)')
+        for (const row of this.db.prepare("SELECT id FROM sessions WHERE id GLOB 'app-with-*' OR id GLOB 'tm:*'").iterate()) {
+          const id = helperOfChat(asStr(row.id))
+          if (id) retire.run(id, id)
+        }
+      }
+      if (this.db.prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='helper_id'").get()) {
+        this.db.exec("INSERT OR IGNORE INTO retired_teammates (id) SELECT DISTINCT helper_id FROM messages WHERE helper_id <> '' AND helper_id NOT IN (SELECT id FROM teammates)")
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   /** Let them go on with the usual AI model. Call it when it is noted who they are, so that the owner surely hears about it. */
@@ -132,9 +160,18 @@ export class TeammateStore {
   }
 
   upsert(input: UpsertTeammateInput): TeammateRecord {
-    let id = sanitizeSlug(input.id || input.name)
-    // Two names can look the same without their accents. The second helper must not take the place of the first.
-    for (let i = 2; !input.id && (this.get(id)?.name ?? input.name).trim().toLowerCase() !== input.name.trim().toLowerCase(); i += 1) id = `${sanitizeSlug(input.name).slice(0, 32)}-${i}`
+    // New bot IDs must not collide with the private memory of the main bot or the app's "--" chat separator.
+    const slug = sanitizeSlug(input.id || input.name)
+    const base = input.id ? slug : /^(?:primary|nyx)$/.test(slug) ? `bot-${slug}` : slug.replace(/-{2,}/g, '-')
+    let id = base
+    const retired = this.db.prepare('SELECT 1 FROM retired_teammates WHERE id = ?')
+    if (input.id && retired.get(id)) throw new Error('This bot was deleted. Create a new bot without an id.')
+    // Distinct names can share a slug. Never take over another bot or its old data.
+    for (let i = 2; !input.id; i += 1) {
+      const current = this.get(id)
+      if (!retired.get(id) && (!current || current.name.toLowerCase() === input.name.trim().toLowerCase())) break
+      id = `${base.slice(0, 32).replace(/-+$/, '')}-${i}`
+    }
     const existing = this.get(id)
     const now = Date.now()
     const day = this.today()

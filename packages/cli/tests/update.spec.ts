@@ -118,7 +118,7 @@ describe('an update on the server', () => {
     const script = INSTALL.replace(/\nnyx_main\n$/, `\nset -euo pipefail\nnyx_rollback "${fakeCtl}" "${before}" "${backupFile}" yes\n`)
     const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server } })
     expect(status).not.toBe(0)
-    expect(stdout + stderr).toContain('went back to her previous version')
+    expect(stdout + stderr).toContain('returned to the previous version')
     expect(git(server, 'rev-parse', 'HEAD')).toBe(before)
     expect(readFileSync(join(server, 'app.js'), 'utf8')).toBe('one\n')
     expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
@@ -143,7 +143,7 @@ describe('an update on the server', () => {
     const script = INSTALL.replace(/\nnyx_main\n$/, `\nset -euo pipefail\nnyx_rollback "${fakeCtl}" "${before}" "${backupFile}" no\n`)
     const { status, stdout, stderr } = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, NYX_DIR: server } })
     expect(status).not.toBe(0)
-    expect(stdout + stderr).toContain('went back to her previous version')
+    expect(stdout + stderr).toContain('returned to the previous version')
     expect(git(server, 'rev-parse', 'HEAD')).toBe(before)
     expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
       'build',

@@ -24,7 +24,7 @@ export interface McpServerConfig {
   readonly isSignedIn?: boolean
   /** False when she added it herself. The owner's own may also lie in their network. */
   readonly isOwnersChoice?: boolean
-  /** The owner lets this program run beside her instead of in her workspace, because it needs their own network. It can then read her memory and keys too, so only the app sets this and never she. */
+  /** The owner lets this program run beside her instead of in the workspace, because it needs their own network. It can then read her memory and keys too, so only the app sets this and never she. */
   readonly isBesideHer?: boolean
   readonly command?: string
   readonly args?: readonly string[]
@@ -74,7 +74,7 @@ async function handshake(send: (hello: typeof HELLO) => Promise<unknown>): Promi
   // Programs from before sometimes return an empty initialize result.
   if (selected === undefined) return PREVIOUS_VERSION
   if (typeof selected === 'string' && [MCP_PROTOCOL_VERSION, PREVIOUS_VERSION, '2025-03-26', '2024-11-05'].includes(selected)) return selected
-  throw new Error(`This plugin needs a different MCP version. She supports the initialization handshake through ${MCP_PROTOCOL_VERSION}.`)
+  throw new Error(`This plugin needs a different MCP version. Nyx supports the initialization handshake through ${MCP_PROTOCOL_VERSION}.`)
 }
 
 function normalizeTools(raw: unknown): McpToolDescriptor[] {

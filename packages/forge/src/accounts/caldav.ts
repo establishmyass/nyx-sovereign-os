@@ -74,7 +74,7 @@ export class CalDav {
       }
       target = new URL(next, target)
     }
-    throw new Error('The calendar server sends her in circles.')
+    throw new Error('The calendar server redirected too many times.')
   }
 
   private async look(url: string, depth: '0' | '1', wanted: string): Promise<{ readonly xml: string, readonly url: string }> {

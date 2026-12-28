@@ -1,24 +1,14 @@
 #!/usr/bin/python3 -I
-"""Looks after the server for Nyx, with the owner's yes.
+"""Optional, allowlisted host management for the Nyx app.
 
-Nyx lives in a container that can't touch the server. This small program runs on the server itself, and only while the
-owner has turned it on with "nyx server-care on". Her container reaches it through one socket, and it knows a short,
-fixed list of things: what to look at, and what to change. It takes no commands.
+The helper runs as root and accepts requests over a Unix socket only from
+the app UID and container cgroup. Reads are logged. Each change requires a
+paired device to sign the exact server-generated description and a recent
+timestamp. The signature is consumed once. The app itself still displays
+the description, so a compromised app could misrepresent an approval.
 
-Looking needs no question. A change goes like this:
-
-1. She names one of the actions. This program checks every word of it and writes down what exactly will happen.
-2. Her app shows the owner that text. On a yes, the owner's device signs the text and the time with a key that never
-   leaves it.
-3. This program does it only when the signature fits its own text, is a few minutes old at most, and comes from a device
-   that the owner connected with a code from this server. Each text counts once.
-
-So the model can't say yes, and neither can a program that only reaches the socket. What this doesn't stop: somebody who
-takes over Nyx herself also controls the page that the owner says yes on, and could misuse this list of actions the next
-time the owner opens it. SSH, the firewall, users and keys can be looked at and never changed. Changes are written down
-in /var/log/nyx-server-care.log, and looks beside it in /var/log/nyx-server-care-looks.log.
-
-Only what Python brings along is used here.
+Logs are /var/log/nyx-server-care.log and /var/log/nyx-server-care-looks.log.
+This file uses the Python standard library only.
 """
 
 import base64
@@ -75,7 +65,7 @@ PROTECTED = re.compile(
     r'netbird|nebula|frp|rathole|ngrok|stunnel|ipsec|charon|openconnect|ocserv|headscale|iscsi|open-iscsi|multipath|rc-local|'
     r'named|bind9|unbound|dnsmasq|pdns|'
     r'auditd|rsyslog|syslog|apparmor|selinux|'
-    r'keepalived|corosync|pacemaker|docker|containerd|emergency|rescue|reboot|poweroff|halt|kexec|initrd|plymouth|lvm|dm-|mdadm|cryptsetup|'
+    r'keepalived|corosync|pacemaker|docker|podman|containerd|emergency|rescue|reboot|poweroff|halt|kexec|initrd|plymouth|lvm|dm-|mdadm|cryptsetup|'
     r'qemu-guest|google-|gce-|walinuxagent|waagent|amazon-|hv-|open-vm|vmtoolsd|nyx-)', re.I)
 
 PRIVATE = [
@@ -287,10 +277,10 @@ def config():
 
 
 def home():
-    """The folder with her code. The setup wrote it down, she can't choose it."""
+    """The installer records the source path. The app cannot change it."""
     folder = config().get('dir', '')
     if not os.path.isfile(os.path.join(folder, 'deploy/vps/sovereignctl')):
-        raise Refused('Her code isn\'t where the setup put it.')
+        raise Refused('The installation directory is unavailable.')
     return folder
 
 
@@ -359,11 +349,33 @@ def services():
     return {'running': running[:150], 'failed': failed[:50]}
 
 
+def engine_argv(*args):
+    """Only fixed host-side commands. No API socket in any container."""
+    cfg = config()
+    if cfg.get('runtime', 'docker') == 'docker':
+        return ['docker', *args]
+    uid = cfg.get('account')
+    if cfg.get('runtime') != 'podman' or not isinstance(uid, int) or uid <= 0:
+        raise Refused('Unknown container engine.')
+    runtime = f'/run/user/{uid}'
+    return ['/usr/sbin/runuser', '-u', 'nyx-podman', '--', '/usr/bin/env', '-i',
+            'HOME=/var/lib/nyx-podman', 'USER=nyx-podman', 'LOGNAME=nyx-podman', 'PATH=/usr/local/bin:/usr/bin:/bin',
+            f'XDG_RUNTIME_DIR={runtime}', f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus',
+            '/usr/bin/podman', *args]
+
+
+def engine_read(*args):
+    argv = engine_argv(*args)
+    # The read-only service itself may not create namespaces or write to
+    # container storage. Run the fixed Podman query as the runtime account.
+    return run(argv) if argv[0] == 'docker' else outside(argv, 30)
+
+
 def containers():
-    code, out = run(['docker', 'ps', '-a', '--format', '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}'])
+    code, out = engine_read('ps', '-a', '--format', '{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}')
     if code != 0:
-        raise Refused('Docker doesn\'t answer.')
-    _, usage = run(['docker', 'stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'])
+        raise Refused('The container engine is unavailable. Check nyx doctor and nyx status.')
+    _, usage = engine_read('stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}')
     used = dict(line.split('\t', 1) for line in usage.splitlines() if '\t' in line)
     result = []
     for line in out.splitlines():
@@ -455,10 +467,10 @@ def look_updates(_):
 
 def look_disk(_):
     _, journal = run(['journalctl', '--disk-usage'])
-    _, docker = run(['docker', 'system', 'df', '--format', '{{.Type}}: {{.Size}}, of that not in use {{.Reclaimable}}'], 60)
+    _, docker = engine_read('system', 'df', '--format', '{{.Type}}: {{.Size}}, of that not in use {{.Reclaimable}}')
     used = re.search(r'take up ([\d.]+\s?\w+)', journal)
     return {'disks': disks(), 'packagesKept': size(folder_size('/var/cache/apt/archives')), 'systemLogs': used.group(1) if used else 'unknown',
-            'docker': [clean(line, 120) for line in docker.splitlines()][:6], 'backupsOnServer': last_backup()}
+            config().get('runtime', 'docker'): [clean(line, 120) for line in docker.splitlines()][:6], 'backupsOnServer': last_backup()}
 
 
 def look_services(_):
@@ -475,7 +487,7 @@ def look_logs(request):
         raise Refused('Between 1 and 200 lines.')
     name = request.get('name', '')
     if name in HERS:
-        code, out = run(['docker', 'logs', '--timestamps', '--tail', str(lines), HERS[name]])
+        code, out = engine_read('logs', '--timestamps', '--tail', str(lines), HERS[name])
     else:
         facts = service(name)
         unit = facts['Id']
@@ -565,11 +577,11 @@ def check_service(name):
     facts = service(name)
     for known in [facts['Id'], *facts.get('Names', '').split()]:
         if PROTECTED.match(known):
-            raise Refused(f'{clean(known, 80)} decides who gets into this server, or the server can\'t be without it. So she may not touch it. You can do it yourself with SSH.')
+            raise Refused(f'{clean(known, 80)} decides who gets into this server, or the server can\'t be without it. Nyx may not touch it. You can do it yourself with SSH.')
     if facts.get('RefuseManualStop') == 'yes' or facts.get('RefuseManualStart') == 'yes' or facts.get('Type') == 'oneshot':
         raise Refused(f'{clean(facts["Id"], 80)} is no program that keeps running, so there is nothing to restart.')
     if facts.get('ActiveState') not in ('active', 'failed', 'activating', 'reloading'):
-        raise Refused(f'{clean(facts["Id"], 80)} doesn\'t run now, and she only restarts what was running.')
+        raise Refused(f'{clean(facts["Id"], 80)} doesn\'t run now, and only active services may be restarted.')
     along = restarts_along(facts['Id'])
     if any(PROTECTED.match(unit) or not unit.endswith(('.service', '.socket', '.timer', '.path')) for unit in along):
         raise Refused(f'{clean(facts["Id"], 80)} would take a part of the server with it that decides who gets in, or that it needs to run.')
@@ -616,6 +628,8 @@ def plan_updates(args):
     names = {item['name'] for item in found}
     if names & {'docker-ce', 'docker.io', 'containerd.io', 'containerd'}:
         notes.append('Docker is among them, so all containers restart, and Nyx is away for a moment.')
+    if names & {'podman', 'crun', 'aardvark-dns', 'netavark', 'passt'}:
+        notes.append('This updates the container runtime or networking. Running tasks may be interrupted.')
     if any(name.startswith('openssh-server') for name in names):
         notes.append('SSH is among them. It keeps its port and its keys.')
     if any(name.startswith('linux-image') for name in names):
@@ -638,10 +652,10 @@ def plan_container(args):
     only(args, 'name')
     name = args.get('name')
     if name not in HERS:
-        raise Refused(f'She may restart only her own containers: {", ".join(HERS)}.')
-    about = {'nyx': 'She is away for up to a minute, and goes on with this chat afterwards.', 'workspace': 'Programs that she started there end. Her files stay.', 'browser': 'Pages that are open in her browser are closed.',
-             'desktop': 'Programs that are open on her desktop end, and what isn\'t saved there is lost.',
-             'web': 'You can\'t reach her for a few seconds.'}
+        raise Refused(f'Nyx can restart only these containers: {", ".join(HERS)}.')
+    about = {'nyx': 'Nyx may be offline for a minute. This chat will resume.', 'workspace': 'Running programs will stop. Files stay in the workspace.', 'browser': 'Open browser tabs will close.',
+             'desktop': 'Open desktop applications will close. Anything that isn\'t saved there is lost.',
+             'web': 'The web interface will be offline briefly.'}
     return f'Restart {HERS[name]}', [about[name]], {'container': HERS[name]}
 
 
@@ -650,8 +664,8 @@ def plan_clean(args):
     return 'Clean up the disk', [
         f'- Downloaded packages that are installed already: {size(folder_size("/var/cache/apt/archives"))}',
         '- System logs that are older than 30 days',
-        '- Docker images without a name that no container uses, such as older versions of Nyx',
-        '- What Docker kept from building, if it is older than a week',
+        '- Unused, untagged container images',
+        *(['- Docker build cache older than a week'] if config().get('runtime', 'docker') == 'docker' else []),
         '', 'No data, no backup, no program and no volume is deleted.'], {}
 
 
@@ -670,11 +684,11 @@ def newest_version(folder):
         write_json('fetched.json', {'at': time.time()})
         code, out = outside(git(folder, 'fetch', '-q', 'origin', branch), 120)
     if code != 0:
-        raise Refused(f'Her code can\'t be fetched right now. {clean(hide(out), 200)}')
+        raise Refused(f'The source code can\'t be fetched right now. {clean(hide(out), 200)}')
     _, now = run(git(folder, 'rev-parse', 'HEAD'))
     _, new = run(git(folder, 'rev-parse', 'FETCH_HEAD'))
     if not re.fullmatch(r'[0-9a-f]{40}', now.strip()) or not re.fullmatch(r'[0-9a-f]{40}', new.strip()):
-        raise Refused('Her code can\'t be read.')
+        raise Refused('The source code can\'t be read.')
     return now.strip(), new.strip()
 
 
@@ -685,11 +699,11 @@ def plan_nyx(args):
     # Her code is there already when the building failed. Then the same version gets another try.
     was_cut_off = read_json('update.json', {}).get('to') == new
     if now == new and not was_cut_off:
-        raise Refused('Nyx has her newest version already.')
+        raise Refused('Nyx is up to date.')
     if run(git(folder, 'merge-base', '--is-ancestor', now, new))[0] != 0:
-        raise Refused('Her code on this server was changed by hand, so this update needs you: nyx update')
+        raise Refused('The local checkout was changed by hand, so this update needs you: nyx update')
     if run(git(folder, 'status', '--porcelain', '--untracked-files=no'))[1].strip():
-        raise Refused('Files of hers were changed by hand on this server, so this update needs you: nyx update')
+        raise Refused('Nyx files were changed by hand on this server, so this update needs you: nyx update')
     if os.statvfs(folder).f_bavail * os.statvfs(folder).f_frsize < 3_000_000_000:
         raise Refused('Less than 3 GB of the disk are free. Clean it up first.')
     _, origin = run(git(folder, 'remote', 'get-url', 'origin'))
@@ -701,7 +715,7 @@ def plan_nyx(args):
     return 'Update Nyx', [
         f'From {now[:10]} to {new[:10]}, from {clean(hide(origin), 120)}, {clean(config().get("branch", "main"), 60)}:', *[f'- {clean(hide(title), 110)}' for title in titles],
         *([f'and {more} more changes'] if more > 0 else []),
-        '', 'It makes a backup first. It takes a few minutes, and she is away for the last one. Her memory, chats and settings stay. This program is updated too.'], {'from': now, 'to': new}
+        '', 'A backup runs first. The update takes a few minutes, including a brief restart. Memory, chats and settings are preserved. The management service will also update.'], {'from': now, 'to': new}
 
 
 def plan_backup(args):
@@ -710,7 +724,7 @@ def plan_backup(args):
     free = os.statvfs(folder).f_bavail * os.statvfs(folder).f_frsize
     if free < 1_500_000_000:
         raise Refused(f'Only {size(free)} of the disk are free. Clean it up first.')
-    return 'Make a backup of Nyx on the server', ['Her memory, chats, keys and settings are encrypted in deploy/vps/backups. Keep the recovery key in /root/.config/nyx/server.agekey separately. She stands still for a moment.'], {}
+    return 'Make a backup of Nyx on the server', ['Memory, chats, keys and settings are encrypted in deploy/vps/backups. Keep the recovery key in /root/.config/nyx/server.agekey separately. Nyx pauses briefly.'], {}
 
 
 def check_restart():
@@ -768,7 +782,7 @@ PLANS = {
 
 def make_plan(action, args):
     if action not in PLANS:
-        raise Refused(f'She can do only these: {", ".join(PLANS)}.')
+        raise Refused(f'Available actions: {", ".join(PLANS)}.')
     if not isinstance(args, dict):
         raise Refused('That can\'t be read.')
     title, lines, facts = PLANS[action](args)
@@ -977,15 +991,21 @@ def do_service(facts):
 
 def do_container(facts):
     if facts['container'] not in HERS.values():
-        raise Refused('That is none of her containers.')
-    must(['docker', 'restart', facts['container']], 180)
+        raise Refused('Unknown Nyx container.')
+    if facts['container'] == HERS['web'] and config().get('runtime') == 'podman':
+        must(['systemctl', 'restart', 'nyx-web.service'], 180)
+    else:
+        must(engine_argv('restart', facts['container']), 180)
     return 'It runs again.'
 
 
 def do_clean(_):
     before = os.statvfs('/var')
     out = [must(['apt-get', 'clean'])]
-    for argv in (['journalctl', '--vacuum-time=30d'], ['docker', 'image', 'prune', '-f'], ['docker', 'builder', 'prune', '-f', '--filter', 'until=168h']):
+    tasks = [['journalctl', '--vacuum-time=30d'], engine_argv('image', 'prune', '-f')]
+    if config().get('runtime', 'docker') == 'docker':
+        tasks.append(['docker', 'builder', 'prune', '-f', '--filter', 'until=168h'])
+    for argv in tasks:
         out.append(run(argv, 900)[1][-1500:])
     after = os.statvfs('/var')
     return '\n'.join(out) + f'\nFreed about {size(max(0, (after.f_bavail - before.f_bavail) * after.f_frsize))}. {size(after.f_bavail * after.f_frsize)} are free now.'
@@ -1011,9 +1031,9 @@ def do_backup(_):
 
 
 def wake_her():
-    """She stands still during a backup, and must never stay like that."""
-    if run(['docker', 'inspect', '-f', '{{.State.Paused}}', HERS['nyx']])[1].strip() == 'true':
-        run(['docker', 'unpause', HERS['nyx']])
+    """A failed backup should never leave Nyx paused."""
+    if run(engine_argv('inspect', '-f', '{{.State.Paused}}', HERS['nyx']))[1].strip() == 'true':
+        run(engine_argv('unpause', HERS['nyx']))
 
 
 def stop_restart():
@@ -1102,7 +1122,7 @@ def answer(request):
     if kind == 'look':
         what = request.get('what')
         if what not in LOOKS:
-            raise Refused(f'She can look at these: {", ".join(LOOKS)}.')
+            raise Refused(f'Available checks: {", ".join(LOOKS)}.')
         found = LOOKS[what](request)
         log_look(f'Looked at {what}{" of " + found["name"] if what == "logs" else ""}.')
         return {'found': found}
@@ -1121,7 +1141,7 @@ def answer(request):
 
 
 def is_hers(connection):
-    """Only her container may talk to this. The folder of the socket is closed to all others already."""
+    """Verify the peer UID and cgroup in addition to socket permissions."""
     pid, uid, _ = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
     settings = config()
     # Without its settings it can't know her, so it talks to nobody.
@@ -1135,7 +1155,9 @@ def is_hers(connection):
             here = set(re.findall(r'[0-9a-f]{64}', file.read()))
     except OSError:
         return False
-    return run(['docker', 'inspect', '-f', '{{.Id}}', container])[1].strip() in here
+    field = '{{.ID}}' if settings.get('runtime') == 'podman' else '{{.Id}}'
+    code, found = engine_read('inspect', '-f', field, container)
+    return code == 0 and found.strip() in here
 
 
 PLACES = threading.BoundedSemaphore(6)
@@ -1187,7 +1209,7 @@ def serve():
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     os.umask(0o177)
     listener.bind(path)
-    os.chown(path, 0, settings.get('uid', HER_UID)) if os.getuid() == 0 else None
+    os.chown(path, 0, settings.get('gid', settings.get('uid', HER_UID))) if os.getuid() == 0 else None
     os.chmod(path, 0o660)
     os.umask(0o077)
     listener.listen(16)

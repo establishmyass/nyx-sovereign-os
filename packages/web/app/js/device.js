@@ -20,7 +20,8 @@ async function pushState() {
   const registration = await navigator.serviceWorker.getRegistration()
   const current = await registration?.pushManager.getSubscription()
   if (Notification.permission === 'denied') return { isOn: false, why: 'Blocked in the browser\'s site settings. Allow notifications there first.' }
-  return { isOn: Boolean(current), current }
+  const isOn = current && (await call('/api/push/status', { endpoint: current.endpoint })).active === true
+  return { isOn: Boolean(isOn), current }
 }
 
 /** @param {boolean} on */
@@ -29,7 +30,7 @@ async function setPush(on) {
   if (why !== undefined) throw new Error(why)
   if (!on) {
     if (current) {
-      await fetch(`/api/push/subscribe?endpoint=${encodeURIComponent(current.endpoint)}`, { method: 'DELETE' })
+      await call('/api/push/unsubscribe', { endpoint: current.endpoint })
       await current.unsubscribe()
     }
     return
@@ -39,7 +40,7 @@ async function setPush(on) {
   const ready = await navigator.serviceWorker.ready
   const subscription = await ready.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })
   await call('/api/push/subscribe', subscription.toJSON())
-  toast('She asks you here when something needs your yes.')
+  toast('Get notifications for approval requests.')
 }
 
 /** The line that installs the app, or says how. It is gone once the app is installed. */
@@ -67,6 +68,6 @@ export function alertRows(isClosed) {
       ? switchRow({ title: 'Alerts on this device', sub: 'The maker of your browser passes them on. They are locked, so only this device can read them.', on: isOn, change: async (on) => { try { await setPush(on) } finally { await show() } } })
       : row({ title: 'Alerts on this device', sub: why }), isOn ? row({ title: 'Send a test alert', onclick: () => call('/api/push/test', {}).then(({ sent }) => toast(sent === 0 ? 'The alert could not be sent.' : 'An alert is on its way.'), say) }) : '')
   }
-  void show()
+  void show().catch(error => { if (!isClosed()) say(error) })
   return { el }
 }

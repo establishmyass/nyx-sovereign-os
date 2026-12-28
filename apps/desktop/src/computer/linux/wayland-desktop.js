@@ -25,8 +25,8 @@ const MOST_PAGES = 10
 const KEY_MS = 300
 
 const ASKED = 'Your desktop asks whether Nyx may use the keyboard. Turn on "Allow Remote Interaction" there and choose "Share".'
-const HEAR = 'Nyx has to notice your mouse and keyboard, so that you can take over at any moment. On Wayland only members of the group "input" can do that, and then every program of yours can. Type this in a terminal, then sign out and in again: sudo usermod -aG input $USER'
-const OTHER = 'On Wayland she can only use GNOME so far. On another desktop, choose its X11 session when you sign in.'
+const HEAR = 'Wayland cannot detect your input for safe takeover. Try an X11 session or ask your administrator about device permissions.'
+const OTHER = 'On Wayland, Nyx needs GNOME with remote desktop support. Try an X11 session on other desktops.'
 
 /**
  * @param {{ session: import('./dbus.js').Bus, tree: import('./tree.js').Tree, apps: import('./apps.js').Apps, env: NodeJS.ProcessEnv }} parts
@@ -48,7 +48,7 @@ export async function openWaylandDesktop({ session, tree, apps, env }) {
   function askOwner() {
     if (question !== undefined) return question
     const mine = { done: Promise.resolve(), problem: ASKED }
-    mine.done = portal.open(() => undefined).then((opened) => { mine.problem = ''; opened.close() }, (error) => { mine.problem = `${error.message} To be asked again, turn the switch off and on.` })
+    mine.done = portal.open(() => undefined).then((opened) => { mine.problem = ''; opened.close() }, (error) => { mine.problem = `${error.message} Restart Nyx to request access again.` })
     question = mine
     return mine
   }

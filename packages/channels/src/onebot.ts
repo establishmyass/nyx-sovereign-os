@@ -108,7 +108,7 @@ export class OneBotConnection extends LiveConnection {
       const end = (): void => { clearTimeout(timer); this.calls.delete(echo) }
       const timer = setTimeout(() => { end(); reject(new ChatProblem('The OneBot server didn\'t answer in time.')) }, 20_000)
       this.calls.set(echo, (said) => { end(); resolve(said) })
-      if (!this.send(JSON.stringify({ action, params, echo }))) { end(); reject(new ChatProblem('QQ isn\'t connected right now. She connects again by herself.')) }
+      if (!this.send(JSON.stringify({ action, params, echo }))) { end(); reject(new ChatProblem('QQ isn\'t connected right now. Nyx will reconnect automatically.')) }
     })
     // 1 means that the server took it and does it later.
     if (answer.status === 'failed' || ![0, 1].includes(answer.retcode ?? 0)) throw new ChatProblem(`QQ said no: ${(answer.wording || answer.message || `error ${answer.retcode}`).slice(0, 160)}`)

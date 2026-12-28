@@ -56,11 +56,21 @@ public final class AddressTest {
         for (String fine : new String[] {"https://example.com", "http://example.com", "mailto:a@example.com", "tel:123", "otpauth://totp/Nyx?secret=A"}) assertTrue(fine, Address.mayOpenOutside(fine));
         for (String wrong : new String[] {"intent://x#Intent;scheme=http;end", "file:///sdcard/x", "content://x/y", "javascript:alert(1)", "market://details?id=x", ""}) assertFalse(wrong, Address.mayOpenOutside(wrong));
         assertFalse(Address.mayOpenOutside(null));
+        for (String wrong : new String[] {"https://me:password@host.example/", "https:host.example", "https:///x",
+                "https://host.example/#CLAIM=s", "https://host.example/%23claim%3Ds", "mailto:m@example.com?subject=%0d%0Atext",
+                "https://host.example/\u202eexe", "https://host.example\\@another.example", "otpauth://other/path"}) {
+            assertFalse(wrong, Address.mayOpenOutside(wrong));
+        }
     }
 
     @Test
     public void takesOnlyPathsOnTheServer() {
-        assertEquals("/activity?question=12", Address.path("/activity?question=12"));
-        for (String wrong : new String[] {null, "", "activity", "//evil.test", "/\\evil.test", "https://evil.test", "/a b", "/a\\b", ".evil.test"}) assertEquals("/", Address.path(wrong));
+        assertEquals("/?call=1", Address.path("/?call=1", true));
+        assertEquals("/activity", Address.path("/activity", false));
+        assertEquals("/settings?page=browser", Address.path("/settings?page=browser", false));
+        for (String wrong : new String[] {null, "", "/?call=1", "/?chat=private", "/activity?question=12", "/api/auth/devices",
+                "activity", "//evil.test", "/\\evil.test", "https://evil.test", "/a b", "/a\\b", ".evil.test"}) {
+            assertEquals("/", Address.path(wrong, false));
+        }
     }
 }

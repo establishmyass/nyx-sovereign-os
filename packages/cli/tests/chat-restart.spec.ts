@@ -59,7 +59,10 @@ describe('a restart while somebody waits in a chat app', { timeout: 60_000 }, ()
 
   it('says an answer once that a cut-off turn finds right after the start', async () => {
     // Its beginning stands in the chat already. To take that back takes longer than the rest of the answer.
-    nyx.answer = (_request, index) => ({ content: 'The soup is ordered for tomorrow.', chunkSize: 4, chunkDelayMs: index === 0 ? 1000 : 0 })
+    // Hold after the role and the first text delta until SIGKILL closes the stream.
+    // The test controls the crash point, independent of the request index and machine load.
+    const content = 'The soup is ordered for tomorrow.'
+    nyx.answer = () => ({ content, chunkSize: 8, holdAfterChunks: 2 })
     await nyx.start()
     telegram.write(7, 'Order the soup')
     await until('she begins to answer', () => texts().length > 0)
@@ -69,7 +72,9 @@ describe('a restart while somebody waits in a chat app', { timeout: 60_000 }, ()
       const pending = db.prepare('SELECT half FROM inbound_open WHERE source = ? AND message_key = ?')
       await until('the partial reply ID is committed', () => pending.get(`telegram-${STANDIN_TOKEN.split(':')[0]}`, '1')?.half === 1)
     } finally { db.close() }
+    expect(texts()).toEqual(['The soup'])
     await nyx.stop('SIGKILL')
+    nyx.answer = () => ({ content, chunkSize: 4 })
     telegram.slowMs = 700
     await nyx.start()
     await until('the answer is there', () => texts().includes('The soup is ordered for tomorrow.'))

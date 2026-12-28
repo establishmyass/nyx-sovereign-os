@@ -105,7 +105,7 @@ export abstract class LiveConnection {
   /** End this line and open a new one. */
   protected drop(): void {
     this.hangUp()
-    this.again(new ChatProblem('The connection was lost. She connects again by herself.'))
+    this.again(new ChatProblem('The connection was lost. Nyx will reconnect automatically.'))
   }
 
   private async open(): Promise<void> {
@@ -115,7 +115,7 @@ export abstract class LiveConnection {
       socket = await this.dial()
     } catch (error) {
       if (error instanceof ChatProblem && error.isFinal) this.refuse(error.message)
-      else this.again(error instanceof ChatProblem ? error : new ChatProblem('Your server can\'t reach it right now. She tries again by herself.'))
+      else this.again(error instanceof ChatProblem ? error : new ChatProblem('Your server can\'t reach it right now. Nyx will retry automatically.'))
       return
     }
     if (this.isStopped) { socket.close(); return }
@@ -148,7 +148,7 @@ export abstract class LiveConnection {
     const problem = await this.whyClosed(code, wasOpen)
     if (this.isStopped) return
     if (problem?.isFinal === true) this.refuse(problem.message)
-    else this.again(problem ?? new ChatProblem('The connection was lost. She connects again by herself.'))
+    else this.again(problem ?? new ChatProblem('The connection was lost. Nyx will reconnect automatically.'))
   }
 
   private hangUp(): void {

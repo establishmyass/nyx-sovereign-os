@@ -7,7 +7,7 @@
 
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
 import { isOnServer, mayOpenOutside, readServerAddress } from './address.js'
 import { setAutostart } from './autostart.js'
 import { openComputer } from './computer/app.js'
@@ -39,12 +39,15 @@ let win
 let tray
 /** Lets her use this computer, once the owner wants that. @type {Awaited<ReturnType<typeof openComputer>> | undefined} */
 let computer
+/** @type {Promise<void> | undefined} */
+let preparingComputer
+let switching = false
 let isQuitting = false
 let shortcutWorks = false
 /** Alerts that show now. Without this list they would be collected, and a click would do nothing. @type {Set<Notification>} */
 const alerts = new Set()
 
-const isServerPage = (/** @type {string} */ url) => isOnServer(url, settings.get().server)
+const isServerPage = (/** @type {string} */ url) => !switching && isOnServer(url, settings.get().server)
 const isConnectPage = (/** @type {string} */ url) => url.split(/[?#]/)[0] === pathToFileURL(CONNECT_PAGE).href
 
 function openNyx(path = '/') {
@@ -133,15 +136,17 @@ function createWindow() {
 function guard(/** @type {Electron.WebContents} */ contents) {
   const outside = (/** @type {string} */ url) => {
     if (!mayOpenOutside(url)) return
-    try { void shell.openExternal(new URL(url).href) } catch { /* ignore malformed URL */ }
+    try {
+      void shell.openExternal(new URL(url).href).catch(() => {
+        if (win && !win.isDestroyed()) void dialog.showMessageBox(win, { type: 'warning', message: 'Could not open the link. Check your default browser or mail app.' })
+      })
+    } catch { /* ignore malformed URL */ }
   }
-  contents.on('will-navigate', (event) => {
+  // Electron dispatches will-frame-navigate first. Cancelling it prevents will-navigate.
+  contents.on('will-frame-navigate', (event) => {
     if (isServerPage(event.url)) return
     event.preventDefault()
-    outside(event.url)
-  })
-  contents.on('will-frame-navigate', (event) => {
-    if (!isServerPage(event.url)) event.preventDefault()
+    if (event.isMainFrame) outside(event.url)
   })
   contents.on('will-redirect', (event) => {
     if (!isServerPage(event.url)) event.preventDefault()
@@ -171,12 +176,38 @@ function setUpSession() {
     return ['clipboard-sanitized-write', 'screen-wake-lock', 'persistent-storage'].includes(permission)
   }
   nyx.setPermissionRequestHandler((contents, permission, answer, details) => {
-    const isAllowed = may(permission, details.requestingUrl ?? contents.getURL(), /** @type {any} */ (details))
+    const isAllowed = contents === win?.webContents && isServerPage(contents.getURL())
+      && may(permission, details.requestingUrl ?? contents.getURL(), /** @type {any} */ (details))
     // macOS asks the owner too, once.
     if (isAllowed && isMac && permission === 'media') void systemPreferences.askForMediaAccess('microphone').then(answer, () => answer(false))
     else answer(isAllowed)
   })
-  nyx.setPermissionCheckHandler((_contents, permission, origin, details) => may(permission, origin, /** @type {any} */ (details)))
+  nyx.setPermissionCheckHandler((contents, permission, origin, details) => contents === win?.webContents
+    && isServerPage(contents.getURL()) && may(permission, origin, /** @type {any} */ (details)))
+}
+
+/** Only one server may occupy the persistent partition, even if its replacement uses another port on the same host.
+ * @param {string} server */
+async function changeServer(server) {
+  if (switching) throw new Error('The server is changing. Try again.')
+  if (server === settings.get().server) return
+  switching = true
+  try {
+    await preparingComputer
+    await computer?.disconnect()
+    settings.set({ server: '' })
+    for (const alert of alerts) { alerts.delete(alert); alert.close() }
+    if (win && !isConnectPage(win.webContents.getURL())) await showConnectPage()
+    const nyx = session.fromPartition(PARTITION)
+    await nyx.closeAllConnections()
+    await nyx.clearAuthCache()
+    await nyx.clearData()
+    await nyx.cookies.flushStore()
+    win?.webContents.navigationHistory.clear()
+    if (server) settings.set({ server })
+  } finally {
+    switching = false
+  }
 }
 
 /** @param {string} server @returns {Promise<string>} what is wrong, or an empty text */
@@ -200,7 +231,8 @@ async function checkServer(server) {
 function handle(name, mayAsk, run) {
   ipcMain.handle(name, (event, value) => {
     const frame = event.senderFrame
-    if (frame === null || frame.parent !== null || !mayAsk(frame.url)) throw new Error('This page may not do that.')
+    if (event.sender !== win?.webContents || frame === null || frame !== event.sender.mainFrame
+      || frame.parent !== null || !mayAsk(frame.url) || !mayAsk(event.sender.getURL())) throw new Error('This page may not do that.')
     return run(value)
   })
 }
@@ -231,13 +263,13 @@ function registerCalls() {
   })
   handle('nyx:notify', isServerPage, (payload) => {
     if (win?.isFocused() || !Notification.isSupported()) return
-    const { title = '', body = '', url } = typeof payload === 'object' && payload !== null ? payload : {}
-    const safeTitle = String(title).replace(/\p{Cc}/gu, ' ').slice(0, 120)
-    const safeBody = String(body).replace(/\p{Cc}/gu, ' ').slice(0, 500)
-    const alert = new Notification({ title: safeTitle, body: safeBody, icon: ICON })
+    const url = payload?.url
+    // Older servers also send private text. The OS may retain notification history beyond sign-out.
+    const body = app.getLocale().startsWith('zh') ? '打开 Nyx 查看更新。' : 'Open Nyx to see the update.'
+    const alert = new Notification({ title: 'Nyx', body, icon: ICON })
     const path = typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !url.includes('\\') && !/\p{Cc}/u.test(url) ? url : '/'
     alerts.add(alert)
-    alert.on('click', () => { alerts.delete(alert); show(path) })
+    alert.on('click', () => { if (alerts.delete(alert) && !switching) show(path) })
     alert.on('close', () => { alerts.delete(alert) })
     alert.show()
   })
@@ -250,24 +282,25 @@ function registerCalls() {
     }
     const problem = await checkServer(server)
     if (problem !== '') return problem
-    // The key of this computer is for the server that made it.
-    if (server !== settings.get().server) await computer?.disconnect()
-    settings.set({ server })
+    if (switching || !win || !isConnectPage(win.webContents.getURL())) return 'The server changed. Try again.'
+    try { await changeServer(server) } catch { return 'Could not clear the previous session. Restart Nyx and try again.' }
     void openNyx()
     return ''
   })
   // The page only asks for it. Whether she may use this computer, the owner says in a window of the app itself.
-  handle('nyx:computer', isServerPage, async () => await computer?.state() ?? { canBe: false, isOn: false, line: 'away', missing: '' })
+  handle('nyx:computer', isServerPage, async () => {
+    await preparingComputer
+    return await computer?.state() ?? { canBe: false, isOn: false, line: 'away', missing: 'Restart the desktop app to load computer control.' }
+  })
   handle('nyx:computer-connect', isServerPage, async (code) => {
-    try { await computer?.connect(String(code)) } catch (error) { return error instanceof Error ? error.message : String(error) }
+    await preparingComputer
+    if (!computer) return 'Restart the desktop app to load computer control.'
+    try { await computer.connect(String(code)) } catch (error) { return error instanceof Error ? error.message : String(error) }
     return ''
   })
   handle('nyx:computer-disconnect', isServerPage, async () => await computer?.disconnect() ?? '')
   handle('nyx:disconnect', isServerPage, async () => {
-    await computer?.disconnect()
-    settings.set({ server: '' })
-    await session.fromPartition(PARTITION).clearStorageData()
-    await showConnectPage()
+    await changeServer('')
   })
 }
 
@@ -284,7 +317,6 @@ function setTrayMenu() {
   tray?.setContextMenu(Menu.buildFromTemplate([
     ...(computer?.menu() ?? []),
     { label: 'Open Nyx', click: () => show() },
-    { label: 'New chat', click: () => show('/?new=1') },
     { label: 'Activity', click: () => show('/activity') },
     { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
@@ -294,7 +326,6 @@ function setTrayMenu() {
 function createMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Nyx', submenu: [
-      { label: 'New chat', accelerator: 'CommandOrControl+N', click: () => show('/?new=1') },
       { label: 'Reload', accelerator: 'CommandOrControl+R', click: () => { void openNyx() } },
       { type: 'separator' },
       { label: 'Close the window', accelerator: 'CommandOrControl+W', click: () => win?.close() },
@@ -325,6 +356,6 @@ if (!app.requestSingleInstanceLock()) {
     const isQuiet = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
     if (!isQuiet) window.once('ready-to-show', () => show())
     void openNyx()
-    void openComputer({ settings, window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened }, (error) => { console.error('She can\'t use this computer:', error) })
+    preparingComputer = openComputer({ settings, window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened }, () => { console.error('Computer control failed to initialize.') })
   })
 }

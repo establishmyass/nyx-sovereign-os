@@ -1,4 +1,19 @@
-# Week replay on the Nyx 4.1.0 working tree
+# Synthetic week replay
+
+## Nyx 4.2.0
+
+We ran `node scripts/try-day/week.mjs --research --ablate --rounds=3` with local adapters on the 4.2.0 candidate. Each arm used three disposable data directories. Each run completed 28 checks across seven simulated days with nine owner turns, 13 simulated model requests and six scripted owner interventions. The 12 runs had zero unexpected calls, outstanding holds or provider charges.
+
+| Simulated route | Tool set | Passing weeks | Median total request bytes | Reduction versus baseline |
+| --- | --- | --- | --- | --- |
+| DeepSeek Flash max | Baseline | 3/3 | 112,280 | — |
+| DeepSeek Flash max | Reduced | 3/3 | 88,457 | 21.2% |
+| Gemini 4 Neon xhigh | Baseline | 3/3 | 108,721 | — |
+| Gemini 4 Neon xhigh | Reduced | 3/3 | 87,637 | 19.4% |
+
+The [paired experiment](WEEK.md) removes four optional tools from a known workload. Fewer bytes crossed the model boundary in both simulations. The responses are scripted, so these results cannot establish real-model reliability, latency, token cost or the number of interruptions a person would experience. Keep the full production tool set available. A real comparison needs tasks that sometimes depend on the omitted operations and tests for recovery when a new tool becomes necessary.
+
+## Nyx 4.1.0
 
 **Local regression only.** The runs used loopback model, mail and calendar-free fixtures. No provider was charged. Live model trials are evaluated separately.
 

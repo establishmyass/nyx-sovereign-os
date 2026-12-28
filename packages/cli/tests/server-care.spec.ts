@@ -119,6 +119,10 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
   })
 
   it('looks without a question', async () => {
+    // A request body cannot select a different operation or trigger a change.
+    expect(await post('/api/server-care/overview', { do: 'start', action: 'backup' })).toMatchObject({
+      overview: { updatesWaiting: 2, failedServices: ['cron'], containers: [{ name: 'sovereign-agent' }, { name: 'blog' }] },
+    })
     const { output } = await use('server_look', { what: 'overview' })
     expect(JSON.parse(output)).toMatchObject({ what: 'overview', updatesWaiting: 2, failedServices: ['cron'], containers: [{ name: 'sovereign-agent' }, { name: 'blog' }] })
     expect(JSON.parse((await use('server_look', { what: 'updates' })).output)).toMatchObject({ count: 2, security: 1, updates: [{ name: 'openssl', security: true }, { name: 'nano', to: '8.2' }] })
@@ -142,7 +146,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     // Every look is written down, beside the changes.
     expect(readFileSync(at('care.log.looks'), 'utf8')).toContain('Looked at logs of nyx.')
     void use('server_change', { action: 'backup' }).catch(() => undefined)
-    expect((await nextQuestion()).reason).toContain('looks like an attempt to give her orders')
+    expect((await nextQuestion()).reason).toContain('looks like an attempt to give Nyx orders')
   })
 
   it('does a step after a yes that the owner\'s device signed, once', async () => {
@@ -303,7 +307,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     await post('/api/messages', { text: 'What does the mail say?', sessionId: 'app-1' })
     const asked = [await nextQuestion(), await nextQuestion()]
     const change = asked.find(question => question.toolName === 'server_change')
-    expect(change.reason).toContain('She read outside content in this chat (mail_read)')
+    expect(change.reason).toContain('Nyx read outside content in this chat (mail_read)')
     expect(asked.map(question => question.toolName).sort()).toEqual(['bash_exec', 'server_change'])
     for (const { code } of asked) await post('/api/approvals/decide', { code, decision: 'deny' })
     expect(done()).toEqual([])
@@ -326,5 +330,5 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     expect(await sayYes(question)).toMatchObject({ decided: true })
     await until(() => os.agent.listMessages('app-2').some(message => message.content === 'She says: it worked'))
     expect(done()).toEqual(['systemctl restart -- nginx.service'])
-  })
+  }, 30_000) // Includes a full stop, database reopen and a second start.
 })

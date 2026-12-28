@@ -33,7 +33,7 @@ export async function* readFrames(stream: AsyncIterable<Buffer>): AsyncGenerator
   let waiting: Buffer = Buffer.alloc(0)
   const more = async (): Promise<void> => {
     const { value, done } = await chunks.next()
-    if (done === true) throw new Error('The files from her workspace broke off in the middle.')
+    if (done === true) throw new Error('The files from the workspace broke off in the middle.')
     waiting = waiting.length === 0 ? value : Buffer.concat([waiting, value])
   }
   const take = async (size: number): Promise<Buffer> => {
@@ -46,11 +46,11 @@ export async function* readFrames(stream: AsyncIterable<Buffer>): AsyncGenerator
   for (;;) {
     const length = (await take(4)).readUInt32BE()
     if (length === 0) return Math.min((await take(4)).readUInt32BE(), 1_000_000)
-    if (length > MAX_HEAD) throw new Error('Her workspace sent something that is no file.')
+    if (length > MAX_HEAD) throw new Error('The workspace sent something that is no file.')
     const { path, mode, size } = JSON.parse((await take(length)).toString('utf8')) as Record<string, unknown>
-    if (!isInsidePath(path) || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > MAX_FILE) throw new Error('Her workspace sent something that is no file.')
+    if (!isInsidePath(path) || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0 || size > MAX_FILE) throw new Error('The workspace sent something that is no file.')
     total += size
-    if (total > MAX_ALL) throw new Error('Her workspace sent more than a backup can hold.')
+    if (total > MAX_ALL) throw new Error('The workspace sent more than a backup can hold.')
     let left = size
     yield {
       path, mode: typeof mode === 'number' ? mode & 0o755 : 0o600, size,

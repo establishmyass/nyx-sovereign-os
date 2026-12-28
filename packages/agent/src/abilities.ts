@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/abilities
  */
 
-import { HOW_TO_SWITCH, type AbilityRegistry, type NyxTool } from '@nyx-os/kernel'
+import { HOW_TO_SWITCH, type AbilityRegistry, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 
 /** A tool that this setup doesn't give her. She hears of it only from here. */
 export interface AbsentTool {
@@ -18,16 +18,19 @@ const MOST_NAMES = 30
 const LONGEST_NOTE = 400
 
 /** What a tool works with now, or why it can't work. */
-export async function stateOf(tool: AnyTool): Promise<{ readonly missing?: string, readonly worksWith?: string }> {
-  const missing = await tool.missing?.()
+export async function stateOf(tool: AnyTool, ctx?: NyxToolCallContext): Promise<{ readonly missing?: string, readonly worksWith?: string }> {
+  const identity = ctx && { sessionId: ctx.sessionId, ...(ctx.helperId === undefined ? {} : { helperId: ctx.helperId }) }
+  const missing = await tool.missing?.(undefined, ctx && {
+    ...identity, sessionId: ctx.sessionId, actor: ctx.actor, ...(ctx.toolTarget === undefined ? {} : { toolTarget: ctx.toolTarget }),
+  })
   if (missing !== undefined) return { missing }
-  const worksWith = tool.worksWith?.()
+  const worksWith = tool.worksWith?.(identity)
   return worksWith === undefined || worksWith === '' ? {} : { worksWith: worksWith.length > LONGEST_NOTE ? `${worksWith.slice(0, LONGEST_NOTE)}…` : worksWith }
 }
 
 /** Everything that she can do, in one short text. */
-export async function showAbilities(abilities: AbilityRegistry, tools: readonly AnyTool[], absent: readonly AbsentTool[]): Promise<string> {
-  const states = await Promise.all(tools.map(async tool => ({ name: tool.name, ...await stateOf(tool) })))
+export async function showAbilities(abilities: AbilityRegistry, tools: readonly AnyTool[], absent: readonly AbsentTool[], ctx?: NyxToolCallContext): Promise<string> {
+  const states = await Promise.all(tools.map(async tool => ({ name: tool.name, ...await stateOf(tool, ctx) })))
   const all = abilities.list()
   const parts = all.filter(({ id }) => abilities.isOn(id)).map(({ name: ability, about, tools: names }) => {
     const here = states.filter(({ name }) => names?.test(name) === true)

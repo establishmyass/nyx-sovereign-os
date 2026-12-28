@@ -43,7 +43,7 @@ export default async function ({ page, api, answer, wait, until }) {
         { toolCalls: [{ name: 'mail_search', arguments: { unread: true } }] },
         { toolCalls: [{ name: 'mail_draft', arguments: { answers: `${account.id}:INBOX:1`, text: 'Hi Mom,\n\nYes, I will come on Sunday. Can I bring something?\n\nSee you then' } }, { name: 'calendar_draft', arguments: { title: 'Dentist', start: '2026-12-28T15:00', location: 'Fern Dental' } }] },
         { content: 'Two things:\n\n- **Lan** asks whether you come for lunch on Sunday. An answer is ready below.\n- **Fern Dental** confirms Monday at 3 PM. I prepared it for your calendar.' })
-      await page.open('/?new=1')
+      await page.openArchive('calendar')
       await page.write('Is there anything new in my mail?')
       await page.sees('Hi Mom')
       await page.sees('Monday, December 28, 3:00 PM to 4:00 PM')

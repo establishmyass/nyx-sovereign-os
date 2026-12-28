@@ -14,6 +14,8 @@ final class Look {
 
     /** Keep the content clear of the bars and the keyboard, on every version of Android in the same way. */
     static void fit(Activity activity, View root) {
+        // Hide messages and setup secrets from the task switcher without blocking deliberate screenshots.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) activity.setRecentsScreenshotEnabled(false);
         // Before Android 11 the window does it by itself.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
         activity.getWindow().setDecorFitsSystemWindows(false);

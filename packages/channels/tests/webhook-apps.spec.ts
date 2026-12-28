@@ -158,13 +158,13 @@ describe('while something waits for the owner', () => {
     const write = (event: object): void => { void her.channels['talk'](event as never) }
     write({ channel: 'slack', messageId: '1', sessionId: 'slack:D1', senderIds: ['U012AB3CD'], isPrivate: true, text: 'Send it', files: [] })
     await until(() => her.heard.length === 1)
-    await her.channels.tellWaiting('slack:D1', 'I need your yes before I go on. She wants to send something.')
+    await her.channels.tellWaiting('slack:D1', 'I need your yes before I go on. Nyx wants to send something.')
     // Helpers that work for this chat ask for the same reason.
     await her.channels.tellWaiting('slack:D1:sub:1a2b3c4d', 'I need your yes before I go on.')
     await her.channels.tellWaiting('app-main', 'Not here.')
     await her.channels.tellWaiting('slack:D2', 'Nobody waits there.')
     expect(sent).toEqual([
-      { to: 'D1', text: 'I need your yes before I go on. She wants to send something.\nDecide it in the app: https://luna.example/activity' },
+      { to: 'D1', text: 'I need your yes before I go on. Nyx wants to send something.\nDecide it in the app: https://luna.example/activity' },
       { to: 'D1', text: 'I need your yes before I go on.\nDecide it in the app: https://luna.example/activity' },
     ])
     finish('Done.')
@@ -175,7 +175,7 @@ describe('while something waits for the owner', () => {
 
     write({ channel: 'slack', messageId: '2', sessionId: 'room:slack:C1:1.0', senderIds: ['U012AB3CD'], isPrivate: false, text: 'Send it', files: [] })
     await until(() => her.heard.length === 2)
-    await her.channels.tellWaiting('room:slack:C1:1.0', 'She wants to read your mail.')
+    await her.channels.tellWaiting('room:slack:C1:1.0', 'Nyx wants to read your mail.')
     expect(sent.at(-1)).toEqual({ to: 'C1', thread: '1.0', text: 'I need my owner\'s yes for this.' })
     finish('')
   })

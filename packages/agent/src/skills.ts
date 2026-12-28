@@ -7,8 +7,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type Gone, type Version } from '@nyx-os/kernel'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase, KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type Gone, type Version } from '@nyx-os/kernel'
 
 type SqlRow = Record<string, SQLOutputValue>
 
@@ -136,8 +136,7 @@ export class SkillStore {
     this.skillsDir = options.skillsDir
     mkdirSync(this.skillsDir, { recursive: true })
     const dbPath = options.dbPath ?? ':memory:'
-    if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
-    this.db = new DatabaseSync(dbPath)
+    this.db = openPrivateDatabase(dbPath)
     this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS skill_diffs (
@@ -152,7 +151,7 @@ export class SkillStore {
         requested_by TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
-      -- The other files of a deleted skill, until nobody can want them back. Her file tools don't reach them here.
+      -- The other files of a deleted skill, until nobody can want them back. The file tools don't reach them here.
       CREATE TABLE IF NOT EXISTS skill_files (
         slug TEXT NOT NULL,
         deleted_n INTEGER NOT NULL,
@@ -224,7 +223,7 @@ export class SkillStore {
     const { slug, previousMarkdown, proposedMarkdown, status } = toDiff(row)
     if (status !== 'pending') throw new Error('This was decided already.')
     if (decision === 'approve') {
-      if ((this.textOf(slug) ?? '') !== previousMarkdown) throw new Error('This skill changed after she wrote this, so nothing was replaced. Say no to it, and ask her again.')
+      if ((this.textOf(slug) ?? '') !== previousMarkdown) throw new Error('This skill changed after Nyx proposed the update, so nothing was replaced. Say no to it, and ask Nyx again.')
       this.write(slug, proposedMarkdown, { by: 'nyx' })
     }
     this.db.prepare('UPDATE skill_diffs SET status = ?, decided_at = ? WHERE id = ?').run(decision === 'approve' ? 'approved' : 'rejected', Date.now(), diffId)

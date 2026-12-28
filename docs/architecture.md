@@ -1,273 +1,341 @@
-# How she is built
+<a id="how-she-is-built"></a>
 
-The Nyx server is a Node.js program written in TypeScript across 21 packages. Optional sidecars handle specific jobs, such as routing outbound traffic in `sidecars/egress`. The server uses Node's built-in modules and Nyx's own packages at runtime. Each pull request runs `pnpm run verify:pure` to check server dependencies and imports. The four root development dependencies are TypeScript, Vitest, oxlint and Node's types.
+# Nyx architecture
 
-Nyx stores data in SQLite files through `node:sqlite` and memories in files the owner can read. The available tools depend on the deployment, enabled abilities and plugins. For example, setting `NYX_SERVER_CARE_SOCKET` registers `server_look` and `server_change` on a server. Changes require a signed approval from an owner's device.
+The Nyx server is a Node.js program written in TypeScript across 21 packages. At runtime it uses Node built-ins and Nyx packages. Optional sidecars perform separate jobs such as outbound routing in `sidecars/egress`. Each pull request runs `pnpm run verify:pure` to check server dependencies and imports. The four root development dependencies are TypeScript, Vitest, oxlint and Node's types.
+
+Nyx uses `node:sqlite` for persistent state and human-readable files for memory. Clients connect to the owner's server. The deployment, enabled capabilities, connected services and permissions determine which tools are available to each request.
 
 ## The packages
 
-| Package | What it does |
+| Package | Responsibilities |
 | --- | --- |
-| `kernel` | Starts and connects the services. The encrypted store for keys (AES-256-GCM), settings, the tool registry, her abilities and their switches, the slots, the web server with live events, limits on wrong sign-ins, the versions of what changes, and backups. |
-| `slots` | The contracts: what a service for web search, a reader of pages, a way to mail, a host of models, a coding agent, a way to pay, a voice or a driver for a computer has to do. |
-| `adapters` | What fills the slots, one small file for each service. Only `cli` knows that it exists. |
-| `auth` | The owner's password, authenticator app and recovery codes, and a separate key for every device. |
-| `llm` | Speaks with AI providers in the protocols of Anthropic, Google and OpenAI (`/responses` for OpenAI and xAI, `/chat/completions` for everybody else), with 26 presets and your own. Lists models live, repeats failed calls, and moves to another model before the first word. What a provider seals in an answer, such as its reasoning or a signature, goes back to it unchanged while the turn goes on, and to nobody else (`drivers/provider-parts.ts`). A key never follows a redirect. |
-| `router` | Chooses a model and an effort for each kind of work, writes down what became of each run and learns from it, counts what it costs, and keeps the daily limit when the owner set one. |
-| `memory` | What she knows, as files that people can read, with Git behind them and an index for full text, vectors and relations: since when something is true, who of the family knows it, and how far to trust it. Also what she learned about working with the owner, her names and the faces. Every change can be taken back. |
-| `agent` | The conversation itself: the loop of thinking and using tools, chats, runs that outlive a connection, plans, goals that she works on by herself (`src/goals`, with a limit for each), helpers, skills and pages. Reads PDF, Word, Excel and PowerPoint files, the web, Git and SQLite. |
-| `browser` | A real Chromium that she sees and uses with mouse and keyboard, and the owner's logins for websites. |
-| `workspace` | Where she runs programs and keeps files: a folder, or a container of her own behind a door. |
-| `coding` | Gives work in a project to a coding agent such as Claude Code, on a copy, and brings the result back as a branch. |
-| `payments` | The ledger for payments, and the rules that every way to pay has to keep. |
-| `computer` | The guard between her and a driver for a whole computer. |
-| `voice` | Turns speech into text and back, with a provider or a program of the owner. |
-| `sentinel` | Decides which steps need a yes. Blocks dangerous commands, marks text from outside, watches for private data on its way out, and keeps a log whose entries are chained by SHA-256. |
-| `forge` | Mailboxes, calendars (CalDAV), drafts that wait for a yes, plugins (MCP servers), the owner's account at X, and services with a key. |
-| `channels` | Telegram, Discord, Slack, WhatsApp, Feishu, QQ (through a OneBot server), SMS (through Twilio) and mail, and signed calls from GitHub and other services. |
-| `pulse` | Alerts, quiet hours and a look at the server's own health. |
-| `mesh` | The owner's other computers: pairing with six digits, and commands over SSH. |
-| `web` | The app, its API and alerts by Web Push. |
-| `cli` | The command `nyx`: set up, start, ask, back up, restore and check. It puts all the others together. |
+| `kernel` | Starts and connects services. Provides the AES-256-GCM credential vault, settings, tools, capabilities, slots, HTTP and live events, sign-in rate limits, versions and backups. |
+| `slots` | Defines contracts for search, page readers, mail, coding agents, voice, payments and computer drivers. |
+| `adapters` | Implements the contracts for individual providers. The CLI registers the implementations at startup. |
+| `auth` | Verifies the owner's password, authenticator and recovery codes. Issues separate credentials for each signed-in device. |
+| `llm` | Handles Anthropic, Google and OpenAI protocols. Uses `/responses` for OpenAI and xAI and `/chat/completions` for compatible providers. Supports 26 presets, custom endpoints, live discovery, retries and fallback before the first output. Provider-specific reasoning blocks and signatures return unchanged to the same provider within a turn (`drivers/provider-parts.ts`). Keys never follow redirects. |
+| `router` | Selects models and reasoning effort by task, tracks outcomes, adapts routing, accounts for cost and enforces optional daily limits. |
+| `memory` | Stores facts, preferences, learned instructions, names and avatars. Maintains file history, full-text and vector search, time-bounded relations, audience and confidence. |
+| `agent` | Coordinates chat, durable runs, schedules, goals (`src/goals`), bots, skills and generated pages. Includes readers for PDF, Word, Excel, PowerPoint, web content, Git and SQLite. |
+| `browser` | Controls Chromium, handles site credentials and supports owner takeover. |
+| `workspace` | Provides file and program access through a local directory or an isolated worker. |
+| `coding` | Runs coding agents on a project copy and imports results as a Git branch. |
+| `payments` | Maintains the payment ledger, spending limits and approval rules for payment providers. |
+| `computer` | Restricts desktop observation and actions to the authorized device, apps, time and screen state. |
+| `voice` | Selects speech providers and handles transcription and synthesis. |
+| `sentinel` | Evaluates permissions, blocks dangerous commands, marks external content, checks outgoing private data and writes a SHA-256-chained audit log. |
+| `forge` | Handles mailboxes, CalDAV calendars, drafts, MCP plugins, X and services requiring API keys. |
+| `channels` | Connects Telegram, Discord, Slack, WhatsApp, Feishu, QQ via OneBot, Twilio SMS, email, GitHub and other signed webhooks. |
+| `pulse` | Manages alerts, quiet hours and server health checks. |
+| `mesh` | Pairs devices with six-digit codes and handles separately configured SSH and device commands. |
+| `web` | Serves the web app, authenticated API and Web Push. |
+| `cli` | Composes the server and implements `nyx` commands for setup, startup, chat, diagnostics, backup and recovery. |
 
-Two apps stand beside the packages, and both show the same pages from the owner's server. `apps/desktop` is a window for Linux, Windows and macOS, with a tray icon, a shortcut and alerts, and it holds the drivers that let her use that computer. It is the only part that uses Electron. `apps/android` is an app in Java with one library, `androidx.webkit`. It keeps a line to the server for alerts, so that none passes Google.
+The native clients display the same pages served by Nyx. `apps/desktop` uses Electron on Linux, Windows and macOS for the application window, tray, global shortcut, alerts and desktop drivers. Electron is confined to this client. `apps/android` uses Java and `androidx.webkit`. Its notification connection runs directly to the Nyx server.
+
+## Deployment
+
+The [VPS installer](../deploy/vps/README.md#1-one-line) separates host administration from application privileges. In an interactive terminal it shows the planned changes, prepares the runtime, connects a domain and checks HTTPS. The public download QR code contains only the `/download` URL. The separate private link allows initial owner setup for ten minutes. Password, authenticator, recovery codes and model setup continue in the app.
+
+- **Rootless Podman.** Fresh installations set `NYX_ENGINE=podman`. A dedicated `nyx-podman` account runs builds and containers using subordinate UID/GID ranges, cgroup v2 and a persistent systemd user manager. The checkout and `.env` remain root-owned. The runtime account can access container settings and data. Protect it accordingly.
+- **Host services.** Administrative access is still needed for system packages, account creation, firewall changes and systemd units. `nyx-web.socket` passes sockets to unprivileged Caddy. TCP 3080 stays on loopback. TCP 80 and 443 listen publicly only when a domain is configured. This preserves the host's privileged port threshold. The containers receive no engine socket.
+- **Service definitions.** `deploy/vps/podman.sh` prepares the account. `deploy/vps/podman.py` reads `docker-compose.yml` and the optional `docker-compose.egress.yml` overlay, validates bridge and DNS properties and invokes Podman under the dedicated account. It reads settings without sourcing `.env` as shell code.
+- **Existing installations.** Existing Docker deployments, including older unmarked configurations, continue using Docker Compose. Each engine has separate persistent storage. A switch requires a [backup and migration](../deploy/vps/README.md#updates-and-migration). The optional [standalone systemd deployment](../deploy/vps/README.md#3-without-docker-systemd) uses local workspace isolation.
+- **Recovery.** Updates to a running VPS create an encrypted maintenance archive. Recovery requires the matching `age` identity stored outside the containers. App exports and nightly copies use the separate `.nyxbak` format. Browser profiles, proxy credentials, host settings and approval-device pairing require separate handling. See [server recovery](../deploy/vps/README.md#server-recovery).
 
 ## The app
 
-`packages/web/app` holds plain HTML, CSS and JavaScript modules. The server sends the files as they are, under a strict content security policy: scripts and styles only from herself, and no connection to anywhere else. Types are checked through JSDoc comments.
+`packages/web/app` contains HTML, CSS and JavaScript modules served directly. JSDoc supplies types for static checks. The content security policy restricts scripts, styles, connections, workers and forms to the same origin, permits local data and blob URLs for images and media, and prevents framing the app.
 
-- `main.js` switches between the screens. `parts.js` has the few pieces that every screen is made of: the bar, groups, rows, switches and choices.
-- `app.css` has all colors and sizes at the top. Gold is only for Nyx and for what waits for the owner.
-- `face-drawing.js` draws the characters: twelve shapes in twelve colors, and what they can wear. The picture of her mark is `docs/pictures/nyx.svg`, and `scripts/generate-brand-assets.py` makes the icons of the web app and the desktop app from it. `face-mood.js` decides what a face shows by itself, from what she does, how it ended, the hour and her mood, and reads what a hand on it means. Two rules hold: no words describe her, and nobody chooses a state for her. Screen readers get the state as a label.
-- `zh.js` has the Chinese words. English is the key, so a missing entry shows in English. A check in `scripts/check-screens` fails when a screen still has some.
-- `sw.js` keeps the app and the last chats on the device, and sends what was written without a connection.
+- `main.js` handles navigation. `parts.js` supplies the shared header, groups, rows, switches and selectors. Settings has searchable categories and visible back and close controls.
+- `menu.js` lists bots. The root opens `app-main`. Choosing `/?bot=<id>` always opens `app-with-<id>--main`, regardless of recent activity or device. The plus button drafts a creation request in Nyx. After approval, `teammate_manage` adds the bot to the same catalog served by `/api/home`. The optional manual editor lives under `/bots`. Legacy `/helpers` URLs redirect there with their query parameters intact.
+- History is scoped to a bot. Previous app threads open as read-only records and stay out of the active context. Old notification URLs, background tasks and external channels keep their original session IDs. Deleting a bot retires its ID so another bot with the same name cannot inherit the conversation.
+- **Compatibility.** The app calls persistent agents **Bots**. Existing helper IDs, teammate records, `helperId`, `teammateId`, `app-with-<id>--…` session IDs and tool names such as `teammate_manage` retain their meaning. Display terminology does not change memory audiences or grant permissions.
+- `app.css` defines shared colors and dimensions. Gold highlights Nyx and pending requests. `face-drawing.js` renders twelve shapes, twelve colors and accessories. `scripts/generate-brand-assets.py` creates web and desktop icons from `docs/pictures/nyx.svg`. `face-mood.js` derives avatar state from activity, outcomes, time and interaction. Screen readers receive a state label.
+- `zh.js` maps English strings to Chinese. Missing translations fall back to English. `scripts/check-screens` checks for untranslated text in covered views.
+- `sw.js` caches the app shell. IndexedDB holds a limited offline reading copy and the outbound queue. Turning off offline reading removes the reading copy. Sign-out broadcasts a local event, locks writes and requests cache deletion across tabs. A disconnected client learns of remote revocation only when it reconnects.
 
-## How she knows what she can do
+<a id="how-she-knows-what-she-can-do"></a>
 
-Every package that brings an ability, such as mail, the browser or plans, says so in one place: its name, what it is for, which tools belong to it, and whether it starts off (`offerAbility` in `packages/kernel/src/abilities.ts`). The app shows the same list with switches under Settings, What she can do. An ability that is off is gone for her, tools and all. She only knows that it exists, so she can say when it would help. What the owner connects something for, or used before it started off, is on.
+## Capabilities and tool discovery
 
-Each tool says in its description what it is good for. A tool that needs something connected also has `missing`, which says what isn't there and how the owner changes that. `ToolRegistry` asks it before anything else, so nobody is asked for a yes to a step that can't work. `tool_search` without a query shows everything by ability, with what is connected, what is missing and what is off (`packages/agent/src/abilities.ts`).
+Packages declare capabilities through `offerAbility` in `packages/kernel/src/abilities.ts`. Each declaration describes the capability, its tools, matching keywords (`words`) and default state. **Settings → Capabilities** uses the same registry. Disabled tools are unavailable to the model, which can still report that a capability exists. Connecting a service can enable the corresponding capability. Existing usage informs defaults on upgrade.
 
-**Which tools she sees** (`tool-router.ts`): fourteen that nearly every job needs, in a fixed order, so that the provider can keep the start of every request. For every other ability one line stands in the prompt, and `tool_search` with its name brings its tools. To spare her that step, three things bring them by themselves: a message that is about the ability (`words` in its declaration), a skill, rule or plan that names a tool, and a tool or plugin that she just added. What she got once stays for the conversation. Calling a tool that she wasn't shown runs it when the arguments fit. Otherwise she reads how it works and calls it again.
+A tool's `missing` callback reports prerequisites and possible remedies. `ToolRegistry` checks availability before requesting approval. A blank `tool_search` lists capabilities, available services, missing prerequisites and disabled tools (`packages/agent/src/abilities.ts`).
 
-**One tool in front of several steps:** `memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each stand for several steps that were tools of their own. `stepOf` says which step a call means, and from there on everything goes by the name of that step: the shield, the log, the rules of the owner and the short list of a helper. So the four are only a shorter way to say the same, and the names from before still work.
+`tool-router.ts` keeps 14 common tools in a fixed order for prompt caching. Other capabilities receive short descriptions. The model can request schemas with `tool_search`. Matching message keywords, tool names in instructions, plans or skills, and newly connected tools can also load schemas. The router retains up to 40 discovered tools per conversation for up to 300 conversations. Large capabilities contribute at most 12 matches at a time. A model call to an unseen tool may proceed when its arguments fit and permissions allow it. Otherwise the model receives the schema and can retry.
 
-## What she reads of a long conversation
+`memory_recall`, `memory_remember`, `memory_forget` and `fs_read` each combine several operations. `stepOf` resolves the underlying operation before permission checks, logging and bot allowlist enforcement. Older names still work.
 
-The conversation keeps numbered messages, calls and results. At each step, `packages/agent/src/turn/conversation.ts` assembles the context using the rules in `packages/agent/src/context.ts`.
+<a id="what-she-reads-of-a-long-conversation"></a>
 
-- **Notes stand beside each other,** each in the place of the messages from one number to another (`packages/agent/src/context-notes.ts`). Only when the notes themselves get too long are the oldest folded into one, which names all their parts.
-- **She decides herself.** From 70% on, one line at the end of what she reads says how full it is and which part is the largest that could go. `context_fold` puts it aside with a note of hers. It refuses a part that would cost more than it brings, because everything behind it is read again for the full price.
-- **The limit is the safety net.** When it is reached, room is made in one step down to 40%: long results and arguments of calls are cut first, then the model takes notes on the oldest part, and that also within one long turn. A call always stays with its result. Where something is cut stands the number that still has all of it.
-- **She can open everything.** `memory_recall` finds messages by their words, the best match first, and opens one by its number, whole or in parts. It reaches the owner's chats and what belongs to the same work: the turns of a goal, the runs of a plan, the helpers of a chat. A helper with only some tools reaches its own work alone. The shield marks text from outside again when it is opened.
-- **The beginning stays the same,** so that the provider's cache holds: what was cut stays cut in the same way, also after a restart, and the steps of a skill that fits stand beside the message and not in the system prompt.
-- **How much fits** depends on the model: its window, how much history helps it, how its tokens count and how its cache is marked (`packages/llm/src/profile.ts`).
+## Conversation context
 
-`packages/cli/tests/long-job.spec.ts` plays a job of 200 messages and measures how much is read again for the full price.
+The conversation stores numbered messages, calls and results. At each step, `packages/agent/src/turn/conversation.ts` assembles context using the rules in `packages/agent/src/context.ts`.
 
-## Which model does the work
+- **Notes.** Each note replaces a specific interval of messages in the model context (`packages/agent/src/context-notes.ts`). When notes themselves become too long, older ones merge into a summary that identifies the contributing intervals.
+- **Voluntary compaction.** At 70% capacity the prompt reports context usage and the largest removable section. The model can call `context_fold` with a note. Nyx rejects folds that would cost more in cache invalidation than they save.
+- **Automatic compaction.** At the limit Nyx targets 40% utilization. It first truncates large results and call arguments, then summarizes older messages, even within one long turn. Calls stay paired with their results. Truncation markers identify the original messages.
+- **Recall.** `memory_recall` ranks matching messages and retrieves complete messages or ranges by number. Access can cover related chats, goal turns, plan runs and delegated work. A bot can retrieve its own conversation history. Giving it all tools does not grant access to private conversations belonging to Nyx or another bot. Sentinel restores external-content markings on retrieval.
+- **Cache stability.** Truncation choices persist across restarts. Matched skill instructions accompany the relevant message to keep the system prompt stable.
+- **Model profiles.** `packages/llm/src/profile.ts` defines context windows, useful history, token counting and cache markers by model.
 
-The router (`packages/router`) chooses a model and an effort, which is how long it thinks, for each kind of work: a chat, a helper, a goal, the second look at a goal, a second try, a plan, her own small questions, and pictures (`work.ts`).
+`packages/cli/tests/long-job.spec.ts` simulates a 200-message task and measures how much input is processed again at full price.
+
+<a id="which-model-does-the-work"></a>
+
+## Model routing
+
+The router (`packages/router`) uses `work.ts` to classify tasks for model and reasoning-effort selection. Work types include conversations, delegated tasks, goals, goal reviews, retries, plans, internal queries and image tasks.
 
 - **First connection.** Web, app and terminal setup run a short test before saving a model key. A fresh installation uses the tested model for every role, with no fallback. Web and app setup let the owner enter a model ID. The optional terminal wizard tests the selected provider's fast model on first use. Rotating the current provider's key keeps the owner's routes and reasoning effort. When switching providers, the wizard carries over an existing Fast, Mixed or Best strategy if possible.
 - **Model pairs.** Mixed uses the fast model for routine work and the stronger model for demanding tasks and second attempts. Fast and Best choose one for all roles. The router refreshes available models daily, keeps the previous list if a provider is unavailable, and consults `packages/llm/src/catalog.ts` when it has no live list. Manually pinned models stay fixed.
 - **Costs.** With an active spending limit, the router reserves the full input window and capped output before sending a paid request. Usage reports settle the reservation. The estimate accounts for prompt tokens, cache reads and writes, and output. Missing write prices default to 1.25 times the input rate. The provider's invoice can differ due to discounts, regional pricing, extended storage and other add-ons.
 - **Long prompts.** Count every input token, including cache reads and writes. The tier applies to the entire request. For the catalogued [OpenAI GPT-6 models](https://developers.openai.com/api/docs/pricing?context-length=long&latest-pricing-expanded=true), above 272,000 tokens input and cache rates double and output costs 1.5 times as much. [Grok 4.3, 4.6 and 4.7](https://docs.grok.com/developers/pricing) double their rates starting at 200,000 tokens. [Claude Haiku 5.5](https://platform.claude.com/docs/en/about-claude/pricing) charges five times the base rates above 100,000 tokens. See [Google AI Studio](https://aistudio.google.com/docs/pricing) for Gemini rates. The Web connection screen shows the standard input and output rates and the threshold where available.
 - **Google transcription.** When Gemini handles audio, `NYX_GEMINI_STT_MODEL` takes precedence over a Gemini model selected by `SOVEREIGN_STT_MODEL`. With neither setting, Nyx chooses [Gemini 3.5 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) when the provider lists it, keeping Gemini 3.8 Flash as the existing default otherwise. A recording stays with the selected provider.
-- **What became of it** is written down for every run (`run-book.ts`): what it cost, whether the second look was content, and whether the owner went on, asked again or corrected her.
-- **From 40 judged runs on she learns** (`learning.ts`). The usual choice stays until its own runs speak against it. For a goal, another model or effort may take over when it is 90% sure that it does the work well at least eight times out of ten. Of those the cheapest one is taken, and when none is good enough, the strongest. In a chat silence proves little, so there only the strong model may step in. Older runs count less and less.
-- **Trying something cheaper** happens in one of eight runs at most, only for goals, and never where the words speak of money, messages or a deadline. The owner can switch the learning off.
-- **In one conversation the choice stays,** because another model would have to read all of it again for the full price.
+- **Run records.** `run-book.ts` records model choice, costs and outcomes, including review verdicts, retries and owner corrections.
+- **Adaptive selection.** `learning.ts` starts evaluating alternatives after 40 judged runs for eligible choices. Evidence loses weight with age. The usual route remains eligible until its results give reason to change. Alternatives must reach 90% confidence of an 80% success rate. The router chooses the lowest estimated cost among eligible candidates, falling back to the strongest route when none qualifies.
+- **Exploration.** For goals the router compares models and effort levels. Chats compare the usual and strongest choices. Eligible requests have a one-in-eight sampling probability for a potentially cheaper alternative. Requests involving money, messages or deadlines are excluded. Owners can disable learning. Explicit effort settings and pinned choices constrain routing.
+- **Conversation stability.** Keeping the same choice within a conversation preserves cached input. A provider change can require reading earlier context again at full price.
 
-## Slots: where a better one next month fits in
+<a id="slots-where-a-better-one-next-month-fits-in"></a>
 
-For some things the best service changes every few months. Each of them has a slot: a small contract in `packages/slots`, and any number of makers that keep to it in `packages/adapters`.
+## Service slots and adapters
 
-| Slot | What a maker does | Makers now |
+A slot defines a provider contract in `packages/slots`. Implementations, called makers in code, live in `packages/adapters`.
+
+| Slot | Contract | Implementations |
 | --- | --- | --- |
-| `search` | Finds pages for a question | Keenable (also without a key), SearXNG, Brave, Tavily, Exa, Firecrawl, and DuckDuckGo when nothing else answers |
-| `reader` | Reads a page that a plain request can't, because a program in it writes the text or the site turns servers away | Keenable (also without a key), Firecrawl, Tavily |
-| `mail-ways` | Opens mailboxes and hands mails over | IMAP with SMTP |
-| `coding-agents` | Works on a task in a project, over the Agent Client Protocol | Claude Code, Codex, Gemini CLI |
-| `voice` | Turns speech into text, and text into speech | Programs that speak Wyoming, servers with OpenAI's speech addresses, OpenAI, Gemini |
-| `payments` | Makes an offer, pays it once, and says what became of it | None yet |
-| `computer` | Shows the screen of a computer as text and pictures, and does one step on it | The owner's own computers, with the Nyx app, and the desktop on her server |
+| `search` | Find pages for a query | Keenable including keyless access, SearXNG, Brave, Tavily, Exa, Firecrawl and DuckDuckGo as a last resort |
+| `reader` | Retrieve public pages requiring rendering or alternate access | Keenable including keyless access, Firecrawl and Tavily |
+| `mail-ways` | Read and send mail | IMAP and SMTP |
+| `coding-agents` | Execute project tasks through the Agent Client Protocol (ACP) | Claude Code, Codex and Antigravity |
+| `voice` | Transcribe recordings or synthesize audio | Wyoming, OpenAI-compatible servers, OpenAI and Gemini transcription |
+| `payments` | Quote, pay once and resolve status | No production adapter |
+| `computer` | Return screen text or images and execute one action | Paired desktop clients and the isolated server desktop |
 
-The slot asks the makers one after the other, in the owner's order, and only those that have what they need. When one fails, the next one is asked, and she hears why the first brought nothing.
+Nyx launches the [Claude Code adapter](https://github.com/agentclientprotocol/claude-agent-acp), [Codex adapter](https://github.com/agentclientprotocol/codex-acp/blob/main/readme-dev.md) or [Antigravity's native ACP server](https://antigravity.google/docs/ide/extensions/acp/) in the workspace. Antigravity runs `agy acp --process-per-session` with a pinned Linux x64 or arm64 archive verified against the SHA-256 recorded from [Homebrew](https://formulae.brew.sh/api/cask/antigravity-cli.json). A pre-existing `CODING_GEMINI_KEY` registers the legacy Gemini CLI separately at startup.
 
-**To add one,** write a file that exports a maker and put it into the list in `packages/adapters/src/index.ts`. Its key then shows up in the setup, in the app and in `vault_status` by itself. What keeps the owner safe stays outside of the slots. A maker gets its own key and one way out, which has a time limit and never takes the key to another computer. It doesn't decide whether a step needs a yes. A page goes to a reader only when anybody may know its address, so no private link from a mail does. And a way to mail has to say for sure that a mail didn't go out, or she takes it for sent.
+When an adapter requires a permission mode, Nyx checks [ACP session configuration options](https://agentclientprotocol.com/protocol/session-config-options) before sending the task. If the agent only reports the older `modes` field, Nyx uses `session/set_mode` when needed.
 
-A tool of a new ability says what it `touches`: text of strangers, private data, other people, money, devices, or what lasts. The shield goes by that and by the rules for its name, and the strictest one counts. For money she asks every time, also with "Always".
+An assigned coding route uses the agent ID for both sign-in and ACP jobs, including jobs with a dedicated workspace user. The child process receives the internal router address in the upper- and lower-case HTTP proxy variables. Upstream proxy credentials stay at the router. Metered provider calls use the same route from the app through the coding key broker. Client support for proxy variables varies. These settings do not configure separately launched desktop applications.
 
-The slot for payments is empty for now. Everything around it is there and tested with stand-ins, and as long as no maker is connected, she has no such tool and the app shows nothing of it.
+Slots supporting fallback try configured, eligible providers in the owner's order and report failures. Private data and actions have additional constraints. A reader receives only public URLs. A private link extracted from email must stay out of external readers. An uncertain mail delivery counts as sent unless the adapter can establish failure. A custom speech endpoint receives its own requests exclusively.
 
-- **Payments** (`packages/payments`): first an offer, which costs nothing, then the payment. The owner's yes counts for one offer, with the site, the sum in all and the purpose, and the question is written from the ledger and not from her words. Each payment is tried once. When the answer gets lost, it counts as spent until the maker says otherwise, and she looks again by herself. There is a limit for one payment and one for 24 hours, and without limits nothing can be paid. The ledger only grows, and no card number gets into it. When more money left than was agreed, everything stops until the owner looks.
-- **Computer** (`packages/computer`): the owner says yes to one computer, to the apps and to the time, each time. A step names the screen that she saw last, so nothing happens on one that she hasn't read. It goes only to an app that was allowed, and of any other app she sees only the name. She never writes into a field for a password, also not by keys. What sends, signs in or costs money asks again, and so does whatever could be anything: a point in a picture, "OK", or Enter. The owner can take mouse and keyboard at any moment. What was under way then counts for nothing, and she sees nothing until they say that they are done.
+To add an implementation, export a maker and register it in `packages/adapters/src/index.ts`. Declared keys appear in setup, the app and `vault_status`. Use the credential and time-bounded transport provided for the service. Keep provider secrets scoped to their destination. The adapter cannot grant approval.
 
-  The computer opens one WebSocket to the server (`/nyx/computer`, on her own port), signed in with the key that it got for the six digits, so nothing on it listens. What the two say is written down in `packages/slots/computer-protocol.json`, and both sides test against that file. The computer trusts the server with nothing that keeps the owner safe: its own part (`apps/desktop/src/computer/desk.js`) holds the list of apps, the time and the state of the screen once more. There the owner's mouse or keyboard takes over at once, Escape twice within 600 ms ends the session and her answer, and so do a lost line, the end of the time and, on macOS and Windows, a locked screen. Electron doesn't hear of a locked screen on Linux. There the lock lies over everything, and the hand that opens it is the owner's. A picture shows only the windows of allowed apps, with fields for passwords as black as everything else, and after the first one only what changed.
+A tool declares what it `touches`, including external text, private data, other people, money, devices or persistent changes. Sentinel combines these declarations with named rules and applies the strictest requirement. Monetary actions require individual approval even when the general policy says always allow.
 
-  The desktop on her server (`deploy/vps/desktop`) is a container with a virtual screen and the same part for Linux in plain Node. It has no network, so here the server dials: `packages/adapters/src/computer/server-desktop.ts` opens the line through a socket that only the two containers share, and speaks the same messages over it. The owner's hand in the app goes to the screen on a line of its own (`linux/owner.js`), so `desk.js` takes it for what it is, and it wins at once. It runs as the user of her workspace, because it shows the same files.
+### Payments
+
+The payment slot remains empty until an implementation is connected. The related UI and tool stay hidden. Tests exercise `packages/payments` with stand-ins.
+
+A free quote precedes a payment. The ledger supplies the site, total amount and purpose for a one-off approval. Each payment is attempted once. An ambiguous outcome counts as spent until the adapter resolves it through a status check. Both per-payment and rolling 24-hour limits are required. The append-only ledger excludes card numbers. An overcharge suspends further payments pending review.
+
+### Voice
+
+`packages/voice` selects transcription and synthesis independently. `packages/web/src/voice-routes.ts` provides authenticated settings and audio endpoints. The app shows service, model and voice configuration plus key-presence flags. The key fields are write-only.
+
+- **Provider selection.** With no custom address, transcription can use saved OpenAI or Gemini credentials. When neither is available, the app can use browser speech recognition, which may send recordings to its vendor. Default synthesis uses the configured OpenAI service. Self-hosted alternatives include OpenAI-compatible Whisper or Kokoro endpoints and Wyoming services such as Piper. Wyoming transcription expects a compatible WAV recording. Telegram's compressed voice messages require another transcription adapter.
+- **Credential boundaries.** A custom endpoint receives only its dedicated `NYX_STT_API_KEY` or `NYX_TTS_API_KEY` bound to the exact address by the corresponding `_URL` setting. Address changes invalidate the old binding. Speech requests no longer inherit `SOVEREIGN_PC_LLM_API_KEY`. The app accepts dedicated keys only with HTTPS or loopback HTTP. Plain HTTP and Wyoming TCP require local addresses. The OpenAI-compatible adapter rejects redirects and limits transcript and audio response sizes to 1 MiB and 16 MiB respectively.
+- **Data flow.** `mic.js` captures 16 kHz audio with echo cancellation and noise suppression. During calls, voice detection uses a higher threshold while audio plays and waits about 640 ms of silence before submitting a WAV segment to `/api/voice/transcribe`. The chat model receives the transcript. Gemini transcription uses the model request pipeline. Direct speech endpoints may charge separately.
+- **Playback.** `voice-call.js` follows the run's event stream and submits complete sentences to `speaker.js`. Only the current sentence and the next one may be in flight. `/api/voice/speak` streams binary audio for `Accept: audio/*` and preserves the older JSON response for other clients. Supported browsers use Media Source Extensions for progressive MP3 playback. Other formats play as buffered audio.
+- **Interruption.** Capture continues during playback. Speaking stops the audio and cancels queued synthesis. Disconnecting the response cancels the upstream request. Generation counters discard late transcripts and replies. The underlying task and its approvals remain active. The call uses separate transcription, chat and synthesis stages. Spoken input cannot approve actions. Approval details remain on screen.
+- **Device fallback.** The offline backup is off by default. After a service failure the app can use an explicitly selected local voice. Android checks that the requested voice is installed, usable offline and actually selected by the engine before speaking. Without a usable backup the app shows text.
+
+### Computer control
+
+Desktop control spans `packages/computer`, the provider adapter and the local driver. A paired machine, an SSH destination and a device authorized for VPS maintenance have separate permissions.
+
+1. **Pairing.** `packages/mesh` issues a single-use six-digit code, normally valid for ten minutes. A separate receipt lets the owner check or cancel pairing without resending the code. The desktop checks secure key storage before pairing. It initiates one authenticated WebSocket to `/nyx/computer` with its device key. The desktop needs no listening port. Revocation closes the connection. Both endpoints test their messages against `packages/slots/computer-protocol.json`.
+2. **Targeted calls.** Selecting **Start voice task** passes a device ID through one-use session storage. The call checks `/api/computers`. The server checks pairing, capability, availability and session ownership on every spoken request. A targeted request allows only the `computer` tool and carries a server-supplied `toolTarget`. Calls with different targets cannot merge with one another or with unscoped work. The tool filters device listings and checks the target before approval and again before execution. These runs do not replay after restart. A normal text task starts as an editable draft.
+3. **Approval.** The owner approves one machine, an app allowlist and a maximum duration of one hour. The computer guard verifies the most recently observed screen before acting. Outside the approved apps, the model receives only the app name. Password fields reject automated input. Sending, signing in, purchasing and ambiguous actions such as an unlabeled coordinate, OK or Enter can require another approval.
+4. **Local enforcement.** `apps/desktop/src/computer/desk.js` independently enforces the app list, expiry and screen state. Local input or **Take over** invalidates pending actions and suspends observation until the owner returns control. Escape twice within 600 ms or **Stop session** ends control. The in-call controls remain available during voice playback. Disconnects and expiration also end control. Hanging up ends voice capture and playback. Already approved work can continue with controls in chat.
+5. **Platform limits.** Windows and macOS also handle screen-lock events. Electron lacks the same lock event on Linux. X11 needs a window manager, XTEST and XInput 2. GNOME Wayland supports keyboard and accessibility actions without mouse input or screenshots. Control stays unavailable if the driver cannot detect owner input for takeover. Where screenshots are supported, the driver masks unapproved windows and secret fields and can return only changed regions. Starting a call does not capture a screenshot.
+
+The optional server desktop in `deploy/vps/desktop` runs the Linux driver under plain Node in a network-isolated container. `packages/adapters/src/computer/server-desktop.ts` initiates the same protocol over a private socket shared with the app. The separate owner input path in `linux/owner.js` lets `desk.js` recognize owner input and immediately suspend automation. The desktop runs as the workspace user and shares workspace files.
 
 ## Coding agents
 
-An agent such as Claude Code is the program of its maker. It runs in her workspace like the program of a plugin does, as a user of its own, so it can't get to her files there, her memory or any key (`packages/coding`). For its own provider it gets a token and an address in there. The app opened that address from its side (`door/inward.ts`), puts the owner's key in the place of the token, and sends it on to this provider alone (`key-door.ts`). When the job ends, the token counts for nothing. She speaks with it over the Agent Client Protocol, with a small client of her own (`packages/adapters/src/coding/acp.ts`).
+`packages/coding` runs provider programs in the isolated workspace. A coding agent receives a project copy. Key-based jobs also receive a short-lived token. The app opens a channel through `door/inward.ts`. The proxy in `key-door.ts` substitutes the owner's key only for the approved provider and invalidates the token at job completion. Nyx uses the Agent Client Protocol (ACP) through `packages/adapters/src/coding/acp.ts`.
 
-- **A copy goes in, a branch comes out** (`parcel.ts`). The project travels as a Git bundle with one commit, which holds the files as they are now and nothing of the history. What Git ignores stays behind, and so do `.env` files and files that hold keys by their name. A project whose own Git settings start programs isn't handed over at all. The result comes back as a bundle too, and becomes the branch `agent/…`. Nothing in the project changes until she or the owner merges it. What a merge would replace without a word, such as an ignored `.env`, isn't in the branch, and a branch that somebody went on with is left alone.
+- **Project transfer.** `parcel.ts` creates a single-commit Git bundle of the current project. It excludes history, ignored files, `.env` files and recognized key filenames. Secrets embedded in ordinary files can still travel with the project. Git settings that execute programs prevent transfer. The returned bundle becomes an `agent/…` branch. The original project changes only after a merge. Import protects ignored paths and avoids overwriting branches that have advanced.
 - **Permissions.** Nyx handles ACP permission requests only during the active prompt and only for its session. The client rejects explicit paths outside the copy. A file action still needs approval because the client cannot verify a symlink target in the other process. Commands go through the owner's rules. The workspace enforces process isolation independently of what the agent reports over ACP.
-- **The owner's yes** is needed once for each agent and project, because its company gets to read the project. It counts for the folder itself, and not for one that a link leads to.
+- **Project access.** Each agent requires owner approval for the specific project directory because its provider can read the transferred files. A symbolic link to a different directory requires a separate decision.
 - **Limits.** A job normally gets half an hour and can run for up to three hours. A paid job has a $5 token budget shared across continuations. Each paid job gets its own workspace identity. A short-lived token lets it use standard text inference on listed Anthropic Messages, OpenAI Responses and Gemini generateContent routes. The proxy refuses unpriced operations, hosted tools and requests that cannot fit. An expensive model can exceed this limit even if the prompt is short because the proxy reserves the entire input window.
 - **Receipts.** SQLite reserves each request in microdollars before the provider gets the key. Parallel requests share the same balance. Only complete usage from the provider settles that request. A dropped connection, interrupted stream or invalid receipt keeps the reservation across restarts and blocks continuation. The CLI's own cost reports cannot release funds. This budget covers catalogued token charges. Nyx blocks key-based jobs for goals and while a hard daily limit applies because the job ledger is separate.
-- **Plans** such as Claude Max stay inside the company's own program. The sign-in happens there, and Nyx neither sees nor keeps it.
+- **Plan sign-in.** Subscription plans such as Claude Max use the provider's own authentication flow. Nyx does not store that sign-in.
 
-## How one answer comes about
+<a id="how-one-answer-comes-about"></a>
 
-Every message goes through the same five phases, each in a file of its own under `packages/agent/src/turn`. They hand one `Turn` from one to the next, and nothing else remembers what is going on.
+## Turn execution
 
-1. **Prepare** finds the chat, the model, what she knows about the subject and the files that came with the message, and writes the message down.
-2. **Request** puts together what the model gets to read, shortens an old conversation, and decides whether this is the last step.
-3. **Stream** reads the answer while it comes in and passes it on to every screen that is open.
-4. **Finish** writes the answer down, runs the steps in it at the same time, and says whether there is another round.
-5. **After** learns from the conversation once the answer is out, so nobody waits for that.
+Each message passes through five phases in `packages/agent/src/turn`. The phases share a `Turn` object.
 
-`live-runs.ts` stands around them: one turn at a time in each chat, a list of who reads along, and a run that goes on after a restart where it stopped.
+1. **Prepare** selects the conversation and route, identifies relevant memory and attachments, and saves the message.
+2. **Request** assembles model input, compacts history if needed and determines whether this is the last step.
+3. **Stream** publishes model output to connected clients as it arrives.
+4. **Finish** records the response, runs independent tool calls concurrently, serializes operations that require it and decides whether another round is needed.
+5. **After** handles learning once the answer is available.
 
-**The chat never blocks** (`beside.ts`). What the owner writes while she works begins a run of its own, and the turn at work takes it up before its next request to the model. A step that takes more than a few seconds then, or that waits for a yes, gets the answer "not done yet" and goes on beside the conversation. What becomes of it is written down as a step of its own, so no call is ever without its result. She can look how far such a step is, pass words on to the helper in it, or take it back (`step_change`). An answer can stand while a step is still open: then the run stays, and only the answer is done. After a restart the open steps are found again in the conversation.
+`live-runs.ts` manages one active turn per conversation, event subscribers, queued requests and recovery for durable runs. Reconnecting clients resume after their last event. The server can finish a response after clients disconnect.
 
-**News** that nobody asked for just now, such as the result of a goal, stands in the chat as a message of hers. It is never written between a step and its result, and the model reads it as information from the background and not as the owner's words.
+**Concurrent work.** Each new owner message starts a run. Before the next model request the active turn can absorb compatible queued messages (`beside.ts`). A slow step or pending approval can continue in the background while the conversation receives a pending result. Completion arrives as a separate step, keeping each call paired with its initial result. `step_change` reports progress, sends instructions to delegated work or cancels the step. A run can remain active after delivering an answer. On restart, the conversation identifies outstanding steps for recovery.
 
-- **A model that is stuck** (`guards.ts`): a call whose arguments repeat one piece without end, a thought that goes round in circles, and the same call with the same result again and again. The answer is stopped where that is seen, the model hears why, and after a few times the owner does.
-- **The time limit** (`clock.ts`) counts only her own work, two hours for one answer. While she waits for a yes, her own or a helper's, the clock stands still.
-- **Keys in what she reads** (`packages/kernel/src/hidden-secrets.ts`): a token in a file or in what a program prints is replaced by a sign before a model, the database or a log sees it. She can write the sign into a command or a file of her workspace. The shield judges the step with the real key, and the owner sees the sign.
+**Background events.** Goal results and other updates enter the conversation as assistant messages outside call/result pairs. The model receives them as background information distinct from the owner's instructions.
 
-A few files here come from Alma. `NOTICE` names each one, and `pnpm run verify:pure` checks that the list is right.
+- **Loop detection.** `guards.ts` detects repetitive argument streams, repeated reasoning and identical calls with unchanged results. Nyx interrupts the loop, provides feedback to the model and surfaces persistent failures to the owner.
+- **Time accounting.** `clock.ts` allows two hours of work per answer by default. Time waiting for an approval in this run or a delegated run is excluded.
+- **Secret handling.** `packages/kernel/src/hidden-secrets.ts` substitutes opaque references for recognized secrets in files and program output before storage, logging or model use. Supported tools can resolve references for workspace commands or files. Sentinel evaluates the resolved action. Owner-facing text retains the reference.
 
-## How she works on a goal
+`NOTICE` lists files derived from Alma. `pnpm run verify:pure` checks the list.
 
-A goal is what the owner wants to have in the end, in their words. There is no list of steps that she has to follow: she works in turns, and each turn is a new conversation that begins with the goal, her own notes and what happened since. So a long job never fills a conversation, and a restart costs at most one turn.
+<a id="how-she-works-on-a-goal"></a>
 
-The model does the work, and `packages/agent/src/goals/work.ts` decides in code how it goes on:
+## Goals and delegation
 
-- **She ends a turn with `goal_update`:** more to do, waiting until a time, stuck, or done. Without that she is asked once.
-- **Done** counts only after a second look by a new conversation. It can only read, and sees what the last steps really answered. Its very last line says met, not yet or impossible, so a page that it quotes can't say it. After three times not yet, the owner decides.
+A goal records the desired outcome in the owner's words. Each work turn starts a new conversation with the goal, notes and recent events. This bounds conversation growth and limits restart recovery to the interrupted turn. The model chooses the next actions. `packages/agent/src/goals/work.ts` enforces the lifecycle.
+
+- **Status.** A turn ends with `goal_update` reporting more work, waiting until a specified time, a blocker or completion. A missing update triggers one reminder.
+- **Review.** A separate read-only conversation checks the actual tool results. Only the final verdict line determines whether the goal is met, needs more work or is impossible. Quoted material cannot supply the verdict from an earlier line. Three unsuccessful reviews return the decision to the owner.
 - **File receipts.** After a positive review, `packages/agent/src/goals/evidence.ts` checks up to 24 workspace files. The worker in `packages/cli/src/goal-work.ts` reads each nonempty file up to 32 MiB and records its path, size and SHA-256. Missing or unverifiable files pause delivery. A checked link serves only bytes that match the recorded hash. The receipt contains no copy of the file.
-- **Limits.** Each goal tracks spending, including its helpers, and turns. Reaching a limit pauses work. The owner changes the limit and resumes the goal in separate actions. Both check the current revision. A new limit must cover spent and reserved funds and turns already started. Reaching the daily cap prevents new paid turns.
-- **Going in circles:** the results of the steps are compared with all earlier ones of this goal. Three turns in a row without anything new, and the owner is asked, whatever she says about them.
-- **Broken off:** after an error the next try comes after one minute and then after five. The third one goes to the owner. When a restart cuts a turn off, the next turn hears which steps it did, and which one may or may not have worked. What the shield knew about their text goes along, also after a power cut.
-- **The owner's word goes first:** what they say reaches the turn at work before its next step. What came too late for that begins the next turn, even when this one ends with "done" or "waiting".
-- **Side by side:** three goals have a turn at the same time. One that waits for a yes, for up to a day, doesn't count.
-- **Home again:** a goal knows the chat where it began. Its result and what it needs from the owner stand there, and what ended in the last day stands in her prompt.
-- **For somebody else:** work that a helper does in the background is a goal too, with the job, the limit and the tools of that helper, and never more tools than whoever sent it has.
+- **Limits.** Each goal tracks spending, including delegated runs, and turns. Reaching a limit pauses work. The owner changes the limit and resumes the goal in separate actions. Both check the current revision. A new limit must cover spent and reserved funds and turns already started. Reaching the daily cap prevents new paid turns.
+- **Progress.** Nyx compares tool results with earlier results across the goal. Three consecutive turns without new evidence trigger owner review regardless of the model's progress report.
+- **Recovery.** Failures retry after one minute and then five minutes. A third failure reaches the owner. After a restart the next turn receives completed steps, any uncertain action and the previous external-content markings.
+- **Owner input.** New instructions reach active work before its next step. A message arriving too late starts another turn even if the preceding turn reported completion or a wait.
+- **Concurrency.** Up to three goals run concurrently. Waiting for approval, for up to a day, releases a work slot.
+- **Delivery.** Results and questions return to the originating chat. Recent completions from the previous day also appear in the prompt.
+- **Delegation.** Background work delegated to a bot becomes a goal carrying its instructions, limits and tool restrictions. Its tool access cannot exceed the delegating run's authority.
 
-Everything that happens to a goal is a line in `goal_events`, and the database refuses to change or delete one. Only a message of the owner can start a goal, answer for them or give it more money, so no page that she reads in the background or in a plan can. In a chat that holds text from outside, a goal, a repeating plan or other work in the background waits for a yes, unless its words are the owner's own. What the shield knows about outside text goes with the goal from turn to turn.
+The append-only `goal_events` table records lifecycle events. Database rules reject edits and deletion. Starting a goal, answering a request or increasing a budget requires owner authority. An external page or a scheduled plan cannot grant it. In a chat containing outside content, new goals, recurring plans and other background work require confirmation unless the instructions match the owner's own words. Sentinel markings persist across goal turns.
 
-Helpers have no roles. What a helper is stands in its job, in words. A turn of a helper gets the same prompt parts as one of hers, but each part knows who reads: pinned memories are picked by the job, and what the owner told one helper stays with that one. Who hands work on, and through how many hands it went, is counted along the runs and never taken from what a model says. A plan keeps the tools of whoever made or changed it. The only thing to choose from a list is how well it thinks (`packages/agent/src/thinking.ts`), and the owner decides which model that means.
+A bot's job is defined by written instructions. Each prompt component knows the identity of the reader. This scopes pinned memories and preferences to the appropriate bot. Parent runs determine delegation identity and handoff depth. Plans retain the tool restrictions of their creator or editor. `packages/agent/src/thinking.ts` maps the usual and strong choices to model roles configured by the owner.
 
-Projects from an earlier version are taken over as goals, with their steps as notes. Their old file stays as it is, apart from a note that one ended, so going back to that version loses nothing.
+Older projects migrate to goals with their steps preserved as notes. The original file remains available for rollback, apart from a completion marker.
 
-## Her memory is a folder of files
+<a id="her-memory-is-a-folder-of-files"></a>
 
-Every memory, rule, promise and relation is a Markdown file in `memory` in her home folder, with a few lines about it at the top. The files count. `state/memory.sqlite` is an index of them for full text (FTS5), vectors and relations, and `nyx memory rebuild` makes it again.
+## Memory files and indexing
 
-```
-memory/preference/likes-tea.mem_3f2a91bc12.md     what she knows, by kind
-memory/earlier/…                                  what another one took the place of
+Nyx stores memories, rules, promises and relations as Markdown files with metadata under the data directory's `memory` folder. The files are authoritative after migration. `state/memory.sqlite` indexes full text (FTS5), vectors and relations. `nyx memory rebuild` reconstructs the index.
+
+```text
+memory/preference/likes-tea.mem_3f2a91bc12.md     preference record
+memory/earlier/…                                  superseded versions
 memory/rules/…  promises/…  relations/…
-memory/bots/scout/…  teams/editor+primary/…       what only some of the family know
+memory/bots/scout/…  teams/editor+primary/…       restricted audiences
 ```
 
-- **Files and index** (`packages/memory/src/files.ts`): for each thing the index also knows what both said when they were last the same. If the file is different from that, somebody changed it by hand, and the index follows. If the row is, the program stopped before the file was written, or an older Nyx changed it, and the file follows. So a stop at any moment loses nothing. A file without the lines at the top becomes a new memory. One with a key in it is left alone, and the app says so. An old memory that can't stand in a file, because it holds a key or tries to give her orders, stays in the database, and the app names it.
-- **The first start after the update** writes the files from the database, reads each of them again, and compares. Until all of them are right, the database counts.
-- **History** (`history.ts`): each change is a commit, written with `git fast-import`, which runs no hook. The repository has no remote, its settings are written anew at each start, and Git gets neither the settings of the user nor any key (`packages/workspace/src/private-git.ts`). The messages of the commits never hold words of a memory. A repository that Git can't read any more is put aside, the app says where, and a new one begins. At the next deletion for good it goes. Without Git everything else works.
-- **Addresses:** `nyx://preference/mem_…` names one thing, and `nyx://preference` a folder. `memory_recall` answers a search with one line for each hit. With the address she gets a short look, and all of it with `full`.
-- **Who knows it:** without another word, everybody in the family. `private:<helper>` and `team:<a>+<b>` keep a thing from the others, in their prompts, searches and changes. A rule that the owner tells a helper is for that one alone. The owner sees all of it.
-- **What a new memory may contradict** comes back with the answer of `memory_remember`, so that she replaces the old one in the same turn. A relation that is true again is a new one, and the earlier time stays.
-- **Search by meaning** needs a service that the owner chooses under Memory. Without that choice nothing is sent anywhere, whatever keys are saved, and she compares words.
+- **Reconciliation.** `packages/memory/src/files.ts` records the last synchronized content. A manual file change updates the index. A changed database row can indicate an interrupted write or an older installation, so Nyx updates the file. A file without metadata becomes a new memory. Detected credentials prevent import. Legacy records containing secrets or unsafe instructions stay in the database and appear in the app's migration report.
+- **Migration.** On the first upgrade from database-only storage, Nyx writes the files, rereads them and compares the results. The database remains authoritative until verification succeeds.
+- **Git history.** `history.ts` commits changes with `git fast-import` without running hooks. The private repository has no remote. Startup regenerates its configuration. `packages/workspace/src/private-git.ts` isolates Git from user settings and keys. Commit messages exclude memory text. An unreadable repository is set aside and its location reported. Nyx creates a new repository and removes the old one at the next permanent deletion. Memory still works without Git.
+- **Addresses.** `nyx://preference/mem_…` identifies a record and `nyx://preference` identifies a folder. `memory_recall` returns one line per search result, a preview for an address, or the complete record with `full`.
+- **Audience.** Records are shared by default. The stored identifiers `private:<helper>` and `team:<a>+<b>` restrict prompt inclusion, search and modification to one bot or a named group. A preference given to a specific bot stays scoped to it. The owner can inspect every record.
+- **Conflicts.** `memory_remember` returns possible contradictions so the model can supersede stale entries during the same turn. A relation that becomes true again receives a new validity interval, preserving the earlier one.
+- **Semantic search.** Keyword matching runs locally by default. Vector indexing and queries go to a service only after the owner explicitly enables it under Memory.
 
-## How a change is taken back
+<a id="how-a-change-is-taken-back"></a>
 
-Every change of a memory, a rule or a skill writes a line into the table `versions` (`packages/kernel/src/versions.ts`), in the same step as the change itself: what it says now, who did it, and in which chat. The database refuses to change such a line or to delete it. Only its text can be emptied.
+## Versioning and deletion
 
-- **Bringing one back** is a new change with the old words, so nothing gets lost by going back either.
-- **Changed elsewhere,** by hand in a `SKILL.md` or a file of her memory, or by another version of Nyx: at the start, and before every change, what stands there is compared with the last version and noted as `found`. The first start after an update notes everything in this way.
-- **Deleted things** are out of her reach at once: no search in her memory, no prompt and no tool shows them. A memory takes the older ones with it whose place it had taken. The owner can bring them back for 30 days. Then the text is emptied in every version and wiped from the file of the database, and the history in Git is written anew without it: a new repository takes the place of the old one, which is deleted. The owner can do that at once too, also for a single version. If Git doesn't work just then, she says so, and does it at the next start. The chat in which something was said keeps its words, and so does a backup from before.
-- **The other files of a skill's folder** wait in the database meanwhile, not in a folder that her file tools could read.
-- **She herself** sees and takes back only what she did since the owner's last change (`memory_history`, `skill_history`). In a chat with text from outside she asks first, with the words in the question.
-- **At night** only memories with the very same words are put together, and of those only one that nobody but her ever wrote goes. Nothing is thrown away because it seems old or similar.
+A change to a memory, rule or skill writes a `versions` record in the same transaction (`packages/kernel/src/versions.ts`). It records the content, actor and conversation. The database prevents modification or removal of version records apart from clearing their text.
 
-A skill is a folder with a `SKILL.md`. She sees the name and the description of each one, and reads the steps when a job needs them. A change that she wants to one that is there waits for the owner. After the daily look back, a second question to the model may turn a longer job that went well into the offer of one new skill. It is a question of its own because her steps can hold words from a page or a mail, and those must not stand beside the question that makes rules. The offer waits like a change does, with every word of it on the screen. It comes at most once a week, and after a no she keeps still for a month.
+- **Restore.** Restoring an older version creates a new version using its previous content.
+- **External edits.** At startup and before each change, Nyx compares current content with the latest version. Manual edits to memory and `SKILL.md`, changes from older software and initially imported records appear as `found`.
+- **Deletion.** Removed items leave searches, prompts and model-facing tools immediately. Removing a memory includes the superseded records behind it. The owner can restore deleted items for 30 days. Expiry or permanent deletion clears version text, erases the database content and rebuilds Git history without the deleted material. A single version can also be purged. A Git failure triggers a warning and a retry at startup. Original conversations and earlier backups have separate retention.
+- **Skill assets.** Files accompanying a deleted skill stay in the database during the recovery window, outside workspace file access.
+- **Model-initiated rollback.** `memory_history` and `skill_history` expose only model changes since the owner's last edit for automatic rollback. External content in a chat requires confirmation with the affected text shown.
+- **Deduplication.** Nightly cleanup merges exact duplicates only. Only a duplicate written entirely by Nyx can be removed automatically. Age and similarity alone do not qualify an entry.
 
-## How a step gets its yes
+Each skill directory contains a `SKILL.md`. The prompt lists names and descriptions. The model loads instructions when relevant. Changes to an existing skill require approval. After daily review, a separate model request can propose turning a successful longer task into a skill. This separates untrusted tool output from rule generation. The owner sees the full proposal before saving it. Suggestions are limited to once a week, with a one-month pause after rejection.
 
-A tool call passes through `sentinel` before it runs. The rules put it into one of the groups that stand under Settings, Permissions. For "ask", the run stops and is saved. The question goes to the app and as an alert. The chat app where the owner wrote, and Telegram, get a notice with a link; Telegram can answer only where the owner switched that on. The step runs only if what the owner saw is exactly what would run, and only once.
+<a id="how-a-step-gets-its-yes"></a>
 
-Changes on the server itself go one step further. `deploy/vps/server-care/helper.py` runs there as root, with a fixed list of steps and one socket that only her container has. It writes the question itself, and checks a signature over it that only a device of the owner can make. `sentinel` just carries both.
+## Permissions and approvals
 
-**A plugin can't change its words in silence** (`packages/forge/src/mcp-pinning.ts`). What the owner accepted of it is kept with its SHA-256: the name, the description and the arguments of each tool. When the plugin offers something else, she goes on with the old words, the owner gets an alert, and the new ones wait until they are accepted.
+Before tool execution, `sentinel` maps the operation to a category under **Settings → Permissions**. An ask decision suspends the step and records the request. The app receives the approval card and an alert. The originating chat channel and Telegram can receive a link. Only explicitly enabled Telegram reviews can decide eligible actions there. Approval applies to the exact reviewed operation once.
 
-Text from mail, web pages, files and other services is marked as information. A plan that starts from an outside call runs without the owner's memory, files and accounts. Mail that starts a plan is read by a question of its own to a model without tools (`packages/agent/src/mail-reader.ts`). It fills in fixed fields, and only those and the id of the mail reach her. A call from outside isn't read this way: what a service sends has no fixed form, and she has nothing there that it could misuse.
+**Host maintenance.** Configuring `NYX_SERVER_CARE_SOCKET` registers `server_look` and `server_change`. `nyx server-care on` enables the restricted root service in `deploy/vps/server-care/helper.py`. The service verifies the caller's host UID and container cgroup over a Unix socket shared with the app. The owner pairs an approval device through **Settings → Server** using a 15-minute code. The service constructs each request from a fixed list of maintenance actions and verifies a one-time device signature within five minutes. Sentinel transports the request and response. Chat channels can decline only. Device notifications open the authenticated app. This feature provides no arbitrary host shell. See [server care](../deploy/vps/README.md#1a-server-care).
 
-## The chat apps
+**Plugin definitions.** `packages/forge/src/mcp-pinning.ts` stores the accepted name, description and argument schema of each MCP tool with a SHA-256 digest. A changed definition triggers an alert. The accepted definition remains active pending owner approval.
 
-A message from any of the seven apps is brought into one form (`packages/channels/src/chat.ts`), and only then anybody looks at it. Telegram has a bridge of its own, because it can show buttons and answers that grow.
+**External input.** Nyx marks text from mail, websites, files and services as external information. Webhook-triggered plans run without private memory, files or accounts. Mail-triggered plans first use a separate model request without tools (`packages/agent/src/mail-reader.ts`). Only structured fields and the message ID reach the plan. Webhook payloads have no fixed schema and remain subject to the restricted execution context.
 
-- **How they reach her:** she asks Telegram for what is new, and keeps a line open to Discord, Feishu and the owner's OneBot server for QQ (`live-connection.ts`). A lost one comes back by itself, more slowly after each failure. Slack, WhatsApp, Twilio, and Feishu if the owner wants it so, call her under `/webhooks/…`, and each call has to be signed or carry the token that was agreed.
-- **Who gets an answer:** only the accounts on the owner's list (`access.ts`). An empty list lets nobody in, and files are fetched only after the sender was let in.
-- **Rooms:** where others can read, she has none of the owner's memory, files or accounts, can only search and read the web, and remembers nothing from there.
-- **Long answers** go out in pieces that each app takes, with code still readable in each one (`pieces.ts`).
-- **Texts by SMS from strangers,** such as codes, are kept for a week. She can read them and does nothing that they say.
+<a id="the-chat-apps"></a>
 
-## Her workspace
+## Chat channels
 
-On a server her programs run in a container of their own (`deploy/vps/workspace`, `packages/workspace`). What must never leave isn't in there: none of her memory, keys or sign-ins, and no Docker. So she needs no question for what happens inside.
+`packages/channels/src/chat.ts` normalizes messages from seven chat platforms. Telegram has a dedicated bridge for interactive buttons and streaming replies.
 
-- **The door:** the two containers share a folder with two sockets. The app calls through them and is never called. It takes every answer for text from a stranger, limits its size and time, and follows no link in it.
-- **The keeper** (`door/keeper.ts`) is the only program there with rights. It starts the worker as user 10003, installs only Debian packages listed by the server owner in `NYX_WORKSPACE_PACKAGES` (empty by default, shared between plugin users), and stops her programs when they use up the disk or start without end.
-- **The network:** `close-network` closes the way to every private address before anything of hers starts, and then the right to change that is given away for good. `try-network` tries as her user whether it holds. Only then does the app stop asking.
-- **Plugins:** the program of a plugin is somebody else's, so it runs there too, each as a user of its own (20001 through 59999, also used for isolated paid coding tasks, never reassigned) with a folder of its own (`door/programs.ts`). The app speaks with it over a line through the keeper, and the program ends when the app lets go of the line. Its folder isn't in a backup, like all that is installed there. A plugin that needs the owner's own network runs in the app's container when the owner says so (`isBesideHer`), and can then read her memory and keys.
-- **What still asks:** `sentinel` reads each command, and the scripts that it runs, for what hands something to others (`way-out.ts`), and for a copy of the owner's private words on its way out (`private-words.ts`). A program can hide that from it. So a file in the workspace, such as an attachment that she saved, is only as safe as the programs that she runs there.
+- **Transport.** Telegram uses polling. Discord, Feishu and the owner's QQ OneBot server use persistent connections with progressively delayed reconnects (`live-connection.ts`). Slack, WhatsApp, Twilio and optional Feishu callbacks use authenticated `/webhooks/…` requests. The optional Feishu callback requires both verification token and encryption key.
+- **Access.** `access.ts` accepts only explicitly allowed senders. An empty allowlist blocks everyone. Attachment retrieval starts after sender validation.
+- **Shared rooms.** Only web search and page reading are available. Private memory, files and accounts are excluded. Shared messages do not create personal memories.
+- **Delivery.** `pieces.ts` splits long responses at channel-specific limits while preserving code formatting.
+- **SMS.** Texts from unrecognized numbers, including verification codes, are retained for one week. They are treated as data and cannot issue instructions.
 
-`scripts/break-out.py` tries to get out of it in every pull request.
+<a id="her-workspace"></a>
 
-On a Linux computer without that container, `packages/workspace/src/walls` builds walls with Bubblewrap around the same worker. The app plays the keeper itself and speaks with the worker over the same two sockets, so everything above holds there too.
+## Workspace isolation
 
-- **What is there:** the programs of the system, the few files of `/etc` that they need, her folder, a home for what she installs (`programs` beside her memory), and the folders that the owner opened. Everything else isn't forbidden but missing. Keys go to the program that builds the walls through a stream of its own, and stand in no list of programs.
-- **The network** is an empty one. Two addresses on it lead to sockets of the app: a proxy (`net.ts`) that opens the internet and no private address, none of this computer and none of Nyx herself, and the door for keys.
-- **It is tried** at each start (`try-out.ts`). Only then does the app stop asking. A workspace that holds her memory, her program or the owner's whole home gets no walls, because what stands in there runs or counts later outside of them.
-- **Without walls** the groups for commands and files never go above "Ask" (`needsWalls` in `default-policy.ts`), a yes counts for one step only, and no tool opens the place where Nyx keeps her memory and keys.
+On a VPS, `deploy/vps/workspace` and `packages/workspace` run programs in a dedicated container. The app data volume, vault, site credentials and container engine socket stay outside it. Isolation and per-action permissions are separate controls.
 
-## Her way out
+- **Transport.** The app and worker share a directory with two Unix sockets. The app initiates requests, treats responses as untrusted, enforces size and time limits and avoids following links from the worker.
+- **Keeper.** `door/keeper.ts` retains the privileges needed inside the container. It launches the worker as UID 10003, limits runaway processes and disk use, and installs only Debian packages listed by the owner in `NYX_WORKSPACE_PACKAGES`. The allowlist defaults to empty. Installed system packages are shared among workspace users.
+- **Network.** `close-network` blocks private destinations before starting untrusted programs and drops authority to change the rules. `try-network` tests isolation as the worker. The app relies on isolation only after these checks pass.
+- **Plugins.** `door/programs.ts` assigns separate users and directories to plugin programs. UIDs 20001 through 59999 also cover isolated paid coding jobs and are never reassigned. Programs communicate through the keeper and exit on disconnection. Plugin directories and installed programs are excluded from backups. Explicit local-network mode (`isBesideHer` in stored configuration) runs a plugin in the app container, where it could access memory and credentials.
+- **Data leaving the workspace.** Sentinel inspects commands and scripts for actions affecting others (`way-out.ts`) and private information (`private-words.ts`). Inspection cannot reliably detect all behavior inside programs. An attachment copied to the workspace is readable by programs with access to that location.
 
-`sidecars/egress` is a router in Go, about 2,200 lines and without any package. It is off until the owner runs `nyx egress on`. Then `docker-compose.egress.yml` moves the containers of the app, the workspace and the browser into networks that lead nowhere but to it.
+`scripts/break-out.py` checks workspace isolation in CI.
 
-- **Doors:** the router has an address of its own in the network of each container, so it knows who asks without believing anybody. The app has two: one for what the owner set up, which may be a model at home, and a strict one for every address that a model, a page or a mail named.
-- **Rules** (`rules.go`): the first that fits counts, and what none names stays closed. A name for a proxy goes to that proxy as a name, so nobody here asks where it is. Settings that can't be read close everything.
-- **No second way:** `open` in `router.go` is the only place that decides, for lines, plain pages and the looks in between. When a proxy is down, the program gets an error with the reason, and the owner an alert. New rules close the open lines that would go elsewhere now.
-- **The name inside** (`door.go`): the router reads the start of each line. A program that asks for one site and means another, or for a bare number, goes the way of the site that it means, or not at all.
-- **What a door holds back:** a door has 256 lines at once and short headers, so one container can't take the router's memory. A line that nobody reads any more ends after five minutes. A program doesn't reach a proxy itself, by whatever name or number.
-- **The app's side** (`packages/kernel/src/way-out.ts`): `fetch` and WebSockets take the owner's door through the variables that Node reads. `guardedFetch` and mail ask for their lines themselves.
-- **The check** (`scripts/check-way-out.mjs`) runs on GitHub with the real containers. It pulls the plug of the proxy, then of the router, and tries from each container to get past.
+### Local Linux isolation
 
-## Her browser
+Without the workspace container, `packages/workspace/src/walls` uses Bubblewrap around the same worker. The app performs the keeper's role over the same two sockets.
 
-For pages that need more than reading she has a real Chromium. On a server it runs in a container of its own (`deploy/vps/browser`, `packages/browser`), as a user without rights, and Chromium's own walls stand around every page.
+- The mount namespace exposes system programs, required `/etc` files, the workspace directory, a program home under `programs` beside memory and explicitly shared folders. Credentials needed during setup use a dedicated stream to keep them out of process arguments.
+- The separate network namespace exposes two destinations backed by app sockets. A proxy in `net.ts` allows public destinations while excluding private networks, the host and Nyx. A separate endpoint handles keys.
+- Startup checks in `try-out.ts` verify isolation. A workspace containing memory, Nyx itself or the owner's entire home is ineligible because its files can affect execution outside the isolated environment.
+- Without verified isolation, `needsWalls` in `default-policy.ts` limits affected command and file categories to Ask or stricter. An approval covers a single step. The app's data directory remains excluded from file tools. Approved programs can use the privileges of the account running Nyx.
 
-- **The line:** `door/keeper.ts` starts a screen and Chromium there, and passes on what the app says, in the DevTools protocol. It goes through a socket in a folder that only the app shares, and from there through a pipe. Nothing listens at a port, so no page can get at the controls.
-- **How she sees a page:** as text, with a number at everything that can be pressed or filled, also inside frames. She presses with a real mouse and types with real keys. A picture comes only when she asks for one. Each chat has tabs of its own, in windows of their own, and all share the sign-ins. Which chat has which tab stands in the settings, so a chat finds its page again after a restart of Nyx.
-- **What asks:** the tool reads the words on the button. Whether it sends something, opens an account or costs money (`effects.ts`) decides the group under Settings, Permissions. When she says that a step does more, that counts too, and never the other way round. Money is outside of every preset and of "Allow for 30 minutes", and so is every page where one gives an app or a device access to an account. `sentinel` also asks before words from the owner's own data go to a site that they didn't name, also when they come in pieces or from the clipboard. It can tell a copy, and no words that say the same in another way.
-- **What runs is what was asked about.** Steps of one chat run one after the other. Right before each single press the page is read again: another tab, site or button, other words on it or another sum, and the press doesn't happen.
-- **Why she never sees a password:** it lies sealed in the vault, and she knows only for which site there is one. `sign_in` puts it into the page itself, past her, and only with https, on the site that it was saved for, with no frame of another site around it. For any other page the owner has to say yes, with both names in the question. When a page shows a password later, in a field, in its text or in its address, she reads only that one stands there, and gets no picture. That counts for one that the owner typed by hand, too. The six digits of an authenticator app and passwords for new accounts are made in the same way.
-- **At a check for humans** she doesn't try to pass for one. With `hand_over` the run waits, the owner gets the page on their own screen, in its size, and nothing of what they do there is written down. Other chats go on in their own tabs meanwhile. A restart of Nyx keeps the question and the page. Then she goes on.
-- **What sites see** is an honest Chromium on Linux (`door/start.ts`). A made-up identity would contradict itself in a worker or a frame. Language and time zone are given where Chromium reads them, so that headers, pages and workers say the same. WebRTC never sends past a proxy (`deploy/vps/browser/policies.json`).
-- **The network:** the same `close-network` as in her workspace, tried in the same way at every start. From there only the internet can be reached. Chromium asks the container for names and no service of its own. If a wall is missing, the browser stays off.
-- **Files** come and go through the same door, between the browser and her workspace. PDFs are downloaded, because she reads them better there.
-- **The profile** with the sites' own cookies stays in the volume `browser_profile`, through updates too. When Chromium can't read it, it starts with a new one and leaves the old one where it is. It isn't part of a backup, and the saved logins are.
+<a id="her-way-out"></a>
 
-`scripts/check-browser` uses it on pages that are hard for programs, with a real Chrome, and `scripts/check-server.mjs` tries the container.
+## Outbound routing
+
+`sidecars/egress` is a Go router using the standard library. Routing is optional. `nyx egress on` prompts separately for proxy protocol, host, port, credentials and scope. The overlay in `docker-compose.egress.yml` defines separate internal networks for the app, workspace and browser. Rootless Podman uses Netavark bridges. Older Docker deployments require Docker 28 and Compose 2.24.4 or later for routing.
+
+- **Scoped traffic.** The app derives an opaque routing key from the workload type and stable Bot or coding agent ID. `/binding` on the private control socket selects the upstream by name. A profile receives a permanent listener in the range 18100–18999 on its private bridge. Workspace routes also have a matching app listener for metered requests. The router retains the high-water mark on reset, so a volume supports 900 allocations. Listener numbers select routes and do not authenticate untrusted code on the same bridge. No profile can override a block rule. A pending change is recorded before committing so an interrupted update cannot silently enable direct access.
+- **Origin.** The router identifies the source by its network listener. The app has one listener for owner-configured destinations, which may include a local service, and a strict listener for addresses supplied by models, pages or mail.
+- **Policy.** `rules.go` selects the first matching rule. An unmatched request is blocked. A configured catch-all rule usually permits direct access. Unreadable settings block routed traffic. Proxy destinations are resolved by the selected proxy.
+- **Failures.** `open` in `router.go` applies the same routing policy to connections, HTTP requests and follow-up checks. Proxy failure returns an error and alerts the owner. Traffic assigned to the failed proxy remains blocked. New rules close active connections whose routes would change.
+- **Destination checks.** `door.go` compares the requested destination with the name visible at the beginning of the connection. It rejects inconsistent routing and ambiguous names. These checks cannot prove a website's identity on shared infrastructure.
+- **Limits.** Each listener accepts up to 256 concurrent connections with bounded headers. Idle connections close after five minutes. Client programs cannot address the configured proxies directly.
+- **Clients.** `packages/kernel/src/way-out.ts` configures Node proxy variables for `fetch` and WebSockets. `guardedFetch` and mail explicitly request connections. Programs must support proxy settings. Host updates, image builds, certificate issuance and local model services fall outside the routed internet policy.
+- **Storage and testing.** Proxy credentials live in the router volume outside backups. `scripts/check-way-out.mjs` checks routing in real containers under normal conditions, proxy outages and router outages. See [network and proxies](../deploy/vps/README.md#1b-network-and-proxies).
+
+<a id="her-browser"></a>
+
+## Browser isolation
+
+For interactive websites, `packages/browser` controls Chromium. On the VPS it runs as an unprivileged user in `deploy/vps/browser` with its own sandbox, a dedicated network and a seccomp allowlist on supported 64-bit Linux architectures. A low-memory installation can omit Chromium. `nyx browser on` enables the service. **Settings → Browser** opens the live view.
+
+- **Control channel.** `door/keeper.ts` starts the display and Chromium. The Chrome DevTools Protocol travels through a private Unix socket shared with the app and then a pipe. The browser container exposes no debugging port to websites.
+- **Observation.** The model receives a text representation with numbered controls, including controls inside frames. Actions use mouse and keyboard events. Screenshots require explicit requests. Every Bot has a separate Chromium process, X display, clipboard, persistent profile, login index and file staging directory. Tab ownership is also recorded per profile. The old default profile belongs to the main Bot alone. Profile selection uses the server’s task identity, including delegated work. All profiles share one container, UID and network namespace. Owner-authorized files in the workspace remain subject to the normal workspace permissions. A raw single CDP endpoint cannot provide Bot isolation and rejects secondary profiles.
+- **Action classification.** `effects.ts` examines button text for sending, account access and payments. A model declaration can raise the required protection. Payments and account grants require approval regardless of presets or temporary trust. Sentinel checks copies of private text leaving for an unrequested destination, including fragments or clipboard content. This matching cannot reliably recognize paraphrases.
+- **Revalidation.** Actions within a conversation run sequentially. Immediately before a click the browser checks the tab, site, control, text and price again. A mismatch cancels the action.
+- **Credentials.** The vault stores encrypted site credentials. The model can discover availability by site. `sign_in` injects credentials directly into the matching HTTPS page and rejects cross-site framing. A different sign-in domain requires approval identifying both domains. When a known password appears in fields, text or URLs, the browser redacts it and withholds screenshots. Similar handling applies to manually entered passwords, generated credentials and six-digit authenticator codes.
+- **Takeover.** `hand_over` pauses the run for verification or another manual action. The app displays a page sized for the owner's screen. Input during takeover stays out of the conversation. Other chats can continue in their tabs. A server restart preserves the pending request and page for resumption.
+- **Site identity.** `door/start.ts` configures Chromium's actual Linux environment, language and time zone consistently across headers, pages and workers. `deploy/vps/browser/policies.json` restricts WebRTC paths that could bypass the proxy.
+- **Network checks.** The browser uses the workspace's `close-network` protection and startup probes. It uses the container's resolver. A failed isolation check keeps the browser disabled.
+- **Files and persistence.** Browser transfers use the private channel to the workspace. Nyx downloads PDFs for document processing. The `browser_profile` volume preserves cookies across updates. If Chromium cannot open it, a fresh profile starts and the old one remains available. Backups include saved site credentials and exclude the browser profile.
+
+`scripts/check-browser` drives a real Chrome instance through complex pages. `scripts/check-server.mjs` tests the container deployment.
 
 ## Checks
 
-`packages/cli/tests/outside` starts the finished program and uses it only from outside: the web page's API, the chat apps, a stand-in for the AI model, and a restart in the middle. These tests know nothing of how she is built, so they hold any two versions against each other: `NYX_OUTSIDE_BIN` names another build to test, and `NYX_OLD_BIN` an older one for the tests of an update and the way back.
+`packages/cli/tests/outside` exercises the built program through the web API, chat channels, a stand-in model and mid-task restarts. `NYX_OUTSIDE_BIN` selects another build. `NYX_OLD_BIN` supplies the previous build for upgrade and rollback testing.
 
-`.github/workflows/ci.yml` runs type checks, lint, tests, upgrade and rollback checks, mail and browser tests, deployment checks, one-line installation on four systems, and desktop builds for Linux, Windows and macOS. `android.yml` tests the app on virtual phones. `screens.yml` captures phone and desktop views using a test model.
+`.github/workflows/ci.yml` runs type checks, lint, tests, upgrade and rollback checks, mail and browser tests, deployment checks, Podman installer tests and one-line installation checks across four systems. It calls `desktop.yml` for Linux and Windows. The macOS workflow has a narrow exception for a main-branch push changing only release orchestration. `android.yml` tests virtual devices. `screens.yml` captures phone and desktop views with a model stand-in. Browser scenarios cover interrupted speech playback and an approved voice task on a simulated paired computer.
 
-A maintainer starts `release.yml` manually on the current tip of `main`. It checks CI and screenshot results for that commit, checks the Android push workflow when present, and runs fresh desktop and Android builds. The Android jobs test one APK on Android 10, 13, 16 and 17 with disposable keys. A separate runner re-signs its unchanged contents under the `android-release` environment. Android 10–16 use RSA-4096. Android 17 verifies both P-384 and ML-DSA-87 using v3.2, with two rotation proofs from the same RSA certificate. [Publisher keys and verification](../apps/android/README.md#publisher-keys) covers setup and upgrades. The release job uses the root package version to create the tag and publish the verified artifacts.
+A maintainer dispatches `release.yml` manually on the current tip of `main`. It verifies successful CI and screenshot runs for that commit and checks the Android push workflow when present. It starts fresh desktop and Android builds. The `include_macos` input controls macOS testing and publication for that release.
+
+The Android jobs test one APK on Android 10, 13, 16 and 17 with disposable keys. A separate runner re-signs unchanged contents under the `android-release` environment. Android 10–16 use RSA-4096. Android 17 verifies both P-384 and ML-DSA-87 using v3.2, with two rotation proofs from the same RSA certificate. [Publisher keys and verification](../apps/android/README.md#publisher-keys) covers setup and upgrades. The release job uses the root package version to create the tag and publish verified artifacts.

@@ -4,9 +4,8 @@
  * @module @nyx-os/agent/sources
  */
 
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 
 /** Code isn't touched: a list there may well have a place [s1]. */
 const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/
@@ -21,8 +20,7 @@ export class SourceBook {
   private readonly db: DatabaseSync
 
   constructor(dbPath: string = ':memory:') {
-    if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true })
-    this.db = new DatabaseSync(dbPath)
+    this.db = openPrivateDatabase(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000')
     this.db.exec('CREATE TABLE IF NOT EXISTS sources (session_id TEXT NOT NULL, number INTEGER NOT NULL, url TEXT NOT NULL, PRIMARY KEY (session_id, number), UNIQUE (session_id, url))')
   }

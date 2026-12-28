@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="docker"
+MODE=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --mode)
@@ -13,7 +13,7 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     -h|--help)
-      echo "Usage: ./install.sh [--mode docker|systemd]"
+      echo "Usage: ./install.sh [--mode podman|docker|systemd]"
       exit 0
       ;;
     *)
@@ -99,21 +99,39 @@ install_systemd_mode() {
   systemctl enable sovereign.service
   systemctl restart sovereign.service
   echo "Nyx runs on http://127.0.0.1:3080. Logs: journalctl -u sovereign -f"
-  echo "Set her up while she rests:"
+  echo "Set a password in a private terminal:"
   echo "  sudo systemctl stop sovereign"
   echo "  sudo -u sovereign NYX_HOME=/var/lib/sovereign node /opt/sovereign/packages/cli/dist/bin.js setup password"
   echo "  sudo systemctl start sovereign"
 }
 
+if [ -z "$MODE" ]; then
+  if [ -f "$SCRIPT_DIR/.env" ]; then
+    MODE="$(sed -n 's/^NYX_ENGINE=//p' "$SCRIPT_DIR/.env")"
+    MODE="${MODE:-docker}"
+  else
+    MODE=podman
+  fi
+fi
+
 case "$MODE" in
+  podman)
+    # Use the same guided installer and root-owned checkout as the public command.
+    export NYX_ENGINE=podman
+    exec bash "$REPO_ROOT/install.sh"
+    ;;
   docker)
+    if grep -qs '^NYX_ENGINE=podman$' "$SCRIPT_DIR/.env"; then
+      echo "This installation uses Podman. Use nyx update or follow the migration guide." >&2
+      exit 1
+    fi
     install_docker_mode
     ;;
   systemd)
     install_systemd_mode
     ;;
   *)
-    echo "Unsupported --mode '$MODE'. Expected 'docker' or 'systemd'." >&2
+    echo "Unsupported --mode '$MODE'. Expected 'podman', 'docker' or 'systemd'." >&2
     exit 2
     ;;
 esac

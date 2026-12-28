@@ -70,7 +70,7 @@ export const OUTSIDE_SETTING = 'outsideSteps'
 
 /** Which bot and which accounts were tried, without showing either. */
 export const telegramMark = (vault: CredentialsVault): string => createHash('sha256').update(`${vault.resolve('TELEGRAM_BOT_TOKEN') ?? ''} ${vault.resolve('TELEGRAM_ALLOWED_USER_IDS') ?? ''}`).digest('hex').slice(0, 16)
-export const telegramWorks = (bot: string): CheckResult => ({ state: 'works', words: `Write to her at @${bot}. She answers only you.` })
+export const telegramWorks = (bot: string): CheckResult => ({ state: 'works', words: `Message Nyx at @${bot}. Only your account receives replies.` })
 
 /** Without a mailbox of her own, because having one says nothing about the owner's mail. */
 export const ownersAccounts = (book: AccountBook | undefined): AccountView[] => book?.list().filter(item => !item.isHers) ?? []
@@ -99,5 +99,5 @@ export async function tryAccounts(book: AccountBook): Promise<CheckResult> {
     problems.push(...found.problems)
   }
   if (problems.length > 0) return { state: 'broken', words: problems.join(' ').slice(0, 400) }
-  return { state: 'works', words: seen.length === 0 ? 'She can read it.' : `She can read it: ${seen.join(', ')}.` }
+  return { state: 'works', words: seen.length === 0 ? 'Access confirmed.' : `Access confirmed: ${seen.join(', ')}.` }
 }

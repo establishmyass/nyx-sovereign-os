@@ -10,8 +10,8 @@ const states = /** @type {Record<string, string>} */ ({ '': 'Working', done: 'Do
 /** @param {string} sessionId */
 export function chatDetails(sessionId) {
   const body = h('div.stack')
-  const panel = h('dialog.chat-details', { 'aria-label': 'Chat details' },
-    h('header', {}, h('h2', {}, 'Chat details'), iconButton('close', 'Close', () => panel.close())), body)
+  const panel = h('dialog.chat-details', { 'aria-label': 'Usage and memory' },
+    h('header', {}, h('h2', {}, 'Usage and memory'), iconButton('close', 'Close', () => panel.close())), body)
   panel.addEventListener('click', (/** @type {MouseEvent} */ event) => {
     if (event.target === panel && !panel.matches(':hover')) panel.close()
     if (event.target instanceof Element && event.target.closest('a[data-nav]')) panel.close()
@@ -41,5 +41,5 @@ export function chatDetails(sessionId) {
       if (panel.open) body.replaceChildren(h('p.bad', { role: 'alert' }, t(error instanceof Error ? error.message : String(error))), h('button', { type: 'button', onclick: show }, 'Try again'))
     }
   }
-  return { panel, button: iconButton('activity', 'Chat details', show) }
+  return { panel, button: iconButton('activity', 'Usage and memory', show) }
 }

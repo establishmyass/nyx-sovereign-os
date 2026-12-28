@@ -39,6 +39,8 @@ export interface StandinReply {
   readonly chunkSize?: number
   /** Drop the connection after this many chunks, as a network failure would. */
   readonly dropAfterChunks?: number
+  /** Keep the stream open after a partial reply until the client disconnects. */
+  readonly holdAfterChunks?: number
 }
 
 export interface StandinMessage {
@@ -163,6 +165,12 @@ async function streamReply(res: ServerResponse, req: StandinRequest, reply: Stan
       return
     }
     res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, logprobs: null, finish_reason: null }], usage: null })}\n\n`)
+    if (reply.holdAfterChunks === i + 1) {
+      // The client must close this response. Do not send a finish event or race a wall clock.
+      await new Promise<void>(resolve => { res.once('close', resolve) })
+      leftEarly.push({ index, pieces: i + 1 })
+      return
+    }
     if (reply.chunkDelayMs !== undefined) await sleep(reply.chunkDelayMs)
   }
   const promptTokens = Math.ceil(JSON.stringify(req.messages).length / 4)

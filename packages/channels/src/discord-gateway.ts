@@ -13,11 +13,11 @@ const REFUSED_TOKEN = 'Discord doesn\'t know this token. Make a new one under Bo
 /** Discord closes the line for good with these. Signing in again and again would cost her the token: 1000 times a day are allowed. */
 const FINAL: Readonly<Record<number, string>> = {
   4004: REFUSED_TOKEN,
-  4010: 'Discord wants her in several parts, which she can\'t do.',
-  4011: 'Discord wants her in several parts, which she can\'t do.',
-  4012: 'Discord no longer speaks the version that she knows. Update her.',
-  4013: 'Discord doesn\'t know what she wants to hear. Update her.',
-  4014: 'Turn on "Message Content Intent" for her at discord.com/developers, under Bot. Then connect her once more.',
+  4010: 'This Discord bot requires sharding, which is unavailable.',
+  4011: 'This Discord bot requires sharding, which is unavailable.',
+  4012: 'Discord no longer accepts this protocol version. Update Nyx.',
+  4013: 'Discord rejected the requested intents. Update Nyx.',
+  4014: 'Turn on "Message Content Intent" at discord.com/developers under Bot, then reconnect.',
 }
 
 type Fields = Record<string, unknown>
@@ -51,9 +51,9 @@ export class DiscordGateway extends LiveConnection {
     if (this.session !== undefined && this.session.url !== '') return new WebSocket(`${this.session.url}/?v=10&encoding=json`)
     const res = await this.fetchFn(`${DISCORD_API}/gateway/bot`, { headers: { authorization: `Bot ${this.token}` }, signal: AbortSignal.timeout(15_000) })
     if (res.status === 401) throw new ChatProblem(REFUSED_TOKEN, { isFinal: true })
-    if (!res.ok) throw new ChatProblem(`Discord answers with an error right now (${res.status}). She tries again by herself.`)
+    if (!res.ok) throw new ChatProblem(`Discord answers with an error right now (${res.status}). Nyx will retry automatically.`)
     const { url, session_start_limit: limit } = await res.json() as { url: string, session_start_limit?: { remaining?: number, reset_after?: number } }
-    if (this.session === undefined && limit?.remaining === 0) throw new ChatProblem('Discord allows no more sign-ins today. She tries again by herself.', { waitMs: limit.reset_after ?? 3_600_000 })
+    if (this.session === undefined && limit?.remaining === 0) throw new ChatProblem('Discord allows no more sign-ins today. Nyx will retry automatically.', { waitMs: limit.reset_after ?? 3_600_000 })
     return new WebSocket(`${url.replace(/\/+$/, '')}/?v=10&encoding=json`)
   }
 

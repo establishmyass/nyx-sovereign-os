@@ -13,39 +13,39 @@ export function workspacePart(isClosed) {
   /** @param {View} view */
   function show({ kind, problem, root, folders }) {
     if (kind === 'container' && problem === '') {
-      place.replaceChildren(group('Her programs', [row({ title: 'In a container of their own', sub: 'From there they reach the internet, and nothing of yours: no file, no key, not your network and not Nyx herself.' })]))
+      place.replaceChildren(group('Workspace programs', [row({ title: 'In a container of their own', sub: 'From there they reach the internet, and nothing of yours: no file, no key, not your network and not Nyx.' })]))
       return
     }
     if (kind !== 'walls') {
-      place.replaceChildren(group('Her programs', [row({ title: 'Nothing keeps them apart here', sub: h('small', {}, problem) })],
-        { note: 'A program could read your files and her keys. So she asks before each command, and before she looks at or changes anything outside her folder. "Always" doesn\'t count for these two.' }))
+      place.replaceChildren(group('Workspace programs', [row({ title: 'Workspace isolation is off', sub: h('small', {}, problem) })],
+        { note: 'A program could read your files and stored keys. So Nyx asks before each command, and before Nyx looks at or changes anything outside the workspace folder. "Always" doesn\'t count for these two.' }))
       return
     }
     const change = async (/** @type {() => Promise<View>} */ work) => { try { const now = await work(); if (!isClosed()) show(now) } catch (error) { say(error) } }
     const takeAway = (/** @type {Folder} */ { path }) => change(async () => {
-      const isSure = await ask({ title: 'Take this folder away from her?', about: h('p', { dir: 'auto' }, path), action: 'Take it away', danger: true, submit: () => undefined })
+      const isSure = await ask({ title: 'Disconnect this folder?', about: h('p', { dir: 'auto' }, path), action: 'Take it away', danger: true, submit: () => undefined })
       return isSure ? call('/api/workspace/folder/remove', { path }) : { kind, problem, root, folders }
     })
     const add = () => change(async () => {
       /** @type {View | undefined} */
       let now
       await ask({
-        title: 'Let her see a folder', about: 'Her programs can then read everything in it, and they reach the internet. What she runs there now ends.',
+        title: 'Connect a folder', about: 'Nyx programs can then read everything in it, and they reach the internet. What Nyx runs there now ends.',
         fields: [
           h('div', {}, h('label', { for: 'folder-path' }, 'Folder on this computer'), h('input', { id: 'folder-path', name: 'path', type: 'text', required: true, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', placeholder: '/home/you/Documents' })),
-          h('label.check', {}, h('input', { type: 'checkbox', name: 'change' }), h('span', {}, 'She may also change and delete files in it.')),
+          h('label.check', {}, h('input', { type: 'checkbox', name: 'change' }), h('span', {}, 'Nyx may also change and delete files in it.')),
         ],
-        action: 'Let her', submit: async (form) => { now = await call('/api/workspace/folder', { path: String(form.get('path')).trim(), mayChange: form.has('change') }) },
+        action: 'Allow access', submit: async (form) => { now = await call('/api/workspace/folder', { path: String(form.get('path')).trim(), mayChange: form.has('change') }) },
       })
-      if (now !== undefined) toast('She sees it now.')
+      if (now !== undefined) toast('Folder connected.')
       return now ?? { kind, problem, root, folders }
     })
     place.replaceChildren(
-      group('Her programs', [row({ title: 'Behind walls on this computer', sub: problem === '' ? 'They reach the internet, and nothing of yours: no file, no key, not your network and not Nyx herself.' : h('small', {}, problem) }), row({ title: 'Her folder', sub: h('small', { dir: 'auto' }, root) })],
-        { note: 'What lies in her folder is hers to change. If you start something from there yourself, it runs with your own rights.' }),
+      group('Workspace programs', [row({ title: 'Behind walls on this computer', sub: problem === '' ? 'They reach the internet, and nothing of yours: no file, no key, not your network and not Nyx.' : h('small', {}, problem) }), row({ title: 'Workspace folder', sub: h('small', { dir: 'auto' }, root) })],
+        { note: 'What lies in the workspace folder can be changed by Nyx. If you start something from there yourself, it runs with your own rights.' }),
       group('Folders that you let them see', [
         ...folders.map(folder => row({ title: h('span', { dir: 'auto' }, folder.path), sub: folder.mayChange ? 'To read and change' : 'Only to read', onclick: () => takeAway(folder), label: folder.path })),
-        row({ title: 'Let her see a folder', lead: 'plus', onclick: add }),
+        row({ title: 'Connect a folder', lead: 'plus', onclick: add }),
       ]))
   }
   void call('/api/workspace').then((view) => { if (!isClosed()) show(view) }).catch(say)

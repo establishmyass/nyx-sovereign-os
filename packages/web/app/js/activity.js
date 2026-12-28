@@ -113,9 +113,9 @@ export function activitySide() {
       }))),
       ...[...days].map(([day, runs], i) => h('details.day', { open: opened.get(day) ?? i < 2, ontoggle: (/** @type {any} */ event) => { opened.set(day, event.target.open) } },
         h('summary', {}, h('h2', {}, dayName(runs[0].updatedAt)), icon('arrow')), h('div.card', {}, runs.map(runRow)))),
-      days.size === 0 && open.length === 0 && waiting.length === 0 && !data.goals.length && !data.results?.length ? h('div.card', {}, nothing('Nothing yet. What she does for you shows up here, day by day.')) : '',
+      days.size === 0 && open.length === 0 && waiting.length === 0 && !data.goals.length && !data.results?.length ? h('div.card', {}, nothing('No activity yet.')) : '',
       data.spend.heldUsd ? h('p.note.center', {}, isZh() ? `待结算 $${data.spend.heldUsd}` : `$${data.spend.heldUsd} pending`) : '',
-      h('p.note.center', {}, limitUsd > 0 ? `${spent} spent on AI today. She stops at $${limitUsd.toFixed(2)}.` : `${spent} spent on AI today.`),
+      h('p.note.center', {}, limitUsd > 0 ? `${spent} spent on AI today. Nyx stops at $${limitUsd.toFixed(2)}.` : `${spent} spent on AI today.`),
     ].filter(Boolean))
   }
 

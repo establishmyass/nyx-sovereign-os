@@ -5,7 +5,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import type { ReasoningEffort } from '@nyx-os/llm'
 import type { Judged } from './learning.ts'
 import type { WorkKind } from './work.ts'
@@ -72,7 +73,7 @@ export class RunBook {
   private readonly open = new Map<string, string>()
 
   constructor(path: string, now: number = Date.now()) {
-    this.db = new DatabaseSync(path)
+    this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 3000;

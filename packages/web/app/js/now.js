@@ -2,7 +2,7 @@
 
 import { runTitle } from './activity.js'
 import { call } from './api.js'
-import { helperOf, home, loadHome } from './chats.js'
+import { botSession, helperOf, home, loadHome } from './chats.js'
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face } from './face.js'
 import { tellGoal } from './goals.js'
@@ -11,7 +11,7 @@ import { t } from './i18n.js'
 /** @typedef {{ kind: 'goal' | 'helper' | 'plan' | 'chat', id: string, title: string, state: 'works' | 'asks' | 'soon', steps: number, done: number, of: number, chat: string, helper: string }} Work */
 
 /** @type {Record<string, [string, any]>} */
-const KINDS = { goal: ['Goal', 'spark'], helper: ['Helper', 'helpers'], plan: ['Plan', 'clock'], chat: ['Chat', 'chat'] }
+const KINDS = { goal: ['Goal', 'spark'], helper: ['Bot', 'helpers'], plan: ['Plan', 'clock'], chat: ['Chat', 'chat'] }
 const MOST = 5
 
 /** @param {Work} work */
@@ -43,7 +43,7 @@ function row(work) {
       helper === undefined ? h(`span.mark${work.state === 'soon' ? '' : '.busy'}`, {}, icon(isAsking ? 'alert' : image)) : face(36, helper.look),
       h('span.main', {}, h('b.one-line', { dir: 'auto' }, title), h(isAsking ? 'small.waits' : 'small', { dir: 'auto' }, about),
         work.of > 0 ? h('progress', { value: work.done, max: work.of, 'aria-hidden': 'true' }) : '')),
-    work.kind === 'goal' ? iconButton('edit', `Tell her something about "${title}"`, () => { steer().catch(say) }) : '',
+    work.kind === 'goal' ? iconButton('edit', `Tell Nyx something about "${title}"`, () => { steer().catch(say) }) : '',
     iconButton('stop', `Stop "${title}"`, stop))
 }
 
@@ -52,7 +52,7 @@ export function nowStrip() {
   const el = h('div.waits-card.now-strip')
   let shown = ''
   function show() {
-    const all = /** @type {Work[]} */ (home.now ?? [])
+    const all = (home.now ?? []).filter(work => work.kind !== 'chat' || work.chat !== botSession())
     const next = JSON.stringify([all, home.helpers])
     if (next === shown) return
     shown = next

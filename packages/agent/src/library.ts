@@ -7,7 +7,8 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import { csvLine, escapeHtml, finishHtml, markdownToHtml, readCsv, tableHtml, wrapPage } from './page-html.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -114,7 +115,7 @@ export class LibraryStore {
   constructor(options: { readonly artifactsDir: string, readonly dbPath?: string }) {
     this.dir = options.artifactsDir
     mkdirSync(this.dir, { recursive: true })
-    this.db = new DatabaseSync(options.dbPath ?? ':memory:')
+    this.db = openPrivateDatabase(options.dbPath ?? ':memory:')
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
     const isFirst = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'library_shares'").get() === undefined
     this.db.exec(`

@@ -90,7 +90,7 @@ export async function openX11Desktop({ display, tree, apps }) {
     get isOpen() { return x.isOpen },
     async missing() {
       if (!x.canSend || !x.canHear) return 'The screen of this computer lets no program use mouse and keyboard. Start your X server with its XTEST and XInput 2 extensions.'
-      return (await x.numbers(x.root, '_NET_SUPPORTING_WM_CHECK')).length === 0 ? 'She needs a desktop with a window manager, and none runs here.' : ''
+      return (await x.numbers(x.root, '_NET_SUPPORTING_WM_CHECK')).length === 0 ? 'Computer control requires a running window manager.' : ''
     },
     listen: ears => hands.listen(ears),
     async find(apps_) {

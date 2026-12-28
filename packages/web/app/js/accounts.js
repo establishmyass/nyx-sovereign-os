@@ -56,14 +56,14 @@ const WAYS = [
     ],
   },
   {
-    id: 'link', label: 'Calendar link', about: 'Any calendar that gives a private link. She can read it, but not add to it.',
+    id: 'link', label: 'Calendar link', about: 'Any calendar that gives a private link. Nyx can read it, but not add to it.',
     steps: ['Google: calendar settings, "Secret address in iCal format".', 'Outlook: Settings, Calendar, Shared calendars, publish it, then the ICS link.'],
     fields: () => [field('Name', { name: 'label', placeholder: 'Work' }), field('Link', { name: 'link', type: 'url', required: true })],
   },
 ]
 
 /** @param {string} [name] */
-const herName = name => field('Her name on mails', { name: 'name', placeholder: name })
+const herName = name => field('Sender name', { name: 'name', placeholder: name })
 const TERMS = 'The account is yours, so you read its terms and agree to them.'
 
 /** Providers for a mailbox of her own. Prices and terms were looked up on December 25, 2026. The guide has the sources. @type {Way[]} */
@@ -72,33 +72,33 @@ const HER_WAYS = [
     id: 'agentmail', label: 'AgentMail', about: 'The easiest one, made for AI assistants. Free for up to 100 mails a day.',
     steps: [
       h('span', {}, 'Make an account at ', link('https://console.agentmail.to', 'AgentMail'), '. It needs no card.'), TERMS,
-      'Under Inboxes, make an inbox. That is her address.', 'Under API Keys, make a key without restrictions. It is her password here.',
+      'Under Inboxes, make an inbox. That is the server address.', 'Under API Keys, make a key without restrictions. It is the password here.',
     ],
-    fields: name => [field('Her mail address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@agentmail.to' }), field('API key', PASSWORD), herName(name)],
+    fields: name => [field('Email address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@agentmail.to' }), field('API key', PASSWORD), herName(name)],
   },
   {
     id: 'purelymail', label: 'Purelymail', about: 'An ordinary mailbox, also with a domain of your own. $10 a year.',
     steps: [
       h('span', {}, 'Make an account at ', link('https://purelymail.com', 'Purelymail'), '.'), TERMS,
-      'Under Users, make a user for her, such as nyx@purelymail.com.', 'Write that address and its password here. With two-factor sign-in it needs an app password.',
+      'Under Users, make a user for Nyx, such as nyx@purelymail.com.', 'Write that address and its password here. With two-factor sign-in it needs an app password.',
     ],
-    fields: name => [field('Her mail address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@purelymail.com' }), field('Password', PASSWORD), herName(name)],
+    fields: name => [field('Email address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@purelymail.com' }), field('Password', PASSWORD), herName(name)],
   },
   {
     id: 'gmail', label: 'A second Gmail account', about: 'Free, and every website knows it. Google may want a phone number.',
     steps: [
-      h('span', {}, 'Make a new account for her at ', link('https://accounts.google.com/signup', 'Google'), '.'), TERMS, 'Turn on 2-Step Verification there.',
+      h('span', {}, 'Make a new account for Nyx at ', link('https://accounts.google.com/signup', 'Google'), '.'), TERMS, 'Turn on 2-Step Verification there.',
       h('span', {}, 'Make an app password at ', link('https://myaccount.google.com/apppasswords', 'Google'), '. The normal password doesn\'t work here.'),
     ],
-    fields: name => [field('Her mail address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@gmail.com' }), field('App password', PASSWORD), herName(name)],
+    fields: name => [field('Email address', { name: 'address', type: 'email', required: true, placeholder: 'nyx@gmail.com' }), field('App password', PASSWORD), herName(name)],
   },
   {
     id: 'other', label: 'Another provider', about: 'Any mailbox with IMAP, if its terms allow mail that a program writes. Those of Fastmail, Migadu and Zoho don\'t.',
     fields: name => [
-      field('Her mail address', { name: 'address', type: 'email', required: true }), field('Password', PASSWORD), herName(name),
+      field('Email address', { name: 'address', type: 'email', required: true }), field('Password', PASSWORD), herName(name),
       h('details', {}, h('summary', {}, 'Servers'), h('p', {}, 'Your provider\'s help pages name them. Empty means imap. and smtp. before the domain.'),
         field('Mail in (IMAP)', { name: 'imapHost', placeholder: 'imap.example.com' }), field('Mail out (SMTP)', { name: 'smtpHost', placeholder: 'smtp.example.com' }),
-        field('User name', { name: 'user', placeholder: 'Her mail address' })),
+        field('User name', { name: 'user', placeholder: 'Email address' })),
     ],
   },
 ]
@@ -167,16 +167,16 @@ export function accountsGroup({ accounts }, refresh) {
   return group('Mail and calendar', [
     ...own.map((/** @type {any} */ account) => accountRow(account,
       account.hasMail ? account.canAddEvents ? 'Mail and calendar' : account.hasCalendar ? 'Mail and calendar, only reading' : 'Mail' : account.canAddEvents ? 'Calendar' : 'Calendar, only reading',
-      'She forgets the password. Your mail and events stay where they are.', refresh)),
+      'Nyx forgets the password. Your mail and events stay where they are.', refresh)),
     row({ title: own.length === 0 ? 'Connect an account' : 'Another account', sub: own.length === 0 ? 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others' : '', lead: 'plus', onclick: add }),
-  ], { note: 'She reads them only when it helps you. She sends nothing without your yes, unless you allow it. What she reads goes to your AI model.', id: 'accounts' })
+  ], { note: 'Nyx reads them only when it helps you. Nyx sends nothing without your yes, unless you allow it. What Nyx reads goes to your AI model.', id: 'accounts' })
 }
 
 const withoutAccount = () => ask({
   title: 'Without a new account',
   about: h('div.stack', {},
-    h('p', {}, 'With Gmail and many others, whatever you write after a plus sign still reaches you. So she can sign up with you+nyx@gmail.com, and find the code in your mailbox when it is connected above.'),
-    h('p', {}, 'She can\'t write to people as herself that way, and some websites refuse a plus sign.')),
+    h('p', {}, 'With Gmail and many others, whatever you write after a plus sign still reaches you. So Nyx can sign up with you+nyx@gmail.com, and find the code in your mailbox when it is connected above.'),
+    h('p', {}, 'Nyx can\'t write to people from the dedicated account that way, and some websites refuse a plus sign.')),
   action: 'Close', cancel: null, submit: () => undefined,
 })
 
@@ -184,13 +184,13 @@ const withoutAccount = () => ask({
 export function herMailboxGroup({ accounts, persona }, refresh) {
   const hers = accounts.filter((/** @type {any} */ account) => account.isHers)
   const give = () => chooseFrom({
-    title: 'Give her a mailbox of her own',
-    about: 'Then she can sign up to websites, get the codes that they send, and write to people as herself. She writes under her own name, and tells somebody new that she is your AI assistant. Your own mail stays apart from it.',
+    title: 'Add a dedicated mailbox',
+    about: 'Then Nyx can sign up to websites, get the codes that they send, and write to people from the dedicated account. Nyx writes under the dedicated name, and tells somebody new that Nyx is your AI assistant. Your own mail stays apart from it.',
     options: [...HER_WAYS.map((/** @type {Way} */ way) => /** @type {any} */ (['mail', way.label, () => connect(way, refresh, persona.agentName), { sub: way.about }])),
       ['plus', 'Without a new account', withoutAccount, { sub: 'Only for signing up. Free, with your own address.' }]],
   })
-  return group('Her own mailbox', hers.length === 0
-    ? [row({ title: 'Give her a mailbox of her own', sub: 'To sign up to websites, get codes and write as herself', lead: 'plus', onclick: give })]
-    : hers.map((/** @type {any} */ account) => accountRow(account, 'She writes from here under her own name', 'She forgets the password. The mailbox stays at its provider until you close it there.', refresh)),
+  return group('Dedicated mailbox', hers.length === 0
+    ? [row({ title: 'Add a dedicated mailbox', sub: 'Sign up for services and receive verification codes', lead: 'plus', onclick: give })]
+    : hers.map((/** @type {any} */ account) => accountRow(account, 'Outgoing mail uses this address', 'Nyx forgets the password. The mailbox stays at its provider until you close it there.', refresh)),
   { note: hers.length === 0 ? '' : 'Your choice about sending mail counts here too. You find it under Settings, Permissions.', id: 'her-mailbox' })
 }

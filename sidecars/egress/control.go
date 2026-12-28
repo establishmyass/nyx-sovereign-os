@@ -29,21 +29,23 @@ type shownProxy struct {
 }
 
 type status struct {
-	Ready   bool                `json:"ready"`
-	Problem string              `json:"problem,omitempty"`
-	Doors   []string            `json:"doors"`
-	Presets map[string][]string `json:"presets"`
-	Proxies []shownProxy        `json:"proxies"`
-	Rules   []Rule              `json:"rules"`
-	Open    int                 `json:"open"`
-	Refused int                 `json:"refused"`
-	Last    []refusedOne        `json:"last"`
+	Ready    bool                `json:"ready"`
+	Problem  string              `json:"problem,omitempty"`
+	Doors    []string            `json:"doors"`
+	Presets  map[string][]string `json:"presets"`
+	Proxies  []shownProxy        `json:"proxies"`
+	Rules    []Rule              `json:"rules"`
+	Bindings []binding           `json:"bindings"`
+	Open     int                 `json:"open"`
+	Refused  int                 `json:"refused"`
+	Last     []refusedOne        `json:"last"`
 }
 
 func (r *router) status() status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := status{Ready: r.problem == nil, Doors: r.doors, Presets: presets, Proxies: []shownProxy{}, Rules: []Rule{}, Open: len(r.tunnels), Refused: r.refused, Last: append([]refusedOne{}, r.last...)}
+	now.Bindings = []binding{}
 	if r.problem != nil {
 		now.Problem = r.problem.Error()
 		return now
@@ -57,6 +59,7 @@ func (r *router) status() status {
 		now.Proxies = append(now.Proxies, shown)
 	}
 	now.Rules = append(now.Rules, r.settings.Rules...)
+	now.Bindings = append(now.Bindings, r.settings.Bindings...)
 	return now
 }
 
@@ -128,11 +131,39 @@ func (r *router) control() http.Handler {
 		reply(answer, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	}
 	routes.HandleFunc("GET /status", func(answer http.ResponseWriter, _ *http.Request) { reply(answer, http.StatusOK, r.status()) })
+	routes.HandleFunc("GET /binding", func(answer http.ResponseWriter, ask *http.Request) {
+		query, err := url.ParseQuery(ask.URL.RawQuery)
+		if err != nil || len(query) != 2 || len(query["door"]) != 1 || len(query["profile"]) != 1 {
+			fail(answer, badBinding)
+			return
+		}
+		view, err := r.binding(query.Get("door"), query.Get("profile"))
+		if err != nil {
+			fail(answer, err)
+			return
+		}
+		reply(answer, http.StatusOK, view)
+	})
+	routes.HandleFunc("PUT /binding", func(answer http.ResponseWriter, ask *http.Request) {
+		var wanted wantedBinding
+		reader := json.NewDecoder(http.MaxBytesReader(answer, ask.Body, 16<<10))
+		reader.DisallowUnknownFields()
+		if reader.Decode(&wanted) != nil || reader.Decode(new(any)) != io.EOF {
+			fail(answer, badBinding)
+			return
+		}
+		view, err := r.bind(wanted)
+		if err != nil {
+			fail(answer, err)
+			return
+		}
+		reply(answer, http.StatusOK, view)
+	})
 	routes.HandleFunc("PUT /settings", func(answer http.ResponseWriter, ask *http.Request) {
 		var wanted wantedSettings
 		reader := json.NewDecoder(http.MaxBytesReader(answer, ask.Body, 1<<20))
 		reader.DisallowUnknownFields()
-		if reader.Decode(&wanted) != nil {
+		if reader.Decode(&wanted) != nil || reader.Decode(new(any)) != io.EOF {
 			fail(answer, errors.New("these settings can't be read"))
 			return
 		}

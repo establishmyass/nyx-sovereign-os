@@ -117,7 +117,7 @@ export class AbilityRegistry {
 /** Say what a package brings. Where nobody keeps a list, such as in a test, that changes nothing. */
 export const offerAbility = (kernel: NyxKernel, ability: Ability): Disposer => kernel.get<AbilityRegistry>('abilities')?.add(ability) ?? (() => undefined)
 
-export const HOW_TO_SWITCH = 'The owner can switch it on in the app under Settings, What she can do.'
+export const HOW_TO_SWITCH = 'The owner can switch it on in the app under Settings, Capabilities.'
 
 /** The order of the makers in a slot that the owner chose. */
 export function readSlotOrder(settings: SettingsStore | undefined, slotId: string): readonly string[] {

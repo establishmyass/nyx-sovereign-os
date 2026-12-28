@@ -136,7 +136,7 @@ describe('what Nyx asks about first', () => {
     expect(await run('bash_exec', { command: 'make deploy' })).toBe(false)
     expect(await run('bash_exec', { command: 'make deploy' })).toBe(true)
     expect(asked[0]?.detail).toContain('make deploy')
-    expect(asked[0]?.reason).toBe('She wants to run a command on the server.')
+    expect(asked[0]?.reason).toBe('Nyx wants to run a command on the server.')
   })
   it('asks about a step that needs a yes of its own, whatever the owner allowed', async () => {
     await boot(buildPolicyRules({ tools: 'allow' }))

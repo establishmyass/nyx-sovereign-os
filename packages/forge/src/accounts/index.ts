@@ -60,7 +60,7 @@ interface Account {
   /** A calendar that is only a link. The link is a secret, so it lies in the vault. */
   readonly isLink?: boolean
   readonly microsoftClient?: string
-  /** Her own mailbox, and not one of the owner's. */
+  /** Dedicated mailbox, and not one of the owner's. */
   readonly isHers?: boolean
 }
 
@@ -213,7 +213,7 @@ export class AccountBook {
     const account: Account = {
       id,
       provider: provider.id,
-      label: input.label?.trim().slice(0, 60) || (input.isHers === true ? 'Her own mailbox' : provider.label),
+      label: input.label?.trim().slice(0, 60) || (input.isHers === true ? 'Dedicated mailbox' : provider.label),
       name: input.name?.trim().slice(0, 80) ?? '',
       address: address.address,
       user: input.user?.trim() || address.address,
@@ -242,7 +242,7 @@ export class AccountBook {
   /** One address can't be hers and the owner's. */
   private checkWhose({ address, isHers = false }: Account): void {
     const known = this.all().find(item => address !== '' && item.address.toLowerCase() === address.toLowerCase())
-    if (known !== undefined && (known.isHers === true) !== isHers) throw new Error(isHers ? 'This is your own mailbox. Give her an address of her own.' : 'This is her own mailbox. Disconnect it there first.')
+    if (known !== undefined && (known.isHers === true) !== isHers) throw new Error(isHers ? 'This is your own mailbox. Use a separate address for Nyx.' : 'This is the dedicated mailbox. Disconnect it there first.')
   }
 
   private keep(account: Account, secret: string): AccountView {
@@ -281,7 +281,7 @@ export class AccountBook {
     const said = await this.askMicrosoft('devicecode', { client_id: client, scope: MICROSOFT_SCOPE })
     if (typeof said.device_code !== 'string' || typeof said.user_code !== 'string') throw new Error(`Microsoft said no. ${String(said.error_description ?? said.error ?? '').split(/[\r\n]/)[0]?.slice(0, 200) ?? ''}`)
     const url = String(said.verification_uri ?? '')
-    if (!/^https:\/\/(?:[\w-]+\.)*microsoft(?:online)?\.com\//.test(url)) throw new Error('Microsoft answered in a way that she doesn\'t know.')
+    if (!/^https:\/\/(?:[\w-]+\.)*microsoft(?:online)?\.com\//.test(url)) throw new Error('Unexpected response from Microsoft.')
     const id = randomUUID().slice(0, 8)
     this.signIns.set(id, { client, address: address.address, name: input.name?.trim() ?? '', device: said.device_code, until: Date.now() + Number(said.expires_in ?? 900) * 1000 })
     return { id, code: said.user_code, url }
@@ -729,7 +729,7 @@ export class AccountBook {
       .filter(item => item.canWrite).map(item => ({ account: account.id, url: item.url, name: item.name }))))).flat()
     const wanted = name?.trim().toLowerCase()
     const found = wanted ? all.find(item => item.name.toLowerCase() === wanted) : all[0]
-    if (found === undefined) throw new Error(`There is no calendar "${name ?? ''}" that she can write to. There are: ${all.map(item => item.name).join(', ')}.`)
+    if (found === undefined) throw new Error(`There is no calendar "${name ?? ''}" that allows writing. There are: ${all.map(item => item.name).join(', ')}.`)
     return found
   }
 

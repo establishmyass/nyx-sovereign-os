@@ -61,19 +61,21 @@ public final class ConnectActivity extends Activity {
             int wrong = Server.check(server);
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                connect.setEnabled(true);
-                connect.setText(R.string.connect_button);
                 if (wrong != 0) {
+                    connect.setEnabled(true);
+                    connect.setText(R.string.connect_button);
                     say(wrong);
                     return;
                 }
                 Prefs prefs = new Prefs(this);
-                if (!prefs.server().equals(server)) {
-                    SettingsActivity.forgetServer(this);
+                Runnable enter = () -> {
+                    if (isDestroyed() || isFinishing()) return;
                     prefs.setServer(server);
-                }
-                startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
-                finish();
+                    startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                    finish();
+                };
+                if (prefs.server().equals(server)) enter.run();
+                else SettingsActivity.forgetServer(this, enter);
             });
         }).start();
     }

@@ -27,7 +27,11 @@ export interface OwnToolsContext {
   readonly helpers: Helpers
   readonly live: LiveRuns
   readonly browser: HerBrowser
+  readonly browserFor: (id: string) => HerBrowser
+  readonly bindBrowser: (id: string, via: string) => Promise<void>
+  readonly wasOwnersSite: (host: string, path: string) => boolean
   readonly startPlan: (id: string) => boolean
+  readonly deleteHelper: (id: string) => boolean
   readonly saveHelper: (input: UpsertTeammateInput) => TeammateRecord
   readonly shareSecret: () => string
   readonly addressForOthers: () => string | undefined
@@ -58,12 +62,30 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
     }),
     ...(socketPath === '' ? [] : serverCare),
     createBrowserTool(ctx.browser, {
+      browserFor: ctx.browserFor,
+      wasOwnersSite: ctx.wasOwnersSite,
+      bindProxy: async (id, via, call) => {
+        const sentinel = parts.sentinel
+        if (!sentinel) throw new Error('A proxy change needs an owner confirmation.')
+        const name = id === '' ? 'Nyx' : parts.teammates.get(id)?.name
+        if (!name) throw new Error('Unknown Bot.')
+        const status = await sentinel.askOwner({
+          sessionId: call.sessionId, toolName: 'browser:network:once',
+          reason: `Use the saved proxy "${via}" for the browser of ${name}?`,
+          detail: 'This closes its open windows. The proxy operator can see connection destinations. No other Bot changes.',
+          ...(call.runId && call.callId ? { runId: call.runId, callId: call.callId, durable: call.durable === true } : {}),
+        }, call.signal)
+        if (status !== 'approved') return 'No change. The owner did not approve that browser route.'
+        call.signal?.throwIfAborted()
+        await ctx.bindBrowser(id, via)
+        return `The browser of ${name} will use ${via} the next time it opens. Other routes are unchanged.`
+      },
       handOver: async ({ url, reason, sessionId, runId, callId, durable, signal }) => {
         if (parts.sentinel === undefined) throw new Error('Nobody can be asked here.')
         return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000, ...(runId === undefined || callId === undefined ? {} : { runId, callId, durable: durable === true }) }, signal) === 'approved'
       },
     }),
-    ...createHelperTools(parts, ctx.helpers, (...about) => ctx.live.steer(...about), ctx.saveHelper),
+    ...createHelperTools(parts, ctx.helpers, (...about) => ctx.live.steer(...about), ctx.saveHelper, ctx.deleteHelper),
     ...createSkillTools(parts.skills),
     ...createFindTools(parts, registry, absent),
     createContextTool(parts),
@@ -82,7 +104,7 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
 function learningTool(parts: AgentParts): NyxTool {
   const { store } = parts
   return createLearningTool({
-    learned: () => { const { memory } = parts; if (memory === undefined) throw new Error('Her memory is not there.'); return memory.learned },
+    learned: () => { const { memory } = parts; if (memory === undefined) throw new Error('Memory is unavailable.'); return memory.learned },
     wordsOf: sessionId => store.getSession(sessionId)?.audience === 'private' && !MACHINE_CHATS.test(sessionId)
       ? store.listMessages(sessionId, 200).filter(message => message.role === 'user' && !message.content.startsWith(PLAN_START)).map(message => ownWords(message.content))
       : [],

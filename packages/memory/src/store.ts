@@ -5,10 +5,8 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { NyxError, VersionLog, brandString, leaveNothing, type Change, type Gone } from '@nyx-os/kernel'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { NyxError, VersionLog, brandString, leaveNothing, openPrivateDatabase, protectSearch, type Change, type Gone } from '@nyx-os/kernel'
 import {
   cosineSimilarity,
   deserializeAnyEmbedding,
@@ -95,6 +93,9 @@ const SEMANTIC_THRESHOLD = 0.18
 const MOST_COMPARED = 5000
 
 type SqlRow = Record<string, SQLOutputValue>
+
+// Don't copy multi-kilobyte vectors into JS for lists, version history or file handling.
+const RECORD = 'id, key, category, content, tags, importance, pinned, source, trust_tier, superseded_by, scope, created_at, updated_at, access_count'
 
 function asString(value: SQLOutputValue | undefined, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
@@ -308,19 +309,18 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
    */
   constructor(dbPath: string, maxContentBytes: number, { folder, git, titleSetting }: MemoryStoreOptions = {}) {
     this.maxContentBytes = maxContentBytes
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
+    this.db = openPrivateDatabase(dbPath)
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON')
+      this.initializeSchema()
+      this.keepSearchClean()
+    } catch (error) {
+      this.db.close()
+      throw error
     }
-    this.db = new DatabaseSync(dbPath)
-    if (dbPath !== ':memory:') {
-      chmodSync(dbPath, 0o600)
-    }
-    this.db.exec('PRAGMA busy_timeout = 3000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON')
-    this.initializeSchema()
-    this.keepSearchClean()
     this.files = new MemoryFiles(this.db, folder)
     this.versions = new VersionLog(this.db, 'memory')
-    this.versions.catchUp(() => new Map((this.db.prepare('SELECT * FROM memories').all() as SqlRow[]).map(row => [asString(row.id), stateOf(row) as MemoryState])))
+    this.versions.catchUp(() => new Map((this.db.prepare(`SELECT ${RECORD} FROM memories`).all() as SqlRow[]).map(row => [asString(row.id), stateOf(row) as MemoryState])))
     this.files.add(this)
     this.learned = new LearnedStore(this.db, this.files, assertCleanSecret)
     this.promises = new PromiseStore(this.db, this.files, assertCleanSecret)
@@ -342,9 +342,14 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   /** From now on this service reads every memory, and every search. Undefined turns it off, and nothing of its work stays. */
   useMeaning(service: MeaningService | undefined): void {
     this.meaning = service
-    if (service !== undefined && this.files.note('meaning') === service.name) return
-    this.db.exec('UPDATE memories SET dense_embedding = NULL WHERE dense_embedding IS NOT NULL')
-    this.files.setNote('meaning', service?.name ?? '')
+    const previous = this.files.note('meaning')
+    if (service !== undefined && previous === service.name) return
+    const erased = this.files.at(() => {
+      const { changes } = this.db.prepare('UPDATE memories SET dense_embedding = NULL WHERE dense_embedding IS NOT NULL').run()
+      if (previous !== (service?.name ?? '')) this.files.setNote('meaning', service?.name ?? '')
+      return Number(changes) > 0 || Boolean(previous)
+    })
+    if (erased) leaveNothing(this.db)
   }
 
   /** Let the service read what it hasn't read yet. It ends when the service doesn't answer, and goes on the next time. */
@@ -352,10 +357,11 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     const service = this.meaning
     if (service === undefined || this.closed) return
     for (const { id } of this.db.prepare('SELECT id FROM memories WHERE dense_embedding IS NULL AND superseded_by IS NULL ORDER BY updated_at DESC').all() as SqlRow[]) {
-      const row = this.meaning === service && !this.closed ? this.row(asString(id)) : undefined
+      if (this.meaning !== service || this.closed) return
+      const row = this.row(asString(id))
       if (row === undefined || row.dense_embedding !== null) continue
       // One that is too long for a small model doesn't keep the others from being read.
-      if (!await this.readMeaning(rowToMemory(row)) && !await doesAnswer(service)) return
+      if (!await this.readMeaning(rowToMemory(row)) && (this.meaning !== service || this.closed || !await doesAnswer(service))) return
     }
   }
 
@@ -428,6 +434,10 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     `)
     this.ensureEmbeddingColumn()
     this.ensureTrustAndSupersedeColumns()
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS memories_recent ON memories(updated_at) WHERE superseded_by IS NULL;
+      CREATE INDEX IF NOT EXISTS memories_replaced ON memories(superseded_by) WHERE superseded_by IS NOT NULL;
+    `)
   }
 
   private ensureEmbeddingColumn(): void {
@@ -455,8 +465,12 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
 
   /** Words that go leave the index of the search too, and not only the list of what it finds. */
   private keepSearchClean(): void {
-    const isOn = this.db.prepare("SELECT v FROM memories_fts_config WHERE k = 'secure-delete'").get() as SqlRow | undefined
-    if (isOn?.v !== 1) this.db.exec("INSERT INTO memories_fts (memories_fts, rank) VALUES ('secure-delete', 1)")
+    protectSearch(this.db, 'memories_fts', () => {
+      const add = this.db.prepare('INSERT INTO memories_fts (id, key, category, content, tags) VALUES (?, ?, ?, ?, ?)')
+      for (const row of this.db.prepare('SELECT id, key, scope, category, content, tags FROM memories WHERE superseded_by IS NULL').iterate()) {
+        add.run(asString(row.id), keyOf(row), asString(row.category), asString(row.content), parseTags(asString(row.tags)).join(' '))
+      }
+    })
   }
 
   private ensureOpen(): void {
@@ -587,8 +601,10 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
       this.files.notice(id)
       const now = Date.now()
       const before = this.row(id)
+      // FTS5 cannot seek on an UNINDEXED column. Avoid a full scan on each
+      // insertion (and every row during a rebuild) when no old entry exists.
+      if (before?.superseded_by === null) this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
       if (state === undefined) {
-        this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
         this.db.prepare('DELETE FROM memories WHERE id = ?').run(id)
       } else {
         const { key, category, content, tags, importance, pinned, source, trustTier, supersededBy, scope = 'shared' } = state
@@ -607,7 +623,6 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
 
   /** What the search reads about one memory. All of it can be made again from the memory itself. */
   private index(id: string, { key, category, content, tags, supersededBy }: MemoryState, isSame = false): void {
-    this.db.prepare('DELETE FROM memories_fts WHERE id = ?').run(id)
     const tagsText = tags.join(' ')
     // What the service for meaning made of the same words stays, because it would have to read all of them again.
     this.db.prepare(`UPDATE memories SET embedding = ?${isSame ? '' : ', dense_embedding = NULL'} WHERE id = ?`).run(serializeEmbedding(embedText(`${key} ${category} ${content} ${tagsText}`)), id)
@@ -837,8 +852,8 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
       }
       const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : ''
       const scanRows = this.db.prepare(
-        `SELECT * FROM memories ${where} ORDER BY updated_at DESC LIMIT ${MOST_COMPARED}`,
-      ).all(...params) as SqlRow[]
+        `SELECT ${RECORD}, embedding${denseQueryVec === undefined ? '' : ', dense_embedding'} FROM memories ${where} ORDER BY updated_at DESC LIMIT ${MOST_COMPARED}`,
+      ).iterate(...params)
       for (const row of scanRows) {
         const record = rowToMemory(row)
         if (TRUST_RANK[record.trustTier] < minTrustRank) continue
@@ -1019,15 +1034,17 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
 
   /** Nothing of its text stays, in no version, in no file of the history, and nothing of its older words. */
   forgetForGood(id: string): void {
-    if (this.row(id) !== undefined) throw new MemoryValidationError('Delete it first.')
-    this.files.at(() => { for (const one of [...this.goneWith(id).map(item => item.id), id]) { this.versions.empty(one); this.wipe(one) } })
+    this.files.at(() => {
+      if (this.row(id) !== undefined) throw new MemoryValidationError('Delete it first.')
+      for (const one of [...this.goneWith(id).map(item => item.id), id]) { this.versions.empty(one); this.wipe(one) }
+    })
     this.finishWipe()
   }
 
   /** Nothing of the text of one earlier version stays. What counts now stays. */
   forgetVersion(id: string, n: number): void {
-    const { content } = this.versions.need(id, n)
     this.files.at(() => {
+      const { content } = this.versions.need(id, n)
       const next = asString(this.row(id)?.superseded_by)
       if (next === '') { this.versions.emptySome(id, state => state.content === content); this.wipe(id, content); return }
       // Another one took its place, so all of it can go. What it had replaced itself is that one's now.
@@ -1041,15 +1058,17 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
 
   /** The same for a promise, a relation or a thing that was deleted. */
   forgetOther(shelf: PromiseStore | RelationStore | ThingStore, id: string): void {
-    shelf.forgetForGood(id)
-    this.relations.dropNames()
-    this.wipe(id)
+    this.files.at(() => {
+      shelf.forgetForGood(id)
+      this.relations.dropNames()
+      this.wipe(id)
+    })
     this.finishWipe()
   }
 
   /** The same for one earlier version of a rule. */
   forgetRule(id: string, n: number): void {
-    this.wipe(id, this.learned.forgetVersion(id, n))
+    this.files.at(() => { this.wipe(id, this.learned.forgetVersion(id, n)) })
     this.finishWipe()
   }
 
@@ -1059,8 +1078,8 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   }
 
   private finishWipe(): void {
+    this.history?.wipe()
     leaveNothing(this.db)
-    if (this.wiped() !== undefined) this.history?.wipe()
   }
 
   private wiped(): { has(text: string): boolean, done(): void } | undefined {
@@ -1076,7 +1095,13 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
         if (shelf !== undefined && now !== undefined && fingerprint(shelf.page(now.state).text) === fingerprint(text)) return false
         return wanted.has(`wipe ${id} ${fingerprint(text)}`)
       },
-      done: () => { for (const note of notes) this.db.prepare('DELETE FROM memory_notes WHERE name = ?').run(note) },
+      done: () => {
+        this.files.at(() => {
+          const drop = this.db.prepare('DELETE FROM memory_notes WHERE name = ?')
+          for (const note of notes) drop.run(note)
+        })
+        leaveNothing(this.db)
+      },
     }
   }
 
@@ -1090,20 +1115,20 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
   listPinned(bot?: string): MemoryRecord[] {
     this.ensureOpen()
     const seen = seenBy(bot)
-    return (this.db.prepare(`SELECT * FROM memories WHERE pinned = 1 AND superseded_by IS NULL AND ${seen.sql} ORDER BY importance DESC, updated_at DESC`).all(...seen.params) as SqlRow[]).map(rowToMemory)
+    return (this.db.prepare(`SELECT ${RECORD} FROM memories WHERE pinned = 1 AND superseded_by IS NULL AND ${seen.sql} ORDER BY importance DESC, updated_at DESC`).all(...seen.params) as SqlRow[]).map(rowToMemory)
   }
 
   /** The newest, for the owner. One that was replaced by a newer one is left out. */
   listRecent(limit: number = 50): MemoryRecord[] {
     this.ensureOpen()
-    return (this.db.prepare('SELECT * FROM memories WHERE superseded_by IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?').all(Math.max(1, Math.min(100, Math.trunc(limit)))) as SqlRow[]).map(rowToMemory)
+    return (this.db.prepare(`SELECT ${RECORD} FROM memories WHERE superseded_by IS NULL ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(Math.max(1, Math.min(100, Math.trunc(limit)))) as SqlRow[]).map(rowToMemory)
   }
 
   /** What isn't always in mind, newest first, without anything that came from outside. */
   listQuiet(bot?: string, limit: number = 3000): MemoryRecord[] {
     this.ensureOpen()
     const seen = seenBy(bot)
-    return (this.db.prepare(`SELECT * FROM memories WHERE superseded_by IS NULL AND pinned = 0 AND trust_tier <> 'external-untrusted' AND ${seen.sql} ORDER BY updated_at DESC LIMIT ?`).all(...seen.params, limit) as SqlRow[]).map(rowToMemory)
+    return (this.db.prepare(`SELECT ${RECORD} FROM memories WHERE superseded_by IS NULL AND pinned = 0 AND trust_tier <> 'external-untrusted' AND ${seen.sql} ORDER BY updated_at DESC LIMIT ?`).all(...seen.params, limit) as SqlRow[]).map(rowToMemory)
   }
 
   /**
@@ -1112,7 +1137,7 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
    */
   tidy(now: number = Date.now()): { readonly same: number, readonly gone: number } {
     this.ensureOpen()
-    const rows = this.db.prepare('SELECT * FROM memories WHERE superseded_by IS NULL ORDER BY pinned DESC, importance DESC, updated_at DESC').all() as SqlRow[]
+    const rows = this.db.prepare(`SELECT ${RECORD} FROM memories WHERE superseded_by IS NULL ORDER BY pinned DESC, importance DESC, updated_at DESC`).all() as SqlRow[]
     // Only one that she alone ever wrote can go, and never one that is always in mind or that holds older words.
     const isExtra = ({ id, key, pinned }: MemoryRecord): boolean => key === undefined && !pinned && this.versions.of(id).every(({ by }) => by === 'nyx') && this.replacedBy(id).length === 0
     const all = rows.map(rowToMemory).map(record => ({ record, isExtra: isExtra(record) })).sort((a, b) => Number(a.isExtra) - Number(b.isExtra) || TRUST_RANK[b.record.trustTier] - TRUST_RANK[a.record.trustTier])
@@ -1123,9 +1148,16 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
       if (kept.has(words) && canGo && this.forget(id, { by: 'tidying' })) same += 1
       kept.add(words)
     }
-    const gone = [this.versions, this.learned, this.promises, this.relations, this.things].flatMap(kind => kind.tidy(now))
-    for (const id of gone) this.wipe(id)
-    if (gone.length > 0) { this.relations.dropNames(); this.finishWipe() }
+    const changes = this.db.prepare('SELECT total_changes() AS total')
+    const before = changes.get()?.total
+    const gone = this.files.at(() => {
+      const ids = [this.versions, this.learned, this.promises, this.relations, this.things].flatMap(kind => kind.tidy(now))
+      for (const id of ids) this.wipe(id)
+      if (ids.length > 0) this.relations.dropNames()
+      return ids
+    })
+    // A tidy can also empty older revisions of an item that itself stays.
+    if (changes.get()?.total !== before) this.finishWipe()
     this.history?.tidy()
     void this.fillMeaning()
     return { same, gone: gone.length }
@@ -1217,7 +1249,7 @@ export class PersonalMemoryStore implements Shelf<MemoryState> {
     const agentName = patch.agentName?.trim() ?? current.agentName
     const ownerTitle = patch.ownerTitle?.trim() ?? current.ownerTitle
     const customCharter = patch.customCharter?.trim() ?? current.customCharter
-    if (agentName.length === 0) throw new MemoryValidationError('She needs a name.')
+    if (agentName.length === 0) throw new MemoryValidationError('Enter a name.')
     assertCleanSecret('persona.agentName', agentName)
     assertCleanSecret('persona.ownerTitle', ownerTitle)
     assertCleanSecret('persona.customCharter', customCharter)

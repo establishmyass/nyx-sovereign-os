@@ -146,7 +146,7 @@ describe('the history of her memory', { timeout: 20_000 }, () => {
     await memory.settled()
     const path = process.env.PATH
     vi.stubEnv('PATH', join(folder, 'nothing-here'))
-    await expect(memory.forgetForGood(id)).rejects.toThrow('the history of her memory still does')
+    await expect(memory.forgetForGood(id)).rejects.toThrow('Git history cleanup failed and will resume on startup')
     expect(memory.about()).toMatchObject({ hasHistory: false, why: 'Git isn\'t on this computer.' })
     vi.stubEnv('PATH', path)
     await again()
@@ -170,6 +170,15 @@ describe('the history of her memory', { timeout: 20_000 }, () => {
     await again(() => { writeFileSync(join(home(), '.git', 'refs', 'heads', 'main'), '') })
     memory.remember({ content: 'Rides a bike', category: 'routine' })
     expect((await memory.steps(0, 5)).flatMap(({ items }) => items.map(({ after }) => after))).toEqual(['Rides a bike', 'Likes coffee'])
+  })
+
+  it('purges a first write queued while the repository is still opening', async () => {
+    const { id } = memory.remember({ content: 'firstqueuedprivatevalue', category: 'knowledge' })
+    memory.remember({ content: 'firstqueuedretainedvalue', category: 'knowledge' })
+    memory.forget(id, OWNER)
+    await memory.forgetForGood(id)
+    expect(allTexts()).not.toContain('firstqueuedprivatevalue')
+    expect(allTexts()).toContain('firstqueuedretainedvalue')
   })
 
   it('works without Git, and says so', async () => {

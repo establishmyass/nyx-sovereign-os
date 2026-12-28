@@ -1,6 +1,6 @@
 /**
  * What the owner accepted of a plugin: every tool with its name, its words and what it takes. She reads these words in
- * each chat, so a plugin could give her orders by changing them later. Whatever is new or different waits for the owner.
+ * each chat, so a plugin could give Nyx orders by changing them later. Whatever is new or different waits for the owner.
  * @module @nyx-os/forge/mcp-pinning
  */
 

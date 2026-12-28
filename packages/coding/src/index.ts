@@ -63,9 +63,10 @@ export class NyxCodingService extends BaseNyxService {
     const store = new CodingStore(this.options.dbPath ?? ':memory:')
     for (const { id, state } of store.list(200)) if (state === 'working') store.change(id, { state: 'stopped', note: store.held(id) > 0 ? 'A provider receipt was interrupted. The full reservation is still held.' : 'Nyx was started again in the middle of it. With op: go_on it goes on from what stands in its copy.', endedAt: Date.now() })
     const tools = kernel.get<ToolRegistry>('tools')
-    const keys = new KeyDoor(this.options.workspace)
+    const keys = new KeyDoor(this.options.workspace, this.settings)
     const desk = new CodingDesk({
-      store, workspace: this.options.workspace,
+      store, workspace: this.options.workspace, settings: this.settings,
+      redact: value => kernel.get<CredentialsVault>('vault')?.redact(value) ?? value,
       lend: (agent, key, reserve) => keys.open(agent, key, reserve),
       keyOf: agent => this.secret(agent.key.name)?.trim() ?? '',
       signedOut: (agent) => { this.noteSignIn(agent, false) },
@@ -84,7 +85,7 @@ export class NyxCodingService extends BaseNyxService {
     this.disposers.push(offerAbility(kernel, {
       id: ABILITY, order: 92, name: 'Coding agents', startsOff: true,
       about: 'Lets Claude Code, Codex or another coding agent work on a copy of a project, and looks over what comes back.',
-      tools: /^coding_agent/, words: /\b(?:claude code|codex|gemini cli|coding agent)\b|编程助手|写代码/i,
+      tools: /^coding_agent/, words: /\b(?:claude code|codex|antigravity|gemini cli|coding agent)\b|编程助手|写代码/i,
       isInUse: () => this.agents().some(({ isReady }) => isReady),
       now: () => this.agents().filter(({ isReady }) => isReady).map(({ name }) => name).join(', '),
       slots: [this.slot],
@@ -162,7 +163,7 @@ export class NyxCodingService extends BaseNyxService {
       const [agent, project] = [this.agentFor(asked), this.projectAt(folder)]
       if (this.on.store.mayHave(agent.id, project)) return undefined
       this.askedAbout.set(project, agent.id)
-      return `She wants to give ${agent.name} a copy of the project "${project}", so ${agent.company} gets to see it. What Git ignores, and files with keys such as .env, stay here. After a yes, ${agent.name} may work on this project whenever it helps.`
+      return `Nyx wants to give ${agent.name} a copy of the project "${project}", so ${agent.company} gets to see it. What Git ignores, and files with keys such as .env, stay here. After a yes, ${agent.name} may work on this project whenever it helps.`
     } catch { return undefined }
   }
 
@@ -259,7 +260,7 @@ export class NyxCodingService extends BaseNyxService {
     if (!this.isPossible) throw new Error(NOT_APART)
     const agent = this.needAgent(id)
     if (this.on.desk.workOf(id) !== undefined) throw new Error(`${agent.name} is at work. Wait until it is done, or stop it.`)
-    await this.signIns.begin(agent)
+    await this.signIns.begin(agent, this.settings)
   }
   saySignIn(words: string): void { this.signIns.say(words) }
   stopSignIn(): void { this.signIns.stop() }

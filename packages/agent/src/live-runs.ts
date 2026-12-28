@@ -8,7 +8,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { MACHINE_CHATS, isOwnerActor } from '@nyx-os/kernel'
+import { MACHINE_CHATS, helperOfChat, isOwnerActor } from '@nyx-os/kernel'
 import { explainLlmProblem } from '@nyx-os/llm'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { resolveAudience } from './audience.ts'
@@ -229,10 +229,12 @@ export class LiveRuns implements TurnContext {
     const known = req.clientKey === undefined ? undefined : runs.byClientKey(req.clientKey)
     if (known !== undefined) return { runId: known.id, sessionId: known.sessionId, result: undefined }
 
-    const sentTo = req.teammateId === undefined ? undefined : teammates.get(req.teammateId)
+    const appBot = req.sessionId?.startsWith('app-with-') && !MACHINE_CHATS.test(req.sessionId) ? helperOfChat(req.sessionId) : undefined
+    const target = req.teammateId ?? appBot
+    const sentTo = target === undefined ? undefined : teammates.get(target)
     const actor = req.actor ?? (sentTo === undefined ? 'owner' : `teammate:${sentTo.id}`)
     // In a chat with Nyx the owner can name a helper, and then that one answers there.
-    const isWithHer = sentTo === undefined && isOwnerActor(actor) && (req.audience ?? 'private') === 'private' && !MACHINE_CHATS.test(req.sessionId ?? '') && req.sessionId?.startsWith('app-with-') !== true
+    const isWithHer = req.teammateId === undefined && isOwnerActor(actor) && (req.audience ?? 'private') === 'private' && !MACHINE_CHATS.test(req.sessionId ?? '') && req.sessionId?.startsWith('app-with-') !== true
     const helper = sentTo ?? (isWithHer ? namedIn(req.message, teammates.list()) : undefined)
     const session = store.ensureSession({
       ...(req.sessionId === undefined ? {} : { id: req.sessionId }),
@@ -345,7 +347,10 @@ export class LiveRuns implements TurnContext {
   private waiting(run: LiveRun): LiveRun[] {
     if (run.parentId !== '' || MACHINE_CHATS.test(run.sessionId) || run.req.audience !== 'private') return []
     const others = this.of(run.sessionId).filter(other => other !== run)
-    const end = others.findIndex(({ status, baseMessageId, controller, req }) => status !== 'queued' || baseMessageId !== undefined || controller.signal.aborted || req.replaces !== undefined || !isOwnerActor(req.actor ?? ''))
+    // A mention can address a different bot in the same chat. Keep its permissions and device scope separate.
+    const end = others.findIndex(({ status, baseMessageId, controller, req }) =>
+      status !== 'queued' || baseMessageId !== undefined || controller.signal.aborted || req.replaces !== undefined ||
+      req.teammateId !== run.req.teammateId || req.toolTarget?.tool !== run.req.toolTarget?.tool || req.toolTarget?.id !== run.req.toolTarget?.id || !isOwnerActor(req.actor ?? ''))
     return end < 0 ? others : others.slice(0, end)
   }
 
@@ -499,7 +504,7 @@ export class LiveRuns implements TurnContext {
       }
       // A question of hers can wait through any number of restarts. Only work that is cut off again and again is given up.
       if (stored.status !== 'waiting' && stored.resumes - stored.waited >= MAX_RESUMES) {
-        const error = 'Nyx restarted several times during this, so she stopped trying.'
+        const error = 'Nyx restarted several times during this, so Nyx stopped trying.'
         runs.setStatus(stored.id, 'failed', error)
         this.parts.kernel.emit('agent:resumed-failure', { sessionId: stored.sessionId, error })
         continue

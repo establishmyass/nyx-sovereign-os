@@ -32,6 +32,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 func env(name, otherwise string) string {
@@ -91,6 +92,29 @@ func command(socket, name string, words []string) error {
 // restDirect is the last rule of most owners. Without it, what no other rule names stays closed.
 var restDirect = Rule{To: []string{"*"}, Via: direct}
 
+// Fields arrive on stdin, never in the process list. No URL quoting or delimiter guessing.
+func readProxyFields(input io.Reader) (wantedProxy, error) {
+	const limit = 2048
+	data, err := io.ReadAll(io.LimitReader(input, limit+1))
+	invalid := errors.New("Invalid proxy fields. Check the protocol, host, port and credentials.")
+	if err != nil || len(data) > limit || !utf8.Valid(data) || bytes.ContainsAny(data, "\x00\r") {
+		return wantedProxy{}, invalid
+	}
+	fields := strings.Split(string(data), "\n")
+	if len(fields) != 6 || fields[5] != "" {
+		return wantedProxy{}, invalid
+	}
+	host, err := readHost(fields[1])
+	port, badPort := strconv.ParseUint(fields[2], 10, 16)
+	if fields[0] != "socks5" && (fields[0] != "http" && fields[0] != "https" || strings.Contains(fields[3], ":")) {
+		return wantedProxy{}, invalid
+	}
+	if err != nil || badPort != nil || port == 0 || (fields[3] == "" && fields[4] != "") {
+		return wantedProxy{}, invalid
+	}
+	return wantedProxy{Name: "proxy", Kind: fields[0], Host: host, Port: int(port), User: &fields[3], Password: &fields[4]}, nil
+}
+
 // begin is for the command on the server. After that, the owner changes everything in the app.
 func begin(socket string, words []string) error {
 	var now status
@@ -108,7 +132,7 @@ func begin(socket string, words []string) error {
 		return errors.New("The settings of the way out can't be read, so nothing goes out and nothing was changed. To begin again, run: nyx egress reset")
 	}
 	if len(now.Proxies) > 0 {
-		return errors.New("There is a proxy already. Change it in the app, under Settings, Her way out.")
+		return errors.New("There is a proxy already. Change it in the app, under Settings, Network and proxies.")
 	}
 	rules := map[string][]Rule{
 		"ai":      {{To: []string{"preset:ai"}, Via: "proxy"}, restDirect},
@@ -117,6 +141,16 @@ func begin(socket string, words []string) error {
 	}[words[0]]
 	if rules == nil {
 		return errors.New("Say what goes through the proxy: ai, browser or all.")
+	}
+	if len(words) == 2 && words[1] == "--fields" {
+		proxy, err := readProxyFields(os.Stdin)
+		if err != nil {
+			return err
+		}
+		return ask(socket, http.MethodPut, "/settings", wantedSettings{Proxies: []wantedProxy{proxy}, Rules: rules}, nil)
+	}
+	if len(words) != 1 {
+		return errors.New("Invalid proxy options.")
 	}
 	line, err := bufio.NewReader(io.LimitReader(os.Stdin, 4096)).ReadString('\n')
 	if err != nil && err != io.EOF {
@@ -288,8 +322,14 @@ func run(socket string) error {
 	ended := make(chan error, len(doors)+1)
 	serve := func(listener net.Listener, handler http.Handler) {
 		server := &http.Server{Handler: handler, ReadHeaderTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: mostHeaders, ErrorLog: log.New(io.Discard, "", 0)}
-		ended <- server.Serve(listener)
+		if err := server.Serve(listener); !errors.Is(err, net.ErrClosed) {
+			ended <- err
+		}
 	}
+	if err := router.restoreProfiles(doors, serve); err != nil {
+		return err
+	}
+	defer router.closeProfiles()
 	go serve(controls, router.control())
 	for _, one := range doors {
 		log.Printf("The door %q is open at %s.", one.from.name, one.Addr())

@@ -1,12 +1,6 @@
 # Nyx for Linux, Windows and macOS
 
-Nyx in a window of her own. It shows the same screens as the browser, from your own server, and adds:
-
-- a tray icon, and a window that only hides when you close it, so her questions still reach you
-- a shortcut that opens and hides her from any program: `Ctrl + Alt + N`, which you can change in the settings
-- alerts of your desktop when she needs your answer or has finished one
-- the microphone for dictation and voice calls
-- a switch that lets her use the apps on this computer, if you want that
+The desktop client connects to your own Nyx server. It includes a tray icon, a configurable shortcut (`Ctrl + Alt + N`), desktop notifications, dictation and voice calls. Closing the window keeps the client running in the tray. You can also pair this computer to use selected applications from another device.
 
 ## Install
 
@@ -31,34 +25,37 @@ The first start asks for the public address from the download page. It has to st
 
 ## Good to know
 
+- **Conversations** stay with each bot. The app starts with the main bot. Reopening the window from the tray or using the global shortcut preserves the current view and draft.
 - **Signing:** without the warnings, the Windows app needs a code signing certificate (or Azure Artifact Signing), and the macOS app needs a paid Apple Developer account, a Developer ID certificate and notarization.
 - **Tested by GitHub:** each app is installed there, connects to a server, signs in and shows the chat. The Mac app for Intel is only built.
 - **Wayland:** the desktop may ask whether Nyx may use the shortcut. Where it can't, set a shortcut in the system settings that runs `nyx-desktop --toggle`.
 - **No tray icon in GNOME:** it needs the AppIndicator extension. Without it, the shortcut or starting Nyx again opens the window.
-- **Reading aloud** on Linux uses the voices of `speech-dispatcher`. Without one, choose the voice from your server under Settings, Voice.
+- **Reading aloud** uses the configured voice service. On Linux, `speech-dispatcher` provides a fallback.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
 
-## Let her use this computer
+## Pair a computer
 
-It is off until you turn it on under Settings and type the six digits that Nyx shows under **Connections, Connect a computer**. The app asks you once more in a window of its own. When something is missing, such as a permission of your system, the switch says what. You see the switch only where the app has a driver for your system.
+1. Sign in to the same server in the desktop app and on your phone. On the phone, go to **Settings → Computers → Connect a computer**. Keep the six-digit code open. It expires in ten minutes and works once.
+2. In the desktop app, go to **Settings → Computers → Enter pairing code**. Enter the code and confirm the server address in the native dialog. Alternatively choose **Connect this computer** on the desktop to pair directly.
+3. Wait for **Connected** on both devices. If the app reports a missing permission, grant it locally and follow the instructions shown. If the server accepts the code but stays offline, check WebSocket support on the reverse proxy.
+4. Select the computer on your phone. **Start a task** opens a draft for you to complete. **Start voice task** opens a voice call. For each session, review the requested apps and time limit.
 
-She asks each time which apps she may use and for how long. While she does, a frame stands around the screen. Move the mouse or press a key to take over, and press Escape twice to stop her. The app itself makes sure of that, whatever the server says: [how it is built](src/computer/README.md).
+The desktop client enforces the [app and time limits](src/computer/README.md) locally. Moving the mouse or pressing a key takes over. **Resume control** returns control to Nyx. Press Escape twice or select **Stop session** to end the session. **Disconnect this computer** ends the session and removes the saved key. From your phone you can also select the computer and choose **Remove**.
 
-**On Linux** it works on X11 with every desktop that has a window manager, and on Wayland in GNOME. It needs the package `at-spi2-core`, which most desktops have. With X11 she can also look at pictures of the apps that you allowed.
+**Linux** requires `at-spi2-core`, a supported desktop, and an unlocked keyring. On X11 a running window manager and XTEST and XInput 2 support are required. Nyx can capture the apps you approve.
 
-GNOME on Wayland is stricter, and so a few things are different there:
+**GNOME on Wayland** supports keyboard input and actions exposed by accessibility services. Screenshots and mouse input are unavailable. GNOME displays its own indicator and Nyx displays a notification in place of the frame.
 
-- Nyx has to notice your mouse and keyboard, or you couldn't take over. Only members of the group `input` can do that: `sudo usermod -aG input $USER`, then sign out and in again. Know what you allow with it: every program that you run can then read the keyboard, as on X11.
-- GNOME asks once whether Nyx may use the keyboard. Turn on "Allow Remote Interaction" and choose "Share". While she is at it, GNOME shows its orange sign at the top, which also stops her.
-- No program can draw over the others, so there is no frame. A message says that she is at it, and it stays until she is done.
-- She gets no pictures and has no mouse. She presses what a program offers by name, and uses the keys for the rest.
+- When GNOME prompts for keyboard use, select **Allow Remote Interaction** and **Share** for the session. Restart Nyx to request access again after a denial.
+- If Nyx cannot detect your local input to allow immediate takeover, control stays unavailable. Try X11 or consult your administrator. Granting system-wide input access would let other applications read your keystrokes.
 
-**On macOS and Windows:**
+**macOS** may require Accessibility, Input Monitoring and Screen Recording under System Settings → Privacy & Security. System prompts may recur after updates.
 
-- **macOS** asks you to allow Nyx under System Settings, Privacy & Security: Accessibility, Input Monitoring, and Screen Recording for pictures of the screen. Because the app isn't signed, macOS asks again after each new version.
-- **Windows** asks for nothing. She can't use programs that run as administrator.
+**Windows** does not allow Nyx to control apps running as administrator.
 
 The app opens the line to your server, and nothing on this computer listens. This feature needs an unlocked system keyring. On Linux, use GNOME Keyring with libsecret or KWallet. Chat works without a keyring.
+
+Nyx protects the pairing key, server address and computer ID together using the system keyring. Older keys are migrated with the server and computer ID already in your settings. Check that address before upgrading. If a protected pairing no longer matches, disconnect and pair again. Changing servers closes old notifications and connections and clears the app’s local browser data, including cookies and HTTP credentials.
 
 Before sending the six digits, Nyx checks that the system can protect and read back a key. If the check fails, unlock or enable the keyring and try again. The app saves only encrypted keys for new connections. If the keyring locks while the server is answering, the digits may already be used. Remove the new computer on your server before pairing again.
 

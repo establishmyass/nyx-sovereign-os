@@ -22,7 +22,7 @@ export interface ChatAppField {
 export interface ChatAppPlan {
   readonly name: string
   readonly fields: Readonly<Record<string, ChatAppField>>
-  /** The setting with the accounts that she answers. */
+  /** The setting with the allowed accounts. */
   readonly accounts: string
   /** The setting with other people that she may write to. They are no owners, so what they send is only kept. */
   readonly people?: string

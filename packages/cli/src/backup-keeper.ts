@@ -1,5 +1,5 @@
 /**
- * A backup every night on her server, and a copy for the owner to keep somewhere else.
+ * A backup every night on the server, and a copy for the owner to keep somewhere else.
  * @module @nyx-os/cli/backup-keeper
  */
 
@@ -113,7 +113,7 @@ export class BackupKeeper {
     if (this.working !== undefined || age < 20 * HOUR || (age < 30 * HOUR && !QUIET_HOURS.includes(hour))) return false
     try {
       const { isWithoutFiles } = await this.make(now)
-      if (isWithoutFiles) throw new Error('The last backup holds her memory, chats and settings, but not her files, because her workspace didn\'t answer.')
+      if (isWithoutFiles) throw new Error('The workspace was unavailable. The last backup contains memory, chats and settings but no workspace files.')
       this.options.settings.set('backupProblem', '')
       return true
     } catch (error) {
@@ -136,7 +136,7 @@ export class BackupKeeper {
     const id = randomBytes(24).toString('base64url')
     const path = join(this.folder, `copy-${id}.nyxbak`)
     const { bytes, leftOut, isWithoutFiles } = await this.write({ outPath: path, passphrase })
-    if (isWithoutFiles) { rmSync(path, { force: true }); throw new Error('Her workspace doesn\'t answer right now, and a copy without her files would be only half of it. Try again in a minute.') }
+    if (isWithoutFiles) { rmSync(path, { force: true }); throw new Error('The workspace is unavailable. A full backup needs workspace files. Try again in a minute.') }
     // An hour is enough to save it.
     const timer = setTimeout(() => { this.drop(id) }, HOUR)
     timer.unref()
@@ -157,7 +157,7 @@ export class BackupKeeper {
     mkdirSync(this.folder, { recursive: true, mode: 0o700 })
     // A full disk would stop everything else too.
     const { bavail, bsize } = statfsSync(this.folder)
-    if (bavail * bsize < 200_000_000 + 3 * (this.list()[0]?.size ?? 0)) return Promise.reject(new Error('There is too little free space on her server for a backup.'))
+    if (bavail * bsize < 200_000_000 + 3 * (this.list()[0]?.size ?? 0)) return Promise.reject(new Error('There is too little free space on the server for a backup.'))
     const work = new Promise<BackupResult>((resolve, reject) => {
       const file = import.meta.url.endsWith('.ts') ? './backup-worker.ts' : './backup-worker.js'
       const worker = new Worker(new URL(file, import.meta.url), { workerData: { homeDir: this.options.homeDir, workspace: this.options.workspace, ...input } })

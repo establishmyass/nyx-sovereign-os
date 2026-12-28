@@ -43,14 +43,16 @@ final class Shared {
     boolean take(Intent intent) {
         boolean isOne = Intent.ACTION_SEND.equals(intent.getAction());
         if (!isOne && !Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) return false;
+        waiting = null;
+        files.clear();
         List<Uri> found = new ArrayList<>();
         try {
             if (isOne) found.add(intent.getParcelableExtra(Intent.EXTRA_STREAM));
             else if (intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM) != null) found.addAll(intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM));
             JSONArray about = new JSONArray();
-            files.clear();
             for (Uri file : found) {
-                if (!Files.isForeign(file) || about.length() >= MOST) continue;
+                if (about.length() >= MOST) break;
+                if (!Files.granted(activity, file, Intent.FLAG_GRANT_READ_URI_PERMISSION)) continue;
                 String id = UUID.randomUUID().toString();
                 files.put(id, file);
                 String type = activity.getContentResolver().getType(file);
@@ -66,6 +68,7 @@ final class Shared {
             waiting = new JSONObject().put("about", "shared").put("text", text.substring(0, Math.min(100_000, text.length()))).put("files", about);
         } catch (JSONException | RuntimeException problem) {
             // Another app sent something broken.
+            files.clear();
             waiting = null;
         }
         return true;
@@ -79,12 +82,15 @@ final class Shared {
     }
 
     /** Answer for the page. Each file has an address that nobody can guess, and it works once. */
-    WebResourceResponse answer(String url) {
+    WebResourceResponse answer(String url, boolean allowRead) {
         if (!url.startsWith(server + PLACE)) return null;
-        Uri file = files.remove(url.substring((server + PLACE).length()));
+        Uri file = allowRead ? files.remove(url.substring((server + PLACE).length())) : null;
         try {
             InputStream in = file == null ? null : activity.getContentResolver().openInputStream(file);
-            if (in != null) return new WebResourceResponse(activity.getContentResolver().getType(file), null, in);
+            // A provider's MIME type must never turn an attachment into an active page on the server origin.
+            if (in != null) return new WebResourceResponse("application/octet-stream", null, 200, "OK",
+                Map.of("Cache-Control", "no-store", "X-Content-Type-Options", "nosniff", "Content-Disposition", "attachment",
+                    "Content-Security-Policy", "default-src 'none'; sandbox"), in);
         } catch (IOException | RuntimeException problem) {
             // It is gone. Say so below.
         }

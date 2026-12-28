@@ -156,6 +156,16 @@ describe('what something was before', () => {
     expect(JSON.stringify(db.prepare('SELECT * FROM versions').all())).not.toContain('private')
   })
 
+  it('removes every matching copy beyond the visible version limit before a tidy', () => {
+    change('a', 'older private text')
+    for (let i = 0; i < 110; i += 1) change('a', `revision ${i}`)
+    change('a', 'older private text')
+    change('a', 'now')
+    log.emptySome('a', state => state.text === 'older private text')
+    expect(db.prepare("SELECT n FROM versions WHERE state LIKE '%private%'").all()).toEqual([])
+    expect(texts('a')[0]).toBe('now')
+  })
+
   it('keeps apart what shares a file, and lets nobody rewrite it', () => {
     const others = new VersionLog<Note>(db, 'other')
     change('a', 'one')

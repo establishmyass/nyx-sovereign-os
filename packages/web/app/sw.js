@@ -69,6 +69,12 @@ async function sendOutbox() {
   for (const message of await NyxDb.outbox()) {
     if (message.problem !== undefined) continue
     const response = await post('/api/messages', message)
+    if (response.status === 401) {
+      const pages = await self.clients.matchAll({ type: 'window' })
+      for (const page of pages) page.postMessage({ type: 'signed-out' })
+      await NyxDb.wipe()
+      return
+    }
     if (response.status >= 500) throw new Error('Try again later.')
     if (!response.ok) return
     await NyxDb.dropFromOutbox(message.clientKey)
@@ -82,43 +88,35 @@ const post = (path, body) => fetch(path, {
   body: JSON.stringify(body),
 })
 
+// Older senders included private text, chat identifiers and actionable approval codes.
+// Keep only a fixed destination. Decisions always happen inside the authenticated app.
+const destination = message => {
+  if (message?.url === '/settings?page=browser') return '/settings?page=browser'
+  if (message?.approvalCode || message?.url !== '/') return '/activity'
+  return '/'
+}
+
 self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
-    const message = (() => {
-      try { return event.data.json() } catch { return { title: 'Nyx', body: 'Open the app to see what is new.' } }
-    })()
+    let url
+    try { url = destination(event.data.json()) } catch { url = '/' }
     const pages = await self.clients.matchAll({ type: 'window' })
     // With the app in view, the question or answer is on the screen already.
     if (pages.some(page => page.visibilityState === 'visible' && page.focused)) return
-    await self.registration.showNotification(message.title, {
-      body: message.body,
-      tag: message.tag,
+    await self.registration.showNotification('Nyx', {
+      body: 'Open Nyx to see the update.',
+      tag: 'nyx-' + url,
       icon: '/app/icons/icon-192.png',
       badge: '/app/icons/badge-96.png',
-      data: { url: message.url, approvalCode: message.approvalCode },
-      ...(message.approvalCode ? { requireInteraction: true, actions: [{ action: 'approve', title: 'Approve' }, { action: 'deny', title: 'Deny' }] } : {}),
+      data: { url },
     })
   })())
 })
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const { url, approvalCode } = event.notification.data ?? {}
   event.waitUntil((async () => {
-    if (approvalCode && (event.action === 'approve' || event.action === 'deny')) {
-      const answer = await post('/api/approvals/decide', { code: approvalCode, decision: event.action })
-        .then(response => response.ok ? response.json() : undefined).catch(() => undefined)
-      if (answer?.decided) return
-      await self.registration.showNotification('Nyx did not get your answer', {
-        body: answer === undefined ? 'Open the app and answer there.' : 'This question was answered already, or its time ran out.',
-        tag: event.notification.tag,
-        icon: '/app/icons/icon-192.png',
-        badge: '/app/icons/badge-96.png',
-        data: { url: '/activity' },
-      })
-      return
-    }
-    const target = new URL(url ?? '/', location.origin)
+    const target = new URL(destination(event.notification.data), location.origin)
     const [page] = await self.clients.matchAll({ type: 'window' })
     if (page === undefined) {
       await self.clients.openWindow(target)

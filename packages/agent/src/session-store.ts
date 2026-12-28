@@ -5,10 +5,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { workOf } from '@nyx-os/kernel'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { helperOfChat, leaveNothing, openPrivateDatabase, protectSearch, workOf } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { MemoryReference } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
@@ -216,11 +214,18 @@ export class AgentSessionStore {
   private closed = false
 
   constructor(dbPath: string = ':memory:') {
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true })
+    this.db = openPrivateDatabase(dbPath)
+    try {
+      this.initializeSchema()
+      this.notes = new ContextNotes(this.db)
+    } catch (error) {
+      this.db.close()
+      throw error
     }
-    this.db = new DatabaseSync(dbPath)
-    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 3000;')
+  }
+
+  private initializeSchema(): void {
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
@@ -284,7 +289,10 @@ export class AgentSessionStore {
       );
     `)
     this.ensureMigrations()
-    this.notes = new ContextNotes(this.db)
+    protectSearch(this.db, 'messages_fts', () => {
+      this.db.exec(`INSERT INTO messages_fts(content, session_id, message_id)
+        SELECT content, session_id, id FROM messages WHERE trim(content) <> ''`)
+    })
   }
 
   private ensureMigrations(): void {
@@ -392,6 +400,20 @@ export class AgentSessionStore {
     })
   }
 
+  /** Only the owner's visible conversation headings. An ID lookup never bypasses the audience check. */
+  *ownerChats(options: { ids?: readonly string[], limit?: number } = {}): IterableIterator<Pick<SessionRecord, 'id' | 'title' | 'updatedAt'>> {
+    const { ids, limit } = options
+    if (ids?.length === 0) return
+    const rows = this.db.prepare(`
+      SELECT session_id, title, updated_at FROM (
+        SELECT id AS session_id, title, updated_at FROM sessions WHERE audience = 'private'
+      ) WHERE ${IN_A_CHAT} AND session_id NOT GLOB 'a2a:*' AND session_id NOT GLOB 'room:*'
+        ${ids ? 'AND session_id IN (SELECT value FROM json_each(?))' : ''}
+      ORDER BY updated_at DESC, session_id DESC LIMIT ?
+    `).iterate(...(ids ? [JSON.stringify(ids)] : []), limit ?? -1)
+    for (const row of rows) yield { id: asStr(row.session_id), title: asStr(row.title), updatedAt: asNum(row.updated_at) }
+  }
+
   private inTransaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE')
     try {
@@ -405,7 +427,7 @@ export class AgentSessionStore {
   }
 
   deleteSession(id: string): boolean {
-    return this.inTransaction(() => {
+    const deleted = this.inTransaction(() => {
       const info = this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id)
       this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(id)
       this.db.prepare('DELETE FROM messages_fts WHERE session_id = ?').run(id)
@@ -413,6 +435,8 @@ export class AgentSessionStore {
       this.notes.forget(id)
       return Number(info.changes) > 0
     })
+    if (deleted) leaveNothing(this.db)
+    return deleted
   }
 
   renameSession(id: string, title: string): boolean {
@@ -425,7 +449,7 @@ export class AgentSessionStore {
    * or a plan meanwhile was no answer to it, and stays.
    */
   takeBackFrom(sessionId: string, messageId: number): StoredMessageRecord[] | undefined {
-    return this.inTransaction(() => {
+    const removed = this.inTransaction(() => {
       const [first, ...others] = this.listMessagesAfter(sessionId, messageId - 1)
       if (first?.id !== messageId || first.role !== 'user' || others.some(message => message.role === 'user')) return undefined
       if (!this.notes.takeBackFrom(sessionId, messageId)) return undefined
@@ -433,6 +457,8 @@ export class AgentSessionStore {
       this.db.prepare("DELETE FROM messages WHERE session_id = ? AND id >= ? AND from_work = ''").run(sessionId, messageId)
       return [first, ...others.filter(message => message.fromWork === undefined)]
     })
+    if (removed !== undefined) leaveNothing(this.db)
+    return removed
   }
   appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'helperId' | 'fromWork'>): StoredMessageRecord {
     const now = Date.now()
@@ -560,7 +586,22 @@ export class AgentSessionStore {
   }
 
   /** What may be looked at from a conversation. `onlyOwn` where she may use only some tools: her own work, and nothing of the owner's chats. */
-  reachOf(sessionId: string, onlyOwn: boolean): Reach {
+  reachOf(sessionId: string, onlyOwn: boolean, helperId = helperOfChat(sessionId)): Reach {
+    const { asked } = this.db.prepare("SELECT coalesce(MAX(id), 0) AS asked FROM messages WHERE session_id = ? AND role = 'user'").get(sessionId) as { asked: number }
+    if (helperId !== undefined) {
+      // A bot addressed by @ in the owner's chat or through a handoff cannot reopen the parent transcript.
+      // Match full IDs even for legacy bots whose names contained the "--" delimiter.
+      const exact: string[] = []
+      const own = (id: string): boolean => id.startsWith('app-with-') && !id.includes(':') && helperOfChat(id) === helperId
+      if (onlyOwn) {
+        if (own(sessionId)) exact.push(sessionId)
+      } else {
+        const rows = this.db.prepare("SELECT id FROM sessions WHERE audience = 'private' AND id GLOB ?").iterate(`app-with-${helperId}--*`)
+        for (const row of rows) if (own(asStr(row.id))) exact.push(asStr(row.id))
+      }
+      if (sessionId.includes(':sub:') || /^(?:tm|goal|job):/.test(sessionId)) exact.push(sessionId)
+      return { asked, chats: false, work: [], exact }
+    }
     // Whoever works for a chat with few tools doesn't get to read that chat.
     const root = onlyOwn && sessionId.includes(':sub:') ? sessionId : workOf(sessionId)
     // A goal and a plan work in conversations of their own. Their ids stand in what came back when she made them. A list
@@ -570,7 +611,6 @@ export class AgentSessionStore {
     // One that she made while she worked alone has a chat of its own.
     const ownChat = this.db.prepare("SELECT session_id FROM scheduled_tasks WHERE id = ? AND session_id LIKE 'job:%'")
     const chatsOf = (id: string): string[] => [`job:${id}`, `event:${id}`, ...(ownChat.all(id) as { session_id: string }[]).map(plan => plan.session_id)]
-    const { asked } = this.db.prepare("SELECT coalesce(MAX(id), 0) AS asked FROM messages WHERE session_id = ? AND role = 'user'").get(sessionId) as { asked: number }
     return { asked, chats: !onlyOwn, work: [root, ...[...ids].slice(-40).flatMap(id => id.startsWith('goal_') ? [`goal:${id}`] : chatsOf(id))] }
   }
 

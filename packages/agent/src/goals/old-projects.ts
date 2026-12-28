@@ -5,7 +5,8 @@
  */
 
 import { existsSync } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import type { GoalChange, GoalStore } from './store.ts'
 
 interface OldProject { readonly id: string, readonly title: string, readonly objective: string, readonly status: string, readonly priority: number, readonly blocker_reason: string, readonly deliverable_summary: string, readonly created_at: number, readonly updated_at: number }
@@ -16,7 +17,7 @@ const hasTable = (db: DatabaseSync, name: string): boolean => db.prepare("SELECT
 
 function open<T>(path: string | undefined, read: (db: DatabaseSync) => T, otherwise: T): T {
   if (path === undefined || !existsSync(path)) return otherwise
-  const db = new DatabaseSync(path)
+  const db = openPrivateDatabase(path)
   try { return read(db) } finally { db.close() }
 }
 

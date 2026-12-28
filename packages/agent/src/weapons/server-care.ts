@@ -20,7 +20,7 @@ const JOB_MINUTES = 60
 
 export const SERVER_CARE_OFF = 'Server care is off, so I can\'t see or change anything on the server itself. The owner turns it on there, with SSH, with this command: nyx server-care on'
 /** For a setup that has no such door at all. */
-export const NO_SERVER_CARE = 'It needs server care, and that is there only when Nyx was set up on a server with Docker, by the command for a server in her guide. Here she runs in another way.'
+export const NO_SERVER_CARE = 'Server management is unavailable here. It requires the Nyx VPS installer and an enabled management service.'
 
 /** Ask the program on the server. It answers one line for one line. */
 export function askServerCare(socketPath: string, request: object, { signal, seconds = 30 }: { readonly signal?: AbortSignal | undefined, readonly seconds?: number } = {}): Promise<Record<string, unknown>> {
@@ -100,7 +100,7 @@ export function createServerCareTools({ socketPath, sentinel, ownerTimeZone, pol
         const shield = sentinel()
         if (shield === undefined) throw new Error('Nobody can ask the owner right now.')
         const action = String(args.action ?? '')
-        const { id, proof } = await shield.askAboutStep('server_change', ctx, 'She wants to change something on your server.', async () => {
+        const { id, proof } = await shield.askAboutStep('server_change', ctx, 'Nyx wants to change something on your server.', async () => {
           const plan = await askServerCare(socketPath, { do: 'plan', action, with: readDetails(action, args, ownerTimeZone()) }, { signal: ctx.signal, seconds: 240 })
           return { id: String(plan.id), detail: String(plan.text) }
         })

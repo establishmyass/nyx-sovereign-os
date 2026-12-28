@@ -51,13 +51,13 @@ describe('files that the owner attaches', () => {
     for (let i = 0; i < 400 && os.sentinel.pendingApprovals().length === 0; i += 1) await new Promise(end => setTimeout(end, 5))
     const [question] = os.sentinel.pendingApprovals()
     expect(question?.detail).toContain(sign)
-    expect(question?.detail).toMatch(/a key that she found and can't read herself/)
+    expect(question?.detail).toMatch(/a key hidden from the model/)
     expect(question?.detail).not.toContain(key)
     os.sentinel.decidePending(question?.code ?? '', 'approve')
     expect((await step).output).toContain('40')
   })
 
-  it('get into her workspace as they are, when she wants to work on them', async () => {
+  it('get into the workspace as they are, when she wants to work on them', async () => {
     await boot([
       { content: 'Hi.' },
       { toolCalls: [{ name: 'attached_file', arguments: { number: 2 } }] },
@@ -95,7 +95,7 @@ describe('files that the owner attaches', () => {
     expect(readdirSync(join(folder, 'home', 'received'))).toHaveLength(0)
   })
 
-  it('come back to the owner as a card, and only from her workspace', async () => {
+  it('come back to the owner as a card, and only from the workspace', async () => {
     await boot([])
     const show = async (path: string): Promise<{ ok: boolean, output: string }> => os.tools.invoke('file_show', { path }, { sessionId: 's', actor: 'agent' })
     mkdirSync(join(folder, 'work', 'done'), { recursive: true })

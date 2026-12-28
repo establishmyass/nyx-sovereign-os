@@ -10,7 +10,6 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
@@ -89,56 +88,28 @@ final class Alerts {
             .build();
     }
 
-    /** Show what her server sent: a title, a text, the page it leads to, and for a short question the two answers. */
+    /** Never expose a task, a decision, or a server-supplied link on the lock screen, even with older servers. */
     static void show(Context context, JSONObject alert) {
         String tag = alert.optString("tag", "nyx");
-        String code = alert.optString("approvalCode");
-        boolean isQuestion = tag.startsWith("approval-");
-        String title = alert.optString("title", "Nyx");
-        String body = alert.optString("body");
-        Notification.Builder shown = builder(context, isQuestion ? QUESTIONS : MESSAGES, tag, title, body, Address.path(alert.optString("url")))
-            // What a locked phone shows when the owner hides private content there.
-            .setPublicVersion(new Notification.Builder(context, isQuestion ? QUESTIONS : MESSAGES)
-                .setSmallIcon(R.drawable.alert)
-                .setContentTitle(context.getString(isQuestion ? R.string.question_hidden : R.string.message_hidden))
-                .build());
-        if (code.matches("[A-Za-z0-9-]{1,40}")) {
-            Notification.Action.Builder approve = new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.alert), context.getString(R.string.approve), answer(context, tag, code, "approve"));
-            // Whoever finds the phone may not say yes for the owner.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) approve.setAuthenticationRequired(true);
-            shown.addAction(approve.build());
-            shown.addAction(new Notification.Action.Builder(Icon.createWithResource(context, R.drawable.alert), context.getString(R.string.deny), answer(context, tag, code, "deny")).build());
-        }
-        manager(context).notify(tag, ALERT_ID, shown.build());
-    }
-
-    /** Something about an answer that didn't arrive, in the place of its question. */
-    static void showProblem(Context context, String tag, int title, int body) {
-        manager(context).notify(tag, ALERT_ID, builder(context, MESSAGES, tag, context.getString(title), context.getString(body), "/activity").build());
-    }
-
-    private static Notification.Builder builder(Context context, String channel, String tag, String title, String body, String path) {
-        Intent open = new Intent(context, MainActivity.class).setData(Uri.fromParts("nyx", tag, null)).putExtra(MainActivity.OPEN, path);
-        return new Notification.Builder(context, channel)
+        String id = NotificationSession.id(tag);
+        boolean question = tag.startsWith("approval-");
+        String path = NotificationSession.path(tag, alert.optString("url"));
+        int label = question ? R.string.question_hidden : "nyx-test".equals(tag) ? R.string.test_received : R.string.message_hidden;
+        Intent open = new Intent(context, MainActivity.class).setData(Uri.fromParts("nyx", id, null)).putExtra(MainActivity.OPEN, path);
+        Notification shown = new Notification.Builder(context, question ? QUESTIONS : MESSAGES)
             .setSmallIcon(R.drawable.alert)
             .setColor(context.getColor(R.color.gold))
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(new Notification.BigTextStyle().bigText(body))
+            .setContentTitle(context.getString(label))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setLocalOnly(true)
             .setAutoCancel(true)
-            .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-    }
-
-    private static PendingIntent answer(Context context, String tag, String code, String decision) {
-        Intent answer = new Intent(context, AnswerReceiver.class)
-            .setData(Uri.fromParts("nyx", code + "/" + decision, null))
-            .putExtra("tag", tag).putExtra("code", code).putExtra("decision", decision);
-        return PendingIntent.getBroadcast(context, 0, answer, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+            .build();
+        manager(context).notify(id, ALERT_ID, shown);
     }
 
     static void withdraw(Context context, String tag) {
-        manager(context).cancel(tag, ALERT_ID);
+        manager(context).cancel(NotificationSession.id(tag), ALERT_ID);
     }
 
     /** With the app open, everything stands there. */

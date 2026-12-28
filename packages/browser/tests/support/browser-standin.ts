@@ -130,6 +130,9 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
     if (params.type === 'mouseReleased' || (params.type === 'keyUp' && params.key === 'Enter')) pressed()
     if (params.type === 'keyDown' && params.text !== '\r') { letters += 1; hasKey() }
     lines.get(line)?.(JSON.stringify({ id, result: answers[method]?.(params) ?? {}, ...(sessionId === undefined ? {} : { sessionId }) }))
+    if (method === 'Page.navigate' || method === 'Page.navigateToHistoryEntry') {
+      lines.get(line)?.(JSON.stringify({ method: 'Target.targetInfoChanged', params: { targetInfo: { targetId, type: 'page', url: url(), title: 'The page' } } }))
+    }
   }
 
   const server = createServer((_req, res) => {

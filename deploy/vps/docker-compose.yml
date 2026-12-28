@@ -102,8 +102,7 @@ services:
     cpu_shares: 512
     oom_score_adj: 500
 
-  # Her Chromium. Needs about 2 GB of memory. Without "browser" in COMPOSE_PROFILES she does without it. From here only the
-  # internet can be reached, and nobody reaches it: it listens at no port.
+  # One Chromium and one display per active Bot. The limits below cover all profiles together.
   browser-vault:
     profiles:
       - browser
@@ -119,10 +118,12 @@ services:
       NYX_SERVER_ADDRESSES: ${NYX_SERVER_ADDRESSES:-}
       BROWSER_SIZE: ${BROWSER_SIZE:-1280x900}
       BROWSER_ALLOW_NO_SANDBOX: ${BROWSER_ALLOW_NO_SANDBOX:-false}
+      NYX_BROWSER_MAX_PROCESSES: ${NYX_BROWSER_MAX_PROCESSES:-4}
       NYX_BROWSER_PROXY: ${NYX_BROWSER_PROXY:-}
       NYX_BROWSER_LOCALE: ${NYX_BROWSER_LOCALE:-}
       NYX_BROWSER_TIMEZONE: ${NYX_BROWSER_TIMEZONE:-}
     shm_size: "1gb"
+    pids_limit: 1024
     volumes:
       - browser_profile:/data/browser-profile
       - browser_door:/run/nyx-browser

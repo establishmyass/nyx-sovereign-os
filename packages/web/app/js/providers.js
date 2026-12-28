@@ -50,7 +50,7 @@ export function providersPage(isClosed) {
     void call('/api/models/look', { id: provider.id }).then(({ models }) => { if (models.length > 0) fill(models) }, () => undefined)
     const done = await ask({
       title: provider.name,
-      about: 'She asks it something short first. If it doesn\'t answer, nothing changes.',
+      about: 'Nyx asks it something short first. If it doesn\'t answer, nothing changes.',
       fields: [list, h('div', {}, other, h('input', { id: 'other', type: 'text', name: 'other', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }))],
       action: 'Use it',
       submit: async (form) => {
@@ -61,7 +61,7 @@ export function providersPage(isClosed) {
     if (done) await refresh()
   }
   /** @param {{ id: string, label: string, effort?: string }} work */
-  const chooseEffort = ({ id, label, effort = '' }) => chooseFrom({ title: label, about: 'How long should she think before she answers? Longer is more careful, slower and costs more.', options: ['', 'low', 'medium', 'high', 'max'].map(level => /** @type {[any, string, () => unknown]} */ ([level === effort ? 'check' : 'spark', THINKS[level] ?? level, () => then(() => call('/api/models/effort', { id, effort: level }))])) })
+  const chooseEffort = ({ id, label, effort = '' }) => chooseFrom({ title: label, about: 'Higher reasoning effort can increase latency and cost.', options: ['', 'low', 'medium', 'high', 'max'].map(level => /** @type {[any, string, () => unknown]} */ ([level === effort ? 'check' : 'spark', THINKS[level] ?? level, () => then(() => call('/api/models/effort', { id, effort: level }))])) })
   /** @param {{ id: string, label: string, isUsual: boolean, effort?: string }} work */
   const chooseProvider = ({ id, label, isUsual, effort }) => {
     const ready = data.providers.filter((/** @type {any} */ item) => item.configured)
@@ -69,7 +69,7 @@ export function providersPage(isClosed) {
     void chooseFrom({ title: label, about: 'Whose model should do this?', options: [
       isUsual ? undefined : ['again', 'The usual one', () => then(() => call('/api/models/work', { id, route: '' }))],
       ...ready.map((/** @type {any} */ item) => /** @type {[any, string, () => unknown]} */ (['spark', item.name, () => chooseModel(item, id)])),
-      effort === undefined ? undefined : ['clock', 'How long she thinks', () => chooseEffort({ id, label, effort }), { sub: THINKS[effort] ?? effort }],
+      effort === undefined ? undefined : ['clock', 'Reasoning effort', () => chooseEffort({ id, label, effort }), { sub: THINKS[effort] ?? effort }],
     ] })
   }
 
@@ -78,7 +78,7 @@ export function providersPage(isClosed) {
     const region = provider.regions.find((/** @type {any} */ item) => item.address === provider.address)
     const done = await ask({
       title: provider.name,
-      about: h('p', {}, provider.needsKey ? 'She tries the key first. It is stored encrypted on your server and never shown again.' : 'It runs on a computer of yours. Write the address where your server reaches it.', provider.page === '' ? '' : ' ', provider.page === '' ? '' : h('a', { href: provider.page, target: '_blank', rel: 'noopener noreferrer' }, 'Make a key there')),
+      about: h('p', {}, provider.needsKey ? 'Nyx tries the key first. It is stored encrypted on your server and never shown again.' : 'It runs on a computer of yours. Write the address where your server reaches it.', provider.page === '' ? '' : ' ', provider.page === '' ? '' : h('a', { href: provider.page, target: '_blank', rel: 'noopener noreferrer' }, 'Make a key there')),
       fields: [
         provider.needsKey ? '' : field('address', 'Address', { type: 'text', name: 'address', inputmode: 'url', required: true, value: provider.address }),
         field('key', !provider.needsKey ? 'Key, if it needs one' : provider.configured ? 'New key, or empty to keep the one from before' : 'Key', { type: 'password', name: 'key', required: provider.needsKey && !provider.configured }),
@@ -93,12 +93,12 @@ export function providersPage(isClosed) {
   async function editOwn(provider) {
     const done = await ask({
       title: provider === undefined ? 'An address of your own' : provider.name,
-      about: 'Any program or service that answers like one of the big providers, for example a model on a computer of yours. She tries it first.',
+      about: 'Any program or service that answers like one of the big providers, for example a model on a computer of yours. Nyx tries it first.',
       fields: [
         field('own-name', 'Name', { type: 'text', name: 'name', maxlength: 40, required: true, value: provider?.name ?? '' }),
         field('own-address', 'Address', { type: 'text', name: 'address', inputmode: 'url', required: true, placeholder: 'http://192.168.1.20:8000/v1', value: provider?.address ?? '' }),
         field('own-key', provider === undefined ? 'Key, if it needs one' : 'New key, or empty to keep the one from before', { type: 'password', name: 'key' }),
-        field('own-model', 'Model, or empty to let her look', { type: 'text', name: 'model' }),
+        field('own-model', 'Model ID (optional)', { type: 'text', name: 'model' }),
         choice('protocol', 'It answers like', [['openai', 'OpenAI, as most do'], ['anthropic', 'Anthropic'], ['gemini', 'Google Gemini']], provider?.protocol),
       ],
       action: 'Save',
@@ -113,27 +113,27 @@ export function providersPage(isClosed) {
     ['spark', 'Use it for everything', () => chooseModel(provider, 'all')],
     ['edit', provider.isOwn ? 'Change it' : provider.needsKey ? 'Change the key' : 'Change the address', () => provider.isOwn ? editOwn(provider) : editKnown(provider)],
     ['trash', 'Remove', async () => {
-      if (await ask({ title: `Remove ${provider.name}?`, about: 'She forgets its key. Work that used it goes back to the usual model.', action: 'Remove', danger: true, submit: () => call('/api/models/remove', { id: provider.id }) })) await refresh()
+      if (await ask({ title: `Remove ${provider.name}?`, about: 'Nyx forgets its key. Work that used it goes back to the usual model.', action: 'Remove', danger: true, submit: () => call('/api/models/remove', { id: provider.id }) })) await refresh()
     }, { danger: true }],
   ] })
 
   function show() {
     const added = data.providers.filter((/** @type {any} */ item) => item.configured && !item.isUsual)
     body.replaceChildren(
-      data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'After too many requests, or when an account is empty, she leaves a provider alone for a while and uses another one.' }),
+      data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'After too many requests, or when an account is empty, Nyx leaves a provider alone for a while and uses another one.' }),
       group('A model for each kind of work', [
         ...data.work.map((/** @type {any} */ work) => row({ title: work.label, sub: h('small', { dir: 'auto' }, work.provider), value: named(work.model), onclick: () => chooseProvider(work) })),
         row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
       ], { note: 'Fast, Mixed and Best on the page before set these for you. A change here counts for one kind of work.' }),
       group('Which model is enough', [
-        switchRow({ title: 'She learns it from her goals', on: data.learns, change: on => call('/api/models/learns', { on }) }),
+        switchRow({ title: 'Automatic routing', on: data.learns, change: on => call('/api/models/learns', { on }) }),
         ...data.lately.map((/** @type {any} */ item) => row({ title: item.work, sub: h('small', {}, named(item.model), ' · ', THINKS[item.effort] ?? item.effort, ' · ', when(item.at), h('br'), item.why) })),
-      ], { note: 'She sees how often a second look was content with the work. When a cheaper model or shorter thinking is good enough, she uses that, and when one falls short, the strong model steps in. She rarely tries something out, never with money, messages or a deadline, and never where you chose the model yourself.' }),
+      ], { note: 'Nyx sees how often a second look was content with the work. When a cheaper model or shorter thinking is good enough, Nyx uses that, and when one falls short, the strong model steps in. Nyx rarely tries something out, never with money, messages or a deadline, and never where you chose the model yourself.' }),
       group('More providers', [
         ...added.map((/** @type {any} */ item) => row({ title: named(item.name), value: 'Saved', onclick: () => openProvider(item) })),
         row({ title: 'Add a provider', sub: 'Mistral, Kimi, GLM, Qwen, Groq and others', onclick: addKnown }),
         row({ title: 'Add an address of your own', sub: 'A model at home, or a service that isn\'t in the list', onclick: () => editOwn() }),
-      ], { note: 'She uses them only for the work that you choose above. For an address of your own she counts an estimated price toward the daily limit.' }),
+      ], { note: 'Nyx uses them only for the work that you choose above. For an address of your own Nyx counts an estimated price toward the daily limit.' }),
     )
   }
   body.append(nothing('Looking…'))

@@ -47,7 +47,7 @@ describe('what she sees and does every day', () => {
     await boot([{ toolCalls: [{ name: 'tool_search', arguments: { query: 'run a command on another computer' } }] }, { content: 'Your other computers are switched off.' }])
     await say('Restart it over there')
     const answer = JSON.parse(String(standin?.requests[1]?.messages.at(-1)?.content).replace(/^\[#\d+\]\n/, '')) as { found: { name: string, missing?: string }[] }
-    expect(answer.found.find(({ name }) => name === 'ssh_exec')?.missing).toBe('"Your other computers" is switched off. The owner can switch it on in the app under Settings, What she can do.')
+    expect(answer.found.find(({ name }) => name === 'ssh_exec')?.missing).toBe('"Your other computers" is switched off. The owner can switch it on in the app under Settings, Capabilities.')
     expect((standin?.requests[1]?.tools ?? []).map(tool => tool.function.name)).not.toContain('ssh_exec')
   })
 

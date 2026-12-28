@@ -45,6 +45,19 @@ const pages = ({ other, seen }) => ({
   '/upload': () => page('Upload', '<input type="file" id="file" style="display:none"><button onclick="file.click()">Choose a photo</button><p id="out">No file</p>', 'file.onchange = async () => { out.textContent = file.files[0].name + ": " + await file.files[0].text() }'),
   '/download': () => page('Download', '<a href="/report.csv">Report</a>'),
   '/late': () => page('Late', '<div style="cursor:pointer;width:200px" id="more">Load prices</div><p id="out"></p>', 'more.onclick = () => { setTimeout(() => { out.textContent = "42 dollars" }, 1500) }'),
+  '/progress': () => page('Report', '<main aria-busy="true">Preparing the report</main>', 'setTimeout(() => { document.body.innerHTML = "<h1>Report complete</h1>" }, 1250)'),
+  '/outdated': () => page('Order', '<p id="out">Waiting for a decision</p><button>Details</button>', 'setTimeout(() => { out.textContent = "Approved elsewhere" }, 2200)'),
+  '/loading-news': () => {
+    seen.push(['loading-news'])
+    return page('News', '<p>Loading…</p>', 'setTimeout(() => location.replace("/news"), 1300)')
+  },
+  '/news': () => { seen.push(['news']); return page('News', '<h1>Today in town</h1>') },
+  // Only the sidebar is busy. The form is already usable before its status changes.
+  '/report': () => page('Reports', '<p id="statusLine">Loading…</p><form method="post" action="/report"><label>Period <input name="period" value="weekly"></label><button>Load report</button></form>', 'setTimeout(() => { statusLine.textContent = "Ready" }, 1600)'),
+  'POST /report': (body) => {
+    seen.push(['report', body.get('period')])
+    return page('Report', '<p>正在加载…</p>', 'setTimeout(() => { document.body.innerHTML = "<h1>Weekly total: 23</h1>" }, 1300)')
+  },
   '/long': () => page('Long', Array.from({ length: 300 }, (_, i) => `<p>Line ${i + 1} <a href="/near?${i + 1}">Open ${i + 1}</a></p>`).join('')),
   '/login': () => page('Sign in', '<h1>Welcome back</h1><form method="post" action="/login-password"><input name="user" autocomplete="username" placeholder="Mail"><button>Next</button></form>'),
   '/show': () => page('Show', '<form method="post" action="/took" onsubmit="return false"><input name="user" placeholder="User name"><input type="password" name="password" id="pass"><button type="button" onclick="pass.type=\'text\'">Show password</button></form>'),

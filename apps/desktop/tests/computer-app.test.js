@@ -9,6 +9,11 @@ const driver = new URL('support/standin-open-driver.mjs', import.meta.url).href
 registerHooks({ resolve: (name, context, next) => name === 'electron' ? { url: electron, shortCircuit: true } : name === './driver.js' && context.parentURL?.endsWith('/computer/app.js') ? { url: driver, shortCircuit: true } : next(name, context) })
 const { openComputer } = await import('../src/computer/app.js')
 const { system } = await import(electron)
+/** The local test keyring reverses each input. @param {string} server */
+function boundKey(server, id = 'computer-1') {
+  const record = JSON.stringify({ version: 1, server, id, key: 'right' })
+  return `sealed:${Buffer.from([...record].reverse().join('')).toString('base64')}`
+}
 beforeEach(() => { Object.assign(system, { available: true, isLocked: false, backend: 'gnome_libsecret', answer: 1 }) })
 
 /** @param {object} computer */
@@ -81,7 +86,7 @@ for (const legacy of ['plain:right', 'right']) {
     settings.set = set
     await until(() => keys.length > 0)
     assert.equal(keys[0], 'Bearer right')
-    assert.equal(settings.get().computer.key, `sealed:${Buffer.from('thgir').toString('base64')}`)
+    assert.equal(settings.get().computer.key, boundKey(url))
   })
 }
 
@@ -94,7 +99,31 @@ test('keeps the previous pairing if the keyring locks while the server answers',
   system.answer = 0
   await assert.rejects(computer.connect('123456'), /could not keep the new key/)
   assert.equal(server.pairs, 1)
-  assert.deepEqual(settings.get().computer, old)
+  assert.deepEqual(settings.get().computer, { id: old.id, key: boundKey(server.url, old.id) })
+})
+
+test('a protected pairing cannot be moved to a new server, port or computer ID', async t => {
+  const { url, keys } = await serve(t)
+  for (const key of [boundKey('https://elsewhere.example'), boundKey('http://127.0.0.1:1'), boundKey(url, 'other')]) {
+    const settings = settingsWith({ id: 'computer-1', key }, url)
+    const computer = await openComputer(/** @type {any} */ ({ settings, window: () => undefined, changed: () => undefined }))
+    t.after(() => computer.close())
+    assert.match((await computer.state()).missing, /different server or computer/)
+    assert.equal(settings.get().computer.key, key)
+    assert.deepEqual(keys, [])
+  }
+})
+
+test('never sends a pairing key to a different server if the owner switches servers', async t => {
+  const settings = settingsWith({ id: '', key: '' })
+  const server = await serve(t, () => settings.set({ server: 'https://other.example' }))
+  settings.set({ server: server.url })
+  const computer = await openComputer(/** @type {any} */ ({ settings, window: () => undefined, changed: () => undefined }))
+  t.after(() => computer.close())
+  system.answer = 0
+  await assert.rejects(computer.connect('123456'), /server changed/)
+  assert.deepEqual(settings.get().computer, { id: '', key: '' })
+  assert.equal((await computer.state()).isOn, false)
 })
 
 test('waits for a key that the system keeps locked, and never forgets the computer for that', async (t) => {
@@ -131,7 +160,7 @@ test('connects only after the owner said yes in a window of the app, and keeps t
   assert.equal(settings.get().computer.id, '')
   system.answer = 0
   await computer.connect('123 456')
-  assert.deepEqual(settings.get().computer, { id: 'computer-1', key: `sealed:${Buffer.from('thgir').toString('base64')}` })
+  assert.deepEqual(settings.get().computer, { id: 'computer-1', key: boundKey(url) })
   assert.equal(await computer.disconnect(), 'computer-1')
   assert.equal(settings.get().computer.id, '')
 })

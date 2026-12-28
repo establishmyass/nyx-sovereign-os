@@ -5,6 +5,7 @@
  *   node scripts/check-browser/check.mjs <a Chrome or Chromium>
  */
 
+import { deepStrictEqual, rejects, strictEqual } from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,7 +27,12 @@ const settings = new SettingsStore()
 const logins = new LoginBook(() => vault, () => settings)
 const connect = () => new HerBrowser({ address: { url: `http://127.0.0.1:${debugging}` }, workspace: () => new LocalWorkspace({ root: folder }), logins, settings: () => settings })
 const browser = connect()
-const tool = createBrowserTool(browser, { handOver: async () => { await browser.input({ kind: 'text', text: 'by hand', tab: (await browser.frame()).tab }); return true } })
+let handOvers = 0
+const tool = createBrowserTool(browser, { handOver: async () => {
+  handOvers += 1
+  await browser.input({ kind: 'text', text: 'by hand', tab: (await browser.frame()).tab })
+  return true
+} })
 
 let count = 0
 let failed = 0
@@ -159,6 +165,43 @@ await check('she waits for what comes later, and reads a long page in parts', as
   has(await use({ op: 'read', amount: 9000 }), 'Line 290 ')
   has(await use({ op: 'click', target: numberOf(whole, 'Open 40') }), '/near?40')
   has(await use({ op: 'back' }), 'Line ')
+})
+await check('the browser waits for a busy main region and returns only the final text', async () => {
+  const before = handOvers
+  const said = await use({ op: 'open', url: `${web.here}/progress` })
+  has(said, '# Report complete')
+  hasNot(said, 'Preparing the report')
+  strictEqual(handOvers, before)
+})
+await check('a same-page status change cancels an outdated handoff before sending it', async () => {
+  const before = handOvers
+  has(await use({ op: 'open', url: `${web.here}/outdated` }), 'Waiting for a decision')
+  await wait(2400)
+  const said = await use({ op: 'hand_over', reason: 'Check the order status' })
+  has(said, 'No handoff was sent', 'Approved elsewhere')
+  strictEqual(handOvers, before)
+})
+await check('open waits for a loading page to navigate by itself, without reopening it', async () => {
+  const start = web.seen.length
+  const before = handOvers
+  const said = await use({ op: 'open', url: `${web.here}/loading-news` })
+  has(said, `Opened ${new URL(web.here).host}.`, '/news', '# Today in town')
+  hasNot(said, 'Loading…', '/loading-news')
+  deepStrictEqual(web.seen.slice(start), [['loading-news'], ['news']])
+  strictEqual(handOvers, before)
+})
+await check('a usable form returns immediately, then one explicit press waits for an in-place result', async () => {
+  const start = web.seen.length
+  const before = handOvers
+  const form = await use({ op: 'open', url: `${web.here}/report` })
+  has(form, 'Loading…', 'Period', 'Load report')
+  strictEqual(web.seen.length, start)
+  strictEqual(handOvers, before)
+  const said = await use({ op: 'click', target: numberOf(form, 'Load report') })
+  has(said, 'Pressed the button "Load report".', '# Weekly total: 23')
+  hasNot(said, '正在加载…')
+  deepStrictEqual(web.seen.slice(start), [['report', 'weekly']])
+  strictEqual(handOvers, before)
 })
 /** A step as the app takes it: what it does to others is found out first, then the page may change, and then it runs. */
 const judged = async (args, meanwhile) => { const found = tool.groupOf(args, about); await meanwhile?.(); return use(args).then(said => ({ found, said }), error => ({ found, error: error.message })) }
@@ -406,8 +449,12 @@ await check('other chats go on in windows of their own while the owner has one p
   has(await use({ op: 'look' }), '# Order a cake')
   // Two chats may wait for the owner at once. Each question shows its own page, whichever began first.
   await browser.inOwnersHands('one', () => browser.inOwnersHands('two', async () => {
-    for (const [chat, end] of [['two', '/copy'], ['one', '/form'], ['three', '/form']]) if (!(await browser.frame(undefined, chat)).url.endsWith(end)) throw new Error(`The question of ${chat} showed another page.`)
+    for (const [chat, end] of [['two', '/copy'], ['one', '/form']]) if (!(await browser.frame(undefined, chat)).url.endsWith(end)) throw new Error(`The question of ${chat} showed another page.`)
+    await rejects(browser.frame(undefined, 'three'))
   }))
+  // A known tab without a live handover is no more available than a missing one.
+  await rejects(browser.frame(undefined, 'two'))
+  await rejects(browser.frame(undefined, 'definitely-missing'))
 })
 await check('after a restart of Nyx each chat finds its page again, with its numbers', async () => {
   const said = await use({ op: 'open', url: `${web.here}/shadow` })

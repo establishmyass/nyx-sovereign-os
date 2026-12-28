@@ -70,7 +70,7 @@ export function registerLogRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
         outcome = question !== undefined && waiting.has(question.code) ? 'waiting' : answer === undefined ? 'unanswered' : answer.decision === 'approval-deny' ? 'no' : 'yes'
       } else if (entry.decision === 'deny') outcome = 'blocked'
       else if (entry.decision === 'rate-limit') { outcome = 'blocked'; why = 'Too many steps in a short time.' }
-      else if (entry.decision === 'camel-taint') { outcome = 'warning'; why = 'Something in it looked like an attempt to give her orders.' }
+      else if (entry.decision === 'camel-taint') { outcome = 'warning'; why = 'Something in it looked like an attempt to give Nyx orders.' }
       else {
         if (entry.reason === 'trust-lease') outcome = 'trusted'
         else if (entry.decision !== 'allow') continue

@@ -79,17 +79,17 @@ export class NyxComputerService extends BaseNyxService {
 
   private get driver(): ComputerDriver {
     const driver = this.slot.ready[0]
-    if (driver === undefined) throw new Error('No computer is connected that she could use.')
+    if (driver === undefined) throw new Error('No computer is connected. Pair one in Settings, Computers.')
     return driver
   }
-  missing(): string | undefined { const [driver] = this.slot.ready; return driver === undefined ? 'No computer is connected that she could use.' : driver.missing?.() }
+  missing(): string | undefined { const [driver] = this.slot.ready; return driver === undefined ? 'No computer is connected. Pair one in Settings, Computers.' : driver.missing?.() }
 
-  async targets(): Promise<{ readonly id: string, readonly name: string, readonly apps: readonly string[], readonly missing?: string }[]> {
+  async targets(only?: string): Promise<{ readonly id: string, readonly name: string, readonly apps: readonly string[], readonly missing?: string }[]> {
     const { driver } = this
     const limit = AbortSignal.timeout(TO_ANSWER_MS)
     const found = await answered(driver.targets(), limit)
     for (const { id, name } of found) this.names.set(id, name)
-    return Promise.all(found.map(async ({ id, name, missing }) => missing === undefined ? { id, name, apps: await answered(driver.apps(id), limit) } : { id, name, apps: [], missing }))
+    return Promise.all(found.filter(({ id }) => only === undefined || only === id).map(async ({ id, name, missing }) => missing === undefined ? { id, name, apps: await answered(driver.apps(id), limit) } : { id, name, apps: [], missing }))
   }
 
   /** The ones that are there now, also those that still need something of the owner. */
@@ -175,7 +175,7 @@ export class NyxComputerService extends BaseNyxService {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     if (sentinel === undefined) throw new Error('Nobody can ask the owner right now.')
     await guard.give('owner')
-    const isDone = await sentinel.askOwner({ sessionId, toolName: 'computer:hand_over', reason: `She needs you at ${guard.about.target.name}. ${reason.replace(/\s+/g, ' ').slice(0, 500)}`, detail: 'Mouse and keyboard are yours. Say yes when you are done, and she goes on from there.', waitMs: HAND_OVER_MS }, signal) === 'approved'
+    const isDone = await sentinel.askOwner({ sessionId, toolName: 'computer:hand_over', reason: `Your input is needed at ${guard.about.target.name}. ${reason.replace(/\s+/g, ' ').slice(0, 500)}`, detail: 'You have control. Approve when you are ready to let Nyx continue.', waitMs: HAND_OVER_MS }, signal) === 'approved'
     if (isDone) await guard.give('her')
     return isDone
   }

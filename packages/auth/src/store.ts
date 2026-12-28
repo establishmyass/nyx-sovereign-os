@@ -4,9 +4,10 @@
  * @module @nyx-os/auth/store
  */
 
-import { chmodSync, mkdirSync, openSync, closeSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 
 export interface OwnerRecord {
   readonly passwordHash: string
@@ -32,8 +33,7 @@ export class AuthStore {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
     // Never mark an existing database as a new installation. Even after an auth reset.
     const fresh = firstInstall && (path === ':memory:' || createNew(path))
-    this.db = new DatabaseSync(path)
-    if (path !== ':memory:') chmodSync(path, 0o600)
+    this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 3000;
@@ -162,8 +162,8 @@ export class AuthStore {
     return this.db.prepare(`SELECT ${DEVICE_COLUMNS} FROM devices ORDER BY last_seen_at DESC`).all() as unknown as DeviceRecord[]
   }
 
-  hasDevice(id: string): boolean {
-    return this.db.prepare('SELECT 1 FROM devices WHERE id = ?').get(id) !== undefined
+  hasDevice(id: string, since: number): boolean {
+    return this.db.prepare('SELECT 1 FROM devices WHERE id = ? AND last_seen_at >= ?').get(id, since) !== undefined
   }
 
   touchDevice(id: string, now: number, ip: string): void {

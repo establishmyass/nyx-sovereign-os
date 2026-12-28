@@ -71,7 +71,7 @@ describe('every provider, with tools, in the whole program', () => {
     await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
     try {
       const { error } = await call('/api/models/own', { name: 'My box', address: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, key: 'the-secret-key' })
-      expect(error).toMatch(/^The address of My box sent her on to https:\/\/elsewhere\.example\. She didn't go there/)
+      expect(error).toMatch(/^The address of My box redirected to https:\/\/elsewhere\.example\. Nyx stopped, because your key would have gone along/)
       expect(os.router.listCustomProviders()).toEqual([])
     } finally {
       server.close()

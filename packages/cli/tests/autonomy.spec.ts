@@ -41,7 +41,7 @@ describe('how much she may do without asking', () => {
 
   it('offers four presets, and each one counts at once', async () => {
     const offer = await get('/api/autonomy/presets')
-    // Nobody chose one, and in a workspace of her own she may do more than with any that asks first.
+    // Nobody chose one, and in a dedicated workspace she may do more than with any that asks first.
     expect(offer.active).toBe('')
     expect(offer.presets.map((preset: { id: string }) => preset.id)).toEqual(['ask-first', 'approve-for-me', 'turbo', 'full-access'])
     expect(await post('/api/autonomy/preset', { id: 'turbo' })).toMatchObject({ ok: true, active: 'turbo', kept: [] })

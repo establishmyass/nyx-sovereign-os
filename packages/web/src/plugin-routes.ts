@@ -19,7 +19,7 @@ export function wayBackTo(kernel: NyxKernel, origin: string): string {
   const port = kernel.get<NyxHttpServer>('http')?.port
   if (here && here.origin === origin && here.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(here.hostname)
       && Number(here.port || 80) === port) return here.origin
-  throw new RequestError('To sign in at a service, open her at her own address first. Services send you back only to an address with https.')
+  throw new RequestError('To sign in at a service, open Nyx at the server address first. Services send you back only to an address with https.')
 }
 
 export function registerPluginRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {

@@ -14,14 +14,14 @@ import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, everyPair, providerName, rou
 /** The kinds of work that can have a model of their own. */
 const WORK: readonly (readonly [ModelRoleId, string])[] = [
   ['coordinator', 'Talking with you'],
-  ['companion', 'Helpers'],
+  ['companion', 'Bots'],
   ['architect', 'Hard thinking'],
   ['coder', 'Goals'],
   ['vision-gui', 'Looking at pictures'],
   ['heartbeat-daemon', 'Plans and background work'],
 ]
 /** What the owner reads about her last pieces of work. */
-const KINDS: Readonly<Record<WorkKind, string>> = { chat: 'Talking with you', helper: 'Helpers', goal: 'Goals', check: 'Second look at a goal', repair: 'Goals, after a try that fell short', plan: 'Plans', notes: 'Her notes', picture: 'Looking at pictures' }
+const KINDS: Readonly<Record<WorkKind, string>> = { chat: 'Talking with you', helper: 'Bots', goal: 'Goals', check: 'Second look at a goal', repair: 'Goals, after a try that fell short', plan: 'Plans', notes: 'Notes', picture: 'Looking at pictures' }
 /** Helpers from before still have the work called research. It goes along with the hard thinking. */
 const WITH: Partial<Readonly<Record<ModelRoleId, readonly ModelRoleId[]>>> = { architect: ['architect', 'researcher'] }
 const NO_CHAT = /embed|whisper|tts|rerank|moderation|image|audio|speech/i

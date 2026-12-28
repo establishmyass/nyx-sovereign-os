@@ -9,7 +9,7 @@ import { answered, type SocketEars, type SocketLine } from '@nyx-os/kernel'
 import type { ComputerDriver, ComputerNews, ComputerSession, ComputerTarget } from '@nyx-os/slots'
 import { LIMITS, NEWER_LINE, REMOVED, readApps, readMessage, readResult, readScreen, type Fields, type FromComputer, type Question } from './messages.ts'
 
-const HOW_TO_CONNECT = 'No computer is connected now. The owner connects one in the app under Connections, Connect a computer. One that is connected already has to be switched on, with the Nyx app running.'
+const HOW_TO_CONNECT = 'No computer is connected now. The owner connects one in the app under Settings, Computers. One that is connected already has to be switched on, with the Nyx app running.'
 
 interface Answer { readonly ok: Fields, readonly picture: Buffer | undefined }
 interface Waiting { readonly done: (answer: Answer) => void, readonly fail: (error: Error) => void }

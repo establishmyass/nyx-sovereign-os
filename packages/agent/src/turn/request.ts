@@ -109,7 +109,8 @@ function recallSchema(schema: NyxToolSchema, allowed: ReadonlySet<string>): NyxT
 }
 
 /** Some tools only work at a time that the program knows. Before that they would only cost attention. */
-function isOfUse(name: string, { isOwners, session }: Turn, found: ReadonlySet<string>): boolean {
+function isOfUse(name: string, { isOwners, session, reader }: Turn, found: ReadonlySet<string>): boolean {
+  if (name === 'teammate_manage') return isOwners && reader === undefined && !MACHINE_CHATS.test(session.id)
   if (name === 'goal_start') return isOwners && !MACHINE_CHATS.test(session.id)
   if (name === 'goal_update') return session.id.startsWith('goal:') || found.has(name)
   return name !== 'step_change' || found.has(name)

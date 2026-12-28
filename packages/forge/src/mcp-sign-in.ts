@@ -95,7 +95,7 @@ export class PluginSignIns {
     const service = await this.aboutService(this.checked(issuer, home), home)
     // Otherwise a bad service could show the sign-in of a good one, and get the code that comes from there.
     const named = word(service.issuer) || issuer
-    if (!URL.canParse(named) || new URL(named).origin !== new URL(issuer).origin) throw new SignInProblem('The sign-in of this plugin calls itself another service, so she stopped.')
+    if (!URL.canParse(named) || new URL(named).origin !== new URL(issuer).origin) throw new SignInProblem('The sign-in of this plugin calls itself another service, so Nyx stopped.')
     const [signInAddress, tokenAddress] = [word(service.authorization_endpoint), word(service.token_endpoint)]
     if (signInAddress === '' || tokenAddress === '') throw new SignInProblem('This service doesn\'t say where to sign in. Maybe it takes a token instead.')
     if (!words(service.code_challenge_methods_supported).includes('S256')) throw new SignInProblem('The sign-in of this service isn\'t safe enough: it doesn\'t protect the code on its way back.')
@@ -132,7 +132,7 @@ export class PluginSignIns {
     const open = this.open.get(back.state)
     this.open.delete(back.state)
     if (open === undefined || Date.now() - open.openedAt > TEN_MINUTES) throw new SignInProblem('This sign-in is too old. Press "Connect" once more.')
-    if (back.issuer === '' ? open.namesIssuer : plain(back.issuer) !== plain(open.issuer)) throw new SignInProblem('The answer came from another service than the one you signed in at, so she stopped.')
+    if (back.issuer === '' ? open.namesIssuer : plain(back.issuer) !== plain(open.issuer)) throw new SignInProblem('The answer came from another service than the one you signed in at, so Nyx stopped.')
     if (back.error !== '' || back.code === '') throw new SignInProblem(back.error === 'access_denied' ? 'You said no there, so nothing is connected.' : 'The service ended the sign-in without a code. Try it once more.')
     const said = await this.token(open.tokenAddress, open.client, { grant_type: 'authorization_code', code: back.code, redirect_uri: open.returnTo, code_verifier: open.verifier, ...(open.resource === '' ? {} : { resource: open.resource }) })
     if (said.status >= 400) throw new SignInProblem('The service didn\'t take the code from your sign-in. Try it once more.')
@@ -192,7 +192,7 @@ export class PluginSignIns {
     const about = await this.firstOf(places, home, body => words(body.authorization_servers).length > 0) ?? {}
     // A page for another service would get her a token that is meant for that one.
     const resource = word(about.resource)
-    if (resource !== '' && (!URL.canParse(resource) || new URL(resource).origin !== address.origin)) throw new SignInProblem('This plugin names another service as its own, so she stopped.')
+    if (resource !== '' && (!URL.canParse(resource) || new URL(resource).origin !== address.origin)) throw new SignInProblem('This plugin names another service as its own, so Nyx stopped.')
     return about
   }
 
@@ -246,13 +246,13 @@ export class PluginSignIns {
     const url = URL.canParse(place) ? new URL(place) : undefined
     const isSafe = url !== undefined && !isHostersOwn(url.hostname) && !url.username && !url.password &&
       (isLocalHost(url.hostname) ? home && ['https:', 'http:'].includes(url.protocol) : url.protocol === 'https:')
-    if (!isSafe) throw new SignInProblem('The service sends her to an address that isn\'t safe, so she stopped.')
+    if (!isSafe) throw new SignInProblem('The service redirects to an address that isn\'t safe, so Nyx stopped.')
     return url
   }
 
   private async ask(url: URL, home: boolean, init: { readonly method?: string, readonly headers: Record<string, string>, readonly body?: string }): Promise<Said> {
     const res = await this.doors.reach(url, { ...init, signal: AbortSignal.timeout(15_000) }, home && isLocalHost(url.hostname)).catch((error: unknown) => {
-      throw error instanceof Error && error.message.includes('private network') ? new SignInProblem('The service sends her to an address in your own network, so she stopped.') : error
+      throw error instanceof Error && error.message.includes('private network') ? new SignInProblem('The service redirects to an address in your own network, so Nyx stopped.') : error
     })
     let text = ''
     const decoder = new TextDecoder()

@@ -30,7 +30,7 @@ export async function pair(server, code, id, send = fetch) {
   }
   const { nodeId, meshSecret } = await answer.json().catch(() => ({}))
   if (answer.status === 429) throw new Error('Too many wrong tries. Wait a minute.')
-  if (typeof nodeId !== 'string' || typeof meshSecret !== 'string') throw new Error(answer.status === 401 ? 'These digits are wrong or too old. Get new ones.' : 'Your server didn\'t take it. Try again.')
+  if (!answer.ok || typeof nodeId !== 'string' || typeof meshSecret !== 'string' || !meshSecret) throw new Error(answer.status === 401 ? 'These digits are wrong or too old. Get new ones.' : 'Your server didn\'t take it. Try again.')
   return { id: nodeId, key: meshSecret }
 }
 

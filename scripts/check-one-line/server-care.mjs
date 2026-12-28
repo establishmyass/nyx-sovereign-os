@@ -17,8 +17,8 @@ export const replyWithStep = (request) => {
   return { toolCalls: [call] }
 }
 
-export async function checkServerCare({ run, talk, call, until, check, restartServer, isLong }) {
-  const knock = (request, container = 'sovereign-agent') => run(`docker exec ${container} node -e '${KNOCK}' '${JSON.stringify(request)}'`).trim()
+export async function checkServerCare({ run, talk, call, until, check, restartServer, isLong, appImage }) {
+  const knock = (request, container = 'sovereign-agent') => run(`engine exec ${container} node -e '${KNOCK}' '${JSON.stringify(request)}'`).trim()
   const conversation = async () => (await call('/api/conversation?sessionId=care')).data
   const isBack = () => until('Her return', async () => (await call('/api/nyx')).status === 200, 120)
 
@@ -92,9 +92,9 @@ export async function checkServerCare({ run, talk, call, until, check, restartSe
   // ── Others at the door ──
   const plan = JSON.parse(knock({ do: 'plan', action: 'backup' }))
   check(JSON.parse(knock({ do: 'start', plan: plan.id })).ok === false && JSON.parse(knock({ do: 'start', plan: plan.id, device, at: Math.floor(Date.now() / 1000), signature: base64(new Uint8Array(64)) })).ok === false, 'a program in her container can\'t say yes')
-  run('docker run -d --name stranger --user 10001:10001 -v /var/lib/nyx-server-care/door:/run/nyx-server-care:ro sovereign-sovereign sleep 300')
+  run(`engine run -d --name stranger --user 10001:10001 -v /var/lib/nyx-server-care/door:/run/nyx-server-care:ro ${appImage} sleep 300`)
   check(!knock({ do: 'status' }, 'stranger').includes('"ok"'), 'another container gets no answer, even with the door in it')
-  run('docker rm -f stranger')
+  run('engine rm -f stranger')
 
   // ── The usual care ──
   const cleaned = await ask('Clean up', 'server_change', { action: 'clean_disk' }, { seconds: 300 })
@@ -112,7 +112,7 @@ export async function checkServerCare({ run, talk, call, until, check, restartSe
       const { result: now } = await ask('How did it end?', 'server_look', { what: 'changes' })
       return !now.includes('"what":"Update Nyx","state":"running"') && now
     }, 300)
-    check(/"what":"Update Nyx","state":"done"/.test(result) && run('docker exec sovereign-agent cat /app/packages/web/app/nyx-update-test.txt').includes('Something new'), 'she updates herself, comes back, and knows how it ended', result)
+    check(/"what":"Update Nyx","state":"done"/.test(result) && run('engine exec sovereign-agent cat /app/packages/web/app/nyx-update-test.txt').includes('Something new'), 'she updates herself, comes back, and knows how it ended', result)
     check(run('ufw show added') === rules && run('ls /opt/nyx/deploy/vps/backups').includes('.tar.gz.age') && run('stat -c %u:%a /root/.config/nyx/server.agekey').trim() === '0:600', 'with a backup first, and without touching the firewall')
   }
 

@@ -13,7 +13,7 @@ const MAX_HOPS = 4
 
 export function assertWithinBudget(helper: TeammateRecord | undefined): void {
   if (helper !== undefined && helper.dailyBudgetUsd > 0 && helper.spentTodayUsd >= helper.dailyBudgetUsd) {
-    throw new Error(`${helper.name} has used up the $${helper.dailyBudgetUsd.toFixed(2)} for today. You can change that under Helpers.`)
+    throw new Error(`${helper.name} has used up the $${helper.dailyBudgetUsd.toFixed(2)} for today. You can change that under Bots.`)
   }
 }
 

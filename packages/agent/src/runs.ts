@@ -4,9 +4,8 @@
  * @module @nyx-os/agent/runs
  */
 
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 
 /** `waiting` means that the run needs the owner's answer to a question. */
 export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'interrupted'
@@ -53,8 +52,7 @@ export class RunStore {
   private closed = false
 
   constructor(path: string = ':memory:') {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-    this.db = new DatabaseSync(path)
+    this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 3000;

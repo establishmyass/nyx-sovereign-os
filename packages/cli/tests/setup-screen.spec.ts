@@ -212,7 +212,7 @@ describe('setting her up in the app', () => {
       : String(input).includes('api.keenable.ai') ? Response.json({ results: [{ title: 'Tea', url: 'https://tea.example/', snippet: 'Green' }] }) : real(input, init))
     try {
       expect((await os.tools.invoke('web_search', { query: 'tea' }, { sessionId: 's', actor: 'owner' })).output).toContain('Tavily refused the key.')
-      expect((await get('/api/setup/notice')).notice).toEqual({ step: 'search', kind: 'broken', words: 'Tavily refused the key. She asks Keenable in its place.' })
+      expect((await get('/api/setup/notice')).notice).toEqual({ step: 'search', kind: 'broken', words: 'Tavily refused the key. Trying Keenable instead.' })
       expect((await get('/api/nyx')).search.find((item: { id: string }) => item.id === 'tavily')).toMatchObject({ trouble: 'Tavily refused the key.' })
     } finally {
       vi.unstubAllGlobals()
@@ -248,7 +248,7 @@ describe('setting her up in the app', () => {
     const { url, qr } = await get('/api/address')
     expect(url).toBe('https://nyx.example.com')
     expect(qr).toMatch(/^<svg /)
-    expect(await stepOf('phone')).toMatchObject({ state: 'works', words: 'Your phone reaches her at nyx.example.com.' })
+    expect(await stepOf('phone')).toMatchObject({ state: 'works', words: 'Server reachable at nyx.example.com.' })
   })
 
   it('connects Telegram with the token and one press on Start, and answers nobody else', async () => {
@@ -275,7 +275,7 @@ describe('setting her up in the app', () => {
       const { step } = await post('/api/setup/telegram/confirm', { id: bot.id, account: owner.id })
       expect((await post('/api/setup/telegram/confirm', { id: bot.id, account: owner.id })).ok).toBe(false)
       expect(os.channels.listAccess().find(app => app.channel === 'telegram')?.lastExchange?.repliedAt).toBeGreaterThan(0)
-      expect(step).toMatchObject({ state: 'works', words: 'Write to her at @luna_test_bot. She answers only you.' })
+      expect(step).toMatchObject({ state: 'works', words: 'Message Nyx at @luna_test_bot. Only your account receives replies.' })
       expect(os.vault.resolve('TELEGRAM_ALLOWED_USER_IDS')).toBe('4242')
       expect(telegram.sent).toEqual([{ chatId: '4242', text: expect.stringContaining('I answer only you') }])
       expect(await stepOf('telegram')).toMatchObject({ state: 'works' })

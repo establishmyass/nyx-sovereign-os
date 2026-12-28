@@ -51,7 +51,7 @@ describe('what is switched off stays off, and what a tool touches decides who is
 
     // The same when the yes and the switch come so close together that the question is answered already.
     answer = ({ code }) => { os.sentinel.decidePending(code, 'approve'); os.abilities.turn('locks', false) }
-    expect(await use('lock_open')).toEqual({ ok: false, output: '"Locks" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
+    expect(await use('lock_open')).toEqual({ ok: false, output: '"Locks" is switched off. The owner can switch it on in the app under Settings, Capabilities.' })
     expect(runs).toBe(0)
   })
 
@@ -116,7 +116,7 @@ describe('what is switched off stays off, and what a tool touches decides who is
     allow('money', 'commands', 'messages', 'tools')
     for (const name of ['pays', 'pays_by_program', 'sends_and_pays']) expect(await use(name), name).toMatchObject({ ok: false })
     expect(questions.map(({ toolName, canTrust }) => [toolName, canTrust])).toEqual(['pays', 'pays_by_program', 'sends_and_pays'].map(name => [name, false]))
-    for (const { reason } of questions) expect(reason).toContain('She wants to do something that may cost money.')
+    for (const { reason } of questions) expect(reason).toContain('Nyx wants to do something that may cost money.')
     questions = []
     allow('!money', 'commands', 'messages', 'tools')
     for (const name of ['pays', 'pays_by_program', 'sends_and_pays']) expect((await use(name)).output, name).toContain('denied')
@@ -128,7 +128,7 @@ describe('what is switched off stays off, and what a tool touches decides who is
     made('pays', ['money']); made('moves', ['devices'])
     await readSomething()
     await use('pays'); await use('moves')
-    expect(questions[0]?.reason).toMatch(/^She wants to do something that may cost money\. She has seen private data/)
+    expect(questions[0]?.reason).toMatch(/^Nyx wants to do something that may cost money\. Nyx has seen private data/)
     expect([questions[0]?.canTrust, questions[1]?.canTrust]).toEqual([false, true])
     expect(questions[1]?.reason).toContain('do something on another device')
   })

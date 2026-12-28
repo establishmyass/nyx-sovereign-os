@@ -4,18 +4,61 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 #
-# You need a domain whose DNS records you can change. It installs Docker and age if missing, gets her code into /opt/nyx and
-# builds her. Then it asks only for the domain. First sign-in and the AI model are set in the app. Run this again
-# at any time to update her. Her memory,
-# chats and settings stay.
-#
-# For special cases, set these before "bash": NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main), NYX_BROWSER=no (leaves
-# out her own browser), NYX_YES=1 (doesn't ask before it starts), NYX_DOMAIN (her domain, where nobody can be asked. The
-# owner still needs a private terminal: run "nyx link" afterwards).
+# Fresh VPS installs use rootless Podman under a dedicated account. Updates preserve the
+# original engine and data. First sign-in and model configuration happen in the app.
+# Optional overrides before bash: NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main),
+# NYX_BROWSER=no, NYX_DOMAIN, NYX_YES=1 (unattended, run nyx link privately afterwards).
+# Set NO_COLOR=1 to use a plain terminal.
 
 # Everything is in functions, so that a download that breaks off in the middle does nothing.
 
 nyx_say() { printf '%s\n' "$*"; }
+nyx_tui() {
+  [ -t 1 ] && nyx_has_terminal && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ] &&
+    [ "${NYX_YES:-}" != 1 ] && [ "${NYX_KEEP_FIREWALL:-}" != 1 ] &&
+    [ "$(stty size </dev/tty 2>/dev/null | awk '{print $2+0}')" -ge 58 ]
+}
+
+nyx_panel() {
+  local step="$1" index=1 name
+  if ! nyx_tui; then printf '\n[%s/5] %s\n' "$step" "$2"; return 0; fi
+  # Keep firewall warnings and recovery instructions visible at the end.
+  if [ "$step" != 5 ]; then printf '\033[2J\033[H'; fi
+  printf '\n  \033[1;96mNYX\033[0m   SERVER SETUP                               %s/5\n\n  ' "$step"
+  for name in Review Runtime Domain Launch Connect; do
+    if [ "$index" -lt "$step" ]; then printf '\033[32m✓ %-9s' "$name"
+    elif [ "$index" = "$step" ]; then printf '\033[1;96m● %-9s' "$name"
+    else printf '\033[90m○ %-9s' "$name"; fi
+    index=$((index+1))
+  done
+  printf '\033[0m\n  ───────────────────────────────────────────────────────\n\n  \033[1m%s\033[0m\n\n' "$2"
+}
+
+# Never wrap setup or link. Only keep the private package/build log on failure.
+nyx_progress() (
+  local title="$1" log child start="$SECONDS" elapsed=0 i=0 frames='|/-\'
+  shift
+  if ! nyx_tui; then "$@"; exit $?; fi
+  umask 077
+  log="$(mktemp /var/tmp/nyx-install.XXXXXXXX)" || exit 1
+  (umask 022; set -e; "$@") </dev/null >"$log" 2>&1 &
+  child=$!
+  trap 'kill "$child" 2>/dev/null || true; exit 130' INT TERM HUP
+  while kill -0 "$child" 2>/dev/null; do
+    elapsed=$((SECONDS-start))
+    printf '\r  \033[96m%s\033[0m  %-32s %02d:%02d' "${frames:i%4:1}" "$title" "$((elapsed/60))" "$((elapsed%60))"
+    i=$((i+1))
+    sleep 0.25
+  done
+  if wait "$child"; then
+    printf '\r  \033[32m✓\033[0m  %-32s %02d:%02d\n' "$title" "$((elapsed/60))" "$((elapsed%60))"
+    rm -f -- "$log"
+  else
+    printf '\r  \033[31m×\033[0m  %s failed. Private log at %s\n' "$title" "$log" >&2
+    exit 1
+  fi
+)
+
 nyx_step() { printf '\n==> %s\n' "$*"; }
 nyx_stop() {
   printf '\n%s\n' "$*" >&2
@@ -45,6 +88,52 @@ nyx_apt() {
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -qq "$@" >/dev/null </dev/null
 }
 
+nyx_runtime() {
+  local env_file="$NYX_DIR/deploy/vps/.env" current
+  if [ -e "$env_file" ]; then
+    current="$(sed -n 's/^NYX_ENGINE=//p' "$env_file")"
+    current="${current:-docker}"
+    if [ -n "${NYX_ENGINE:-}" ] && [ "$current" != "$NYX_ENGINE" ]; then
+      nyx_stop "This server uses $current. Changing engines needs a data migration. No changes made."
+    fi
+    NYX_ENGINE="$current"
+  else
+    NYX_ENGINE="${NYX_ENGINE:-podman}"
+  fi
+  case "$NYX_ENGINE" in
+    podman) NYX_LABEL='Rootless Podman' ;;
+    docker) NYX_LABEL='Docker (legacy)' ;;
+    *) nyx_stop 'Unknown container engine. Check NYX_ENGINE.' ;;
+  esac
+}
+
+nyx_check_podman_host() {
+  [ -d /run/systemd/system ] && [ -f /sys/fs/cgroup/cgroup.controllers ] ||
+    nyx_stop 'Rootless Podman needs a full VPS with systemd and cgroup v2.'
+  local path
+  path="$(realpath -m "$NYX_DIR")"
+  case "$path/" in
+    /root/*|/var/lib/nyx-podman/*)
+      nyx_stop "The root-owned source needs to be readable by the service account. Use NYX_DIR=/opt/nyx."
+      ;;
+  esac
+}
+
+nyx_install_podman() {
+  if ! command -v podman >/dev/null || ! command -v newuidmap >/dev/null || ! command -v newgidmap >/dev/null ||
+     ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null || ! command -v slirp4netns >/dev/null ||
+     ! dpkg-query -W -f='${db:Status-Status}\n' netavark aardvark-dns dbus-user-session catatonit 2>/dev/null | grep -c '^installed$' | grep -qx 4; then
+    nyx_apt update
+    nyx_apt install --no-remove -y podman uidmap slirp4netns fuse-overlayfs netavark aardvark-dns \
+      dbus-user-session libpam-systemd catatonit python3-yaml crun iproute2
+  fi
+  # Podman 5 defaults to pasta. Minimal hosts often skip recommended packages.
+  if ! command -v pasta >/dev/null && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' podman)" ge 5; then
+    nyx_apt update
+    nyx_apt install --no-remove -y passt
+  fi
+}
+
 nyx_install_docker() {
   if command -v docker >/dev/null 2>&1; then
     if ! docker compose version >/dev/null 2>&1; then
@@ -58,18 +147,20 @@ nyx_install_docker() {
     printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
       "$(dpkg --print-architecture)" "$NYX_OS" "$NYX_OS_CODENAME" >/etc/apt/sources.list.d/docker.list
     nyx_apt update
-    nyx_apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    nyx_apt install --no-remove -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
   fi
-  # Nyx comes back by herself after a restart of the server, as long as Docker does.
+  # Nyx restarts after a restart of the server, as long as Docker does.
   if [ -d /run/systemd/system ]; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
   docker info >/dev/null 2>&1 || nyx_stop "Docker is installed but doesn't run. Look at 'systemctl status docker', and run this again."
 }
 
-# Caddy needs these ports. Another web server would keep her from starting, with a message that is hard to read.
+# Caddy needs these ports. Another web server would prevent startup, with a message that is hard to read.
 nyx_check_ports() {
   local port program
   command -v ss >/dev/null 2>&1 || return 0
-  if docker ps --format '{{.Names}}' | grep -qx sovereign-caddy; then return 0; fi
+  if [ "$NYX_ENGINE" = podman ]; then
+    if [ -f "$NYX_DIR/deploy/vps/.env" ] && systemctl is-active -q nyx-web.socket; then return 0; fi
+  elif docker ps --format '{{.Names}}' | grep -qx sovereign-caddy; then return 0; fi
   for port in 80 443 3080; do
     program="$(ss -Hltnp "sport = :$port" 2>/dev/null | head -n 1)"
     if [ -n "$program" ]; then
@@ -78,14 +169,14 @@ nyx_check_ports() {
   done
 }
 
-# nyx_take_version <commit>: go on to this version of her code. What the owner changed by hand stays, and where the new
+# nyx_take_version <commit>: go on to this version of the source. What the owner changed by hand stays, and where the new
 # version needs the same file, this fails and changes nothing.
 nyx_take_version() {
   local files control=deploy/vps/sovereignctl
   # Some servers lost the right to run this file, and their owners gave it back by hand. That is no change of its words.
   if git -C "$NYX_DIR" -c core.fileMode=false diff --quiet HEAD -- "$control"; then git -C "$NYX_DIR" checkout -q HEAD -- "$control"; fi
   if ! git -C "$NYX_DIR" merge-base --is-ancestor HEAD "$1"; then
-    # The names in her history were written anew once, on December 24, 2026. That gave every commit a new number, but its
+    # Commit IDs were written anew once, on December 24, 2026. That gave every commit a new number, but its
     # files are the same. So a server from before is known by the files of its commit.
     files="$(git -C "$NYX_DIR" rev-parse 'HEAD^{tree}')" || return 1
     case "$(git -C "$NYX_DIR" log --format=%T "$1")" in
@@ -100,7 +191,7 @@ nyx_take_version() {
 
 nyx_get_code() {
   if [ -d "$NYX_DIR/.git" ]; then
-    nyx_step "Getting her newest version"
+    nyx_step "Check for updates"
     git -C "$NYX_DIR" fetch -q origin "$NYX_BRANCH"
     # Server care names the version that the owner said yes to.
     if [ -n "${NYX_COMMIT:-}" ] && [ "$(git -C "$NYX_DIR" rev-parse FETCH_HEAD)" != "$NYX_COMMIT" ]; then
@@ -111,7 +202,7 @@ nyx_get_code() {
     if [ -e "$NYX_DIR" ] && [ -n "$(ls -A "$NYX_DIR")" ]; then
       nyx_stop "$NYX_DIR exists and holds something else. Choose another folder with NYX_DIR=/another/folder."
     fi
-    nyx_step "Getting her code"
+    nyx_step "Download the source"
     git clone -q --branch "$NYX_BRANCH" "$NYX_REPO" "$NYX_DIR"
   fi
 }
@@ -120,13 +211,13 @@ nyx_get_code() {
 nyx_rollback() {
   local control="$1" prev_commit="$2" backup_file="$3" restore_data="$4"
   nyx_step "The new version didn't start, so going back to the previous one"
-  git -C "$NYX_DIR" reset -q --hard "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
+  git -C "$NYX_DIR" reset -q --keep "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
   if [ "$restore_data" = yes ] && [ -n "$backup_file" ] && [ -f "$backup_file" ]; then
     bash "$control" restore "$backup_file" || nyx_stop "Could not restore the backup from $backup_file."
   fi
   bash "$control" build || nyx_stop "Could not rebuild the previous version."
   NYX_YES="${NYX_YES:-}" bash "$control" start || nyx_stop "The previous version did not start either. Look at 'nyx logs'."
-  nyx_stop "The update failed, so Nyx went back to her previous version. Look at 'nyx logs' for why."
+  nyx_stop "The update failed, so Nyx returned to the previous version. Look at 'nyx logs' for why."
 }
 
 nyx_set() {
@@ -145,10 +236,11 @@ nyx_make_env() {
   new_file="$env_file.new"
   (umask 077 && cp "$NYX_DIR/deploy/vps/.env.example" "$new_file")
   chmod 600 "$new_file"
-  # Her domain comes from the questions or the app. This one leads nowhere, because Docker doesn't open its port.
+  # The domain comes from setup. Keep the placeholder local.
   nyx_set "$new_file" SOVEREIGN_DOMAIN http://localhost:8443
   nyx_set "$new_file" NYX_PUBLIC_URL http://localhost:3080
   nyx_set "$new_file" COMPOSE_PROFILES "$NYX_PROFILES"
+  nyx_set "$new_file" NYX_ENGINE "$NYX_ENGINE"
   mv "$new_file" "$env_file"
 }
 
@@ -170,7 +262,7 @@ nyx_main() {
   NYX_REPO="${NYX_REPO:-https://github.com/establishmyass/nyx-sovereign-os.git}"
   NYX_BRANCH="${NYX_BRANCH:-main}"
 
-  # ── Can she live here? ──
+  # Supported VPS hosts
   [ "$(uname -s)" = Linux ] && [ -r /etc/os-release ] || nyx_stop "This sets up a server with Ubuntu or Debian. For other computers see the README."
   NYX_OS="$(. /etc/os-release && echo "${ID:-}")"
   NYX_OS_CODENAME="$(. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")"
@@ -180,8 +272,8 @@ nyx_main() {
   esac
   if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
-    exec sudo NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
-      bash -c "$(declare -f nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+    exec sudo NYX_ENGINE="${NYX_ENGINE:-}" NO_COLOR="${NO_COLOR:-}" NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
+      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
   fi
 
   if [ -n "${NYX_DOMAIN:-}" ] && ! [[ "$NYX_DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]]; then
@@ -196,54 +288,69 @@ nyx_main() {
   if [ "${NYX_BROWSER:-}" = no ]; then NYX_PROFILES=; fi
   if [ -f "$NYX_DIR/deploy/vps/.env" ]; then is_new=false; fi
 
+  nyx_runtime
+  if [ "$NYX_ENGINE" = podman ]; then nyx_check_podman_host; fi
   if [ "$is_new" = true ]; then
-    nyx_say "This sets up Nyx on this server, in three steps:"
-    nyx_say "  1. Say yes below, and wait a few minutes while she is built."
-    nyx_say "  2. Set your domain here. Keep this terminal private and turn off recording."
-    nyx_say "  3. Open your private link to choose a password, set up an authenticator app and connect a model."
-    nyx_say "You need a domain whose DNS records you can change, such as nyx.example.com."
-    nyx_say ""
-    nyx_say "What changes on this server:"
-    nyx_say "  - Docker and age for encrypted recovery copies, if missing"
-    nyx_say "  - her code in $NYX_DIR, and her data in Docker's own storage"
-    nyx_say "  - the command 'nyx', to look after her"
-    nyx_say "  - the public list of app checksums from GitHub Releases, if available"
-    nyx_say "  - the firewall of this server (ufw), if it is off: from outside only SSH stays open, and her web address once"
-    nyx_say "    she has a domain. The port that you use for SSH now is let in first, and rules of yours stay."
-    if [ -n "$NYX_PROFILES" ] && [ "$memory_mb" -lt 3500 ]; then
-      NYX_PROFILES=
-      nyx_say ""
-      nyx_say "This server has $memory_mb MB of memory. That is too little for a browser of her own, so she starts without one."
-      nyx_say "She can still search and read the web. With 4 GB she gets the browser too."
+    nyx_panel 1 'Set up Nyx on this server'
+    local browser=Enabled
+    if [ "$memory_mb" -lt 3500 ]; then NYX_PROFILES=; fi
+    if [ -z "$NYX_PROFILES" ]; then browser='Off · nyx browser on to enable'; fi
+    printf '  %-14s %s\n' System "$NYX_OS · $memory_mb MB RAM" Runtime "$NYX_LABEL" Source "$NYX_DIR" Browser "$browser"
+    nyx_say ''
+    if [ "$NYX_ENGINE" = podman ]; then
+      nyx_say '  Creates the unprivileged nyx-podman account.'
+      nyx_say '  systemd listens on 80 and 443 once a domain is set.'
     fi
+    nyx_say '  Installs packages, encrypted backup tools and nyx.'
+    nyx_say '  Downloads app checksums from GitHub if available.'
+    nyx_say '  Enables ufw if off. Keeps SSH and existing rules.'
+    nyx_say ''
+    nyx_say '  Have your domain ready. Turn off terminal recording.'
+    nyx_say '  The final screen includes a private sign-in link.'
+    nyx_say ''
     if [ "$memory_mb" -lt 1400 ]; then nyx_say "With less than 1.5 GB the build may run out of memory."; fi
     if [ "$disk_mb" -lt 10000 ]; then nyx_stop "Only $disk_mb MB are free on /var. Make room for 10 GB, then try again."; fi
     if [ -z "${NYX_DOMAIN:-}" ] && ! nyx_has_terminal; then nyx_stop "Set NYX_DOMAIN to your own domain before installing without a terminal."; fi
-    nyx_say "If interrupted, run the same line again. For a fresh private link, run nyx link."
-    nyx_say ""
   else
-    nyx_say "Nyx is already here. This updates her, and keeps her memory, chats and settings."
-    nyx_say "If the firewall of this server is off, it then asks before it turns that on."
+    nyx_panel 1 'Update Nyx'
+    nyx_say "  Keeping $NYX_LABEL, data, chats and settings."
+    nyx_say '  If ufw is off, you can choose to enable it.'
   fi
   nyx_ask_yes "Go on?" || nyx_stop "Stopped. Nothing was changed."
 
-  # ── What she needs ──
+  nyx_panel 2 'Prepare the server and build Nyx'
   if ! command -v git >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1 || ! command -v age >/dev/null 2>&1 || ! command -v age-keygen >/dev/null 2>&1 || [ ! -e /etc/ssl/certs/ca-certificates.crt ]; then
     nyx_step "Installing git, curl and age"
     nyx_apt update
-    nyx_apt install -y git curl ca-certificates age
+    nyx_apt install --no-remove -y git curl ca-certificates age
   fi
-  nyx_install_docker
+  if [ "$NYX_ENGINE" = podman ]; then
+    nyx_progress 'Install Podman and dependencies' nyx_install_podman
+  else
+    nyx_install_docker
+  fi
   nyx_check_ports
 
-  # ── Her ──
+  # Pre-update recovery
   # Always run with bash: a lost file mode once locked servers out of their own update.
   local control="$NYX_DIR/deploy/vps/sovereignctl"
   local prev_commit='' backup_file='' backup_out=''
   if [ "$is_new" = false ] && [ -d "$NYX_DIR/.git" ]; then
     prev_commit="$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)"
   fi
-  if [ "$is_new" = false ] && docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
+  local need_backup=no
+  if [ "$is_new" = false ]; then
+    if [ "$NYX_ENGINE" = podman ]; then
+      if bash "$control" has-data; then
+        need_backup=yes
+      elif [ "$?" != 1 ]; then
+        nyx_stop "Unable to check the rootless Podman volume. Update cancelled."
+      fi
+    elif docker ps --format '{{.Names}}' | grep -qx sovereign-agent; then
+      need_backup=yes
+    fi
+  fi
+  if [ "$need_backup" = yes ]; then
     nyx_step "Making a backup first"
     backup_out="$(bash "$control" backup)"
     printf '%s\n' "$backup_out"
@@ -253,7 +360,11 @@ nyx_main() {
       nyx_say "The previous version made an unencrypted rollback copy. Store it privately after the update."
     fi
   fi
+  umask 022
   nyx_get_code
+  if [ "$NYX_ENGINE" = podman ]; then
+    bash "$control" provision-podman
+  fi
   nyx_make_env
   nyx_make_command
   # An optional local listing. A phone opening /download makes no third-party request.
@@ -267,8 +378,8 @@ nyx_main() {
       : >"$release"
     fi
   fi
-  nyx_step "Building her. This is the longest step, about 2 to 10 minutes"
-  if ! bash "$control" build; then
+  nyx_say '  Building images usually takes 2–10 minutes.'
+  if ! nyx_progress 'Build containers' bash "$control" build; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" no
     fi
@@ -277,6 +388,7 @@ nyx_main() {
 
   # Keep an existing address. Only a fresh data volume can enable a first sign-in link.
   if ! bash "$control" has-domain; then
+    nyx_panel 3 "Connect your domain"
     # A failed first build may already have written .env. The setup command checks the data volume itself.
     if [ -n "${NYX_DOMAIN:-}" ]; then
       bash "$control" setup --before-start --first-install domain "$NYX_DOMAIN" </dev/null || nyx_stop "Set a valid domain with: nyx setup domain"
@@ -285,7 +397,7 @@ nyx_main() {
     fi
   fi
 
-  nyx_step "Starting Nyx"
+  nyx_panel 4 "Start Nyx and check network access"
   if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
   if ! NYX_YES="${NYX_YES:-}" bash "$control" start; then
     if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
@@ -293,6 +405,7 @@ nyx_main() {
     fi
     nyx_stop "Nyx did not start. This shows why: nyx logs"
   fi
+  nyx_panel 5 "Connect to Nyx"
   if [ -t 1 ] && nyx_has_terminal && [ "${NYX_YES:-}" != 1 ] && [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then
     bash "$control" link </dev/tty
   else

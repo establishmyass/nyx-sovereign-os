@@ -10,9 +10,9 @@ import { row } from './parts.js'
 /** @typedef {(version: Version) => string} More what else to say about one, such as its kind */
 
 /** @type {Record<string, string>} */
-export const BY = { owner: 'You changed it', nyx: 'She changed it', tidying: 'She tidied up', found: 'It was like this' }
+export const BY = { owner: 'You changed it', nyx: 'Updated', tidying: 'Organized', found: 'It was like this' }
 /** @type {Record<string, string>} */
-export const GONE_BY = { owner: 'You deleted it', nyx: 'She deleted it', tidying: 'It was there twice', found: 'Deleted with another version of Nyx' }
+export const GONE_BY = { owner: 'You deleted it', nyx: 'Deleted', tidying: 'It was there twice', found: 'Deleted with another version of Nyx' }
 
 /** @param {Version} version @param {Record<string, string>} words @param {More} more @param {...any} buttons */
 const line = (version, words, more, ...buttons) => h('div.row.wrap', {},

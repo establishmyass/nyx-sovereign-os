@@ -1,6 +1,6 @@
-export const title = 'Everything on the five main pages can be reached and seen with the keyboard alone'
+export const title = 'Everything on the main pages and in history can be reached and seen with the keyboard alone'
 
-const PAGES = ['/', '/helpers', '/memory', '/connections', '/settings', '/settings?page=permissions', '/settings?page=look']
+const PAGES = ['/', '/?history=1', '/bots', '/memory', '/connections', '/settings', '/settings?page=permissions', '/settings?page=look']
 
 export default async function ({ page, until }) {
   const key = async (name, code) => { for (const type of ['rawKeyDown', ...(name === 'Enter' ? ['char'] : []), 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, ...(name === 'Enter' ? { text: '\r' } : {}) }) }
@@ -31,7 +31,7 @@ export default async function ({ page, until }) {
     if (seen.size === 0) throw new Error(`${path}: the keyboard reaches nothing on the page.`)
   }
   await openPage('/')
-  await page.run('[...document.querySelectorAll(".place")].find(link => link.pathname === "/memory").focus()')
+  await page.run('[...document.querySelectorAll("#menu a")].find(link => link.pathname === "/memory").focus()')
   await key('Enter', 13)
   await until('The Memory page', () => page.run('location.pathname === "/memory"'))
 }

@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { openDoor } from '../../../apps/desktop/src/computer/door.js'
 import { StandinDriver } from '../../../apps/desktop/tests/support/standin-driver.js'
 
-export const title = 'She works on the desktop on her server, and the owner watches, uses it and gives it back'
+export const title = 'She works on the desktop on the server desktop, and the owner watches, uses it and gives it back'
 
 export default async function ({ page, api, answer, until, folder }) {
   mkdirSync(join(folder, 'desktop'), { recursive: true })
@@ -18,26 +18,26 @@ export default async function ({ page, api, answer, until, folder }) {
     }
     const door = await openDoor({ path: join(folder, 'desktop/desktop.sock'), driver, owner })
     try {
-      await until('Her desktop is there', async () => (await api('/api/computers')).desktop !== null)
+      await until('The server desktop is there', async () => (await api('/api/computers')).desktop !== null)
       await page.size(size)
       await page.open('/connections')
-      await page.press('Her desktop', 'main')
+      await page.press('Server desktop', 'main')
       await page.sees('It has no internet.')
       await page.shot('79-desktop-options')
-      if ((await page.text()).includes('Let her use it')) await page.press('Let her use it')
+      if ((await page.text()).includes('Enable computer use')) await page.press('Enable computer use')
       else await page.press('Close')
       await page.sees('Ready')
       await page.shot('79-desktop-row')
 
-      await page.open('/?new=1')
+      await page.openArchive('desktop')
       await page.write('Please write the list there')
-      await page.sees('She wants to use Notes on her server')
+      await page.sees('Nyx wants to use Notes on the server desktop')
       await page.press('Approve')
       await page.sees('It is in your notes.')
       await page.shot('79-desktop-chat')
       await page.press('Watch', '.talk')
       await until('Her screen', () => page.run('document.querySelector(".window img")?.naturalWidth === 800'))
-      await page.sees('She is using Notes on')
+      await page.sees('Nyx is using Notes on')
       await page.shot('79-desktop-watch')
       // What changes there shows up by itself.
       const before = await page.run('document.querySelector(".window img").src.length')
@@ -53,13 +53,13 @@ export default async function ({ page, api, answer, until, folder }) {
       await page.shot('79-desktop-yours')
       await page.press('Escape')
       await until('The key arrives', () => did.some(({ kind, key }) => kind === 'key' && key === 'Escape'))
-      await page.press('Give it back to her')
-      await page.sees('She is using Notes on')
-      await page.press('Stop her')
+      await page.press('Resume control')
+      await page.sees('Nyx is using Notes on')
+      await page.press('Stop session')
       await until('The session ends', () => door.desk.hands === 'none')
     } finally {
       await door.close()
     }
-    await page.sees('Her desktop doesn\'t answer right now.')
+    await page.sees('Server desktop unavailable.')
   }
 }

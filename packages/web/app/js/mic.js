@@ -11,9 +11,10 @@ export function browserSpeechCtor() {
 
 /**
  * @param {(block: Float32Array, loudness: number) => void} onBlock
- * @returns {Promise<() => void>} closes the microphone
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<(() => void) & { mute: (muted: boolean) => void }>} closes the microphone
  */
-export async function openMic(onBlock) {
+export async function openMic(onBlock, signal) {
   let sound
   try {
     sound = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
@@ -22,26 +23,40 @@ export async function openMic(onBlock) {
       ? 'This device has no microphone.'
       : 'Nyx may not use the microphone. You can allow it in the site settings.')
   }
-  const context = new AudioContext({ sampleRate: RATE })
+  /** @type {AudioContext | undefined} */
+  let context
+  /** @type {AudioWorkletNode | undefined} */
+  let node
+  let closed = false
+  const close = () => {
+    if (closed) return
+    closed = true
+    signal?.removeEventListener('abort', close)
+    if (node) node.port.onmessage = null
+    for (const track of sound.getTracks()) track.stop()
+    void context?.close()
+  }
+  close.mute = (/** @type {boolean} */ muted) => {
+    for (const track of sound.getAudioTracks()) track.enabled = !muted
+  }
   try {
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+    signal?.addEventListener('abort', close)
+    context = new AudioContext({ sampleRate: RATE })
     await context.audioWorklet.addModule('/app/js/mic-worklet.js')
+    if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+    node = new AudioWorkletNode(context, 'nyx-mic', { numberOfOutputs: 0 })
+    node.port.onmessage = ({ data }) => {
+      let sum = 0
+      for (const value of data) sum += value * value
+      onBlock(data, Math.sqrt(sum / data.length))
+    }
+    context.createMediaStreamSource(sound).connect(node)
+    await context.resume()
+    return close
   } catch (error) {
-    for (const track of sound.getTracks()) track.stop()
-    await context.close()
+    close()
     throw error
-  }
-  const node = new AudioWorkletNode(context, 'nyx-mic', { numberOfOutputs: 0 })
-  node.port.onmessage = ({ data }) => {
-    let sum = 0
-    for (const value of data) sum += value * value
-    onBlock(data, Math.sqrt(sum / data.length))
-  }
-  context.createMediaStreamSource(sound).connect(node)
-  await context.resume()
-  return () => {
-    node.port.onmessage = null
-    for (const track of sound.getTracks()) track.stop()
-    void context.close()
   }
 }
 
@@ -96,8 +111,11 @@ export class SpeechDetector {
   #quiet = 0
   isSpeech = false
 
+  /** @param {number} [pause] silence needed before transcription */
+  constructor(pause = END_OF_SPEECH) { this.pause = pause }
+
   /**
-   * @param {any} block @param {number} loudness @param {boolean} [isTalking] she is speaking herself, so be harder to interrupt
+   * @param {any} block @param {number} loudness @param {boolean} [isTalking] audio is playing, so reject residual echo
    * @returns {{ type: 'start' } | { type: 'end', blocks: any[] } | { type: 'dropped' } | undefined}
    */
   add(block, loudness, isTalking = false) {
@@ -108,7 +126,7 @@ export class SpeechDetector {
     if (!this.isSpeech) {
       this.#lead.push(block)
       this.#loud = isLoud ? this.#loud + BLOCK_MS : Math.max(0, this.#loud - BLOCK_MS)
-      const needed = isTalking ? 280 : 90
+      const needed = isTalking ? 240 : 90
       while (this.#lead.length * BLOCK_MS > LEAD_IN + needed) this.#lead.shift()
       if (this.#loud < needed) return undefined
       this.isSpeech = true
@@ -121,7 +139,7 @@ export class SpeechDetector {
     this.#speech.push(block)
     this.#loud += isLoud ? BLOCK_MS : 0
     this.#quiet = isLoud ? 0 : this.#quiet + BLOCK_MS
-    if (this.#quiet < END_OF_SPEECH && this.#speech.length * BLOCK_MS < LONGEST_SPEECH) return undefined
+    if (this.#quiet < this.pause && this.#speech.length * BLOCK_MS < LONGEST_SPEECH) return undefined
     const blocks = this.#speech
     const isLongEnough = this.#loud >= SHORTEST_SPEECH
     this.reset()

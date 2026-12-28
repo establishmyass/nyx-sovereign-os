@@ -16,7 +16,7 @@ export function whoPage({ persona, avatar }) {
     persona = next
     setLook(avatar, persona.agentName)
   }
-  const wish = h('textarea', { id: 'charter', rows: 5, maxlength: 4000, placeholder: 'For example: Keep answers short. Ask before you change my calendar.', 'aria-label': 'How she should be', value: persona.customCharter,
+  const wish = h('textarea', { id: 'charter', rows: 5, maxlength: 4000, placeholder: 'For example: Keep answers short. Ask before you change my calendar.', 'aria-label': 'Custom instructions', value: persona.customCharter,
     onchange: () => save({ customCharter: wish.value }).then(() => toast('Saved'), say) })
   const add = (/** @type {string} */ words) => {
     if (wish.value.includes(t(words))) return
@@ -24,14 +24,14 @@ export function whoPage({ persona, avatar }) {
     save({ customCharter: wish.value }).then(() => toast('Saved'), say)
   }
   return [
-    h('div.center', {}, face(104), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Change her look')),
+    h('div.center', {}, face(104), h('a.button.small', { href: '/settings?page=look', data: { nav: '1' } }, 'Edit avatar')),
     group('', [
-      textRow({ title: 'Her name', id: 'her-name', value: persona.agentName, change: value => save({ agentName: value }) }),
-      textRow({ title: 'She calls you', id: 'your-name', value: persona.ownerTitle, placeholder: 'No name yet', change: value => save({ ownerTitle: value }) }),
+      textRow({ title: 'Bot name', id: 'her-name', value: persona.agentName, change: value => save({ agentName: value }) }),
+      textRow({ title: 'Your name', id: 'your-name', value: persona.ownerTitle, placeholder: 'No name yet', change: value => save({ ownerTitle: value }) }),
     ]),
-    h('section.group', {}, h('div.label', {}, h('h2', {}, 'How she should be')), h('div.card.write-card', {}, wish),
+    h('section.group', {}, h('div.label', {}, h('h2', {}, 'Custom instructions')), h('div.card.write-card', {}, wish),
       h('div.starters.ideas', {}, IDEAS.map(words => h('button', { type: 'button', onclick: () => add(words) }, words))),
-      h('p.note', {}, 'You don\'t have to write anything. She starts plain and friendly, and learns how you like things.')),
-    group('', [row({ title: 'What she learned', sub: 'How she works with you, and why', href: '/memory' })]),
+      h('p.note', {}, 'Optional. Set preferences for how Nyx responds and works with you.')),
+    group('', [row({ title: 'Preferences', sub: 'Review or edit learned preferences', href: '/memory' })]),
   ]
 }

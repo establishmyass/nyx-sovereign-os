@@ -72,7 +72,7 @@ describe('who sees what', () => {
 
   it('lets a new message in a room take the place of a question there, so that nobody waits for it', async () => {
     await boot([{ toolCalls: [{ name: 'web_fetch', arguments: { url: 'https://example.com' } }] }, { content: 'At nine.' }])
-    os.tools.register({ ...os.tools.get('web_fetch')!, needsYes: () => 'She wants to read this page.' })
+    os.tools.register({ ...os.tools.get('web_fetch')!, needsYes: () => 'Nyx wants to read this page.' })
     const room = { sessionId: 'room:telegram:-5', audience: 'shared' as const, actor: 'telegram:7' }
     const first = os.agent.chat({ ...room, message: 'Read the page' })
     first.catch(() => undefined)

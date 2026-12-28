@@ -1,6 +1,8 @@
 /** Which addresses the app may open. Kept free of Electron, so that it can be tested alone. */
 
 const LOCAL = new Set(['localhost', '127.0.0.1', '[::1]'])
+const UNSAFE = /[\p{Cc}\p{Cf}\\]/u
+const WEB = /^https?:\/\/[^/?#]/i
 
 /**
  * Turn what the owner typed into the address of their server.
@@ -10,6 +12,7 @@ const LOCAL = new Set(['localhost', '127.0.0.1', '[::1]'])
 export function readServerAddress(typed) {
   const words = typed.trim()
   if (words === '') throw new Error('Type the address of your server.')
+  if (UNSAFE.test(words)) throw new Error('Remove hidden characters and backslashes from the server address.')
   const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(words)
   let url
   try {
@@ -29,9 +32,10 @@ export function readServerAddress(typed) {
 
 /** @param {string} url @param {string} server Is this a page of the owner's server? */
 export function isOnServer(url, server) {
+  if (!WEB.test(url) || UNSAFE.test(url)) return false
   try {
     const parsed = new URL(url)
-    return server !== '' && (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.origin === server
+    return server !== '' && parsed.username === '' && parsed.password === '' && parsed.origin === server
   } catch {
     return false
   }
@@ -39,9 +43,13 @@ export function isOnServer(url, server) {
 
 /** @param {string} url May this open in the owner's browser or mail program? Anything else could start a program. */
 export function mayOpenOutside(url) {
-  if (typeof url !== 'string' || /\p{Cc}/u.test(url) || url.includes('#claim=')) return false
+  if (typeof url !== 'string' || UNSAFE.test(url)) return false
   try {
-    return ['https:', 'http:', 'mailto:'].includes(new URL(url).protocol)
+    const decoded = decodeURIComponent(url)
+    if (UNSAFE.test(decoded) || /[#?&]claim=/i.test(decoded)) return false
+    const parsed = new URL(url)
+    if (parsed.protocol === 'mailto:') return /^mailto:[^/]/i.test(url)
+    return WEB.test(url) && parsed.username === '' && parsed.password === '' && parsed.port !== '0'
   } catch {
     return false
   }

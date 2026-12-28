@@ -155,6 +155,7 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
       durable: run.durable,
       ...(ctx.mayWait(run) ? { mayWait: true } : {}),
       ...(turn.reader === undefined ? {} : { helperId: turn.reader }),
+      ...(req.toolTarget === undefined ? {} : { toolTarget: req.toolTarget }),
       ...(turn.allowedTools === undefined ? {} : { allowedTools: turn.allowedTools }),
     })
   // This step ends after the restart, so leave it open.

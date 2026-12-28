@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openAcp } from '../../adapters/src/index.ts'
-import { AbilityRegistry, CredentialsVault, NyxKernel, SettingsStore, ToolRegistry, type ToolOutcome, type ToolPreExecuteDecision, type ToolPreExecuteRequest } from '@nyx-os/kernel'
+import { AbilityRegistry, CredentialsVault, NyxKernel, SettingsStore, ToolRegistry, scopeOf, type ToolOutcome, type ToolPreExecuteDecision, type ToolPreExecuteRequest } from '@nyx-os/kernel'
 import type { CodingAgent } from '@nyx-os/slots'
 import { DoorWorkspace } from '@nyx-os/workspace'
 import { startDoorStandin, type DoorStandin } from '../../workspace/tests/support/door-standin.ts'
@@ -83,10 +84,52 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     signIn('helper')
   })
   afterEach(async () => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
     await kernel.shutdown()
     await workspace.close()
     standin.close()
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  })
+
+  it('uses one credential-free router address for an agent’s sign-in and isolated paid job, and leaves other agents alone', async () => {
+    const socket = join(folder, 'egress.sock')
+    const selected = scopeOf('workspace', 'helper')
+    const router = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://router')
+      const matches = url.pathname === '/binding' && url.searchParams.get('door') === 'workspace' && url.searchParams.get('profile') === selected
+      res.end(JSON.stringify(matches ? { port: 18147, via: 'private' } : { port: 0, via: '' }))
+    })
+    await new Promise<void>(done => { router.listen(socket, done) })
+    vi.stubEnv('NYX_EGRESS', 'http://127.0.0.1:18080')
+    vi.stubEnv('NYX_EGRESS_SOCKET', socket)
+    const launched = vi.spyOn(workspace, 'startProgram')
+    const proxy = 'http://door-workspace:18147'
+    const routed = { HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, NO_PROXY: 'localhost,127.0.0.1,::1', NODE_USE_ENV_PROXY: '1' }
+    try {
+      await coding.signIn('helper')
+      expect(launched.mock.calls[0]?.[0].env).toMatchObject(routed)
+      coding.saySignIn('code')
+      await expect.poll(() => coding.signInView?.state).toBe('done')
+      kernel.get<CredentialsVault>('vault')?.setSecret('CODING_HELPER_KEY', 'its-own')
+      const job = await start([{ env: 1 }])
+      expect(job).toMatchObject({ state: 'done' })
+      // Check what the spawned program actually saw after the workspace merged its own environment.
+      expect(JSON.parse(job.report ?? '')).toMatchObject({ ...routed, NYX_EGRESS: proxy, no_proxy: 'localhost,127.0.0.1,::1' })
+      expect(launched.mock.calls.find(([program]) => program.env.KEY)?.[0]).toMatchObject({ name: `_${job.id}`, env: routed })
+      expect(job.report).not.toContain('private')
+      await coding.signIn('second')
+      expect(launched.mock.calls.at(-1)?.[0].env).toEqual({})
+    } finally { router.close() }
+  })
+
+  it('stops before starting a CLI when its saved route is unavailable', async () => {
+    vi.stubEnv('NYX_EGRESS', '')
+    kernel.get<SettingsStore>('settings')?.set(`scopedEgress.${scopeOf('workspace', 'helper')}`, 'private')
+    const launched = vi.spyOn(workspace, 'startProgram')
+    await expect(coding.signIn('helper')).rejects.toThrow(/proxy is unavailable/)
+    expect(await start([])).toMatchObject({ state: 'failed', note: expect.stringContaining('proxy is unavailable') })
+    expect(launched).not.toHaveBeenCalled()
   })
 
   it('brings a project there as it stands and its work back as a branch, and touches nothing else', async () => {
@@ -143,7 +186,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     expect(job.report).toContain('[.gitignore config config/.env.example index.js]')
     expect(job.report).toContain('The project as it stands\nAgent\n')
     expect(job.report).toContain(join(standin.plugins, `_${job.id}`, 'work', job.id ?? ''))
-    expect(job.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+    expect(job.report).toContain('"KEY":"[REDACTED]"')
     expect(job.report).not.toContain('its-own')
     for (const secret of ['A secret plan', 'never', 'hers-alone', 'KEY=1']) expect(job.report).not.toContain(secret)
     // Hers stays as it was in the branch too, and what she didn't commit isn't in there.
@@ -160,7 +203,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     await start([])
     await start([], { project: './site/' })
     expect(asked.map(({ question }) => question === undefined)).toEqual([false, false, true])
-    expect(asked[0]?.question).toBe('She wants to give Helper a copy of the project "site", so Helper Inc gets to see it. What Git ignores, and files with keys such as .env, stay here. After a yes, Helper may work on this project whenever it helps.')
+    expect(asked[0]?.question).toBe('Nyx wants to give Helper a copy of the project "site", so Helper Inc gets to see it. What Git ignores, and files with keys such as .env, stay here. After a yes, Helper may work on this project whenever it helps.')
     await coding.signOut('helper')
     signIn('helper')
     expect(coding.whyAsk('', 'site')).toContain('Helper Inc')

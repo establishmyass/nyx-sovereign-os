@@ -1,6 +1,6 @@
 /** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
 
-import { helperOf } from './chats.js'
+import { botUrl, helperOf } from './chats.js'
 import { h, icon, iconButton, siteOf, toast } from './dom.js'
 import { face } from './face.js'
 import { isZh, locale, t } from './i18n.js'
@@ -42,7 +42,7 @@ const STEPS = {
   memory_learn: ['Learn how you want it', 'memory', 'rule'],
   memory_remember: ['Remember something', 'spark', 'content'],
   memory_supersede: ['Correct a memory', 'spark', 'content'],
-  memory_recall: ['Look in her memory', 'spark', 'query'],
+  memory_recall: ['Search memory', 'spark', 'query'],
   memory_forget: ['Forget something', 'spark', 'idOrKey'],
   memory_commitment_add: ['Note a promise', 'check', 'title'],
   memory_commitment_done: ['Keep a promise', 'check'],
@@ -50,9 +50,9 @@ const STEPS = {
   context_fold: ['Put a finished part aside, with a note', 'list'],
   schedule_manage: ['Plan something', 'activity', 'prompt'],
   tool_search: ['Look for the right tool', 'spark', 'query'],
-  attached_file: ['Get your file into her workspace', 'file'],
-  subagent_delegate: ['Give a task to a helper', 'spark', 'task'],
-  teammate_handoff: ['Give a task to a helper', 'spark', 'task'],
+  attached_file: ['Import file', 'file'],
+  subagent_delegate: ['Delegate to a bot', 'spark', 'task'],
+  teammate_handoff: ['Delegate to a bot', 'spark', 'task'],
   goal_start: ['Start a goal', 'activity', 'title'],
   goal_update: ['Note how a goal stands', 'activity', 'text'],
   goal_answer: ['Go on with a goal', 'activity', 'answer'],
@@ -83,12 +83,12 @@ const STEPS = {
   tracker_change: ['Change a tracker', 'list'],
   library_look: ['Look in the library', 'library'],
   library_share: ['Make a link for others', 'send'],
-  persona_tune: ['Change something about herself', 'moon'],
+  persona_tune: ['Update profile', 'moon'],
   skill_read: ['Read a skill', 'file', 'name'],
   skill_history: ['Look at what a skill said before', 'clock', 'name'],
-  memory_profile: ['Look at what she knows about you', 'moon'],
+  memory_profile: ['Read profile', 'moon'],
   memory_history: ['Look at what a memory said before', 'clock', 'id'],
-  memory_commitment_list: ['Look at her promises', 'list'],
+  memory_commitment_list: ['Review commitments', 'list'],
   memory_entity_link: ['Note how things belong together', 'moon'],
   memory_entity_graph: ['Look at how things belong together', 'moon'],
   memory_entity_invalidate: ['Note that something has changed', 'moon'],
@@ -97,11 +97,11 @@ const STEPS = {
   draft_list: ['Look at the drafts', 'list'],
   draft_decide: ['Finish a draft', 'edit'],
   // These five stand only in chats from before, too.
-  forge_create_tool: ['Make herself a tool', 'edit'],
-  forge_delete_tool: ['Remove a tool of hers', 'edit'],
-  forge_toggle_tool: ['Turn a tool of hers on or off', 'edit'],
-  forge_list_tools: ['Look at her own tools', 'list'],
-  forge_health_audit: ['Check her own tools', 'activity'],
+  forge_create_tool: ['Create tool', 'edit'],
+  forge_delete_tool: ['Remove tool', 'edit'],
+  forge_toggle_tool: ['Toggle tool', 'edit'],
+  forge_list_tools: ['List tools', 'list'],
+  forge_health_audit: ['Check tools', 'activity'],
   mcp_connect_server: ['Add a plugin', 'globe'],
   mcp_remove_server: ['Remove a plugin', 'globe'],
   mcp_list_servers: ['Look at the plugins', 'list'],
@@ -113,20 +113,20 @@ const STEPS = {
   mission_complete: ['Finish a project', 'list'],
   mission_autopilot_step: ['Work on a project', 'list'],
   mission_escalate_blocker: ['Say what holds a project up', 'list'],
-  pulse_status: ['Look how her server is doing', 'activity'],
+  pulse_status: ['Check server status', 'activity'],
   router_status: ['Look at what the AI costs', 'activity'],
   router_catalog: ['Look at the AI models', 'list'],
   router_fleet_status: ['Look which AI models work now', 'activity'],
   router_role_matrix: ['Look which AI model does what', 'list'],
-  sentinel_status: ['Look at what she may do', 'list'],
+  sentinel_status: ['Review permissions', 'list'],
   vault_status: ['Look which keys are saved', 'list'],
   skill_list: ['Look at the skills', 'list'],
   skill_crystallize: ['Write down how you want something done', 'file'],
   skill_decide_diff: ['Change a skill', 'file'],
-  teammate_manage: ['Change a helper', 'edit'],
+  teammate_manage: ['Edit bot', 'edit'],
   // Two steps of the same tool, as `stepBehind` calls them.
-  teammate_make: ['Make a helper', 'helpers'],
-  teammate_look: ['Look at your helpers', 'list'],
+  teammate_make: ['Create a bot', 'helpers'],
+  teammate_look: ['List bots', 'list'],
   step_change: ['Look after a step that goes on', 'activity', 'words'],
 }
 
@@ -215,6 +215,8 @@ export function createTurn(options = {}) {
   const sources = new Map()
   /** Pages and trackers that she made or changed. @type {Map<string, [string, string]>} */
   const made = new Map()
+  /** Only a successful creation result can add a shortcut to a bot. @type {Set<string>} */
+  const created = new Set()
   /** Files that she gave, by their path. @type {Map<string, [string, number]>} */
   const files = new Map()
   /** Things that she prepared and that wait for the owner's yes. */
@@ -248,7 +250,7 @@ export function createTurn(options = {}) {
       const helper = helperId === undefined ? undefined : helperOf(helperId)
       if (helper === undefined || el.querySelector(':scope > .by') !== null) return
       el.setAttribute('aria-label', helper.name)
-      el.prepend(h('a.by', { href: `/helpers?id=${encodeURIComponent(helper.id)}`, data: { nav: '1' } }, face(28, helper.look), h('b', { dir: 'auto' }, helper.name)))
+      el.prepend(h('a.by', { href: botUrl(helper.id), data: { nav: '1' } }, face(28, helper.look), h('b', { dir: 'auto' }, helper.name)))
     },
 
     /** @param {string} delta */
@@ -269,7 +271,7 @@ export function createTurn(options = {}) {
       if (thoughts === undefined || !thoughts.el.isConnected || el.lastElementChild !== thoughts.el) {
         endWords()
         const pre = h('pre')
-        thoughts = { pre, el: h('details.step', {}, h('summary', {}, icon('moon'), h('span.what', {}, 'Her thoughts')), pre) }
+        thoughts = { pre, el: h('details.step', {}, h('summary', {}, icon('moon'), h('span.what', {}, 'Reasoning')), pre) }
         el.append(thoughts.el)
       }
       thoughts.pre.append(delta)
@@ -309,6 +311,12 @@ export function createTurn(options = {}) {
       if (ok && done !== undefined) step.el.querySelector('.what b').textContent = t(done)
       step.el.append(h('pre', {}, readable(output).slice(0, 20_000)))
       if (ok && MAKES_DRAFTS.has(step.name)) for (const [, draft] of output.matchAll(/"(?:draftId|id)":\s*"(drf_[0-9a-f]{8})"/g)) drafts.set(draft, steps.indexOf(step))
+      if (ok && step.name === 'teammate_manage' && step.args.op === 'create') {
+        try {
+          const id = JSON.parse(output)?.teammate?.id
+          if (typeof id === 'string' && id) created.add(id)
+        } catch { /* A truncated tool result cannot identify a bot. */ }
+      }
       if (ok && MAKES_ITEMS.has(step.name)) {
         const item = /"id":\s*"((?:art|trk)_[\w-]+)"/.exec(output)?.[1]
         const title = /"title":\s*("(?:[^"\\]|\\.)*")/.exec(output)?.[1]
@@ -353,12 +361,14 @@ export function createTurn(options = {}) {
       endWords()
       thoughts = undefined
       foldSteps(el)
+      for (const id of created) el.append(h('a.made', { href: botUrl(id), data: { nav: '1', createdBot: id }, hidden: true }))
+      showCreatedBots(el)
       for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
       for (const [path, [name, size]] of files) el.append(fileCard(path, name, size))
       for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
       if (pages.size > 0) {
-        el.append(h('div.pages', {}, h('span', {}, 'She read'), [...pages].slice(0, 8).map(([url, title]) =>
+        el.append(h('div.pages', {}, h('span', {}, 'Sources'), [...pages].slice(0, 8).map(([url, title]) =>
           h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: title || url }, new URL(url).hostname.replace(/^www\./, '')))))
       }
       const tools = h('div.tools', {}, iconButton('copy', 'Copy the answer', () => copy(turn.text)))
@@ -367,6 +377,18 @@ export function createTurn(options = {}) {
     },
   }
   return turn
+}
+
+/** A tool result can arrive before the bot list. Keep old links in sync with renames and removals.
+ * @param {HTMLElement} root */
+export function showCreatedBots(root) {
+  for (const link of root.querySelectorAll('a[data-created-bot]')) {
+    const bot = helperOf(link.getAttribute('data-created-bot') ?? '')
+    link.toggleAttribute('hidden', !bot)
+    if (bot && link.querySelector('b')?.textContent !== bot.name) {
+      link.replaceChildren(h('div', {}, face(38, bot.look)), h('span', {}, h('b', { dir: 'auto' }, bot.name), h('small', {}, 'Open bot')), icon('arrow'))
+    }
+  }
 }
 
 /** @param {number} at */
@@ -421,7 +443,7 @@ export function renderMessages(messages, { helper = '', onEdit, onAgain, onCorre
       // How she gets at a file is nothing that she remembered, and neither are the steps of a skill.
       const inMind = (message.context ?? '').split('## Skills that may fit this message')[0].split('\n').filter((/** @type {string} */ line) => line !== '' && !/^- (?:They attached "|\[At work\] )/.test(line))
       if (inMind.length > 0) {
-        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'What she remembered')),
+        out.push(h('details.step', {}, h('summary', {}, icon('spark'), h('span.what', {}, 'Related memories')),
           h('ul.in-mind', {}, inMind.map((/** @type {string} */ line) => h('li', {}, line.replace(/^- /, ''))))))
       }
     } else if (message.role === 'assistant' && message.fromWork) {

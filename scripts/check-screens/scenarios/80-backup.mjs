@@ -4,7 +4,7 @@ export default async function ({ page }) {
   for (const size of ['phone', 'desktop']) {
     await page.size(size)
     await page.open('/settings?page=backups')
-    await page.sees('Every night on her server')
+    await page.sees('Nightly on the server')
     await page.shot('80-backups')
     await page.press('Save a copy')
     await page.fill('New passphrase, at least 12 characters', 'seven quiet moons')

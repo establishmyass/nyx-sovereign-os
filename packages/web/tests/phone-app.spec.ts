@@ -53,7 +53,8 @@ describe('her mark on a phone', () => {
 
 describe('the Android app', () => {
   it('offers to talk from its icon, in English and Chinese', () => {
-    expect(res('xml/shortcuts.xml')).toMatch(/shortcutId="talk"[\s\S]*?@string\/talk"[\s\S]*?android:name="open" android:value="\/\?new=1&amp;call=1"/)
+    expect(res('xml/shortcuts.xml')).toMatch(/shortcutId="talk"[\s\S]*?@string\/talk"[\s\S]*?android:name="open" android:value="\/\?call=1"/)
+    expect(res('xml/shortcuts.xml')).not.toContain('shortcutId="new"')
     for (const folder of ['values', 'values-zh']) expect(res(`${folder}/strings.xml`)).toContain('<string name="talk">')
   })
 

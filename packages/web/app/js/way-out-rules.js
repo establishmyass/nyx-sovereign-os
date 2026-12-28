@@ -45,3 +45,26 @@ export function withoutProxy(choice, name) {
     others: choice.others.map(rule => ({ ...rule, via: other(rule.via) })),
   }
 }
+
+/** Never echo an existing secret back into the form or apply it to a different proxy.
+ * @param {FormData} form @param {{ name: string, host: string, port: number, kind: string, hasSignIn?: boolean }} [before]
+ */
+export function proxyFields(form, before) {
+  const name = before?.name ?? String(form.get('name') ?? '').trim()
+  const kind = String(form.get('kind'))
+  const host = String(form.get('host') ?? '').trim()
+  const port = Number(form.get('port'))
+  const user = String(form.get('user') ?? '')
+  const password = String(form.get('password') ?? '')
+  const remove = form.has('remove')
+  if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(name) || ['direct', 'stop'].includes(name)) throw new Error('Choose a different proxy name.')
+  if (!['http', 'https', 'socks5'].includes(kind) || !/^[a-zA-Z0-9._:[\]-]+$/.test(host) || host.split(':').length === 2) throw new Error('Enter only the host or IP address.')
+  if (!/^\d{1,5}$/.test(String(form.get('port'))) || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Enter a port from 1 to 65535.')
+  if (remove && (user || password)) throw new Error('Clear the fields before removing credentials.')
+  if (kind !== 'socks5' && user.includes(':')) throw new Error('HTTP usernames cannot contain a colon.')
+  if (!user && password) throw new Error('Enter a username.')
+  if (before?.hasSignIn && !remove && !user && (host !== before.host || port !== before.port || kind !== before.kind)) {
+    throw new Error('Enter new credentials or choose to remove them.')
+  }
+  return { name, kind, host, port, ...(remove ? { withoutSignIn: true } : user ? { user, password } : {}) }
+}

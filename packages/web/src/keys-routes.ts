@@ -15,10 +15,11 @@ const HERS: readonly (readonly [RegExp, string])[] = [
   [/^ACCOUNT_X_/, 'Your account at X'],
   [/^ACCOUNT_/, 'A mail or calendar account'],
   [/^PLUGIN_/, 'A plugin'],
+  [/^(?:NYX_(?:STT|TTS)_API_KEY(?:_URL)?|NYX_TTS_VOICE|SOVEREIGN_(?:STT_MODEL|TTS_MODEL|PC_STT_URL|TTS_URL))$/, 'Voice settings'],
   [/^NYX_PC_KEY_/, 'A computer that you connected'],
   [/^(?:VAPID_|WEB_PUSH_)/, 'Alerts on your devices'],
   [/^NYX_SHARE_SECRET$/, 'Links to things that you shared'],
-  [/^(?:NYX_AUTH_TOKEN|SOVEREIGN_AUTH_TOKEN|SOVEREIGN_MESH_SECRET|NYX_MASTER_KEY)$/, 'How your devices reach her'],
+  [/^(?:NYX_AUTH_TOKEN|SOVEREIGN_AUTH_TOKEN|SOVEREIGN_MESH_SECRET|NYX_MASTER_KEY)$/, 'Device connections'],
 ]
 /** From when she could switch things at home. They stay in the vault for a way back, and nothing here uses them. */
 const LEFT_OVER: ReadonlySet<string> = new Set(['HOME_ASSISTANT_URL', 'HOME_ASSISTANT_TOKEN'])
@@ -30,9 +31,7 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
 
   /** Every key that some ability of hers can use, with its label, and what belongs to the owner's own speech server. */
   const names = (): ReadonlyMap<string, string> => new Map([
-    ['SOVEREIGN_PC_STT_URL', 'Your own speech server: listens'],
-    ['SOVEREIGN_TTS_URL', 'Your own speech server: speaks'],
-    ['SOVEREIGN_PC_LLM_API_KEY', 'Your own speech server: key'],
+    ['SOVEREIGN_PC_LLM_API_KEY', 'Legacy PC key'],
     ...OLD_SIGN_INS.map((name): [string, string] => [name, 'An old plan sign-in, not used any more']),
     ...kernel.get<AbilityRegistry>('abilities')?.keys().map(({ name, label }): [string, string] => [name, label]) ?? [],
   ])
@@ -60,7 +59,7 @@ export function registerKeyRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
   const needName = (body: JsonBody): string => {
     const name = text(body.name)
     if (!/^[A-Za-z_][A-Za-z0-9_]{1,79}$/.test(name)) throw new RequestError('A name has only letters, digits and _, for example WEATHER_KEY.')
-    if (herOwn(name) !== undefined) throw new RequestError('This one she looks after herself.')
+    if (herOwn(name) !== undefined) throw new RequestError('Nyx manages this key.')
     return name
   }
 

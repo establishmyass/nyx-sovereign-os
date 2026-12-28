@@ -2,7 +2,8 @@
 
 import { OfflineError, call } from './api.js'
 import { computerStrip } from './computers.js'
-import { ask, buzz, h, icon, iconButton, say, siteOf, toast } from './dom.js'
+import { helperOf } from './chats.js'
+import { ask, buzz, chooseFrom, go, h, icon, iconButton, say, siteOf, toast } from './dom.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
 import { bar, secretField } from './parts.js'
@@ -21,6 +22,11 @@ export const desktopScreen = () => liveScreen(true)
 
 /** @param {boolean} isDesktop */
 function liveScreen(isDesktop) {
+  const params = new URLSearchParams(location.search)
+  const requested = params.get('bot')
+  const handoff = isDesktop ? null : params.get('handoff')
+  let bot = requested ?? ''
+  const target = () => `&bot=${encodeURIComponent(bot)}`
   let closed = false
   let isThere = false
   /** Whether a finger holds what it touches, instead of moving the page. */
@@ -34,11 +40,14 @@ function liveScreen(isDesktop) {
   let mark = ''
 
   const where = h('bdi', { dir: 'auto' })
-  const need = h('div.need', { role: 'region', 'aria-label': 'What she needs from you', hidden: true })
-  const picture = h('img', { alt: isDesktop ? 'What her desktop shows' : 'What her browser shows', draggable: 'false', hidden: true })
-  const words = h('p.none', { role: 'status' }, 'Looking…')
+  const need = h('div.need', { role: 'region', 'aria-label': 'Action required', hidden: true })
+  const picture = h('img', { alt: isDesktop ? 'Server desktop' : 'Browser', draggable: 'false', hidden: true })
+  const words = h('p', { role: 'status' }, 'Connecting…')
+  const retry = h('button', { type: 'button', hidden: true, onclick: () => { clearTimeout(timer); void look() } }, 'Try again')
+  const start = h('button.primary', { type: 'button', hidden: true, onclick: goTo }, icon('globe'), 'Open a website')
+  const message = h('div.none.stack', {}, words, retry, start)
   const question = h('form.card.asks', { hidden: true })
-  const place = h('div.window', {}, picture, question, words)
+  const place = h('div.window', {}, picture, question, message)
   const { el: lineField, input: line } = secretField({ placeholder: 'Write into the field', 'aria-label': 'Write into the field', enterkeyhint: 'send' }, false)
   const drag = h('button', { type: 'button', 'aria-pressed': 'false', onclick: () => {
     isDragging = !isDragging
@@ -50,8 +59,18 @@ function liveScreen(isDesktop) {
     h('form.inline', { autocomplete: 'off', onsubmit: write }, lineField, h('button.icon.round.strong', { type: 'submit', 'aria-label': 'Send', title: 'Send' }, icon('send'))),
     h('div.keys', {}, ...(isDesktop ? [key('Escape')] : [iconButton('back', 'Back to the page before', () => send({ kind: 'navigate', navAction: 'back' })), iconButton('again', 'Reload', () => send({ kind: 'navigate', navAction: 'reload' }))]), key('Enter'), key('Delete'), key('Tab'), drag))
   const strip = isDesktop ? computerStrip() : undefined
+  const address = iconButton('globe', 'Go to an address', goTo, '.round')
+  address.disabled = true
+  const caption = h('b', {}, isDesktop ? 'Server desktop' : bot ? helperOf(bot)?.name ?? bot : 'Browser')
+  const options = iconButton('gear', 'Browser settings', () => chooseFrom({
+    title: bot ? helperOf(bot)?.name ?? bot : 'Nyx',
+    options: [
+      ['globe', 'Browser proxy', () => go('/settings?page=way-out' + target())],
+      ['gear', 'Website sign-ins', () => go('/settings?page=logins' + target())],
+    ],
+  }), '.round')
   const el = h('div.her-browser', {},
-    bar({ title: h('span.main', {}, h('b', {}, isDesktop ? 'Her desktop' : 'Her browser'), isDesktop ? '' : h('small', {}, where)), back: isDesktop ? '/connections' : '/settings', right: isDesktop ? '' : iconButton('globe', 'Go to an address', goTo, '.round') }),
+    bar({ title: h('span.main', {}, caption, isDesktop ? '' : h('small', {}, where)), back: isDesktop ? '/settings?page=computers' : '/settings', right: isDesktop ? '' : [address, options] }),
     strip?.el ?? need, place, hands)
   // The phone's keyboard stays open while the owner taps from field to field.
   for (const part of [place, hands]) part.addEventListener('mousedown', (/** @type {MouseEvent} */ event) => { if (event.target !== line) event.preventDefault() })
@@ -60,8 +79,17 @@ function liveScreen(isDesktop) {
 
   /** @type {any} */
   let waiting
+  let finished = false
   /** @param {any} next */
   function showNeed(next) {
+    if (bot !== (next.bot ?? '')) {
+      bot = next.bot ?? ''
+      caption.textContent = bot ? helperOf(bot)?.name ?? bot : t('Browser')
+      tab = ''
+      page = ''
+      picture.removeAttribute('src')
+      address.disabled = true
+    }
     waiting = next
     const answer = async (/** @type {'approve' | 'deny'} */ decision) => {
       for (const button of need.querySelectorAll('button')) button.disabled = true
@@ -87,14 +115,28 @@ function liveScreen(isDesktop) {
     need.replaceChildren(h('p', { role: 'status' }, endingOf(waiting, status)),
       h('a.button.small', { href: `/?chat=${encodeURIComponent(waiting.sessionId)}`, data: { nav: '1' } }, 'To the chat'))
     waiting = undefined
+    if (handoff !== null) {
+      finished = true
+      tab = ''
+      picture.removeAttribute('src')
+      setThere(false)
+      message.hidden = true
+    }
   }
   async function findNeed() {
     if (isDesktop) return
     const { pending, recent } = await call('/api/approvals').catch(() => ({}))
-    if (closed || pending === undefined) return
-    const next = pending.find(isHandOver)
-    if (next === undefined) showEnd(recent.find((/** @type {any} */ item) => item.code === waiting?.code)?.status ?? 'cancelled')
-    else if (next.code !== waiting?.code) showNeed(next)
+    if (closed || finished || pending === undefined) return
+    const next = pending.find((/** @type {any} */ item) => isHandOver(item) && typeof item.bot === 'string' &&
+      (handoff === null || handoff === item.sessionId) && (requested === null || requested === item.bot))
+    if (next === undefined) {
+      if (handoff !== null && !waiting) {
+        need.hidden = false
+        need.replaceChildren(h('p', { role: 'status' }, 'This browser handoff has ended.'))
+        message.hidden = true
+      }
+      showEnd(recent.find((/** @type {any} */ item) => item.code === waiting?.code)?.status ?? 'cancelled')
+    } else if (next.code !== waiting?.code) showNeed(next)
   }
 
   // ── What her browser shows ──
@@ -111,13 +153,15 @@ function liveScreen(isDesktop) {
   async function look() {
     if (isAsking) { isWanted = true; return }
     clearTimeout(timer)
-    if (closed || document.visibilityState !== 'visible') return
+    if (closed || document.visibilityState !== 'visible' || (handoff !== null && !waiting)) return
     isAsking = true
     isWanted = false
     const began = Date.now()
     if (document.activeElement !== line || place.clientWidth !== room.width) room = { width: place.clientWidth, height: place.clientHeight }
     try {
-      show(await inTime(call(isDesktop ? `/api/computers/screen?mark=${encodeURIComponent(mark)}` : `/api/browser/frame?width=${room.width}&height=${room.height}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`)))
+      const profile = bot
+      const shot = await inTime(call(isDesktop ? `/api/computers/screen?mark=${encodeURIComponent(mark)}` : `/api/browser/frame?width=${room.width}&height=${room.height}${target()}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`))
+      if (profile === bot && !closed && (handoff === null || waiting)) show(shot)
       misses = 0
     } catch (error) {
       misses += 1
@@ -125,7 +169,7 @@ function liveScreen(isDesktop) {
       if (!isThere || misses > 2) showNone(error)
     }
     isAsking = false
-    timer = setTimeout(look, misses > 0 ? 2000 : isWanted ? 0 : Math.max(0, PICTURE_EVERY - (Date.now() - began)))
+    if (!closed) timer = setTimeout(look, isWanted ? 0 : misses > 0 ? Math.min(30_000, misses * 2000) : Math.max(0, PICTURE_EVERY - (Date.now() - began)))
   }
   /** A page can ask something in a small window of its own, and shows nothing more until it is answered. @param {{ type: string, message: string }} dialog @param {string} site */
   function showQuestion({ type, message }, site) {
@@ -145,8 +189,15 @@ function liveScreen(isDesktop) {
     page = shot.url
     if (shot.dialog !== undefined) { showQuestion(shot.dialog, siteOf(shot.url)); setThere(true); return }
     question.hidden = true
-    where.textContent = siteOf(shot.url) || t('No page is open yet')
+    const blank = !shot.url || /^(?:about:blank|chrome:\/\/new-?tab)/.test(shot.url)
+    where.textContent = blank ? '' : siteOf(shot.url)
     setThere(true)
+    if (blank) {
+      words.textContent = t('No page is open yet')
+      picture.hidden = hands.hidden = retry.hidden = true
+      message.hidden = start.hidden = false
+      return
+    }
     showPicture(shot)
   }
   /** @param {{ width: number, height: number, mimeType: string, dataBase64: string }} shot */
@@ -158,9 +209,13 @@ function liveScreen(isDesktop) {
   /** @param {unknown} error */
   function showNone(error) {
     words.textContent = t(error instanceof OfflineError ? 'This needs a connection.'
-      : isDesktop ? 'Her desktop doesn\'t answer right now.'
-      : error instanceof Error && error.message.startsWith('Her browser isn\'t there') ? error.message.includes('--remote-debugging-port') ? 'Her browser isn\'t running. On a computer of your own it is a Chrome that you start for her, with --remote-debugging-port=9222 and a --user-data-dir of its own.' : 'Her browser isn\'t running. It needs a server with at least 4 GB of memory.'
-        : 'Her page doesn\'t answer right now.')
+      : isDesktop ? 'Server desktop unavailable. Run nyx desktop on in the server terminal.'
+      : error instanceof Error && error.message.includes("browser isn't there") ? error.message.includes('--remote-debugging-port')
+        ? 'Start a dedicated local Chrome profile with --remote-debugging-port=9222 and a separate --user-data-dir.'
+        : 'Browser unavailable. Run nyx browser on in the server terminal. If startup fails, check nyx logs browser-vault.'
+      : 'The browser did not respond. Try again.')
+    retry.hidden = false
+    start.hidden = question.hidden = true
     where.textContent = ''
     setThere(false)
   }
@@ -168,7 +223,8 @@ function liveScreen(isDesktop) {
   function setThere(is) {
     isThere = is
     picture.hidden = !is
-    words.hidden = is
+    message.hidden = is
+    address.disabled = !is || tab === ''
     hands.hidden = !is
   }
   /** Show the whole picture where it can still be read. Otherwise it takes the full width, and moves under the finger. */
@@ -199,10 +255,11 @@ function liveScreen(isDesktop) {
     }
     const isMove = input.kind === 'move' || input.kind === 'wheel'
     unsent = isMove ? input : undefined
+    const owner = { bot, ...(waiting ? { chat: waiting.sessionId } : {}) }
     sent = sent.then(async () => {
       if (unsent === input) unsent = undefined
       try {
-        await inTime(isDesktop ? call('/api/computers/hand', input) : call('/api/browser/input', { ...input, ...on }))
+        await inTime(isDesktop ? call('/api/computers/hand', input) : call('/api/browser/input', { ...input, ...on, ...owner }))
       } catch (error) {
         if (!isMove) say(error)
         return false
@@ -296,15 +353,19 @@ function liveScreen(isDesktop) {
     if (!(await send({ kind: 'text', text })) && line.value === '' && !closed) line.value = text
   }
   function goTo() {
+    if (!tab || !isThere) return
     const on = tab
     void ask({
       title: 'Go to an address',
       fields: [h('input', { type: 'text', name: 'url', inputmode: 'url', placeholder: 'example.com', 'aria-label': 'Address', required: true, autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false' })],
       action: 'Open',
-      submit: (form) => {
-        const url = String(form.get('url')).trim()
-        // A slow page may take a while, and nothing else should wait for it.
-        void call('/api/browser/input', { tab: on, kind: 'navigate', url: /^https?:\/\//i.test(url) ? url : `https://${url}` }).then(look, say)
+      submit: async (form) => {
+        const value = String(form.get('url')).trim()
+        let url
+        try { url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`) } catch { /* invalid */ }
+        if (!url || /\s/.test(value) || url.username || url.password || /^(?!https?:)[a-z][a-z\d+.-]*:\/\//i.test(value)) throw new Error('Enter a valid web address without credentials.')
+        await inTime(call('/api/browser/input', { tab: on, bot, ...(waiting ? { chat: waiting.sessionId } : {}), kind: 'navigate', url: url.href }))
+        void look()
       },
     })
   }

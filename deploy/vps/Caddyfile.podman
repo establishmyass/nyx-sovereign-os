@@ -1,0 +1,36 @@
+{
+	# systemd owns the listening sockets. Podman forwards the descriptors in
+	# the order in nyx-web.socket. No privileged port or IP proxy in Podman.
+	skip_install_trust
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+	on_demand_tls {
+		ask http://sovereign:3080/api/address/allowed
+	}
+}
+
+http://:80 {
+	bind fd/3
+	redir https://{host}{uri} permanent
+}
+
+https:// {
+	bind fd/4
+	tls {
+		on_demand
+	}
+	encode gzip zstd
+	header ?X-Content-Type-Options "nosniff"
+	header ?X-Frame-Options "DENY"
+	header ?Referrer-Policy "no-referrer"
+	header -Server
+	header ?Strict-Transport-Security "max-age=31536000"
+	reverse_proxy sovereign:3080
+}
+
+http://:3080 {
+	bind fd/5
+	reverse_proxy sovereign:3080
+}

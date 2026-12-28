@@ -8,6 +8,7 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { guardedFetch, scopedEgressPort, type SettingsStore } from '@nyx-os/kernel'
 import type { CodingAgent } from '@nyx-os/slots'
 import type { InsideAddress, Workspace } from '@nyx-os/workspace'
 import { canMeter, quote } from './meter.ts'
@@ -38,6 +39,7 @@ export interface Pass {
   close(): void
 }
 interface Known {
+  readonly id: string
   readonly provider: NonNullable<CodingAgent['provider']>
   readonly key: string
   readonly over: AbortController
@@ -50,12 +52,14 @@ interface Known {
 const tokenOf = ({ headers, url = '' }: IncomingMessage): string => String(headers['x-api-key'] ?? headers['x-goog-api-key'] ?? /^Bearer\s+(\S+)$/i.exec(headers.authorization ?? '')?.[1] ?? /[?&]key=([^&]+)/.exec(url)?.[1] ?? '')
 
 export class KeyDoor {
+  private readonly settings: SettingsStore | undefined
   private readonly workspace: Workspace
   private readonly server: Server
   private readonly known = new Map<string, Known>()
   private inside: InsideAddress | undefined
 
-  constructor(workspace: Workspace) {
+  constructor(workspace: Workspace, settings?: SettingsStore) {
+    this.settings = settings
     this.workspace = workspace
     this.server = createServer((req, res) => {
       this.give(req, res).catch(() => {
@@ -69,14 +73,14 @@ export class KeyDoor {
   }
 
   /** @returns undefined for a sign-in without a key */
-  open({ provider, name }: CodingAgent, key: string, reserve?: Reserve): Pass | undefined {
+  open({ provider, name, id }: CodingAgent, key: string, reserve?: Reserve): Pass | undefined {
     if (key === '') return undefined
     if (provider === undefined || !canMeter(provider)) throw new Error(`${name} needs a metered provider. It cannot receive a paid key directly.`)
     this.inside ??= this.workspace.serveInside?.((line) => { this.server.emit('connection', line) })
-    if (this.inside === undefined) throw new Error(`Her workspace has no door for keys right now, and ${name} gets none itself. Try it again in a minute.`)
+    if (this.inside === undefined) throw new Error(`The workspace has no door for keys right now, and ${name} gets none itself. Try it again in a minute.`)
     const token = `nyx_${randomBytes(30).toString('base64url')}`
     const over = new AbortController()
-    const entry = { provider, key, over, reserve, active: 0, uncertain: false, problem: '' }
+    const entry = { id, provider, key, over, reserve, active: 0, uncertain: false, problem: '' }
     this.known.set(token, entry)
     return {
       address: this.inside.address, token,
@@ -96,7 +100,7 @@ export class KeyDoor {
   }
 
   private async give(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    // Every program in her workspace can come here. Only the one with the token is meant.
+    // Every program in the workspace can come here. Only the one with the token is meant.
     const known = this.known.get(tokenOf(req))
     if (known === undefined) { this.refuse(res, 401, 'This door knows no such token.'); return }
     const { provider: { origin, allows, header }, key, over } = known
@@ -111,7 +115,7 @@ export class KeyDoor {
     res.once('close', () => { known.active-- })
     url.searchParams.delete('key')
     // Only model listings are free. Neither custom headers nor query parameters may enable a paid feature.
-    const listing = req.method === 'GET' && path === '/v1/models'
+    const listing = req.method === 'GET' && (path === '/v1/models' || (header === 'x-goog-api-key' && /^\/v1(?:beta|alpha)?\/models(?:\/[\w.-]+)?$/.test(path)))
     const sse = header === 'x-goog-api-key' && path.endsWith(':streamGenerateContent')
     if (url.search && !(header === 'x-api-key' && url.search === '?beta=true') && !(sse && url.search === '?alt=sse')) { this.refuse(res, 400, 'Unknown provider options.'); return }
     url.search = sse ? '?alt=sse' : ''
@@ -128,6 +132,7 @@ export class KeyDoor {
       this.refuse(res, 403, known.problem)
       return
     }
+    const routerPort = await scopedEgressPort('workspace', known.id, this.settings)
     signal.throwIfAborted()
     const settle = bill && known.reserve?.(bill.maximum)
     if (bill && !settle) {
@@ -138,10 +143,11 @@ export class KeyDoor {
     // Any interruption after this point leaves the full reservation in place.
     let settled = false
     res.once('close', () => { if (bill && !settled) known.uncertain = true })
-    const answer = await fetch(url, {
-      method: req.method ?? 'GET', headers, redirect: 'manual', signal,
+    const init = {
+      method: req.method ?? 'GET', headers, redirect: 'manual' as const, signal,
       ...(bill ? { body: JSON.stringify(bill.payload) } : {}),
-    })
+    }
+    const answer = routerPort === 0 ? await fetch(url, init) : await guardedFetch(url, { ...init, routerPort })
     // A provider doesn't lead elsewhere, and the key goes nowhere else.
     if (answer.status >= 300 && answer.status < 400) { await answer.body?.cancel(); this.refuse(res, 502, 'The provider points to another address.'); return }
     res.writeHead(answer.status, Object.fromEntries([...answer.headers].filter(([name]) => !NOT_BACK.has(name))))

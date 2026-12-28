@@ -5,7 +5,7 @@
  */
 
 import { stricter, type Effect } from '@nyx-os/browser'
-import { defineTool, type NyxTool } from '@nyx-os/kernel'
+import { defineTool, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { ComputerAct, ScreenThing, Spot } from '@nyx-os/slots'
 import type { SeenScreen } from './guard.ts'
 import type { NyxComputerService } from './index.ts'
@@ -55,6 +55,14 @@ interface Judged {
 }
 
 export function createComputerTools(computer: NyxComputerService): NyxTool[] {
+  const wrongTarget = (args: Args, { sessionId, toolTarget }: Pick<NyxToolCallContext, 'sessionId' | 'toolTarget'>): string | undefined => {
+    if (toolTarget?.tool !== 'computer') return undefined
+    const current = computer.peek(sessionId)?.about.target.id
+    if ((words(args.op) === 'open' && words(args.computer) !== toolTarget.id) || (current !== undefined && current !== toolTarget.id)) {
+      return 'Only the computer selected for this call is available.'
+    }
+    return undefined
+  }
   const thingIn = (value: unknown, sessionId: string): ScreenThing | undefined => computer.peek(sessionId)?.thingAt(spotIn(value))
   const judge = (args: Args, sessionId: string): Judged => {
     const said = EFFECTS[words(args.effect)]
@@ -100,7 +108,7 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
       touches: ['outside-text', 'private-data'],
       isOneByOne: true,
       missing: (args = {}, about) => {
-        const none = computer.missing()
+        const none = (about === undefined ? undefined : wrongTarget(args, about)) ?? computer.missing()
         if (none !== undefined || about === undefined || !isAct(words(args.op))) return none
         const guard = computer.peek(about.sessionId)
         if (guard === undefined) return undefined
@@ -122,11 +130,11 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
       },
       // What she writes there leaves this server, also one sign at a time.
       handsTo: (args, { sessionId }) => args.op === 'type' || (args.op === 'keys' && !isQuietKey(words(args.text))) ? { site: computer.peek(sessionId)?.about.target.id ?? 'computer', text: String(args.text ?? '') } : undefined,
-      needsYes: args => args.op === 'open' ? `She wants to use ${oneLine(appsIn(args).join(', '))} on ${oneLine(computer.nameOf(words(args.computer)), 80)}.` : undefined,
+      needsYes: args => args.op === 'open' ? `Nyx wants to use ${oneLine(appsIn(args).join(', '))} on ${oneLine(computer.nameOf(words(args.computer)), 80)}.` : undefined,
       describe: (args, about) => {
         const op = words(args.op)
         const sessionId = about?.sessionId ?? ''
-        if (op === 'open') return `On: ${oneLine(computer.nameOf(words(args.computer)), 80)}\nApps: ${oneLine(appsIn(args).join(', '))}\nFor: ${minutesIn(args)} minutes\nTo do: ${oneLine(words(args.reason)) || 'She didn\'t say.'}`
+        if (op === 'open') return `On: ${oneLine(computer.nameOf(words(args.computer)), 80)}\nApps: ${oneLine(appsIn(args).join(', '))}\nFor: ${minutesIn(args)} minutes\nTo do: ${oneLine(words(args.reason)) || 'No reason given.'}`
         if (!isAct(op)) return undefined
         const guard = computer.peek(sessionId)
         const at = (value: unknown): string => { const name = oneLine(thingIn(value, sessionId)?.name ?? '', 100); return name === '' ? `at ${oneLine(words(value), 40)}` : `"${name}"` }
@@ -143,9 +151,13 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         }
         return `${what[op]?.() ?? op}\nIn: ${oneLine(guard?.screen?.app ?? 'an app', 80)}, on ${guard?.about.target.name ?? 'a computer'}`
       },
-      execute: async (args, { sessionId, signal }) => {
+      execute: async (args, ctx) => {
+        // Check again after approval in case the session or arguments changed while waiting.
+        const blocked = wrongTarget(args, ctx)
+        if (blocked !== undefined) throw new Error(blocked)
+        const { sessionId, signal, toolTarget } = ctx
         const op = words(args.op)
-        if (op === 'list') return { computers: await computer.targets() }
+        if (op === 'list') return { computers: await computer.targets(toolTarget?.tool === 'computer' ? toolTarget.id : undefined) }
         if (op === 'close') { await computer.close(sessionId); return { closed: true } }
         if (op === 'open') {
           const guard = await computer.begin(words(args.computer), appsIn(args), minutesIn(args), sessionId)

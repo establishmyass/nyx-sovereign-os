@@ -154,7 +154,7 @@ describe('the library', () => {
     expect(JSON.stringify(standin.requests[1])).not.toContain('Spending')
   })
 
-  it('gives the owner the files in her workspace, and no others', async () => {
+  it('gives the owner the files in the workspace, and no others', async () => {
     writeFileSync(join(work, 'Bill für Lan.pdf'), 'pdf')
     writeFileSync(join(work, 'page.html'), '<script>1</script>')
     writeFileSync(join(work, '.secret'), 'x')
@@ -166,7 +166,7 @@ describe('the library', () => {
     const pdf = await file('Bill für Lan.pdf')
     expect(await pdf.text()).toBe('pdf')
     expect(pdf.headers.get('content-disposition')).toBe('inline; filename="Bill f_r Lan.pdf"; filename*=UTF-8\'\'Bill%20f%C3%BCr%20Lan.pdf')
-    // A page in her workspace never runs with the sign-in of this server.
+    // A page in the workspace never runs with the sign-in of this server.
     const page = await file('page.html')
     expect(page.headers.get('content-type')).toBe('application/octet-stream')
     expect(page.headers.get('content-disposition')).toContain('attachment')

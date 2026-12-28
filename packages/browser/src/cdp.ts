@@ -25,7 +25,7 @@ export class Connection {
       message: (text) => { this.read(text) },
       close: () => {
         this.isOpen = false
-        for (const { fail } of this.waiting.values()) fail(new Error('Her browser closed the line.'))
+        for (const { fail } of this.waiting.values()) fail(new Error('The browser closed the line.'))
         this.waiting.clear()
         onClose()
       },
@@ -40,11 +40,11 @@ export class Connection {
     const wait = this.waiting.get(said.id)
     this.waiting.delete(said.id)
     if (said.error === undefined) wait?.done(said.result ?? {})
-    else wait?.fail(new Error(said.error.message ?? 'Her browser refused this.'))
+    else wait?.fail(new Error(said.error.message ?? 'The browser refused this.'))
   }
 
   send(method: string, params: Answer = {}, session = '', timeoutMs = 15_000): Promise<Answer> {
-    if (this.wire === undefined || !this.isOpen) return Promise.reject(new Error('Her browser closed the line.'))
+    if (this.wire === undefined || !this.isOpen) return Promise.reject(new Error('The browser closed the line.'))
     const id = this.count += 1
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.waiting.delete(id); reject(new PageError(`The page didn't answer in time (${method}).`)) }, timeoutMs)

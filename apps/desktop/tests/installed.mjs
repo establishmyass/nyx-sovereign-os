@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { totpCode, totpStep } from '../../../packages/auth/dist/index.js'
 import { makeOwner } from '../../../scripts/make-owner.mjs'
 import { startDeepSeekStandin } from '../../../packages/llm/tests/support/deepseek-standin.ts'
-import { addProgram, answerOf, useThisComputer } from './support/use-this-computer.mjs'
+import { addProgram, answerOf, checkExternalLink, useThisComputer } from './support/use-this-computer.mjs'
 
 const [program = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
@@ -100,7 +100,7 @@ try {
   while (totpStep() <= usedStep) await wait(300)
   await signIn.run(`document.querySelector('#password').value = ${JSON.stringify(PASSWORD)}; document.querySelector('#code').value = '${totpCode(secret, totpStep())}'; document.querySelector('button[type=submit]').click()`)
   const nyx = await open(`localhost:${PORT}/`)
-  await until('The chat', () => nyx.run('document.querySelector(".composer textarea") !== null'))
+  await until('The main bot', () => nyx.run('location.pathname === "/" && location.search === "" && document.querySelector(".composer textarea") !== null'))
   await wait(800)
   await nyx.picture('2-chat')
   console.log('ok  the owner signs in and sees the chat')
@@ -116,7 +116,18 @@ try {
   const problem = await nyx.run('nyxDesktop.connect("nyx.example.com").then(() => "it did", error => error.message)')
   if (!problem.includes('This page may not do that')) throw new Error(`A page of the server chose another server: ${problem}`)
   console.log('ok  she may not use this computer until the owner says so')
-  if (process.platform === 'linux') await useThisComputer({ nyx, until, wait, pictures })
+  if (process.platform === 'linux') {
+    // The former menu accelerator must not reload the main bot or discard a draft.
+    await nyx.run('document.querySelector(".composer textarea").value = "Unsent draft"')
+    execFileSync('xdotool', ['key', 'ctrl+n'])
+    await wait(500)
+    if (!await nyx.run('location.search === "" && document.querySelector(".composer textarea")?.value === "Unsent draft"')) throw new Error('Ctrl+N replaced the current conversation.')
+    await nyx.run('document.querySelector(".composer textarea").value = ""')
+    console.log('ok  Ctrl+N leaves the current conversation and draft intact')
+    await checkExternalLink(nyx, join(folder, 'menu'), until)
+    console.log('ok  external links open in the desktop handler without leaving Nyx')
+    await useThisComputer({ nyx, until, wait, pictures })
+  }
 
   const startsWithComputer = () => {
     if (process.platform === 'win32') return execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'], { encoding: 'utf8' }).includes('Nyx.exe')
@@ -135,6 +146,16 @@ try {
   const code = await Promise.race([new Promise(done => second.on('exit', done)), wait(15_000).then(() => 'still running')])
   if (code !== 0) throw new Error(`A second start should only show the first one: ${code}`)
   console.log('ok  a second start shows the first one')
+
+  // The app keeps one browser partition. Reconnecting to the same address must start a fresh session.
+  await nyx.run('localStorage.setItem("nyx-test-private", "old"); setTimeout(() => nyxDesktop.disconnect(), 50); true')
+  const disconnected = await open('connect.html')
+  await until('The server is forgotten', () => disconnected.run('nyxDesktop.settings().then(s => s.server === "")'))
+  await disconnected.run(`document.querySelector('#address').value = 'localhost:${PORT}'; document.querySelector('button').click()`)
+  const again = await open('/sign-in')
+  await until('The login and local data are gone', () => again.run('document.querySelector("#code") !== null && localStorage.getItem("nyx-test-private") === null'))
+  if ((await again.run('nyxDesktop.computer.state()')).isOn) throw new Error('A computer pairing survived a server change.')
+  console.log('ok  disconnect clears the local session, browser storage and computer pairing')
 } catch (error) {
   console.error(log.join('').slice(-6000))
   throw error

@@ -1,5 +1,5 @@
 import { createCipheriv, randomBytes, scryptSync } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,6 +7,7 @@ import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { totpCode, totpStep } from '@nyx-os/auth'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
+import { tidyRestores } from '../src/backup.ts'
 import { runSetup } from '../src/setup.ts'
 
 const PHRASE = 'seven quiet moons'
@@ -39,6 +40,42 @@ describe('backups', { timeout: 20_000 }, () => {
     const restored = await boot(other, env)
     expect(restored.auth.isSetUp).toBe(false)
     expect(restored.auth.firstLink()).toBeUndefined()
+  })
+
+  it('rejects redirected private files and ignores orphan SQLite journals', async () => {
+    mkdirSync(home)
+    const other = join(folder, 'other')
+    const outPath = join(folder, 'copy.nyxbak')
+    const run = () => exportSovereignBackup({ homeDir: home, outPath, passphrase: PHRASE })
+    writeFileSync(other, 'not for export')
+    for (const link of [symlinkSync, linkSync]) {
+      link(other, join(home, '.env'))
+      await expect(run()).rejects.toThrow('without links')
+      expect(existsSync(outPath)).toBe(false)
+      rmSync(join(home, '.env'))
+    }
+    symlinkSync(folder, join(home, 'state'))
+    await expect(run()).rejects.toThrow('without links')
+    rmSync(join(home, 'state'))
+    mkdirSync(join(home, 'state'))
+    for (const name of ['old.sqlite-wal', 'old.sqlite-shm', 'old.sqlite-journal', 'trip-journal']) {
+      writeFileSync(join(home, 'state', name), name)
+    }
+    expect((await run()).fileCount).toBe(1)
+  })
+
+  it('does not serve an unlocked data directory when its lock is unsafe', async () => {
+    mkdirSync(join(home, '.running'), { recursive: true })
+    await expect(boot(home)).rejects.toThrow('without links')
+  })
+
+  it('validates the entire recovery journal before removing anything', () => {
+    const aside = join(home, 'before-restore-test')
+    mkdirSync(aside, { recursive: true })
+    writeFileSync(join(home, 'settings.json'), '{}')
+    writeFileSync(join(aside, '.unfinished'), 'settings.json\n..')
+    expect(() => tidyRestores(home)).toThrow()
+    expect(readFileSync(join(home, 'settings.json'), 'utf8')).toBe('{}')
   })
 
   it('authenticates the backup metadata and payload before extraction', async () => {
@@ -170,7 +207,7 @@ describe('backups', { timeout: 20_000 }, () => {
   it('takes back a restore that was cut off, and never puts one in place that she could not start with', async () => {
     const first = await boot(home)
     first.vault.setSecret('BRAVE_API_KEY', 'standin-key')
-    await expect(boot(home)).rejects.toThrow('running already')
+    await expect(boot(home)).rejects.toThrow('already running')
     os = first
     await stop()
     const night = join(folder, 'night.nyxbak')
@@ -247,7 +284,7 @@ describe('backups', { timeout: 20_000 }, () => {
     expect(backups.status()).toMatchObject({ count: 7, problem: '' })
     // It opens with the key of this server, but not under her feet.
     const file = join(home, 'backups', name)
-    await expect(importSovereignBackup({ homeDir: home, inPath: file })).rejects.toThrow('stop her first')
+    await expect(importSovereignBackup({ homeDir: home, inPath: file })).rejects.toThrow('stop Nyx first')
     await stop()
     expect((await importSovereignBackup({ homeDir: home, inPath: file })).restoredFiles).toBeGreaterThan(5)
   })

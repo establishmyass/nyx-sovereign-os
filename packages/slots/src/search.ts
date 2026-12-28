@@ -38,7 +38,7 @@ export const reachBy = (fetchFn: typeof fetch, ms: number, signal?: AbortSignal)
     await response.body?.cancel()
     const to = new URL(next, at)
     // http may lead to https there, and not back.
-    if (to.hostname !== at.hostname || (at.protocol === 'https:' && to.protocol !== 'https:') || hops >= 3) throw new Error(`${at.hostname} sends her on to ${to.hostname}, and she doesn't take your key there.`)
+    if (to.hostname !== at.hostname || (at.protocol === 'https:' && to.protocol !== 'https:') || hops >= 3) throw new Error(`${at.hostname} redirects to ${to.hostname}, and Nyx will not forward your key.`)
     if (response.status === 303 || (response.status < 303 && (ask.method ?? 'GET') === 'POST')) {
       const { body: _body, method: _method, ...rest } = ask
       ask = rest

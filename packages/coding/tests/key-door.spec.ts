@@ -1,10 +1,13 @@
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SettingsStore, scopeOf } from '@nyx-os/kernel'
 import type { CodingAgent } from '@nyx-os/slots'
+import { antigravity } from '../../adapters/src/coding/agents.ts'
 import { DoorWorkspace, LocalWorkspace } from '@nyx-os/workspace'
 import { startDoorStandin, type DoorStandin } from '../../workspace/tests/support/door-standin.ts'
 import { CodingStore } from '../src/store.ts'
@@ -56,6 +59,8 @@ describe('the door for the keys of coding agents', () => {
     door = new KeyDoor(workspace)
   })
   afterEach(async () => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
     door.close()
     store.close()
     await workspace.close()
@@ -83,6 +88,74 @@ describe('the door for the keys of coding agents', () => {
       pass.close()
     }
     other.close()
+  })
+
+  it('lets Antigravity list models without a paid generation or a token in the upstream URL', async () => {
+    const origin = agent().provider!.origin
+    const pass = door.open({ ...antigravity, provider: { ...antigravity.provider!, origin } }, KEY)!
+    for (const path of ['/v1beta/models', '/v1/models/gemini-4-neon']) {
+      const response = await fetch(`${pass.address}${path}?key=${pass.token}`)
+      expect(response.status).toBe(200)
+      await response.text()
+      expect(heard.at(-1)).toMatchObject({ url: path, headers: { 'x-goog-api-key': KEY } })
+    }
+    const denied = await fetch(`${pass.address}/v1beta/files?key=${pass.token}`)
+    expect(denied.status).toBe(404)
+    expect(heard).toHaveLength(2)
+    expect(store.held(id)).toBe(0)
+    pass.close()
+  })
+
+  it('opens the dedicated agent route without sending credentials to the router, and never falls back when it fails', async () => {
+    // Only the test client may use fetch. A fallback to an unscoped provider request is an error.
+    const local = fetch
+    const fallback = vi.fn(async () => { throw new Error('Unexpected unscoped request') })
+    vi.stubGlobal('fetch', fallback)
+    const socket = join(folder, 'egress.sock')
+    const bindings: string[] = []
+    const tunnels: string[] = []
+    const route = createServer().on('connect', (req, line) => {
+      tunnels.push(JSON.stringify({ url: req.url, headers: req.headers }))
+      line.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n')
+    })
+    let port = 18100
+    for (; port <= 18999; ++port) {
+      try { route.listen(port, '127.0.0.1'); await once(route, 'listening'); break } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+      }
+    }
+    expect(route.listening).toBe(true)
+    const controls = createServer((req, res) => {
+      bindings.push(req.url ?? '')
+      res.end(JSON.stringify({ port, via: 'private' }))
+    })
+    try {
+      controls.listen(socket)
+      await once(controls, 'listening')
+      vi.stubEnv('NYX_EGRESS', 'http://127.0.0.1:1')
+      vi.stubEnv('NYX_EGRESS_SOCKET', socket)
+      const scope = scopeOf('workspace', antigravity.id)
+      const settings = new SettingsStore(join(folder, 'settings.json'))
+      settings.set(`scopedEgress.${scope}`, 'private')
+      door.close()
+      door = new KeyDoor(workspace, settings)
+      const pass = door.open(antigravity, KEY)!
+      const get = () => local(`${pass.address}/v1beta/models?key=${pass.token}`)
+      const failed = await get()
+      expect(failed.status).toBe(502)
+      expect(await failed.text()).not.toContain(KEY)
+      expect(bindings).toEqual([`/binding?door=workspace&profile=${scope}`])
+      expect(tunnels).toHaveLength(1)
+      expect(tunnels[0]).toContain('generativelanguage.googleapis.com:443')
+      expect(tunnels[0]).not.toContain(KEY)
+      expect(tunnels[0]).not.toContain(pass.token)
+      // The saved route changing underneath the job must stop the next request before CONNECT.
+      settings.set(`scopedEgress.${scope}`, 'other')
+      expect((await get()).status).toBe(502)
+      expect(tunnels).toHaveLength(1)
+      expect(fallback).not.toHaveBeenCalled()
+      pass.close()
+    } finally { controls.close(); route.close() }
   })
 
   it('reserves a whole window before forwarding and settles only a complete provider receipt', async () => {

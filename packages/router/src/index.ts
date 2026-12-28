@@ -240,7 +240,7 @@ export class NyxRouterService extends BaseNyxService {
         this.disposers.push(
           tools.register(defineTool({
             name: 'router_status',
-            description: 'See which AI model answers the owner now, what the models used and cost today, what is left of the daily limit, and why a model was chosen for her last pieces of work.',
+            description: 'See which AI model answers the owner now, what the models used and cost today, what is left of the daily limit, and why a model was chosen for recent tasks.',
             parameters: {},
             execute: () => ({ answersNow: this.resolveRolePlan('coordinator').primaryRoute, ...this.dailySummary(), lately: this.recentRuns(8).map(({ at, kind, route, effort, why, costUsd, verdict }) => ({ at: new Date(at).toISOString(), work: kind, route, effort, why, costUsd, verdict })) }),
           })),
@@ -294,7 +294,7 @@ export class NyxRouterService extends BaseNyxService {
               flatRatePlan: { type: 'boolean', description: 'True when a subscription pays for it.' },
             },
             // Whoever runs that address reads the chats and gets the key.
-            needsYes: args => args.op === 'add_custom_provider' ? `She wants to add an AI provider at ${String(args.baseUrl ?? '')}. What you write to her can go there${typeof args.apiKeyEnv === 'string' && args.apiKeyEnv !== '' ? `, and the key that you saved as ${args.apiKeyEnv}` : ''}. Say yes only when you know who runs it.` : undefined,
+            needsYes: args => args.op === 'add_custom_provider' ? `Nyx wants to add an AI provider at ${String(args.baseUrl ?? '')}. Your messages may be sent there${typeof args.apiKeyEnv === 'string' && args.apiKeyEnv !== '' ? `, and the key that you saved as ${args.apiKeyEnv}` : ''}. Say yes only when you know who runs it.` : undefined,
             execute: async (args) => {
               const op = String(args.op ?? 'presets')
               const llmSvc = this.kernelRef?.get<NyxLlmService>('llm')

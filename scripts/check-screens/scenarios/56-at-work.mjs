@@ -20,7 +20,7 @@ export default async function ({ page, api, answer, until }) {
     await page.sees('At work now')
     await page.sees('2 of 3 done', 25)
     await page.sees('Count the boxes')
-    if (await page.run('document.querySelector(".hero .face").dataset.state') !== 'working') throw new Error('Her face doesn\'t show it.')
+    if (await page.run('document.querySelector(".who .face").dataset.state') !== 'working') throw new Error('Her face doesn\'t show it.')
     await page.shot('57b-at-work')
 
     await page.run('document.querySelector(".now-strip summary").focus()')
@@ -37,7 +37,7 @@ export default async function ({ page, api, answer, until }) {
     await page.press('At work now')
 
     const original = await goal()
-    await page.press('Tell her something about "Move to Hue"')
+    await page.press('Tell Nyx something about "Move to Hue"')
     await page.fill('Your answer', 'The piano stays here')
     await page.press('Save', 'dialog')
     await until('She has it', async () => (await goal()).wish.includes('The piano stays here'))
@@ -52,7 +52,7 @@ export default async function ({ page, api, answer, until }) {
 
     // How it ended shows for a moment.
     await api('/api/messages', { text: 'How many rooms', sessionId: 'app-rooms' })
-    await until('She is done', () => page.run('document.querySelector(".hero .face").dataset.end === "done"'))
-    await until('She rests again', () => page.run('document.querySelector(".hero .face").dataset.end === undefined && document.querySelector(".hero .face").getAttribute("aria-label") === "Nyx is here"'))
+    await until('She is done', () => page.run('document.querySelector(".who .face").dataset.end === "done"'))
+    await until('She rests again', () => page.run('document.querySelector(".who .face").dataset.end === undefined && document.querySelector(".who .face").getAttribute("aria-label") === "Nyx is here"'))
   }
 }

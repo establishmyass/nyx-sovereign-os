@@ -50,7 +50,7 @@ describe('@nyx-os/cli', () => {
     const healthJson = await health.json() as { ok: boolean; name: string; version: string }
     expect(healthJson.ok).toBe(true)
     expect(healthJson.name).toBe('Nyx OS')
-    expect(healthJson.version).toBe('4.1.0')
+    expect(healthJson.version).toBe('4.2.0')
 
     const wa = await fetch(`${os.http.baseUrl}/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wa-ok&hub.challenge=nyx2026`)
     expect(wa.status).toBe(200)

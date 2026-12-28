@@ -1,5 +1,5 @@
 /**
- * The library in the app: her pages, the trackers, and the files in her workspace.
+ * The library in the app: her pages, the trackers, and the files in the workspace.
  * @module @nyx-os/web/library-routes
  */
 
@@ -57,7 +57,7 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
   return [
     get('/api/library', async (_url, res) => {
       const { library } = agent()
-      // Her workspace can be starting. The rest is here all the same.
+      // The workspace can be starting. The rest is here all the same.
       const files = await agent().listFiles(60).catch(() => [])
       writeJson(res, 200, { ok: true, items: [...library.listTrackers().map(tracker), ...library.listPages().map(page)], files })
     }),

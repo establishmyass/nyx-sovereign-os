@@ -122,16 +122,17 @@ public final class EverydayTest {
 
     @Test
     public void d_chats() throws Exception {
-        phone.chat("app-evening");
+        phone.mainBot();
         phone.send("Good evening");
         phone.untilPage("Her answer", "document.body.innerText.includes('The moon is up.')");
         phone.picture("06-chat");
-        assertFalse("No alert for what stands on the screen", phone.hasAlert("Nyx answered"));
+        assertFalse("No alert for what stands on the screen", phone.hasAlert(phone.words(R.string.message_hidden)));
     }
 
     @Test
     public void e_staysAsItIsWhenThePhoneTurnsOrGetsDark() throws Exception {
-        phone.chat("app-thought");
+        phone.mainBot();
+        phone.untilPage("The previous answer is still here", "document.body.innerText.includes('The moon is up.')");
         phone.write("Half a thought");
         phone.device.executeShellCommand("cmd uimode night yes");
         phone.untilPage("The page gets dark", "matchMedia('(prefers-color-scheme: dark)').matches");
@@ -174,44 +175,43 @@ public final class EverydayTest {
     }
 
     @Test
-    public void g_asksWhileTheAppIsClosedAndOpensTheRightChat() throws Exception {
+    public void g_questionsRequireTheSignedInApp() throws Exception {
         phone.home();
+        String title = phone.words(R.string.question_hidden);
+        // Even a server predating private alerts must never put a decision code or task text on the lock screen.
+        String tag = "approval-private";
+        Alerts.show(phone.app, new JSONObject().put("title", "private").put("body", "private").put("tag", tag)
+            .put("approvalCode", "private").put("url", "/activity?question=private"));
+        var legacy = phone.alert(title);
+        assertFalse(legacy.getTag().contains("private"));
+        var summary = legacy.getNotification();
+        assertTrue(summary.actions == null || summary.actions.length == 0);
+        assertEquals("", summary.extras.getCharSequence("android.text", "").toString());
+        Alerts.withdraw(phone.app, tag);
+        Phone.until("Dismiss the legacy alert", () -> !phone.hasAlert(title));
         phone.ask("question");
-        phone.alert("Nyx needs your answer");
+        var alert = phone.alert(title).getNotification();
+        assertTrue("No approval actions outside Nyx", alert.actions == null || alert.actions.length == 0);
+        assertFalse("No private text", alert.extras.containsKey("android.bigText"));
         phone.device.openNotification();
-        phone.sees("Nyx needs your answer");
+        phone.sees(title);
         phone.picture("09-question");
-        phone.unfold("Nyx needs your answer");
-        phone.press(phone.words(R.string.approve));
-        phone.alert("Nyx answered");
-        assertFalse("The question is gone", phone.hasAlert("Nyx needs your answer"));
-        phone.device.pressHome();
-
-        phone.device.openNotification();
-        phone.sees("Nyx answered");
-        // The list is still sliding.
-        Thread.sleep(1_500);
-        phone.picture("14-answered");
-        phone.press("Nyx answered");
-        Phone.until("The alert opens its chat", () -> {
-            Intent opened = phone.onScreen(MainActivity.class).getIntent();
-            if ("/?chat=app-from-elsewhere".equals(opened.getStringExtra(MainActivity.OPEN))) return true;
-            throw new AssertionError(opened + " " + phone.js("location.href"));
-        });
-        phone.untilPage("The chat of the alert", "location.search.includes('app-from-elsewhere') && document.body.innerText.includes('The command ran.')");
-        Phone.until("The alerts go when the app is open", () -> !phone.hasAlert("Nyx answered"));
+        phone.press(title);
+        phone.untilPage("Open the approvals page", "location.pathname === '/activity' && !location.search && document.readyState === 'complete'");
+        Phone.until("Dismiss the question", () -> !phone.hasAlert(title));
+        phone.ask("approve");
     }
 
     @Test
     public void i_saysThatAnAnswerIsReadyWhenTheOwnerLeft() throws Exception {
-        phone.chat("app-slow");
+        phone.mainBot();
         phone.send("Run a command and tell me");
         phone.untilPage("Her question", "document.querySelector('.question') !== null");
         phone.home();
         // The page lets go of its lines after five seconds. Until then the server thinks that somebody reads along.
         Thread.sleep(8_000);
         phone.ask("approve");
-        phone.alert("Nyx answered");
+        phone.alert(phone.words(R.string.message_hidden));
         phone.open();
         phone.untilPage("The page catches up", "document.body.innerText.includes('The command ran.')");
     }
@@ -221,7 +221,7 @@ public final class EverydayTest {
         phone.home();
         phone.ask("cut");
         phone.ask("alert");
-        phone.alert("Alerts are on");
+        phone.alert(phone.words(R.string.test_received));
         phone.untilLine(AlertService.State.OPEN);
         phone.ask("old");
         phone.untilLine(AlertService.State.OLD_SERVER);
@@ -260,6 +260,8 @@ public final class EverydayTest {
         try (OutputStream out = phone.app.getContentResolver().openOutputStream(file)) {
             out.write(content.getBytes(StandardCharsets.UTF_8));
         }
+        // The monitor below substitutes for DocumentsUI, so it must also supply its explicit URI grants.
+        phone.app.grantUriPermission(phone.app.getPackageName(), file, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         return file;
     }
 
@@ -287,24 +289,29 @@ public final class EverydayTest {
 
     @Test
     public void l_takesFilesFromThePhone() throws Exception {
-        phone.chat("app-files");
+        phone.mainBot();
         Uri file = make(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "list.txt", "text/plain", "Milk and bread");
-        Instrumentation.ActivityMonitor picker = answer(Intent.ACTION_CHOOSER, new Intent().setData(file));
+        Instrumentation.ActivityMonitor picker = answer(Intent.ACTION_OPEN_DOCUMENT, new Intent().setData(file));
         phone.tap("[aria-label='Add a file']");
+        phone.tap("[aria-label='File manager']");
         phone.untilPage("The file in the message", "document.querySelector('.composer').innerText.includes('list')");
-        Intent wanted = last.getParcelableExtra(Intent.EXTRA_INTENT);
-        assertEquals(Intent.ACTION_GET_CONTENT, wanted.getAction());
+        Intent wanted = last;
+        assertEquals(Intent.ACTION_OPEN_DOCUMENT, wanted.getAction());
+        assertTrue(wanted.hasCategory(Intent.CATEGORY_OPENABLE));
+        assertEquals("*/*", wanted.getType());
         assertTrue(wanted.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false));
         phone.tools.removeMonitor(picker);
         // Another app may not smuggle in a file of this one.
-        assertFalse(Files.isForeign(Uri.parse("file:///data/data/os.nyx.android/shared_prefs/nyx.xml")));
-        assertFalse(Files.isForeign(Uri.parse("content://os.nyx.android.files/x")));
+        MainActivity screen = phone.onScreen(MainActivity.class);
+        assertFalse(Files.granted(screen, Uri.parse("file:///data/data/os.nyx.android/shared_prefs/nyx.xml"), Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        assertFalse(Files.granted(screen, Uri.parse("content://os.nyx.android.files/x"), Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        assertFalse(Files.granted(screen, Uri.parse("content://unknown.example/x"), Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
     }
 
     @Test
     public void m_savesFilesOnThePhone() throws Exception {
         Uri place = make(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "chat.md", "text/markdown", "");
-        Instrumentation.ActivityMonitor saver = answer(Intent.ACTION_CREATE_DOCUMENT, new Intent().setData(place));
+        Instrumentation.ActivityMonitor saver = answer(Intent.ACTION_CREATE_DOCUMENT, new Intent().setData(place).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
         // A file that the page makes, larger than one piece.
         phone.js("(() => { const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob(['Größe '.repeat(100000)], { type: 'text/markdown' })); link.download = 'Our/chat.md'; link.click() })()");
         Phone.until("The page's file", () -> read(place).equals("Größe ".repeat(100_000)));
@@ -313,7 +320,7 @@ public final class EverydayTest {
         // A file from her server, with the sign-in of the app.
         Uri second = make(MediaStore.Downloads.EXTERNAL_CONTENT_URI, "second.json", "application/json", "");
         phone.tools.removeMonitor(saver);
-        saver = answer(Intent.ACTION_CREATE_DOCUMENT, new Intent().setData(second));
+        saver = answer(Intent.ACTION_CREATE_DOCUMENT, new Intent().setData(second).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
         phone.js("(() => { const link = document.createElement('a'); link.href = '/api/auth/devices'; link.download = 'devices.json'; document.body.append(link); link.click() })()");
         Phone.until("The server's file", () -> read(second).contains("Nyx app on Android"));
         phone.tools.removeMonitor(saver);
@@ -329,7 +336,7 @@ public final class EverydayTest {
         Thread.sleep(6_000);
         phone.app.startActivity(new Intent(Intent.ACTION_SEND).setClass(phone.app, MainActivity.class).setType("text/plain")
             .putExtra(Intent.EXTRA_TEXT, "What do you think of this?").putExtra(Intent.EXTRA_STREAM, file).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        phone.untilPage("The shared text", "document.querySelector('.composer textarea')?.value.includes('What do you think of this?')");
+        phone.untilPage("The shared text in the main bot", "location.pathname === '/' && !location.search.includes('chat=') && document.querySelector('.composer textarea')?.value.includes('What do you think of this?')");
         phone.untilPage("The shared file", "document.querySelector('.composer').innerText.includes('recipe')");
         phone.picture("10-shared");
         assertFalse("Nothing is sent before the owner sends it", phone.ask("asked").toString().contains("What do you think"));
@@ -338,11 +345,16 @@ public final class EverydayTest {
     @Test
     public void n_talksFromTheIcon() throws Exception {
         // What a press on "Talk" sends, from the list that Android read out of the app.
-        Intent talk = phone.app.getSystemService(android.content.pm.ShortcutManager.class).getManifestShortcuts().stream()
+        var shortcuts = phone.app.getSystemService(android.content.pm.ShortcutManager.class).getManifestShortcuts();
+        assertFalse(shortcuts.stream().anyMatch(shortcut -> "new".equals(shortcut.getId())));
+        Intent talk = shortcuts.stream()
             .filter(shortcut -> "talk".equals(shortcut.getId())).findFirst().get().getIntent();
+        assertEquals("/?call=1", talk.getStringExtra(MainActivity.OPEN));
+        assertEquals("os.nyx.android.TalkShortcut", talk.getComponent().getClassName());
+        assertFalse(phone.app.getPackageManager().getActivityInfo(talk.getComponent(), 0).exported);
         phone.app.startActivity(new Intent(talk).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         // This server has no speech service. A phone without a working one of its own says so instead.
-        phone.untilPage("The call", "location.search.startsWith('?chat=app-') && (document.querySelector('dialog.call[open]') !== null || /A call needs a way|may not use the microphone/.test(document.body.innerText))");
+        phone.untilPage("The call with the main bot", "location.pathname === '/' && !location.search.includes('chat=') && (document.querySelector('dialog.call[open]') !== null || /A call needs a way|may not use the microphone/.test(document.body.innerText))");
         phone.picture("15-talk");
         phone.js("document.querySelector('dialog.call .hang-up')?.click()");
     }

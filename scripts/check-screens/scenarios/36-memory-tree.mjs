@@ -11,7 +11,7 @@ export default async function ({ page, api, wait, folder }) {
       await page.size(size)
       await page.open('/memory')
       await page.sees('Only Marlow')
-      await page.sees('Her memory as files')
+      await page.sees('Memory files')
       await page.shot('45-memory-tree')
 
       // Somebody changes a file with an editor.

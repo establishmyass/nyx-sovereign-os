@@ -49,7 +49,7 @@ describe('@nyx-os/web', () => {
   it('says that it runs to everybody, and everything else only after the sign-in', async () => {
     const health = await fetch(`${http.baseUrl}/api/health`)
     expect(health.status).toBe(200)
-    expect(await health.json()).toMatchObject({ ok: true, name: 'Nyx OS', version: '4.1.0' })
+    expect(await health.json()).toMatchObject({ ok: true, name: 'Nyx OS', version: '4.2.0' })
     for (const path of ['/', '/api/sessions', '/api/sessions/search?q=x', '/api/events/stream', '/api/browser/frame', '/api/push/vapid-public-key']) {
       expect(`${path} ${(await fetch(http.baseUrl + path)).status}`).toBe(`${path} 401`)
     }

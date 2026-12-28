@@ -114,7 +114,7 @@ export function backupPage(isClosed) {
     if (data === undefined) { card.replaceChildren(nothing('This needs a connection.')); return }
     ;({ isWithoutFolder } = data)
     card.replaceChildren(
-      row({ title: 'Every night on her server', sub: h('small', {}, data.last === undefined ? 'The first one comes tonight.' : `Last: ${when(data.last.at)}, ${showSize(data.last.size)}. She keeps the last seven.`, data.problem === '' ? '' : h('span.bad', {}, ` It doesn't work right now. ${data.problem}`)) }),
+      row({ title: 'Nightly on the server', sub: h('small', {}, data.last === undefined ? 'The first one comes tonight.' : `Last: ${when(data.last.at)}, ${showSize(data.last.size)}. Nyx keeps the last seven.`, data.problem === '' ? '' : h('span.bad', {}, ` It doesn't work right now. ${data.problem}`)) }),
       row({ title: 'Save a copy', sub: 'Keep it somewhere else, in case the server breaks', onclick: saveCopy }))
   }
   async function saveCopy() {
@@ -122,7 +122,7 @@ export function backupPage(isClosed) {
     let made
     const done = await ask({
       title: 'Save a copy',
-      about: isWithoutFolder ? 'It holds her chats, memory, keys, plans and pages. Not in it are the files in her folder, because that is one of yours, attachments that stand only in a chat, and programs that she installed. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.' : 'It holds her chats, memory, keys, plans, pages and the files in her workspace. Not in it are attachments that stand only in a chat, programs that she installed, and the sign-ins in her browser. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.',
+      about: isWithoutFolder ? 'It holds chats, memory, keys, plans and pages. Not in it are the files in the workspace folder, because that is one of yours, attachments that stand only in a chat, and programs that Nyx installed. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.' : 'It holds chats, memory, keys, plans, pages and the files in the workspace. Not in it are attachments that stand only in a chat, programs that Nyx installed, and the sign-ins in the browser. It opens only with the passphrase that you choose here, so write that down. Nobody can find it out for you.',
       fields: [h('div', {}, h('label', { for: 'ask-passphrase' }, 'New passphrase, at least 12 characters'), h('input', { id: 'ask-passphrase', type: 'password', name: 'passphrase', autocomplete: 'new-password', minlength: 12, required: true })),
         h('div', {}, h('label', { for: 'ask-again' }, 'The same again'), h('input', { id: 'ask-again', type: 'password', name: 'again', autocomplete: 'new-password', required: true })), ...passwordFields()],
       action: 'Make the copy',
@@ -133,7 +133,7 @@ export function backupPage(isClosed) {
     })
     if (!done) return
     const link = h('a.button.primary', { href: `/api/backup/copy?id=${encodeURIComponent(made.id)}`, download: '' }, `Save the file, ${showSize(made.size)}`)
-    await ask({ title: 'Your copy is ready', about: 'To bring it back on a server: nyx restore, and the name of the file.', fields: [link, made.leftOut === 0 ? '' : h('small', {}, `${made.leftOut} files in her workspace were too large or could not be read, so they are not in it.`)], action: 'Done', cancel: null, submit: () => undefined })
+    await ask({ title: 'Your copy is ready', about: 'To bring it back on a server: nyx restore, and the name of the file.', fields: [link, made.leftOut === 0 ? '' : h('small', {}, `${made.leftOut} files in the workspace were too large or could not be read, so they are not in it.`)], action: 'Done', cancel: null, submit: () => undefined })
   }
   void show()
   return [h('section.group', {}, card)]
@@ -141,10 +141,16 @@ export function backupPage(isClosed) {
 
 export async function signOut() {
   const done = await ask({ title: 'Sign out here?', about: 'The chats kept on this device for reading offline are deleted. Everything stays on your server.', action: 'Sign out', submit: async () => {
-    const registration = await navigator.serviceWorker?.getRegistration()
-    const subscription = await registration?.pushManager?.getSubscription()
-    await subscription?.unsubscribe()
+    // Broken or revoked browser notification permissions cannot prevent a sign-out.
+    const clearAlerts = async () => {
+      const registration = await navigator.serviceWorker?.getRegistration()
+      const subscription = await registration?.pushManager?.getSubscription()
+      if (subscription) {
+        await Promise.allSettled([subscription.unsubscribe(), call('/api/push/unsubscribe', { endpoint: subscription.endpoint })])
+      }
+    }
+    await Promise.race([clearAlerts().catch(() => undefined), new Promise(done => setTimeout(done, 1500))])
     await call('/api/auth/sign-out', {})
   } })
-  if (done) { sessionStorage.clear(); await leave().catch(say) }
+  if (done) await leave().catch(say)
 }

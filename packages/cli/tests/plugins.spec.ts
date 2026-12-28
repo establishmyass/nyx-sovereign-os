@@ -162,7 +162,7 @@ describe('her plugins', () => {
     expect(said).not.toContain('NYX_TEST_OTHER_SECRET')
     expect(said).not.toContain('a-key-of-the-plugin')
     const gone = await post('/api/plugins/add', { pasted: 'no-such-program-here --flag', isSure: true })
-    expect(gone.error).toBe('There is no program "no-such-program-here" on her server.')
+    expect(gone.error).toBe('There is no program "no-such-program-here" on the server.')
     const ends = await post('/api/plugins/add', { pasted: `${process.execPath} -e 'console.error("Set API_KEY first."); process.exit(1)'`, isSure: true })
     expect(ends.error).toContain('Set API_KEY first.')
   })

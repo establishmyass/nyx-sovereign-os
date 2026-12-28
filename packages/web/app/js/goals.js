@@ -19,7 +19,7 @@ export function tellGoal(goal, decision = 'amend') {
   const checked = decision === 'checked'
   return ask({
     title: goal.title, about: goal.why || goal.wish, action: checked ? label('I checked · Continue', '已核对，继续') : revise ? label('Request revision', '要求修订') : resume ? 'Go on' : 'Save',
-    fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: !resume, 'aria-label': 'Your answer', placeholder: checked ? label('What did you find? How should I continue?', '核对后发现了什么？下一步怎么做？') : resume ? 'Your answer, or leave it empty to let her try again' : 'Anything to add?' })],
+    fields: [h('textarea', { name: 'answer', rows: 3, maxlength: 4000, required: !resume, 'aria-label': 'Your answer', placeholder: checked ? label('What did you find? How should I continue?', '核对后发现了什么？下一步怎么做？') : resume ? 'Your answer, or leave it empty to let Nyx try again' : 'Anything to add?' })],
     submit: async form => {
       const saved = await decide(goal, decision, { answer: form.get('answer') })
       if (held(saved)) toast(label('Saved. Work stays paused at the limit.', '已保存。额度受限，任务仍暂停。'))
@@ -36,7 +36,7 @@ function status(goal) {
   if (goal.status === 'dropped') return t('Stopped')
   if (goal.status === 'asking') return goal.why
   if (goal.status === 'waiting') return [t(`Looks again ${when(goal.waitUntil)}.`), goal.why].filter(Boolean).join(' ')
-  return t(goal.status === 'paused' ? 'Put aside' : goal.isWorking ? 'She works on it now' : 'Goes on soon')
+  return t(goal.status === 'paused' ? 'Put aside' : goal.isWorking ? 'In progress' : 'Goes on soon')
 }
 
 function evidence(receipt) {
@@ -111,7 +111,7 @@ export function goalFold(goal, opened, refresh, inChat = false) {
       goal.doneWhen ? h('p', { dir: 'auto' }, label('Done when · ', '完成条件 · '), goal.doneWhen) : '',
       goal.files?.length ? h('p', { dir: 'auto' }, label('Files · ', '文件 · '), goal.files.join(', ')) : '',
       goal.tools ? h('p.note', { dir: 'auto' }, label('Allowed tools · ', '可用工具 · '), goal.tools) : '',
-      goal.notes ? [h('h3', {}, 'Her notes'), markdown(goal.notes)] : [],
+      goal.notes ? [h('h3', {}, 'Notes'), markdown(goal.notes)] : [],
       goal.happened.length ? [h('h3', {}, 'What happened'), ...goal.happened.map(item => h('p', { dir: 'auto' }, h('small', {}, `${when(item.at)} `), [t(HAPPENED[item.kind] ?? ''), item.kind === 'answer' && item.text === '' ? t('Go on') : item.text].filter(Boolean).join(' ')))] : []))
 }
 

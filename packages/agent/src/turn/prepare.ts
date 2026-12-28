@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/prepare
  */
 
-import { helperOfChat, isOwnerActor, type NyxTool, type PromptReader } from '@nyx-os/kernel'
+import { MACHINE_CHATS, helperOfChat, isOwnerActor, type NyxTool, type PromptReader } from '@nyx-os/kernel'
 import type { ModelRoleId } from '@nyx-os/router'
 import { MAIN_BOT } from '@nyx-os/memory'
 import { ONLY_OWN_WORK, renderNonPrivatePrompt, toolsForAudience } from '../audience.ts'
@@ -37,6 +37,13 @@ const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was tur
 export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Turn {
   const { parts } = ctx
   const helper = req.teammateId === undefined ? undefined : parts.teammates.get(req.teammateId)
+  // A queued or resumed request can outlive its bot. Only a scheduled task with a saved tool limit
+  // can still run without its profile. Never let an interactive request inherit the main bot's tools.
+  const boundedPlan = req.actor === 'scheduler' && req.allowedTools !== undefined
+  if (!boundedPlan && req.teammateId !== undefined && !helper) throw new Error('This bot is no longer available.')
+  if (!boundedPlan && run.sessionId.startsWith('app-with-') && !MACHINE_CHATS.test(run.sessionId) && (!helper || helper.id !== helperOfChat(run.sessionId))) {
+    throw new Error('This conversation belongs to another bot.')
+  }
   const session = parts.store.getSession(run.sessionId)
   if (session === undefined) throw new Error('This conversation was deleted.')
   const role: ModelRoleId = req.role ?? helper?.role ?? session.role
@@ -233,5 +240,6 @@ function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: Ses
     skills.length === 0 ? '' : `## Skills\nBefore a job that one of these is about, read it with skill_read, unless its steps stand beside the message already.\n${skills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
     `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with its number and the time it was sent, on their clock, and each result of a tool with its number. Don't write such a line yourself. The numbers are for you, so don't tell them to the owner.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',
+    req.toolTarget === undefined ? '' : `The owner selected only ${JSON.stringify(req.toolTarget.id)} for the \`${req.toolTarget.tool}\` tool during this request. Ask for approval as usual. Do not switch targets.`,
   ].filter(Boolean).join('\n\n')
 }

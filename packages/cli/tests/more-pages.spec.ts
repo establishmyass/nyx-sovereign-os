@@ -226,7 +226,7 @@ describe('the pages for more providers, saved keys and the log', () => {
   it('shows keys by name only, and leaves alone what she made herself', async () => {
     os.vault.setSecret('NYX_SHARE_SECRET', 'made-by-her')
     expect((await post('/api/keys/save', { name: 'not a name', value: 'x' })).ok).toBe(false)
-    expect((await post('/api/keys/save', { name: 'NYX_SHARE_SECRET', value: 'x' })).error).toContain('herself')
+    expect((await post('/api/keys/save', { name: 'NYX_SHARE_SECRET', value: 'x' })).error).toContain('Nyx manages this key.')
     expect((await post('/api/keys/remove', { name: 'NYX_SHARE_SECRET' })).ok).toBe(false)
     expect((await post('/api/keys/save', { name: 'WEATHER_KEY', value: 'sunny-1234' })).ok).toBe(true)
     expect(os.vault.resolve('WEATHER_KEY')).toBe('sunny-1234')

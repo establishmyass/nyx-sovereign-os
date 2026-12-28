@@ -112,13 +112,15 @@ describe('goals among everything else that she does', () => {
     await expect.poll(() => asked.length).toBe(1)
     const turn = os.goals.workOnce()
     await expect.poll(() => asked.length).toBe(2)
-    expect(alerts.mock.calls.map(([alert]) => alert.url)).toEqual([`/activity?question=${asked[0]?.code}`, '/?chat=talk'])
+    // A phone shows only a reminder. The actual decision stays bound to its original conversation.
+    expect(alerts.mock.calls.map(([alert]) => alert.url)).toEqual(['/activity', '/activity'])
+    expect(JSON.stringify(alerts.mock.calls.map(([alert]) => alert))).not.toMatch(/touch goal|touch talk|approvalCode/)
     const look = async (chat: string): Promise<{ code: string }[]> => ((await (await fetch(`${os.http.baseUrl}/api/conversation?sessionId=${chat}`, { headers })).json()) as { questions: { code: string }[] }).questions
     expect((await look('talk')).map(({ code }) => code)).toEqual([asked[1]?.code])
     expect(await look('other')).toEqual([])
     os.sentinel.decidePending(asked[1]?.code ?? '', 'approve')
     expect((await turn).outcome).toBe('asks')
-    // The question in the chat may stand for a day, and the alert leads there now. So the screen shows the news at once.
+    // The question in the chat may stand for a day, and the owner can come back to that conversation. So the screen shows the news at once.
     const shown: string[] = []
     os.agent.followRun(os.agent.openRuns('talk')[0]?.runId ?? '', 0, ({ event }) => { if (event.type === 'news') shown.push(event.text) }, () => undefined)?.()
     expect(shown).toEqual(['**I need you for this: Files**\n\nRed or blue?'])
@@ -217,7 +219,7 @@ describe('goals among everything else that she does', () => {
     expect(await look('talk')).toBe(false)
     const sent = await fetch(`${os.http.baseUrl}/api/messages`, { method: 'POST', headers, body: JSON.stringify({ text: 'The blue one', sessionId }) })
     expect(sent.status).toBe(400)
-    expect(await sent.text()).toContain('under Activity')
+    expect(await sent.text()).toContain('Open Activity to view goals and respond.')
   })
 
   it('rests while the limit for the day is used up, unless the model costs nothing', async () => {

@@ -4,7 +4,7 @@
  * @module @nyx-os/browser/browser
  */
 
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createReadStream, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -17,11 +17,14 @@ import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, n
 import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn, pressesOf, signOf } from './keys.ts'
 import { LoginBook, LoginError, loginSite, makePassword, type SavedLogin } from './logins.ts'
 import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, LOGIN_READY, POINT, READ, SET, SET_LOGIN, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
-import { doorSocket, knock, type BrowserAddress } from './wire.ts'
+import { isTransition, lostDocument, observe } from './transition.ts'
+import { stopBrowserProfile, doorSocket, knock, type BrowserAddress } from './wire.ts'
+import { fileRoot, profileId } from './door/start.ts'
 
 export interface BrowserOptions {
   readonly address: BrowserAddress
   readonly workspace: () => Workspace
+  readonly downloadFolder?: string
   readonly logins: LoginBook
   /** Keeps which chat has which page, so that a restart of Nyx takes none away. Without it that lasts as long as the program. */
   readonly settings?: () => SettingsStore
@@ -74,6 +77,8 @@ interface Tab {
   url: string
   title: string
   isLoading: boolean
+  revision: number
+  lastScreen?: { readonly digest: string, readonly pending: boolean, readonly isScreen: boolean }
   usedAt: number
   /** What stands on the screen, and everything that has a number on this page. */
   marks: FoundMark[]
@@ -104,6 +109,8 @@ interface Tab {
 const MOST_TABS = 12
 const MOST_TEXT = 6000
 const LARGEST_FILE = 100_000_000
+// Compare exactly what was shown, including same-URL replacements, without retaining a second copy of the page.
+const digestOf = (tab: Tab, text: string): string => createHash('sha256').update(JSON.stringify([tab.url, tab.title, text, tab.marks.map(mark => mark.number)])).digest('hex')
 const cut = (text: string, most: number): string => text.length > most ? `${text.slice(0, most - 1)}…` : text
 const hostOf = (url: string): string => URL.parse(url)?.host ?? ''
 const loginAt = (address: string): string => { const page = URL.parse(address); return page === null ? '' : loginSite(page) }
@@ -123,6 +130,10 @@ export class HerBrowser {
   private readonly ending = new Set<{ readonly tab: Tab, readonly end: () => void }>()
   /** One step after the other, because there is one mouse and one keyboard. */
   private queue: Promise<unknown> = Promise.resolve()
+  /** Observation state stays in this process, never in the page text or the tool result. */
+  private readonly pending = new WeakMap<View, {
+    readonly tab: Tab, readonly revision: number, readonly receipt: string, readonly withPicture: boolean, readonly filled: readonly string[]
+  }>()
   /** The next free number in each tab, also after a break in the line. */
   private readonly nextNumbers = new Map<string, number>()
   /** Whose hand was last on the clipboard, which all pages share. */
@@ -157,7 +168,26 @@ export class HerBrowser {
 
   private get folder(): string { return this.temporary ??= mkdtempSync(join(tmpdir(), 'nyx-browser-')) }
 
+  private switching = false
+
+  /** A route change cannot overtake an action already using the page. */
+  async stopForRouteChange(): Promise<void> {
+    if (this.switching || this.inHands.length) throw new PageError('Finish the current browser handoff or network change first.')
+    this.switching = true
+    try {
+      await this.queue
+      await this.opening?.catch(() => undefined)
+      if (this.inHands.length) throw new PageError('Finish the current browser handoff first.')
+      await stopBrowserProfile(this.options.address)
+      this.close()
+      this.tabs.clear()
+      this.current.clear()
+      this.keepTabs()
+    } finally { this.switching = false }
+  }
+
   private line(): Promise<Connection> {
+    if (this.switching) return Promise.reject(new PageError('The browser route is changing.'))
     if (this.connection?.isOpen === true) return Promise.resolve(this.connection)
     this.opening ??= (async () => {
       const kept = new Map(this.readKept().map(tab => [tab.id, tab]))
@@ -166,7 +196,7 @@ export class HerBrowser {
       const connection = new Connection((method, params, session) => { this.hear(method, params, session) })
       await connection.open(this.options.address, () => { if (this.connection === connection) this.connection = undefined })
       this.connection = connection
-      await connection.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: this.options.address.door === undefined ? this.folder : '/data/files/out', eventsEnabled: true }).catch(() => undefined)
+      await connection.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: this.options.address.door === undefined ? this.folder : join(fileRoot(this.options.address.profile), 'out'), eventsEnabled: true }).catch(() => undefined)
       const { targetInfos = [] } = await connection.send('Target.getTargets')
       // After a break in the line, or a restart of Nyx, her pages are still there. After a restart of the browser they are gone.
       for (const info of targetInfos as Answer[]) if (isPage(info)) await this.adopt(info, kept.get(String(info.targetId))?.owner ?? '').catch(() => undefined)
@@ -179,9 +209,15 @@ export class HerBrowser {
     return this.opening
   }
 
+  private get tabsKey(): string {
+    return this.options.address.profile ? KEPT + '_' + this.options.address.profile : KEPT
+  }
+
+  get handoffs(): readonly string[] { return [...this.inHands] }
+
   private readKept(): readonly KeptTab[] {
     if (this.kept !== undefined) return this.kept
-    const saved = this.options.settings?.().get(KEPT)
+    const saved = this.options.settings?.().get(this.tabsKey)
     return Array.isArray(saved) ? saved.filter((tab): tab is KeptTab => typeof tab?.id === 'string' && typeof tab.owner === 'string') : []
   }
 
@@ -190,11 +226,11 @@ export class HerBrowser {
     const now = [...this.tabs.values()].filter(({ owner }) => owner !== '').map(({ targetId: id, owner }): KeptTab => ({ id, owner, isCurrent: this.current.get(owner) === id }))
     if (JSON.stringify(now) === JSON.stringify(this.readKept())) return
     this.kept = now
-    this.options.settings?.().set(KEPT, now)
+    this.options.settings?.().set(this.tabsKey, now)
   }
 
   private send(method: string, params: Answer, session: string, timeoutMs?: number): Promise<Answer> {
-    if (this.connection === undefined) return Promise.reject(new PageError('Her browser started again. Open the page once more.'))
+    if (this.connection === undefined) return Promise.reject(new PageError('The browser started again. Open the page once more.'))
     return this.connection.send(method, params, session, timeoutMs)
   }
 
@@ -205,7 +241,7 @@ export class HerBrowser {
     const again = this.tabs.get(String(info.targetId))
     if (again !== undefined) return again
     const tab: Tab = {
-      targetId: String(info.targetId), session: String(sessionId), owner, url: String(info.url ?? ''), title: String(info.title ?? ''), isLoading: false, usedAt: Date.now(),
+      targetId: String(info.targetId), session: String(sessionId), owner, url: String(info.url ?? ''), title: String(info.title ?? ''), isLoading: false, revision: 0, usedAt: Date.now(),
       marks: [], things: new Map(), next: this.nextNumbers.get(String(info.targetId)) ?? 1, keyboard: [], takesCard: false, showsPrice: false, hasDraft: false, total: '', showsSecret: false, frames: new Map(), dialog: undefined, chooser: undefined, pointer: { x: 1, y: 1 }, news: [],
     }
     this.tabs.set(tab.targetId, tab)
@@ -255,7 +291,10 @@ export class HerBrowser {
     } else if ((method === 'Page.frameStartedLoading' || method === 'Page.frameStoppedLoading') && tab !== undefined && tab.targetId === params.frameId) {
       tab.isLoading = method === 'Page.frameStartedLoading'
     } else if (method === 'Page.javascriptDialogOpening' && tab !== undefined) {
-      const dialog = { type: String(params.type), message: cut(String(params.message ?? ''), 1000) }
+      let message = 'Message unavailable'
+      // Never truncate first. A partial password cannot be recognised later.
+      try { message = cut(this.mask(tab, String(params.message ?? '')), 1000) } catch { /* The vault is unavailable. */ }
+      const dialog = { type: String(params.type), message }
       // An alert only wants to be read, and leaving a page is what she asked for.
       if (dialog.type === 'alert' || dialog.type === 'beforeunload') {
         if (dialog.type === 'alert') tell(tab, `The page showed a message: "${dialog.message}"`)
@@ -302,13 +341,15 @@ export class HerBrowser {
 
   private async fetchDownload(id: string, name: string): Promise<string> {
     const { door } = this.options.address
-    const content = door === undefined ? await readLocal(join(this.folder, id)) : await fromDoor(door, `/file?id=${id}`)
-    return this.options.workspace().save('downloads', name, content)
+    const content = door === undefined ? await readLocal(join(this.folder, id)) : await fromDoor(door, this.options.address.profile, `/file?id=${id}`)
+    const { profile } = this.options.address
+    const folder = this.options.downloadFolder ?? (profile === undefined ? 'downloads' : `downloads/${profileId(profile)}`)
+    return this.options.workspace().save(folder, name, content)
   }
 
   private async handOver(name: string, content: Buffer): Promise<string> {
     const { door } = this.options.address
-    if (door !== undefined) return (await fromDoor(door, `/file?name=${encodeURIComponent(name)}`, content)).toString('utf8')
+    if (door !== undefined) return (await fromDoor(door, this.options.address.profile, `/file?name=${encodeURIComponent(name)}`, content)).toString('utf8')
     const folder = join(this.folder, randomBytes(6).toString('hex'))
     mkdirSync(folder)
     writeFileSync(join(folder, name), content)
@@ -353,19 +394,23 @@ export class HerBrowser {
   /** A page behind another one stands still: it draws nothing, and a press on it waits for ever. */
   private async toFront(tab: Tab): Promise<void> { if (tab.dialog === undefined && (this.inHands.length === 0 || this.inHands.includes(tab.owner))) await this.send('Page.bringToFront', {}, tab.session).catch(() => undefined) }
 
+  private queued<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work)
+    this.queue = next.catch(() => undefined)
+    return next
+  }
+
   /** Run one step after the steps before it. While the owner has a page in hand, she doesn't touch it, and other chats go on with theirs. `isFree` for a step that a question of the page doesn't hold up. */
   private step<T>(owner: string, work: () => Promise<T>, isFree = false): Promise<T> {
-    const next = this.queue.then(async () => {
+    return this.queued(async () => {
       if (this.inHands.includes(owner)) throw new PageError('The owner is using this page right now. Wait until they are done.')
       await this.line()
       const tab = this.tabs.get(this.current.get(owner) ?? '')
       const dialog = tab?.dialog
-      if (tab !== undefined) await this.toFront(tab)
+      if (tab !== undefined) { tab.revision += 1; await this.toFront(tab) }
       if (dialog !== undefined && !isFree) throw new PageError(`The page waits for an answer to: "${dialog.message}". Use \`answer\` with yes or no first, or go away with \`open\` or \`tabs\`.`)
       return work()
     })
-    this.queue = next.catch(() => undefined)
-    return next
   }
 
   /** Do something that leads away from a page, whatever it asks: some ask over and over, so that nobody gets out. */
@@ -435,13 +480,14 @@ export class HerBrowser {
     return (result as Answer).value
   }
 
-  private async read(tab: Tab, isScreen: boolean): Promise<{ readonly text: string, readonly view: PageText['view'], readonly showsSecret: boolean }> {
+  private async read(tab: Tab, isScreen: boolean): Promise<{ readonly text: string, readonly view: PageText['view'], readonly showsSecret: boolean, readonly busy: boolean }> {
     const marks: FoundMark[] = []
     const texts: string[] = []
     const keyboards: { on: FoundMark, isHere: boolean }[] = []
     let [takesCard, hasDraft] = [false, false]
     let view: PageText['view'] = { width: 0, height: 0, top: 0, full: 0 }
     let showsSecret = false
+    let busy = false
     let sum = ''
     for (const frame of await this.framesOf(tab)) {
       const isMain = frame.frameId === tab.targetId
@@ -463,7 +509,7 @@ export class HerBrowser {
       const answer = await this.inFrame(frame, `${READ}(${JSON.stringify({ isScreen, next: tab.next })})`).catch((error: unknown) => { if (isMain) throw error; return undefined })
       if (answer === undefined) continue
       const page = answer.value as PageText
-      if (isMain) { view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
+      if (isMain) { busy = page.busy; view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
       showsSecret ||= page.showsSecret
       sum = page.sum || sum
       note(page)
@@ -474,15 +520,29 @@ export class HerBrowser {
     Object.assign(tab, { marks, takesCard, hasDraft, showsSecret, total: sum, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
     for (const mark of [...marks, ...keyboards.map(({ on }) => on)]) tab.things.set(mark.number, mark)
     this.nextNumbers.set(tab.targetId, tab.next)
-    return { text: texts.join('\n'), view, showsSecret }
+    return { text: texts.join('\n'), view, showsSecret, busy }
   }
 
-  private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false, filled: readonly string[] = []): Promise<View> {
-    const page = await this.read(tab, isScreen)
+  private mask(tab: Tab, text: string, filled: readonly string[] = []): string {
+    return this.logins.maskPasswords(text, tab.filledCode ? [...filled, tab.filledCode] : filled)
+  }
+
+  private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false, filled: readonly string[] = [], receipt = ''): Promise<View> {
+    // Navigation may replace the first document after an action, before we even get a snapshot.
+    const page = await this.read(tab, isScreen).catch((error: unknown) => {
+      if (isScreen && lostDocument(error)) return undefined
+      throw error
+    })
+    if (page === undefined) {
+      const interrupted = { text: receipt + 'The document changed. Check the current page without repeating the action.' }
+      tab.lastScreen = { pending: true, digest: '', isScreen }
+      this.pending.set(interrupted, { tab, revision: tab.revision, withPicture, filled, receipt })
+      return interrupted
+    }
     const { view } = page
     // The page may show a copy after the field is cleared. Inspect the full text before clipping or taking a picture.
     const hide = (words: string): string => {
-      const safe = this.logins.maskPasswords(words, tab.filledCode ? [...filled, tab.filledCode] : filled)
+      const safe = this.mask(tab, words, filled)
       if (safe !== words) tab.showsSecret = true
       return safe
     }
@@ -490,15 +550,54 @@ export class HerBrowser {
     const tabs = this.tabsOf(tab.owner)
     const most = isScreen ? MOST_TEXT : 9000
     const part = text.slice(from, from + most)
+    const pending = isTransition(text, page.busy || tab.isLoading, tab.marks.length > 0 || tab.dialog !== undefined || tab.chooser !== undefined)
+    tab.lastScreen = { digest: digestOf(tab, text), pending, isScreen }
+    const news = tab.news.splice(0).map(hide)
     const head = [
       `${tabs.length > 1 ? `Tab ${tabs.indexOf(tab) + 1} of ${tabs.length}: ` : ''}"${cut(hide(tab.title), 150)}" ${cut(hide(this.shownAddress(tab.url)), 300)}`,
-      ...tab.news.splice(0).map(hide),
+      ...news,
       ...(isScreen && view.full > view.height + 5 ? [`Screen ${Math.round(view.top / view.height) + 1} of ${Math.ceil(view.full / view.height)}.${view.top + view.height < view.full - 5 ? ' Scroll down for more, or use `read` for the whole page.' : ''}`] : []),
       ...(tab.isLoading ? ['It is still loading.'] : []),
     ]
     const more = text.length > from + most ? `\n[The text goes on. Use \`read\` with from: ${isScreen ? 0 : from + most}.]` : ''
-    const picture = withPicture ? await this.pictureOf(tab, tab.showsSecret) : undefined
-    return { text: `${head.join('\n')}\n\n${part === '' ? 'The page shows no text. It may be drawn as a picture: use `look` with picture: true.' : part}${more}${withPicture && picture === undefined ? '\n[No picture, because a password can be read on the page.]' : ''}`, ...(picture === undefined ? {} : { picture }) }
+    const picture = withPicture && !pending ? await this.pictureOf(tab, tab.showsSecret) : undefined
+    const result = { text: `${receipt}${head.join('\n')}\n\n${part === '' ? 'The page shows no text. It may be drawn as a picture: use `look` with picture: true.' : part}${more}${withPicture && !pending && picture === undefined ? '\n[No picture, because a password can be read on the page.]' : ''}`, ...(picture === undefined ? {} : { picture }) }
+    if (isScreen && pending) this.pending.set(result, { tab, revision: tab.revision, withPicture, filled, receipt: receipt + news.map(line => `${line}\n`).join('') })
+    return result
+  }
+
+  /** Sleep outside the mouse queue. A different tab, new step or owner takeover invalidates this observation. */
+  private watch<T>(tab: Tab, revision: number, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    return this.queued(async () => {
+      const check = (): void => {
+        signal?.throwIfAborted()
+        if (this.inHands.includes(tab.owner) || this.tabs.get(tab.targetId) !== tab || this.current.get(tab.owner) !== tab.targetId || tab.revision !== revision) {
+          throw new PageError('Control of the page changed. Look again before continuing. Do not repeat the previous action.')
+        }
+      }
+      check()
+      const result = await work()
+      check()
+      return result
+    })
+  }
+
+  /** Follow only a passive transition. Never call the operation which produced the original receipt again. */
+  async follow(view: View, signal?: AbortSignal): Promise<View> {
+    const state = this.pending.get(view)
+    if (state === undefined) return view
+    const { tab, revision, withPicture, filled } = state
+    let receipt = state.receipt
+    const ready = await observe(until => this.watch(tab, revision, async () => {
+      if (tab.dialog !== undefined) return { text: receipt + this.mask(tab, this.asksOf(tab.dialog), filled) }
+      if (tab.isLoading) return undefined
+      const fresh = await this.viewOf(tab, true, 0, withPicture, filled, receipt)
+      const next = this.pending.get(fresh)
+      if (next === undefined) return fresh
+      receipt = next.receipt
+      return undefined
+    }, until), signal)
+    return ready ?? { text: receipt + 'The page is still in transition. The outcome is unknown. Use `wait` or `look` to check again. Do not repeat the action or request a handoff just for loading.' }
   }
 
   private async pictureOf(tab: Tab, showsSecret: boolean): Promise<View['picture']> {
@@ -546,8 +645,7 @@ export class HerBrowser {
   private async after(tab: Tab, did: string): Promise<View> {
     const now = await this.settle(tab)
     if (now.dialog !== undefined) return { text: `${did}\n${this.asksOf(now.dialog)}` }
-    const view = await this.viewOf(now, true)
-    return { ...view, text: `${did}\n${view.text}` }
+    return this.viewOf(now, true, 0, false, [], `${did}\n`)
   }
 
   // ── Mouse and keyboard ──
@@ -832,7 +930,7 @@ export class HerBrowser {
     return this.step(owner, async () => {
       const tabs = this.tabsOf(owner)
       const tab = tabs[number - 1] ?? (what === 'close' && number === 0 ? this.tabFor(owner) : undefined)
-      if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(item.title, 100)}" ${cut(this.shownAddress(item.url), 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
+      if (what === 'list' || tab === undefined) return { text: tabs.length === 0 ? 'No page is open.' : tabs.map((item, i) => `${i + 1}. "${cut(this.mask(item, item.title), 100)}" ${cut(this.mask(item, this.shownAddress(item.url)), 200)}${item.targetId === this.current.get(owner) ? ' (you are here)' : ''}`).join('\n') }
       if (what === 'go') { this.current.set(owner, tab.targetId); this.keepTabs(); await this.toFront(tab); return this.show(this.tabFor(owner)) }
       await this.leaving(tab, () => this.send('Target.closeTarget', { targetId: tab.targetId }, ''))
       this.forget(tab.targetId)
@@ -854,15 +952,23 @@ export class HerBrowser {
     })
   }
 
-  wait(owner: string, seconds: number, text?: string): Promise<View> {
-    return this.step(owner, async () => {
+  async wait(owner: string, seconds: number, text?: string, signal?: AbortSignal): Promise<View> {
+    const { tab, revision } = await this.step(owner, async () => {
+      signal?.throwIfAborted()
       const tab = this.tabFor(owner)
-      const end = Date.now() + Math.max(1, Math.min(60, seconds)) * 1000
-      let isThere = false
-      while (Date.now() < end && !isThere) { await pause(500); if (text !== undefined) isThere = (await this.read(tab, false)).text.toLowerCase().includes(text.toLowerCase()) }
-      const view = await this.viewOf(this.tabFor(owner), true)
-      return text === undefined ? view : { ...view, text: `${isThere ? `"${text}" is there.` : `"${text}" didn't come.`}\n${view.text}` }
+      return { tab, revision: tab.revision }
     })
+    const budget = Math.max(1, Math.min(60, seconds)) * 1000
+    const wanted = text?.toLowerCase()
+    const found = await observe(until => this.watch(tab, revision, async () => {
+      if (tab.dialog !== undefined || tab.chooser !== undefined) return false
+      if (wanted !== undefined && !tab.isLoading && this.mask(tab, (await this.read(tab, false)).text).toLowerCase().includes(wanted)) return true
+      return undefined
+    }, until), signal, budget)
+    return this.watch(tab, revision, async () => {
+      const view = await this.show(tab)
+      return text === undefined || found === false ? view : { ...view, text: `${found ? `"${text}" is there.` : `"${text}" didn't come.`}\n${view.text}` }
+    }, signal)
   }
 
   answer(owner: string, isYes: boolean, text?: string, asked?: StepEffect): Promise<View> {
@@ -933,8 +1039,8 @@ export class HerBrowser {
       // They are signed in there now, and what the pages show may be meant for them alone.
       if (login.isHers !== true) this.noteUse(now)
       // The owner may have removed or changed the saved login while the server answered.
-      const view = await this.viewOf(now, true, 0, false, [password, code ?? ''])
-      return { ...view, text: `Filled in ${filled.join(' and ')} for ${login.site} and pressed Enter. Look whether it worked. If the page wants another step, such as a code, use \`sign_in\` again. At a check for humans, use \`hand_over\`.\n${view.text}` }
+      const receipt = `Filled in ${filled.join(' and ')} for ${login.site} and pressed Enter. Check the outcome before continuing. Use \`sign_in\` again only for a new sign-in step, such as a code.\n`
+      return this.viewOf(now, true, 0, false, [password, code ?? ''], receipt)
     })
   }
 
@@ -966,8 +1072,7 @@ export class HerBrowser {
         for (const objectId of secrets) await this.onElement(frame.session, objectId, CLEAR).catch(() => undefined)
         throw error
       }
-      const view = await this.viewOf(tab, true, 0, false, [password])
-      return { ...view, text: `Made a password for ${user} at ${site}, saved it for later sign-ins (login ${login.id}), and filled it in. Nothing is sent yet: fill in the rest and press the button.\n${view.text}` }
+      return this.viewOf(tab, true, 0, false, [password], `Made a password for ${user} at ${site}, saved it for later sign-ins (login ${login.id}), and filled it in. Nothing is sent yet: fill in the rest and press the button.\n`)
     })
   }
 
@@ -1110,9 +1215,33 @@ export class HerBrowser {
 
   // ── The owner's own hands ──
 
-  /** The owner has this conversation's page in hand until the work is done. */
-  async inOwnersHands<T>(owner: string, work: () => Promise<T>): Promise<T> {
-    await this.step(owner, async () => { this.tabFor(owner); this.inHands.push(owner) }, true)
+  /** Check the request against the page before notifying the owner, even on same-address navigation. */
+  private async needsFreshLook(tab: Tab): Promise<boolean> {
+    const last = tab.lastScreen
+    if (tab.dialog !== undefined) return false
+    if (last?.pending === true) return true
+    try {
+      // A restored tab has no in-memory snapshot. Sentinel resumes the pending question by run and call.
+      const page = await this.read(tab, last?.isScreen ?? true)
+      const text = this.mask(tab, page.text)
+      return (last !== undefined && last.digest !== digestOf(tab, text)) || isTransition(text, page.busy || tab.isLoading, tab.marks.length > 0 || tab.chooser !== undefined)
+    } catch (error) {
+      if (lostDocument(error)) return true
+      throw error
+    }
+  }
+
+  /** Claim control and check the request in the same queue slot. A skipped request never counts as owner activity. */
+  inOwnersHands<T>(owner: string, work: () => Promise<T>): Promise<T>
+  inOwnersHands<T>(owner: string, work: () => Promise<T>, mode: 'if-current'): Promise<T | undefined>
+  async inOwnersHands<T>(owner: string, work: () => Promise<T>, mode?: 'if-current'): Promise<T | undefined> {
+    const active = await this.step(owner, async () => {
+      const tab = this.tabFor(owner)
+      if (mode === 'if-current' && (await this.needsFreshLook(tab) || this.current.get(owner) !== tab.targetId)) return false
+      this.inHands.push(owner)
+      return true
+    }, true)
+    if (!active) return undefined
     try { return await work() } finally {
       this.inHands.splice(this.inHands.indexOf(owner), 1)
       for (const tab of this.tabsOf(owner)) this.noteUse(tab)
@@ -1122,7 +1251,12 @@ export class HerBrowser {
 
   /** @param chat whose question the owner has in front of them, when several wait */
   private shownTab(chat = ''): Tab | undefined {
-    const inHand = this.tabs.get(this.current.get(this.inHands.includes(chat) ? chat : this.inHands[0] ?? '') ?? '')
+    if (chat !== '') {
+      const tab = this.tabs.get(this.current.get(chat) ?? '')
+      if (!this.inHands.includes(chat) || tab?.owner !== chat) throw new PageError('This handoff is no longer active. Open the current request.')
+      return tab
+    }
+    const inHand = this.tabs.get(this.current.get(this.inHands[0] ?? '') ?? '')
     return inHand ?? [...this.tabs.values()].filter(tab => tab.owner !== '').toSorted((a, b) => b.usedAt - a.usedAt)[0] ?? [...this.tabs.values()][0]
   }
 
@@ -1179,6 +1313,7 @@ export class HerBrowser {
     const tab = this.tabs.get(input.tab ?? '')
     if (tab !== undefined && input.kind !== 'navigate' && input.page !== undefined && hostOf(input.page) !== hostOf(tab.url)) throw new PageError('Another page came up. Look again.')
     if (tab === undefined || (this.inHands.length > 0 && !this.inHands.includes(tab.owner))) throw new PageError('This page is gone. Look again.')
+    tab.revision += 1
     if (tab !== this.shownTab()) await this.toFront(tab)
     const at = { x: Number(input.x) || 0, y: Number(input.y) || 0 }
     // The page's own eye beside a password would show it in another kind of field.
@@ -1200,11 +1335,14 @@ export class HerBrowser {
           break
         }
         const url = URL.parse(String(input.url ?? ''))
-        if (url !== null && /^https?:$/.test(url.protocol)) await this.send('Page.navigate', { url: url.href }, tab.session, 45_000)
+        if (url === null || !/^https?:$/.test(url.protocol) || url.username || url.password) throw new PageError('Enter a valid web address without credentials.')
+        const result = await this.send('Page.navigate', { url: url.href }, tab.session, 45_000)
+        if (result.errorText && !result.isDownload) throw new PageError('Could not load this page. Check the address or network.')
+        this.noteUse(tab)
         break
       }
       case 'answer': if (tab.dialog !== undefined) { tab.dialog = undefined; await this.send('Page.handleJavaScriptDialog', { accept: input.isYes === true, ...(input.text === undefined ? {} : { promptText: input.text }) }, tab.session) } break
-      default: throw new PageError('Her browser doesn\'t know this.')
+      default: throw new PageError('Unknown browser action.')
     }
     // They may be signed in there from now on.
     if (/^(?:click|up|text|key|answer)$/.test(input.kind)) { this.copiedBy = ''; this.noteUse(tab) }
@@ -1340,9 +1478,11 @@ async function readLocal(path: string): Promise<Buffer> {
 }
 
 /** Get a downloaded file out of the browser's container, or bring one in. */
-function fromDoor(door: string, path: string, body?: Buffer): Promise<Buffer> {
+function fromDoor(door: string, profile: string | undefined, path: string, body?: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath: doorSocket(door), path, method: body === undefined ? 'GET' : 'PUT', headers: { host: 'browser', ...(body === undefined ? {} : { 'content-length': body.length }) }, timeout: 60_000 }, (answer) => {
+    // An old vault must reject this endpoint instead of accepting a Bot's file into the main profile.
+    const endpoint = profile === undefined ? path : `/bots/${profileId(profile)}${path}`
+    const req = request({ socketPath: doorSocket(door), path: endpoint, method: body === undefined ? 'GET' : 'PUT', headers: { host: 'browser', ...(body === undefined ? {} : { 'content-length': body.length }) }, timeout: 60_000 }, (answer) => {
       const parts: Buffer[] = []
       let size = 0
       answer.on('data', (part: Buffer) => { size += part.length; parts.push(part); if (size > LARGEST_FILE) req.destroy(new Error('it is larger than 100 MB')) })

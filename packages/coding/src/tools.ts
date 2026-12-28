@@ -31,7 +31,7 @@ export function createCodingTools(coding: NyxCodingService): NyxTool[] {
   return [
     defineTool({
       name: 'coding_agent',
-      description: 'Give a coding task to an agent such as Claude Code or Codex. It works alone on a copy of one project in your workspace, and you get the result as a branch. Good for a larger change in code that you can describe and check. Small changes you make yourself.',
+      description: 'Give a coding task to an agent such as Claude Code, Codex or Antigravity. It works alone on a copy of one project in your workspace, and you get the result as a branch. Good for a larger change in code that you can describe and check. Small changes you make yourself.',
       parameters: {
         op: { type: 'string', required: true, enum: ['start', 'wait', 'go_on', 'stop', 'list'], description: '"go_on": more to do on a job that has ended, such as after you read it.' },
         project: { type: 'string', description: 'For start: its folder in your workspace, with a Git project in it. What Git ignores, and files with keys such as .env, stay with you.' },

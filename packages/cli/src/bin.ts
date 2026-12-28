@@ -70,7 +70,7 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
         // sovereignctl also checks the host terminal before allocating a pty for this process.
         if (!process.stdout.isTTY || !process.stdin.isTTY) throw new Error('Use nyx link in a private terminal.')
         const address = publicUrl(homeDir, '127.0.0.1', 3080)
-        if (argv[2] !== address) throw new Error('Her address changed. Run nyx link again.')
+        if (argv[2] !== address) throw new Error('The server address changed. Run nyx link again.')
         const link = auth.firstLink()
         if (link === undefined) {
           console.log(`${address}/`)
@@ -113,7 +113,7 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
       }
       case 'reset':
         if (!argv.includes('--yes')) {
-          console.error('This removes your password, authenticator app, recovery codes and every signed-in device. Nyx keeps her memory and files.\nRun "nyx auth reset --yes" to go on.')
+          console.error('This removes your password, authenticator app, recovery codes and every signed-in device. Nyx keeps memory and files.\nRun "nyx auth reset --yes" to go on.')
           process.exitCode = 1
           return
         }
@@ -143,7 +143,7 @@ async function runMemoryCommand(argv: readonly string[]): Promise<void> {
     if (sub === 'rebuild') console.log(`Read ${memory.rebuild()} things from the files, and made the index from them.`)
     await memory.settled()
     const { folder, problems, hasHistory, why } = memory.about()
-    console.log(`Her memory is in ${folder}: ${memory.items().length} files.\n${hasHistory ? 'Git keeps its history there.' : `There is no history of it. ${why}`}`)
+    console.log(`Memory is in ${folder}: ${memory.items().length} files.\n${hasHistory ? 'Git keeps its history there.' : `There is no history of it. ${why}`}`)
     for (const problem of problems) console.log(`  ${problem.path ?? problem.id ?? 'All of them'}: ${problem.why}`)
   } finally {
     await kernel.shutdown()
@@ -172,16 +172,16 @@ async function main(): Promise<void> {
       `Nyx OS v${NYX_OS_VERSION} — Sovereign Personal AI Agent OS`,
       '',
       'Usage:',
-      '  nyx up [--host 127.0.0.1] [--port 3080]       Start her: the app and the chat apps',
-      '  nyx setup [part]                              Set her up: domain, password, model, search, autonomy, mail, plugins',
+      '  nyx up [--host 127.0.0.1] [--port 3080]       Start Nyx and the messaging services',
+      '  nyx setup [part]                              Set up the domain, password, model, search, permissions, mail and plugins',
       '  nyx ask [--role R] [--route M] [--yes] "<prompt>"  Run one turn and print the reply.',
       '                                                Asks here before a risky step. --yes approves them all',
-      '  nyx doctor                                    Check Node, her keys, the chat apps and what keeps her programs apart',
-      '  nyx address                                   Print where a browser reaches her',
+      '  nyx doctor                                    Check Node, keys, messaging services and workspace isolation',
+      '  nyx address                                   Print the server address',
       '  nyx auth status | devices | remove-device <id> | reset --yes',
       '                                                Your sign-in, and the way back in if you lose your phone',
       '  nyx vault list | set <KEY> <VALUE> | delete <KEY>',
-      '  nyx memory status | rebuild                   Where her memory stands as files, and reading all of them anew',
+      '  nyx memory status | rebuild                   Check the memory folder or rebuild its index',
       '  nyx backup [--out <file.nyxbak>] [--passphrase <pw>]',
       '  nyx restore <file.nyxbak> [--passphrase <pw>]',
       '  nyx version                                   Print Nyx OS version',
@@ -214,11 +214,10 @@ async function main(): Promise<void> {
       process.exitCode = missing.length === 0 ? 0 : 1
       return
     }
-    // What she saves while she runs would take the place of what is chosen here. Where a disk knows no locks, it goes on without.
-    let release: (() => void) | undefined
-    try { release = holdHome(homeDir) } catch { release = () => undefined }
+    // A failed lock is not permission to overwrite a live server's configuration.
+    const release = holdHome(homeDir)
     if (release === undefined) {
-      console.error('She is running with this home folder. Stop her first, and then run it again.')
+      console.error('Nyx is running with this data directory. Stop Nyx first, and then run it again.')
       process.exitCode = 1
       return
     }
@@ -233,7 +232,7 @@ async function main(): Promise<void> {
     const [part, value] = argv.slice(1).filter((word, index, all) => !word.startsWith('--') && all[index - 1] !== '--home')
     try {
       await runSetup({ homeDir, firstInstall: part === 'domain' && argv.includes('--first-install'), ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
-      if (!argv.includes('--no-hint')) console.log(`Start her with: ${nyx} up${home}\nThen open the address that she shows, and sign in.`)
+      if (!argv.includes('--no-hint')) console.log(`Start Nyx with: ${nyx} up${home}\nThen open the displayed address and sign in.`)
     } catch (error) {
       if (!(error instanceof SetupStopped || error instanceof SetupProblem)) throw error
       console.error(`\n${wayOn(error.message)}`)
@@ -347,7 +346,7 @@ async function main(): Promise<void> {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }
       const { kind, problem } = os.workspace.describe()
-      console.log(`  ${kind === 'open' || problem !== '' ? '[note]' : '[ok]  '} Her programs: ${kind === 'container' ? 'in a container of their own' : kind === 'walls' ? 'behind walls on this computer' : 'nothing keeps them apart, so she asks before each command'}${problem === '' ? '' : `. ${problem}`}`)
+      console.log(`  ${kind === 'open' || problem !== '' ? '[note]' : '[ok]  '} Workspace: ${kind === 'container' ? 'isolated container' : kind === 'walls' ? 'isolated with Bubblewrap' : 'no isolation, commands require approval'}${problem === '' ? '' : `. ${problem}`}`)
       for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`  [note] ${line}`)
     } finally {
       await os.shutdown()
@@ -424,7 +423,7 @@ async function main(): Promise<void> {
     const url = publicUrl(os.homeDir, displayHost, actualPort)
     console.log(os.auth.isSetUp
       ? `Open Nyx: ${url}/`
-      : 'She has no owner yet. Use "nyx link" on your server or choose a password with "nyx setup password" while she is stopped.')
+      : 'No owner has been set up. Use "nyx link" on your server or choose a password with "nyx setup password" while Nyx is stopped.')
     console.log(`Healthcheck: http://${displayHost}:${actualPort}/api/health`)
     for (const line of describeClosedChannels(os.channels.listAccess())) console.log(`Note: ${line}`)
     if (router !== undefined) watchWayOut(router, (title, body, urgency) => { void os.pulse.notify({ title, body, urgency, source: 'way-out' }).catch(() => undefined) }, Number(process.env.NYX_EGRESS_LOOK_MS ?? 30_000))

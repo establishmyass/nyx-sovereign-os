@@ -3,6 +3,8 @@ package os.nyx.android;
 import java.net.IDN;
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
@@ -20,6 +22,8 @@ final class Address {
     }
 
     private static final Pattern SCHEME = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*://.*", Pattern.DOTALL);
+    private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\\\]");
+    private static final Pattern CLAIM = Pattern.compile("[#?&]claim=", Pattern.CASE_INSENSITIVE);
     private static final Pattern HOST = Pattern.compile("(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?|\\[[0-9a-f:.]+]");
 
     private Address() {}
@@ -32,6 +36,7 @@ final class Address {
     static String read(String typed) throws WrongAddress {
         String words = typed.trim();
         if (words.isEmpty()) throw new WrongAddress(Problem.EMPTY);
+        if (UNSAFE.matcher(words).find()) throw new WrongAddress(Problem.NO_ADDRESS);
         boolean hasScheme = SCHEME.matcher(words).matches();
         if (hasScheme && words.toLowerCase(Locale.ROOT).startsWith("http://")) throw new WrongAddress(Problem.NOT_ENCRYPTED);
         if (hasScheme && !words.toLowerCase(Locale.ROOT).startsWith("https://")) throw new WrongAddress(Problem.NO_ADDRESS);
@@ -66,14 +71,27 @@ final class Address {
 
     /** May this open in another app? Anything else could start something that the owner doesn't expect. */
     static boolean mayOpenOutside(String url) {
-        String start = url == null ? "" : url.toLowerCase(Locale.ROOT);
-        if (start.contains("#claim=")) return false;
-        return start.startsWith("https://") || start.startsWith("http://") || start.startsWith("mailto:") || start.startsWith("tel:") || start.startsWith("otpauth://");
+        if (url == null || UNSAFE.matcher(url).find()) return false;
+        try {
+            String decoded = URLDecoder.decode(url, StandardCharsets.UTF_8.name());
+            if (UNSAFE.matcher(decoded).find() || CLAIM.matcher(decoded).find()) return false;
+            URI parsed = new URI(url);
+            if (parsed.getScheme() == null || parsed.getRawUserInfo() != null) return false;
+            return switch (parsed.getScheme().toLowerCase(Locale.ROOT)) {
+                case "https", "http" -> parsed.getHost() != null && parsed.getPort() != 0 && parsed.getPort() <= 65_535;
+                case "mailto", "tel" -> parsed.isOpaque();
+                case "otpauth" -> "totp".equals(parsed.getHost()) || "hotp".equals(parsed.getHost());
+                default -> false;
+            };
+        } catch (URISyntaxException | IllegalArgumentException | java.io.UnsupportedEncodingException problem) {
+            return false;
+        }
     }
 
-    /** @return a path on the server that is safe to put behind its address, or {@code /} */
-    static String path(String wanted) {
-        return wanted != null && wanted.matches("/(?![/\\\\])[^\\s\\\\]*") ? wanted : "/";
+    /** The main activity is exported. Arbitrary intent extras cannot start calls or navigate authenticated endpoints. */
+    static String path(String wanted, boolean talkShortcut) {
+        if (talkShortcut && "/?call=1".equals(wanted)) return wanted;
+        return "/activity".equals(wanted) || "/settings?page=browser".equals(wanted) ? wanted : "/";
     }
 
     /** The sign-in and the first setup. The owner isn't in the app yet. */

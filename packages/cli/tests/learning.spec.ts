@@ -128,7 +128,7 @@ describe('learning from real work', () => {
     await say('app-3', 'Tell me a joke')
     expect(last(2)).not.toContain('due')
     expect((await get('/api/learned')).rules[0].uses).toBe(1)
-    expect(await post('/api/learned/correct', { sessionId: 'app-1', rule: ' ' })).toMatchObject({ ok: false, error: 'Write what she should do.' })
+    expect(await post('/api/learned/correct', { sessionId: 'app-1', rule: ' ' })).toMatchObject({ ok: false, error: 'Enter the task for Nyx.' })
   })
 
   it('looks back once a day, offers what repeats once, and stops when the owner wants that', async () => {

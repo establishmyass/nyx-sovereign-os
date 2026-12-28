@@ -4,10 +4,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { NyxError, atOnce } from '@nyx-os/kernel'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase, NyxError, atOnce } from '@nyx-os/kernel'
 import type { CustomProviderRecord, ProviderProtocol, ReasoningEffort } from '@nyx-os/llm'
 import {
   DEFAULT_ROLE_ROUTES,
@@ -156,13 +154,7 @@ export class ModelUsageLedger {
   private closed = false
 
   constructor(dbPath: string) {
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
-    }
-    this.db = new DatabaseSync(dbPath)
-    if (dbPath !== ':memory:') {
-      chmodSync(dbPath, 0o600)
-    }
+    this.db = openPrivateDatabase(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS usage_ledger (

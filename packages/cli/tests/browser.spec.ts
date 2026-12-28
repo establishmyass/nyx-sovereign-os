@@ -44,6 +44,72 @@ describe('her browser and the owner', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('recovers from an unavailable browser and opens only valid web addresses on a live tab', async () => {
+    await boot()
+    expect(await get('/api/browser/frame')).toMatchObject({ ok: false, error: expect.stringContaining('nyx browser on') })
+    browser = await startBrowserStandin(join(folder, 'door'))
+    const { tab } = await get('/api/browser/frame')
+    for (const url of ['file:///tmp/test', 'https://user:pass@site.example/', 'not a URL']) {
+      expect(await post('/api/browser/input', { kind: 'navigate', tab, url })).toMatchObject({ ok: false, error: 'Enter a valid web address without credentials.' })
+    }
+    expect(await post('/api/browser/input', { kind: 'navigate', tab, url: 'https://site.example/' })).toEqual({ ok: true })
+    expect(await get('/api/browser/frame')).toMatchObject({ ok: true, tab, url: 'https://site.example/' })
+  })
+
+  it('binds website logins to the Bot across restarts, renames and deletion, even with a known foreign login id', async () => {
+    await boot()
+    const make = (name: string): string => os.agent.upsertTeammate({ name, role: 'researcher', personaPrompt: 'Find trains.' }).id
+    const a = make('Scout')
+    const b = make('Writer')
+    const ids = ['', a, b]
+    const saved = await Promise.all(ids.map(async bot => {
+      const result = await post('/api/logins/save', { bot, site: 'login.example', user: bot || 'main', password: `secret-${bot}` })
+      expect(result.logins).toHaveLength(1)
+      return String(result.logins[0].id)
+    }))
+    await os.shutdown()
+    await standin.close()
+    await boot()
+    os.agent.upsertTeammate({ id: a, name: 'Planner', role: 'researcher', personaPrompt: 'Find trains.' })
+    for (const [index, bot] of ids.entries()) {
+      const id = saved[index]!
+      const book = os.agent.browserFor(bot).logins
+      expect(book.secrets(id).password).toBe(`secret-${bot}`)
+      for (const other of saved.filter(key => key !== id)) {
+        expect(book.secrets(other).password).toBe('')
+        expect(await post('/api/logins/save', { bot, id: other, site: 'login.example', user: 'changed', password: 'changed' })).toMatchObject({ ok: false })
+        await post('/api/logins/remove', { bot, id: other })
+      }
+      const result = await get(`/api/logins?bot=${bot}`)
+      expect(result.logins).toMatchObject([{ id, user: bot || 'main' }])
+      expect(JSON.stringify(result)).not.toContain('secret-')
+    }
+    expect(os.agent.deleteTeammate(a)).toBe(true)
+    expect(await get(`/api/logins?bot=${a}`)).toMatchObject({ ok: false })
+    expect(await get(`/api/browser/frame?bot=${a}`)).toMatchObject({ ok: false })
+    const next = make('Scout')
+    expect(next).not.toBe(a)
+    expect((await get(`/api/logins?bot=${next}`)).logins).toEqual([])
+    expect(os.agent.browserFor(b).logins.secrets(saved[2]!).password).toBe(`secret-${b}`)
+  })
+
+  it('only offers a private setup link or an owner-approved proxy name for the calling Bot', async () => {
+    await boot()
+    answers()
+    const { id } = os.agent.upsertTeammate({ name: 'Scout', role: 'researcher', personaPrompt: 'Find trains.' })
+    const ctx = { actor: 'owner', sessionId: 's', helperId: id }
+    const args = { op: 'network', bot: 'another', helperId: 'another' }
+    const link = await os.tools.invoke('browser', args, ctx)
+    expect(link.output).toContain(`/settings?page=way-out&bot=${id})`)
+    expect((await os.tools.invoke('browser', args, { actor: 'owner', sessionId: `app-with-${id}--test` })).output).toBe(link.output)
+    expect((await use(args)).output).toContain('/settings?page=way-out&bot=)')
+    expect(asked).toHaveLength(0)
+    expect((await os.tools.invoke('browser', { ...args, proxy: 'trading' }, ctx)).output).toContain('No change')
+    expect(asked).toMatchObject([{ toolName: 'browser:network', reason: expect.stringContaining('Scout'), canTrust: false }])
+    expect((await os.tools.invoke('browser', { ...args, proxy: 'direct' }, ctx)).ok).toBe(false)
+    expect((await os.tools.invoke('browser', args, { ...ctx, helperId: 'gone' })).ok).toBe(false)
+  })
+
   it('keeps a login for a website, and never gives the password out again', async () => {
     await boot()
     const book = os.agent.browser.logins
@@ -71,6 +137,29 @@ describe('her browser and the owner', () => {
     expect(secrets(id)).toEqual({ password: '', code: undefined })
   })
 
+  it('continues a run across a passive transition without a model round trip or owner notification for the wait', async () => {
+    const url = 'https://shop.example/report'
+    let reads = 0
+    browser = await startBrowserStandin(join(folder, 'door'), { [url]: {
+      get text() { return ++reads === 1 ? 'Loading…' : 'Weekly total: 23' },
+    } })
+    await boot([
+      { toolCalls: [{ name: 'browser', arguments: { op: 'open', url } }] },
+      { content: 'The weekly total is 23.' },
+    ])
+    const prompts: string[] = []
+    os.kernel.on<{ toolName: string }>('sentinel:approval-requested', question => { prompts.push(question.toolName) })
+    const { runId } = await post('/api/messages', { text: 'Read the weekly report', sessionId: 's' })
+    await until('the report is ready', () => os.agent.getRun(runId)?.status === 'done')
+    const result = os.agent.listMessages('s').find(message => message.role === 'tool')?.content
+    expect(result).toContain('Weekly total: 23')
+    expect(result).not.toContain('Loading…')
+    expect(prompts).toEqual([])
+    expect(standin.requests).toHaveLength(2)
+    expect(browser.hand).toHaveLength(0)
+    expect(browser.told.filter(step => step.startsWith('Page.navigate'))).toHaveLength(1)
+  })
+
   it('hands a page over to a phone, takes the owner\'s hand there, and goes on when they are done', async () => {
     browser = await startBrowserStandin(join(folder, 'door'))
     await boot([
@@ -86,7 +175,7 @@ describe('her browser and the owner', () => {
     const { pending: [question] } = await get('/api/approvals')
     expect(question).toMatchObject({ toolName: 'browser:hand_over', sessionId: 's', reason: 'Please show the shop that you are a human.', detail: 'https://shop.example/check?from=1' })
     // An alert that leads to the page. A yes on the alert itself would say that it's done.
-    expect(alerts[0]).toMatchObject({ title: 'Nyx needs you in her browser', url: '/settings?page=browser' })
+    expect(alerts[0]).toMatchObject({ title: 'Browser needs your attention', url: '/settings?page=browser' })
     expect(alerts[0]).not.toHaveProperty('approvalCode')
 
     expect(await get('/api/browser/frame?width=390&height=560')).toMatchObject({ ok: true, width: 390, height: 560, url: 'https://shop.example/check?from=1' })
@@ -174,10 +263,10 @@ describe('her browser and the owner', () => {
       expect(presses()).toBeGreaterThan(0)
       const before = browser?.hand.length
       for (const [args, question] of [
-        [{ op: 'click', target: SEND }, { toolName: 'browser:messages shop.example', reason: 'She wants to send something to other people.', detail: 'Press button "Send" on shop.example', canTrust: true }],
+        [{ op: 'click', target: SEND }, { toolName: 'browser:messages shop.example', reason: 'Nyx wants to send something to other people.', detail: 'Press button "Send" on shop.example', canTrust: true }],
         [{ op: 'type', target: NOTE, text: 'Hi', enter: true }, { toolName: 'browser:messages shop.example', detail: 'Type at shop.example: Hi\nThen press Enter in "Your note", which is "Send"' }],
-        [{ op: 'click', target: OPEN }, { toolName: 'browser:accounts shop.example', reason: 'She wants to sign in or open an account on a website.', canTrust: false }],
-        [{ op: 'click', target: BUY }, { toolName: 'browser:money shop.example', reason: 'She wants to do something that may cost money.', detail: 'Press button "Buy now" on shop.example', canTrust: false }],
+        [{ op: 'click', target: OPEN }, { toolName: 'browser:accounts shop.example', reason: 'Nyx wants to sign in or open an account on a website.', canTrust: false }],
+        [{ op: 'click', target: BUY }, { toolName: 'browser:money shop.example', reason: 'Nyx wants to do something that may cost money.', detail: 'Press button "Buy now" on shop.example', canTrust: false }],
       ] as const) {
         expect(await use(args)).toMatchObject({ blocked: true })
         expect(asked).toEqual([expect.objectContaining(question)])
@@ -312,7 +401,7 @@ describe('her browser and the owner', () => {
       expect(asked).toEqual([])
       // Nobody but her chose this site.
       expect(await use({ op: 'sign_in' })).toMatchObject({ blocked: true })
-      expect(asked[0]).toMatchObject({ detail: 'Sign in at shop.example as nyx, with the login that she made there', reason: expect.stringContaining('You didn\'t name shop.example') })
+      expect(asked[0]).toMatchObject({ detail: 'Sign in at shop.example as nyx, with the login that Nyx created there', reason: expect.stringContaining('You didn\'t name shop.example') })
     }, 20_000)
 
     it('asks each time about a press that only she can explain', async () => {
@@ -425,10 +514,10 @@ describe('her browser and the owner', () => {
       expect(asked).toEqual([expect.objectContaining({ toolName: 'browser', canTrust: false })])
       // What lies on the clipboard can't be read before.
       expect(await use({ op: 'key', text: 'Control+V' })).toMatchObject({ blocked: true })
-      expect(asked).toEqual([expect.objectContaining({ detail: 'Paste into the page of shop.example what she copied', canTrust: false })])
+      expect(asked).toEqual([expect.objectContaining({ detail: 'Paste into the page of shop.example the clipboard contents', canTrust: false })])
       os.sentinel.noteOwnerWords('s', 'Ask at shop.example, please.')
       expect(await use({ op: 'upload', paths: ['a.txt'] })).toMatchObject({ blocked: true })
-      expect(asked).toEqual([expect.objectContaining({ reason: 'She wants to send something to other people.', canTrust: false })])
+      expect(asked).toEqual([expect.objectContaining({ reason: 'Nyx wants to send something to other people.', canTrust: false })])
     }, 20_000)
 
     it('may not write private words into a page only because the owner had it in hand', async () => {
@@ -458,7 +547,7 @@ describe('her browser and the owner', () => {
       expect(os.kernel.require<SettingsStore>('settings').get('websitesOfOwner')).toEqual(['shop.example'])
     })
 
-    it('pastes only what she copied in the same chat', async () => {
+    it('pastes only the clipboard contents in the same chat', async () => {
       const { browser: hers } = os.agent
       await expect(hers.key('s', 'Control+V')).rejects.toThrow('Copy it once more')
       await hers.key('s', 'Control+C')
@@ -490,7 +579,7 @@ describe('her browser and the owner', () => {
       expect(await use({ op: 'look' })).toMatchObject({ ok: true })
       expect(asked).toEqual([])
       expect(await use({ op: 'click', target: NEXT })).toMatchObject({ blocked: true })
-      expect(asked[0]?.reason).toContain('an attempt to give her orders')
+      expect(asked[0]?.reason).toContain('an attempt to give Nyx orders')
     }, 20_000)
   })
 })

@@ -62,6 +62,12 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Only the launcher shortcut, running as Nyx, can request a new voice call. -->
+        <activity-alias
+            android:name=".TalkShortcut"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
+
         <activity
             android:name=".ConnectActivity"
             android:exported="false"
@@ -83,7 +89,6 @@
                 android:value="Keeps a line to the owner's own server, so that its questions and messages arrive without a push service of somebody else." />
         </service>
 
-        <receiver android:name=".AnswerReceiver" android:exported="false" />
         <receiver android:name=".WakeReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

@@ -25,7 +25,7 @@ const outcome = (/** @type {string} */ id) => {
 const goalIn = title => /^\[Goal(?: check)?\] "([^"]+)/.exec(title)?.[1]
 
 /** Where something took place. Work of helpers and projects has no chat that the owner can open. @param {{ chat: string, chatId: string }} item */
-const place = item => item.chat !== '' ? h('span', { dir: 'auto' }, goalIn(item.chat) ?? item.chat) : t(/^(?:tm|grp):|:sub:/.test(item.chatId) ? 'A helper' : /^(?:goal|mission):/.test(item.chatId) ? 'A goal' : item.chatId.startsWith('event:') ? 'A call from outside' : 'A chat that is gone')
+const place = item => item.chat !== '' ? h('span', { dir: 'auto' }, goalIn(item.chat) ?? item.chat) : t(/^(?:tm|grp):|:sub:/.test(item.chatId) ? 'A bot' : /^(?:goal|mission):/.test(item.chatId) ? 'A goal' : item.chatId.startsWith('event:') ? 'A call from outside' : 'A chat that is gone')
 
 /** @param {() => boolean} isClosed */
 export function logPage(isClosed) {
@@ -47,11 +47,11 @@ export function logPage(isClosed) {
   }
   /** @param {any} item */
   const askAgain = async (item) => {
-    try { await call('/api/log/ask-again', { chatId: item.chatId, tool: item.tool }); toast('She asks you again from now on.'); await refresh() } catch (error) { say(error) }
+    try { await call('/api/log/ask-again', { chatId: item.chatId, tool: item.tool }); toast('Nyx asks you again from now on.'); await refresh() } catch (error) { say(error) }
   }
   /** @param {any} item */
   const clear = async (item) => {
-    if (await ask({ title: 'Is this text fine?', about: 'She read something from outside in this chat, so she asks before private things leave it. If you know that all of it is fine, she can stop being careful there, until she reads something from outside again.', action: 'It is fine', submit: () => call('/api/log/clear', { chatId: item.chatId }) })) await refresh()
+    if (await ask({ title: 'Is this text fine?', about: 'Nyx read something from outside in this chat, so Nyx asks before private things leave it. If you know that all of it is fine, Nyx can stop being careful there, until Nyx reads something from outside again.', action: 'It is fine', submit: () => call('/api/log/clear', { chatId: item.chatId }) })) await refresh()
   }
 
   function show() {
@@ -59,12 +59,12 @@ export function logPage(isClosed) {
     const strange = outside.filter((/** @type {any} */ item) => item.suspicious)
     const marked = [...strange, ...outside.filter((/** @type {any} */ item) => !item.suspicious)].slice(0, Math.max(5, strange.length))
     body.replaceChildren(
-      allowed.length === 0 ? '' : group('Allowed for a while', allowed.map((/** @type {any} */ item) => row({ title: h('span', { dir: 'auto' }, t(stepName(item.tool))), sub: h('small', {}, place(item), ' · ', t(`Until ${when(item.until)}`)), value: 'Ask again', onclick: () => askAgain(item) })), { note: 'You told her not to ask about these for now.' }),
-      group('What she did', [
+      allowed.length === 0 ? '' : group('Allowed for a while', allowed.map((/** @type {any} */ item) => row({ title: h('span', { dir: 'auto' }, t(stepName(item.tool))), sub: h('small', {}, place(item), ' · ', t(`Until ${when(item.until)}`)), value: 'Ask again', onclick: () => askAgain(item) })), { note: 'You told Nyx not to ask about these for now.' }),
+      group('Action history', [
         steps.length === 0 ? nothing('Nothing yet.') : steps.slice(0, shown).map((/** @type {any} */ step) => row({ title: h('span', { dir: 'auto' }, t(stepName(step.tool))), sub: h('small', {}, place(step), ' · ', when(step.at)), value: outcome(step.outcome), onclick: () => open(step) })),
         steps.length > shown ? h('button.row.more', { type: 'button', onclick: () => { shown += 40; show() } }, 'Show more') : '',
       ], { note: chain.ok ? `Nothing in this log was changed later. It holds ${chain.count} entries, and the newest are here.` : h('span.bad', {}, 'Something in this log was changed after it was written. If that wasn\'t you, look at who can reach your server.') }),
-      marked.length === 0 ? '' : group('Chats with text from outside', marked.map((/** @type {any} */ item) => row({ title: place(item), sub: h('small', {}, t(stepName(item.tool)), ' · ', when(item.at)), value: item.suspicious ? outcome('warning') : 'It is fine', onclick: () => clear(item) })), { note: 'She read pages, mails or files there. A text can try to give her orders, so she asks you before private things leave such a chat.' }),
+      marked.length === 0 ? '' : group('Chats with text from outside', marked.map((/** @type {any} */ item) => row({ title: place(item), sub: h('small', {}, t(stepName(item.tool)), ' · ', when(item.at)), value: item.suspicious ? outcome('warning') : 'It is fine', onclick: () => clear(item) })), { note: 'Nyx read pages, mails or files there. A text can try to give Nyx orders, so Nyx asks you before private things leave such a chat.' }),
     )
   }
   async function refresh() {

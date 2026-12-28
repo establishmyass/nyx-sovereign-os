@@ -38,6 +38,29 @@ describe('what the owner is asked about her browser', () => {
   const toolAt = (url = 'https://shop.example/x') => createBrowserTool(standIn(url, told), { handOver: async () => true })
   beforeEach(() => { told = [] })
 
+  it('uses the same Bot for preview and execution when two profiles share a session id', async () => {
+    const secondary: string[] = []
+    const profile = standIn('https://travel.example/', secondary)
+    const tool = createBrowserTool(standIn('https://shop.example/', told), {
+      handOver: async () => true, browserFor: id => {
+        if (id !== 'scout') throw new Error('Unknown Bot')
+        return profile
+      },
+    })
+    const scout = { ...CONTEXT, helperId: 'scout' }
+    const args = { op: 'click', target: 5, bot: 'other', helperId: 'other' }
+    expect(tool.groupOf?.(args, scout)).toMatchObject({ site: 'travel.example', group: 'money' })
+    expect(tool.groupOf?.(args, ABOUT)).toMatchObject({ site: 'shop.example', group: 'money' })
+    expect(tool.describe?.(args, scout)).toContain('travel.example')
+    expect(tool.describe?.(args, ABOUT)).toContain('shop.example')
+    await tool.execute(args, scout)
+    expect(secondary[0]).toMatch(/^click /)
+    expect(told).toEqual([])
+    await tool.execute(args, CONTEXT)
+    expect(told[0]).toMatch(/^click /)
+    expect(secondary).toHaveLength(1)
+  })
+
   it('asks nothing for looking around, typing and choosing', () => {
     const tool = toolAt()
     for (const args of [

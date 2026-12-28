@@ -3,17 +3,20 @@
  * @module @nyx-os/browser/tool
  */
 
-import { defineTool, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
+import { defineTool, helperOfChat, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import { addressIn, type HerBrowser, type Step, type StepEffect, type Target, type View } from './browser.ts'
 import { stricter, type Effect } from './effects.ts'
 import { isPasting } from './keys.ts'
 
 export interface BrowserToolHooks {
+  readonly browserFor?: (id: string) => HerBrowser
+  readonly bindProxy?: (id: string, via: string, call: NyxToolCallContext) => Promise<string>
+  readonly wasOwnersSite?: (host: string, path: string) => boolean
   /** Ask the owner to do something on the page themselves. Ends when they are done, or say no. */
   readonly handOver: (request: { readonly url: string, readonly reason: string } & Pick<NyxToolCallContext, 'sessionId' | 'runId' | 'callId' | 'durable' | 'signal'>) => Promise<boolean>
 }
 
-const OPS = ['open', 'look', 'read', 'click', 'type', 'key', 'scroll', 'choose', 'hover', 'drag', 'upload', 'tabs', 'back', 'forward', 'reload', 'wait', 'answer', 'sign_in', 'new_login', 'hand_over'] as const
+const OPS = ['open', 'look', 'read', 'click', 'type', 'key', 'scroll', 'choose', 'hover', 'drag', 'upload', 'tabs', 'back', 'forward', 'reload', 'wait', 'answer', 'sign_in', 'new_login', 'hand_over', 'network'] as const
 const EFFECTS: Readonly<Record<string, Effect | undefined>> = { sends: 'messages', account: 'accounts', pays: 'money' }
 
 type Args = Readonly<Record<string, unknown>>
@@ -34,7 +37,40 @@ function needed(args: Args, name = 'target'): Target {
   return found
 }
 
+type Caller = Pick<NyxToolCallContext, 'sessionId' | 'helperId'>
+const botOf = (about?: Caller): string => about?.helperId ?? helperOfChat(about?.sessionId ?? '') ?? ''
+
+/** The model never supplies a profile ID. Resolve the same server identity for the preview, execution and audit. */
 export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
+  const primary = toolFor(browser, hooks)
+  const lookup = hooks.browserFor
+  if (lookup === undefined) return primary
+  const tools = new WeakMap<HerBrowser, NyxTool>()
+  const pick = (about?: Caller): NyxTool => {
+    const id = botOf(about)
+    if (!id) return primary
+    const profile = lookup(id)
+    let tool = tools.get(profile)
+    if (!tool) { tool = toolFor(profile, hooks); tools.set(profile, tool) }
+    return tool
+  }
+  return {
+    ...primary,
+    missing: async (args, about) => {
+      try { return await pick(about).missing?.(args, about) }
+      catch { return 'The requested browser profile is unavailable.' }
+    },
+    worksWith: about => pick(about).worksWith?.(about),
+    groupOf: (args, about) => pick(about).groupOf?.(args, about),
+    handsTo: (args, about) => pick(about).handsTo?.(args, about),
+    readsPrivate: about => pick(about).readsPrivate?.(about),
+    needsYes: (args, about) => pick(about).needsYes?.(args, about),
+    describe: (args, about) => pick(about).describe?.(args, about),
+    execute: (args, ctx) => pick(ctx).execute(args, ctx),
+  }
+}
+
+function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
   /** The page that the owner was asked about, before a login goes to one that it wasn't saved for. */
   const askedAbout = new Map<string, string>()
   const stepOf = (args: Args): Step => {
@@ -59,12 +95,13 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
   return defineTool({
     name: 'browser',
     description: [
-      'Your own browser, with mouse and keyboard: for forms, sign-ins, new accounts, shops, maps and web apps. To only read a page, web_fetch is faster.',
-      'Start with `open`. Each answer shows the screen as text, with a number at each thing that you can press or fill, such as [4 button "Search"]. It is the `target`. Where text isn\'t enough, `look` with `picture` and press at a point such as "640,300".',
-      '`sign_in` fills in a saved login, and `new_login` makes a password for a new account, which you open only where the owner wants one. You never see passwords, and never ask for them. For a check for humans, a payment or a code that only the owner has, `hand_over` gives them the page on their phone.',
+      'Use this Bot’s browser for sign-ins, forms and web apps. Search and web_fetch use separate routes and sessions.',
+      'Start with `open`. Target a number like [4 button "Search"], or `look` with `picture` and use a point like "640,300".',
+      'Use `sign_in` for saved logins and `new_login` only for an account the owner wants. Never request passwords.',
+      'Short loading screens and redirects are followed automatically. Continue when ready. For an uncertain result, `wait` or `look` without resubmitting. Use `hand_over` only for a required personal step like an interactive human check, payment confirmation or a code only the owner has.',
     ].join(' '),
     parameters: {
-      op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text.' },
+      op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text. network: configure this Bot’s browser proxy by saved name or obtain the owner setup link.' },
       url: { type: 'string', description: 'For open.' },
       target: { type: 'string', description: 'A number from the page, or a point such as "640,300".' },
       to: { type: 'string', description: 'For drag: where to.' },
@@ -81,10 +118,11 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       close: { type: 'boolean', description: 'For tabs: close it instead.' },
       yes: { type: 'boolean', description: 'For answer.' },
       login: { type: 'string', description: 'For sign_in: which saved login, when a site has several. For new_login: the user name or mail address.' },
+      proxy: { type: 'string', description: 'For network only: a saved proxy name for this Bot. Omit to get a secure setup link. Never request or include credentials in chat.' },
       reason: { type: 'string', description: 'For hand_over: what the owner should do there, in one sentence.' },
       effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others: sends or posts something or changes a booking, opens or changes an account, or costs money. Say it whenever it does.' },
     },
-    missing: () => browser.missing(),
+    missing: args => args?.op === 'network' ? undefined : browser.missing(),
     worksWith: () => {
       const sites = [...new Set(browser.logins.list().map(login => login.site))]
       return sites.length === 0 ? 'no saved login yet. The owner adds one in the app under Settings, Website sign-ins' : `saved logins for ${sites.slice(0, 12).join(', ')}${sites.length > 12 ? ` and ${sites.length - 12} more` : ''}`
@@ -97,7 +135,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
     readsPrivate: ({ sessionId }) => browser.isOwnersPage(sessionId) ? { site: siteOnly(browser.siteFor(sessionId)), mayTake: browser.hasOwnersLogin(sessionId) } : undefined,
     wasPrivate: (output) => {
       const page = URL.parse(/^(?:Tab \d+ of \d+: )?"[^\n]*" (https?:\/\/\S+)$/m.exec(output)?.[1] ?? '')
-      return page !== null && browser.logins.isUsedByOwner(page.hostname, page.pathname) ? page.hostname : undefined
+      return page !== null && (hooks.wasOwnersSite?.(page.hostname, page.pathname) ?? browser.logins.isUsedByOwner(page.hostname, page.pathname)) ? page.hostname : undefined
     },
     groupOf: (args, { sessionId }) => {
       const found = effectOf(args, sessionId)
@@ -114,10 +152,10 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const { effect, name, host, total } = effectOf(args, about?.sessionId ?? '')
       const op = text(args.op)
       if (op === 'open') return `Open ${text(args.url)}`
-      if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that ${login?.isHers === true ? 'she made there' : 'you saved'}` }
+      if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that ${login?.isHers === true ? 'Nyx created there' : 'you saved'}` }
       if (op === 'new_login') return `Make a password for a new account at ${host}, as ${text(args.login)}`
       if (op === 'upload') { const files = Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''; return name === '' || name.startsWith('file field') ? `Hand over to ${host}: ${files}` : `Hand over to ${host}, after a press on ${name}: ${files}` }
-      if (op === 'key' && isPasting(text(args.text))) return `Paste into the page of ${host} what she copied`
+      if (op === 'key' && isPasting(text(args.text))) return `Paste into the page of ${host} the clipboard contents`
       if (op === 'type') return `Type at ${host}: ${text(args.text)}${args.enter === true ? `\nThen press ${name || 'Enter'}` : ''}`
       if (effect === undefined && name === '') return undefined
       if (op === 'answer') return `Answer ${args.yes === true ? 'yes' : 'no'} to what the page asks on ${host}`
@@ -133,11 +171,19 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
       const { host, login, isKnownPage } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined)
       if (login === undefined || isKnownPage) return undefined
       askedAbout.set(about?.sessionId ?? '', `${login.id} ${host}`)
-      return `The login is saved for ${login.origin ?? login.site}, and this page is ${host}. Say yes only when both belong together, because the password goes to this page. She may then use it here from now on.`
+      return `The login is saved for ${login.origin ?? login.site}, and this page is ${host}. Say yes only when both belong together, because the password goes to this page. Nyx may use it here in the future.`
     },
     execute: async (args, ctx) => {
+      ctx.signal?.throwIfAborted()
       const me = ctx.sessionId
       const op = text(args.op)
+      if (op === 'network') {
+        const bot = botOf(ctx)
+        const via = text(args.proxy)
+        if (!via) return `Use [Set up this browser proxy](/settings?page=way-out&bot=${encodeURIComponent(bot)}) to enter credentials privately. Share this link with the owner. Do not request credentials in chat.`
+        if (!hooks.bindProxy || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(via) || /^(?:stop|direct)$/.test(via)) throw new Error('Use a saved proxy name only.')
+        return hooks.bindProxy(bot, via, ctx)
+      }
       const amount = Number(args.amount)
       const has = Number.isFinite(amount) && args.amount !== undefined
       const known = judged.get(me)
@@ -158,7 +204,7 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
           case 'upload': { const at = target(args); return browser.upload(me, Array.isArray(args.paths) ? args.paths.map(String) : [], typeof at === 'number' ? at : undefined, asked) }
           case 'tabs': return browser.tab(me, args.close === true ? 'close' : args.tab === undefined ? 'list' : 'go', Number(args.tab ?? 0))
           case 'back': case 'forward': case 'reload': return browser.go(me, op)
-          case 'wait': return browser.wait(me, has ? amount : args.text === undefined ? 3 : 15, args.text === undefined ? undefined : text(args.text))
+          case 'wait': return browser.wait(me, has ? amount : args.text === undefined ? 3 : 15, args.text === undefined ? undefined : text(args.text), ctx.signal)
           case 'answer': return browser.answer(me, args.yes === true, args.text === undefined ? undefined : text(args.text), asked)
           case 'sign_in': {
             const id = text(args.login) || undefined
@@ -172,14 +218,20 @@ export function createBrowserTool(browser: HerBrowser, hooks: BrowserToolHooks):
           }
           case 'new_login': return browser.newLogin(me, text(args.login).trim(), asked)
           case 'hand_over': {
-            const isDone = await browser.inOwnersHands(me, () => hooks.handOver({ ...ctx, url: browser.shownAddress(browser.addressFor(me)), reason: text(args.reason) || 'The page needs you.' }))
-            const view = await browser.look(me, false)
+            const isDone = await browser.inOwnersHands(me, async () => {
+              ctx.signal?.throwIfAborted()
+              return hooks.handOver({ ...ctx, url: browser.shownAddress(browser.addressFor(me)), reason: text(args.reason) || 'The page needs you.' })
+            }, 'if-current')
+            ctx.signal?.throwIfAborted()
+            const view = await browser.follow(await browser.look(me, false), ctx.signal)
+            if (isDone === undefined) return { ...view, text: `The page was changing. No handoff was sent. Check the current state.\n${view.text}` }
             return { ...view, text: `${isDone ? 'The owner did it and gave the page back.' : 'The owner didn\'t do it, or nobody answered in time.'}\n${view.text}` }
           }
           default: throw new Error(`The browser has no step "${op}". It knows: ${OPS.join(', ')}.`)
         }
       }
-      const { text: said, picture } = await run()
+      const view = await run()
+      const { text: said, picture } = op === 'wait' ? view : await browser.follow(view, ctx.signal)
       return picture === undefined ? said : { page: said, __nyxAttachments: [{ kind: 'image', ...picture, label: 'What the browser shows' }] }
     },
   })
