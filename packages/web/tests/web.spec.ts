@@ -46,6 +46,28 @@ describe('@nyx-os/web', () => {
 
   const get = (path: string, options: RequestInit = {}): Promise<Response> => fetch(http.baseUrl + path, { ...options, headers: { authorization: `Bearer ${TOKEN}` } })
 
+  it('requires sign-in and an explicit mailbox choice before changing a default sender', async () => {
+    const path = '/api/nyx/account/default-sender'
+    const id = 'ab1290ef'
+    const calls: [string, boolean][] = []
+    kernel.provide('forge', { accounts: { setDefaultSender(key: string, enabled: boolean) {
+      if (key !== id) throw new Error('This mailbox is no longer available. Refresh and try again.')
+      calls.push([key, enabled])
+    } } })
+    const submit = (data: unknown) => get(path, { method: 'POST', body: JSON.stringify(data) })
+    expect((await fetch(http.baseUrl + path, { method: 'POST', body: JSON.stringify({ id, enabled: true }) })).status).toBe(401)
+    for (const body of [{}, { id }, { enabled: true }, { id: ' ', enabled: true }, { id: 'test@example.com', enabled: true },
+      { id, enabled: 'false' }, { id, enabled: 1 }, { id, enabled: null }, { id, enabled: true, isHers: true }]) {
+      expect((await submit(body)).status).toBe(400)
+    }
+    const stale = await submit({ id: '00000000', enabled: false })
+    expect(stale.status).toBe(400)
+    expect(await stale.json()).toMatchObject({ ok: false, error: 'This mailbox is no longer available. Refresh and try again.' })
+    expect(calls).toEqual([])
+    for (const enabled of [true, false]) expect(await (await submit({ id, enabled })).json()).toEqual({ ok: true, saved: true })
+    expect(calls).toEqual([[id, true], [id, false]])
+  })
+
   it('says that it runs to everybody, and everything else only after the sign-in', async () => {
     const health = await fetch(`${http.baseUrl}/api/health`)
     expect(health.status).toBe(200)

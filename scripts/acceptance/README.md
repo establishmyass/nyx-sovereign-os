@@ -43,6 +43,15 @@ Use `--require-receipts` for every new gate. Omit it only to reproduce a histori
 
 A background run records the order of write calls, an output slot and a per-file version number. First writes, identical repeats, new revisions, restoration of older versions and calls skipped on recovery are separate counts. The report replays these events against per-output totals. This trace excludes names, contents and digests. It supports consistency checks within a run and provides no independent authentication. Preserve the original log. Older logs without this trace cannot establish why a file was written more than once.
 
+### Sender selection after reopening
+
+```sh
+node scripts/acceptance/mail-senders.mjs --out=senders-local.json
+node --use-env-proxy scripts/acceptance/mail-senders.mjs --live --limit-usd=0.50 --out=senders-live.json
+```
+
+The first run scripts the provider. The second sends synthetic instructions and fictional addresses to Flash Max. Both use four loopback mailboxes, a fresh home, an explicit draft-only tool list, an approval policy and a separate send guard. Only new pending drafts count. Each case requires a single successful draft call, the expected sender identity, recipient, subject and reference, no extra calls, no delivery and settled transport receipts. A failed check stops the run. Keep the original four-case denominator. The test covers sender selection and staging. It does not test live mailbox providers.
+
 ### Private work across bots
 
 After a build, use a new file for each trial.

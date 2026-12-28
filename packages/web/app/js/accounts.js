@@ -1,9 +1,9 @@
-/** Connecting the owner's own mail and calendars, and giving her a mailbox of her own. */
+/** Personal mail and calendars, and separate mailboxes for Nyx. */
 
 import { call } from './api.js'
 import { ask, chooseFrom, h, toast } from './dom.js'
 import { t } from './i18n.js'
-import { group, row } from './parts.js'
+import { group, row, selectRow } from './parts.js'
 
 /** @param {string} href @param {string} words */
 const link = (href, words) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, words)
@@ -151,14 +151,40 @@ export const accountWays = refresh => WAYS.map(way => row({ title: way.label, su
 /** @param {any} account @param {string} sub @param {string} about what stays after a disconnect @param {() => unknown} refresh */
 const accountRow = (account, sub, about, refresh) => {
   const name = account.address || account.label
+  const receipt = account.sentCheck === 'gmail'
+    ? 'When allowed, Nyx can check Gmail for a matching sent copy after an interruption. Large messages and Bcc may need review. A copy cannot confirm receipt by the recipient.'
+    : 'If sending is interrupted, check the Sent folder before trying again. Nyx cannot automatically verify sent copies for this connection.'
   const remove = async () => {
     if (await ask({ title: `Disconnect ${name}?`, about, action: 'Disconnect', danger: true, submit: () => call('/api/nyx/account/remove', { id: account.id }) })) await refresh()
   }
   return row({
     title: name, lead: account.hasMail ? 'mail' : 'calendar', sub: account.problem ? h('small.bad', {}, account.problem) : sub, label: `More about ${name}`,
-    onclick: () => chooseFrom({ title: name, options: [['trash', 'Disconnect', remove, { danger: true }]] }),
+    onclick: () => chooseFrom({ title: name, about: account.hasMail ? receipt : undefined, options: [['trash', 'Disconnect', remove, { danger: true }]] }),
   })
 }
+
+/** The account ID determines the role at the server. Calendar links never participate.
+ * @param {any[]} accounts @param {() => unknown} refresh */
+function senderChoice(accounts, refresh) {
+  const mail = accounts.filter(item => item.hasMail)
+  if (!mail.length || mail.some(item => typeof item.defaultSender !== 'boolean')) return ''
+  const title = mail[0].isHers ? 'Default dedicated sender' : 'Default personal sender'
+  if (mail.length === 1) return row({ title, value: mail[0].address })
+  const current = mail.find(item => item.defaultSender)
+  return selectRow({
+    title, value: current?.id ?? '',
+    sub: current ? 'For new messages' : 'Specify the sender address for each new message.',
+    options: [['', 'No default'], ...mail.map(item => /** @type {[string, string]} */ ([item.id, item.address]))],
+    async change(value) {
+      const id = value || current?.id
+      if (!id || !mail.some(item => item.id === id)) throw new Error('This mailbox is no longer available. Refresh and try again.')
+      await call('/api/nyx/account/default-sender', { id, enabled: value !== '' })
+      await refresh()
+    },
+  })
+}
+
+const replies = 'Replies use the receiving mailbox unless you specify another sender.'
 
 /** @param {any} data @param {() => unknown} refresh */
 export function accountsGroup({ accounts }, refresh) {
@@ -168,8 +194,9 @@ export function accountsGroup({ accounts }, refresh) {
     ...own.map((/** @type {any} */ account) => accountRow(account,
       account.hasMail ? account.canAddEvents ? 'Mail and calendar' : account.hasCalendar ? 'Mail and calendar, only reading' : 'Mail' : account.canAddEvents ? 'Calendar' : 'Calendar, only reading',
       'Nyx forgets the password. Your mail and events stay where they are.', refresh)),
+    senderChoice(own, refresh),
     row({ title: own.length === 0 ? 'Connect an account' : 'Another account', sub: own.length === 0 ? 'Gmail, Outlook, iCloud, Yahoo, Fastmail and others' : '', lead: 'plus', onclick: add }),
-  ], { note: 'Nyx reads them only when it helps you. Nyx sends nothing without your yes, unless you allow it. What Nyx reads goes to your AI model.', id: 'accounts' })
+  ], { note: [own.some(item => item.hasMail) ? [replies, ' '] : '', 'Nyx reads them only when it helps you. Nyx sends nothing without your yes, unless you allow it. What Nyx reads goes to your AI model.'], id: 'accounts' })
 }
 
 const withoutAccount = () => ask({
@@ -180,7 +207,7 @@ const withoutAccount = () => ask({
   action: 'Close', cancel: null, submit: () => undefined,
 })
 
-/** The mailbox that is hers and not the owner's. @param {any} data @param {() => unknown} refresh */
+/** @param {any} data @param {() => unknown} refresh */
 export function herMailboxGroup({ accounts, persona }, refresh) {
   const hers = accounts.filter((/** @type {any} */ account) => account.isHers)
   const give = () => chooseFrom({
@@ -189,8 +216,9 @@ export function herMailboxGroup({ accounts, persona }, refresh) {
     options: [...HER_WAYS.map((/** @type {Way} */ way) => /** @type {any} */ (['mail', way.label, () => connect(way, refresh, persona.agentName), { sub: way.about }])),
       ['plus', 'Without a new account', withoutAccount, { sub: 'Only for signing up. Free, with your own address.' }]],
   })
-  return group('Dedicated mailbox', hers.length === 0
-    ? [row({ title: 'Add a dedicated mailbox', sub: 'Sign up for services and receive verification codes', lead: 'plus', onclick: give })]
-    : hers.map((/** @type {any} */ account) => accountRow(account, 'Outgoing mail uses this address', 'Nyx forgets the password. The mailbox stays at its provider until you close it there.', refresh)),
-  { note: hers.length === 0 ? '' : 'Your choice about sending mail counts here too. You find it under Settings, Permissions.', id: 'her-mailbox' })
+  return group('Dedicated mailbox', [
+    ...hers.map((/** @type {any} */ account) => accountRow(account, 'For messages sent as Nyx', 'Nyx forgets the password. The mailbox stays at its provider until you close it there.', refresh)),
+    senderChoice(hers, refresh),
+    row({ title: 'Add a dedicated mailbox', sub: hers.length === 0 ? 'Sign up for services and receive verification codes' : '', lead: 'plus', onclick: give }),
+  ], { note: hers.length === 0 ? '' : [replies, ' ', 'Your choice about sending mail counts here too. You find it under Settings, Permissions.'], id: 'her-mailbox' })
 }

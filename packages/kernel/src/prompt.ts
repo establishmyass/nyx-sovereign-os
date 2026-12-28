@@ -16,8 +16,8 @@ export interface PromptReader {
 export interface PromptSectionSpec {
   readonly name: string
   readonly order: number
-  /** Without a reader it is for Nyx herself. */
-  readonly render: (reader?: PromptReader) => string
+  /** The primary Bot has no reader. A bounded turn also has a tool scope, even when empty. */
+  readonly render: (reader?: PromptReader, tools?: ReadonlySet<string>) => string
 }
 
 export interface RenderedPromptPart {
@@ -56,15 +56,15 @@ export class SystemPromptRegistry {
     }
   }
 
-  assemble(reader?: PromptReader): AssembledPrompt {
+  assemble(reader?: PromptReader, tools?: ReadonlySet<string>): AssembledPrompt {
     const sections = [...this.sectionMap.values()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader).trim() }))
+      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader, tools).trim() }))
       .filter(part => part.text.length > 0)
 
     const contexts = [...this.contextMap.values()]
       .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name))
-      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader).trim() }))
+      .map(spec => ({ name: spec.name, order: spec.order, text: spec.render(reader, tools).trim() }))
       .filter(part => part.text.length > 0)
 
     return {

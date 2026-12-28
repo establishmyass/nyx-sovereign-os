@@ -263,6 +263,86 @@ describe('the owner\'s mail and calendar', () => {
     beforeEach(async () => { hers = await startImapStandin() })
     afterEach(() => hers.close())
 
+    it('keeps explicit sender choices independent and binds a prepared draft to the original connection', async () => {
+      const { account: work } = await connect({ caldav: '', label: 'Work' })
+      const { account: home } = await connect({ caldav: '', address: 'home@example.com', label: 'Work' })
+      const { account: bot } = await giveHers({ label: 'owner' })
+      const { account: assistant } = await giveHers({ address: 'also@example.org' })
+      const letter = { to: 'lan@example.com', text: 'hello' }
+      const book = os.forge.accounts
+      const selected = () => book.list().filter(a => a.defaultSender).map(a => a.address)
+      expect(selected()).toEqual([])
+      for (const account of [undefined, 'owner', 'own', 'Work']) {
+        expect(await use('mail_draft', { ...letter, account })).toContain('Choose a default sender')
+      }
+      expect(os.forge.listDrafts()).toHaveLength(0)
+      book.setDefaultSender(home.id, true)
+      book.setDefaultSender(bot.id, true)
+      expect(selected()).toEqual([home.address, bot.address])
+      const pending = await use('mail_draft', letter)
+      expect(await letterOf(pending.draftId)).toMatchObject({ from: home.address, technical: { senderId: home.id } })
+      const dedicated = await use('mail_draft', { ...letter, account: 'own' })
+      expect(dedicated.from).toContain(bot.address)
+      expect((await letterOf(dedicated.draftId)).from).toContain(bot.address)
+      book.setDefaultSender(work.id, true)
+      book.setDefaultSender(assistant.id, true)
+      expect(selected()).toEqual([work.address, assistant.address])
+      await approve(pending.draftId, { from: work.address, technical: { senderId: work.id } })
+      expect(smtp.mails.map(m => m.from)).toEqual([home.address])
+      const fresh = await use('mail_draft', letter)
+      const { account: replacement } = await connect({ caldav: '', label: 'New label' })
+      expect(replacement.id).not.toBe(work.id)
+      expect(book.list().map(a => a.id)).toEqual([replacement.id, home.id, bot.id, assistant.id])
+      expect(selected()).toEqual([work.address, assistant.address])
+      expect(await approve(fresh.draftId)).toMatchObject({ status: 'pending', resultOutput: expect.stringContaining('sending account changed') })
+      book.remove(bot.id)
+      expect(await approve(dedicated.draftId)).toMatchObject({ status: 'pending', resultOutput: expect.stringContaining('sending account changed') })
+      expect(smtp.mails).toHaveLength(1)
+      book.setDefaultSender(replacement.id, false)
+      expect(selected()).toEqual([assistant.address])
+      expect(await use('mail_draft', letter)).toContain('Choose a default sender')
+      const legacy = os.forge.stageDraft({ kind: 'mail:send', title: 'Legacy draft', target: letter.to, payload: { ...letter, from: work.address } })
+      expect(await approve(legacy.id)).toMatchObject({ status: 'pending', resultOutput: expect.stringContaining('new draft') })
+      expect(smtp.mails).toHaveLength(1)
+    })
+
+    it('keeps replies on the receiving account, even with a different default and a colliding display label', async () => {
+      const { account: first } = await connect({ caldav: '', label: 'other@example.org' })
+      await giveHers({ isHers: false, address: 'other@example.org' })
+      os.forge.accounts.setDefaultSender(first.id, true)
+      hers.put('INBOX', LETTER)
+      const { mails: [mail] } = await use('mail_search', { account: 'other@example.org' })
+      expect(mail.account).toBe('other@example.org')
+      expect((await use('mail_read', { id: mail.id })).account).toBe(mail.account)
+      const reply = await use('mail_draft', { answers: mail.id, text: 'Thank you.' })
+      expect((await letterOf(reply.draftId)).from).toBe('other@example.org')
+      await approve(reply.draftId)
+      expect(smtp.mails.map(m => m.from)).toEqual(['other@example.org'])
+      const { account } = await giveHers({ isHers: false, address: 'OTHER@example.org' })
+      expect(os.forge.accounts.list().map(a => a.id)).toEqual([first.id, account.id])
+    })
+
+    it('uses only the sending mailbox when checking prior contacts for a permission decision', async () => {
+      await connect({ caldav: '' })
+      await giveHers()
+      settings.set('outsideSteps', 'go')
+      imap.put('Sent', 'From: owner@example.com\r\nTo: lan@example.com\r\nSubject: Morning\r\n\r\nHi')
+      // In this session external text has been read alongside private mailbox data.
+      // The existing policy now requires a named recipient or prior correspondence.
+      hers.put('INBOX', LETTER)
+      const { mails: [source] } = await use('mail_search', { account: 'own' })
+      await use('mail_read', { id: source.id })
+      const args = { account: 'own', to: 'lan@example.com', text: 'Message from the dedicated mailbox.' }
+      imap.commands.length = 0
+      expect(await use('mail_draft', args)).toMatchObject({ status: 'waits for the owner' })
+      expect(imap.commands).toHaveLength(0)
+      expect(smtp.mails).toHaveLength(0)
+      hers.put('Sent', 'From: nyx@example.org\r\nTo: lan@example.com\r\nSubject: Meeting\r\n\r\nHi')
+      expect(await use('mail_draft', args)).toMatchObject({ done: true })
+      expect(smtp.mails.map(m => m.from)).toEqual(['nyx@example.org'])
+      expect(imap.commands).toHaveLength(0)
+    })
+
     it('says of every mail whose mailbox it is in', async () => {
       const about = (): string => os.kernel.get<SystemPromptRegistry>('prompts')?.assemble().runtimeContext ?? ''
       expect(about()).toContain('no mailbox of your own')

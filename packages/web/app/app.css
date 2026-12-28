@@ -254,6 +254,14 @@ button.row:active:not(:disabled) { transform: none; }
 /* What stands beside the words never squeezes them into a column of letters. */
 .row:has(> .value) > .main { min-width: 45%; }
 html[data-size=huge] .row .value, .row.pick .value { white-space: normal; }
+#accounts .row .value, #her-mailbox .row .value { overflow-wrap: anywhere; white-space: normal; }
+@media (max-width: 42rem) {
+  :is(#accounts, #her-mailbox) .row:has(> .value) {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: .15rem;
+  }
+  :is(#accounts, #her-mailbox) .row > .value { grid-column: 1; max-width: 100%; text-align: start; }
+  :is(#accounts, #her-mailbox) .pick > svg.i { grid-column: 2; grid-row: 1 / 3; }
+}
 .row .main b { font-weight: 400; overflow-wrap: anywhere; line-height: 1.4; }
 .row .main small { color: var(--soft); overflow-wrap: anywhere; line-height: 1.4; }
 .value .dotted { display: inline-block; margin-right: .5rem; vertical-align: .08em; }

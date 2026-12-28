@@ -17,16 +17,26 @@ export function describeSurroundings(parts: AgentParts, hasBrowser: () => boolea
     prompts.registerSection({
       name: 'nyx:workspace',
       order: -900,
-      render: reader => reader ? '' : [
-        '## What you have',
-        workspace.isSeparate() && workspace.describe().kind === 'walls' ? behindWalls(workspace, parts.settings) : workspace.isSeparate()
-          ? `- **A workspace:** the folder ${workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
-          : `- **A workspace:** the folder ${workspace.root}. Your files belong there. A path without a slash in front starts in it.`,
-        ...(hasBrowser() ? ['- **A browser** of your own, with mouse and keyboard, for websites that need more than reading.'] : []),
-      ].join('\n'),
+      render: (reader, tools) => {
+        if (reader) return ''
+        if (tools) {
+          const files = [...tools].some(name => /^(?:fs_|bash_exec|git_ops|data_query|process_manage|file_show)/.test(name))
+          return [
+            ...(files ? ['Relative file paths start in ' + workspace.root + '.'] : []),
+            ...(tools.has('browser') && hasBrowser() ? ['Use the browser for interactive websites.'] : []),
+          ].join('\n')
+        }
+        return [
+          '## What you have',
+          workspace.isSeparate() && workspace.describe().kind === 'walls' ? behindWalls(workspace, parts.settings) : workspace.isSeparate()
+            ? `- **A workspace:** the folder ${workspace.root}, in a container of your own with a way to the internet. You may do there what you like without asking: write and delete files, run programs, and install them with apt-get, pip or npm. The owner's memory, keys, accounts and home network can't be reached from there. What you make for the owner in it, they find in the app under Library.`
+            : `- **A workspace:** the folder ${workspace.root}. Your files belong there. A path without a slash in front starts in it.`,
+          ...(hasBrowser() ? ['- **A browser** of your own, with mouse and keyboard, for websites that need more than reading.'] : []),
+        ].join('\n')
+      },
     }),
-    prompts.registerSection({ name: 'nyx:beside', order: -890, render: reader => renderBeside(parts, reader !== undefined) }),
-    prompts.registerContext({ name: 'nyx:trackers', order: 140, render: reader => renderTrackers(parts, reader?.id ?? MAIN_BOT) }),
+    prompts.registerSection({ name: 'nyx:beside', order: -890, render: (reader, tools) => renderBeside(parts, reader !== undefined || tools !== undefined) }),
+    prompts.registerContext({ name: 'nyx:trackers', order: 140, render: (reader, tools) => tools?.has('tracker_change') === false ? '' : renderTrackers(parts, reader?.id ?? MAIN_BOT) }),
     prompts.registerContext({ name: 'nyx:together', order: 120, render: () => renderTogether(parts) }),
   ]
 }

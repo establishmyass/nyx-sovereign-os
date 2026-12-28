@@ -14,7 +14,7 @@ import type { Workspace } from '@nyx-os/workspace'
 import { CalDav } from './caldav.ts'
 import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
 import { buildMail, parseMail, parseRecipients, readableText, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
-import { canCheckSent, senderTag, sentDigest, type SentEvidence } from './sent.ts'
+import { canCheckSent, supportsSentCheck, senderTag, sentDigest, type SentEvidence } from './sent.ts'
 
 export interface Provider {
   readonly id: string
@@ -63,7 +63,19 @@ interface Account {
   readonly microsoftClient?: string
   /** Dedicated mailbox, and not one of the owner's. */
   readonly isHers?: boolean
+  readonly defaultSender?: boolean
 }
+
+// Never use list order or a display label to break a tie between identities.
+function defaultFor(mailboxes: readonly Account[], dedicated: boolean): Account | undefined {
+  const choices = mailboxes.filter(item => (item.isHers === true) === dedicated)
+  if (choices.length === 1) return choices[0]
+  const picked = choices.filter(item => item.defaultSender === true)
+  return picked.length === 1 ? picked[0] : undefined
+}
+
+const CHOOSE_SENDER = 'Choose a default sender in Mail and calendar or specify a mailbox address.'
+const SENDER_CHANGED = 'The sending account changed. Create a new draft.'
 
 export interface AccountView {
   readonly id: string
@@ -74,6 +86,8 @@ export interface AccountView {
   readonly hasCalendar: boolean
   readonly canAddEvents: boolean
   readonly isHers: boolean
+  readonly defaultSender: boolean
+  readonly sentCheck: 'gmail' | 'none'
   readonly problem: string
 }
 
@@ -173,13 +187,30 @@ export class AccountBook {
   private secretName(id: string): string { return `ACCOUNT_${id.toUpperCase()}` }
   private secret(id: string): string { return this.options.vault.resolve(this.secretName(id)) ?? '' }
 
+  /** Explicit choices are independent for personal and dedicated mailboxes. */
+  setDefaultSender(id: string, enabled: boolean): void {
+    const accounts = this.all()
+    const sender = accounts.find(item => item.id === id && this.hasMail(item))
+    if (!sender || typeof enabled !== 'boolean') throw new Error('This mailbox is no longer available. Refresh and try again.')
+    this.save(accounts.map(item => {
+      if ((item.isHers === true) !== (sender.isHers === true) || (!enabled && item.id !== id)) return item
+      if (enabled && item.id === id) return { ...item, defaultSender: true }
+      const { defaultSender: _old, ...other } = item
+      return other
+    }))
+  }
+
   list(): AccountView[] {
+    const boxes = this.mailboxes
+    const defaults = [defaultFor(boxes, false), defaultFor(boxes, true)]
     return this.all().map(account => ({
       id: account.id,
       provider: account.provider,
       label: account.label,
       address: account.address,
       hasMail: this.hasMail(account),
+      defaultSender: defaults.some(item => item?.id === account.id),
+      sentCheck: supportsSentCheck(account) && this.hasMail(account) && this.wayOf(account).id === 'imap' && this.wayOf(account).sentOriginal ? 'gmail' : 'none',
       hasCalendar: account.caldav !== undefined || account.isLink === true,
       canAddEvents: account.caldav !== undefined,
       isHers: account.isHers === true,
@@ -248,21 +279,32 @@ export class AccountBook {
 
   private keep(account: Account, secret: string): AccountView {
     this.checkWhose(account)
+    const accounts = this.all()
+    const same = accounts.filter(item => account.address !== '' && item.address.toLowerCase() === account.address.toLowerCase())
+    if (same.length > 1 || accounts.some(item => item.id === account.id)) throw new Error('Disconnect duplicate accounts before reconnecting.')
+    const old = same[0]
+    // Replace in place. A reconnect gets a new identity even if it retains an explicit default.
+    const preserve = old?.defaultSender === true && old.provider === account.provider &&
+      old.user === account.user && JSON.stringify(old.smtp) === JSON.stringify(account.smtp)
+    const next = preserve ? { ...account, defaultSender: true } : account
     this.options.vault.setSecret(this.secretName(account.id), secret)
-    // The same address again replaces the old entry.
-    const others = this.all().filter(item => account.address === '' || item.address !== account.address)
-    for (const old of this.all()) if (!others.includes(old)) this.options.vault.deleteSecret(this.secretName(old.id))
-    this.save([...others, account])
+    try { this.save(old ? accounts.map(item => item === old ? next : item) : [...accounts, next]) }
+    catch (error) { this.options.vault.deleteSecret(this.secretName(account.id)); throw error }
+    if (old) {
+      this.tokens.delete(old.id)
+      this.problems.delete(old.id)
+      this.options.vault.deleteSecret(this.secretName(old.id))
+    }
     return this.list().find(item => item.id === account.id) as AccountView
   }
 
   remove(id: string): boolean {
     const accounts = this.all()
     if (!accounts.some(item => item.id === id)) return false
+    this.save(accounts.filter(item => item.id !== id))
     this.options.vault.deleteSecret(this.secretName(id))
     this.tokens.delete(id)
     this.problems.delete(id)
-    this.save(accounts.filter(item => item.id !== id))
     return true
   }
 
@@ -322,12 +364,12 @@ export class AccountBook {
   // ── Mail ─────────────────────────────────────────────────────────────────
 
   private get mailboxes(): Account[] { return this.all().filter(item => this.hasMail(item)) }
-  get hasOwnMailbox(): boolean { return this.hers !== undefined }
-  private get hers(): Account | undefined { return this.mailboxes.find(item => item.isHers) }
+  get hasOwnMailbox(): boolean { return this.mailboxes.some(item => item.isHers) }
 
   /** What she reads about a mailbox, so that she never takes one for the other. */
   private whose(account: Account): string {
-    return account.isHers === true ? 'your own mailbox' : this.hers === undefined ? account.address : `the owner's mailbox ${account.address}`
+    if (account.isHers) return this.mailboxes.filter(item => item.isHers).length > 1 ? `your own mailbox ${account.address}` : 'your own mailbox'
+    return !this.hasOwnMailbox ? account.address : `the owner's mailbox ${account.address}`
   }
 
   /** One of the owner's, unless she names another one. */
@@ -335,9 +377,18 @@ export class AccountBook {
     const accounts = this.mailboxes
     const wanted = which?.trim().toLowerCase() || 'owner'
     const isOwn = /^(?:(?:your|my|her) )?own(?: mailbox)?$/.test(wanted)
-    const found = accounts.find(item => [item.id, item.address, item.label, this.whose(item)].some(name => name.toLowerCase() === wanted))
-      ?? (isOwn ? this.hers : /^(?:the )?owner(?:'s)?(?: mailbox)?$/.test(wanted) ? accounts.find(item => item.isHers !== true) : undefined)
-    if (found !== undefined) return found
+    const isOwner = /^(?:the )?owner(?:'s)?(?: mailbox)?$/.test(wanted)
+    if (isOwn || isOwner) {
+      const found = defaultFor(accounts, isOwn)
+      if (found) return found
+      if (accounts.some(item => (item.isHers === true) === isOwn)) throw new Error(CHOOSE_SENDER)
+    } else {
+      let matches = accounts.filter(item => item.id === wanted || item.address.toLowerCase() === wanted)
+      if (!matches.length) matches = accounts.filter(item => this.whose(item).toLowerCase() === wanted ||
+        (!wanted.includes('@') && !/^[0-9a-f]{8}$/.test(wanted) && item.label.toLowerCase() === wanted))
+      if (matches.length > 1) throw new Error(CHOOSE_SENDER)
+      if (matches[0]) return matches[0]
+    }
     throw new Error(isOwn ? NO_OWN_MAILBOX : accounts.length === 0 ? NO_MAIL
       : wanted === 'owner' ? 'Only your own mailbox is connected, and none of the owner. To write as yourself, give account: own.'
         : `There is no mail account "${which ?? ''}". There are: ${accounts.map(item => item.isHers === true ? `${item.address} (your own)` : item.address).join(', ')}.`)
@@ -346,10 +397,16 @@ export class AccountBook {
   /** Whose mailboxes there are, as it stands in every private chat. */
   aboutMailboxes(): string {
     const owners = this.mailboxes.filter(item => item.isHers !== true).map(item => item.address)
-    const theirs = owners.length === 0 ? 'No mailbox of the owner is connected.' : `The owner's mailboxes that you can use: ${owners.join(', ')}.`
-    return this.hers === undefined
+    const personal = defaultFor(this.mailboxes, false)
+    const theirs = owners.length === 0 ? 'No mailbox of the owner is connected.' : `The owner's mailboxes that you can use: ${owners.join(', ')}.` +
+      (owners.length < 2 ? '' : personal ? ' Default personal address: ' + personal.address + '.' : ' No personal default. Never guess a sending identity.')
+    const dedicated = this.mailboxes.filter(item => item.isHers)
+    const selected = defaultFor(this.mailboxes, true)
+    if (dedicated.length > 1) return [theirs, 'Your own dedicated mailboxes: ' + dedicated.map(item => item.address).join(', ') + '. Write as an AI assistant on those accounts.',
+      selected ? 'Use account: own for the default dedicated address ' + selected.address : 'Use the requested address explicitly. Never guess the sending identity.'].join(' ')
+    return !selected
       ? `${theirs} You have no mailbox of your own. When one would help, such as for signing up somewhere, say in one sentence that the owner can give you one in the app under Connections, and that there is a free way.`
-      : `${theirs} You have a mailbox of your own: ${this.hers.address}. Use it with account: own to sign up on websites, to get confirmation codes, and to write to people as yourself, under your own name. All other mailboxes are the owner's, and there you write in the owner's name. Never say or let somebody think that you are human. When a website wants proof of that, or a yes to its terms, the owner does this step.`
+      : `${theirs} You have a mailbox of your own: ${selected.address}. Use it with account: own to sign up on websites, to get confirmation codes, and to write to people as yourself, under your own name. All other mailboxes are the owner's, and there you write in the owner's name. Never say or let somebody think that you are human. When a website wants proof of that, or a yes to its terms, the owner does this step.`
   }
 
   /** Why she can't do anything with mail, or with calendars, right now. */
@@ -381,7 +438,7 @@ export class AccountBook {
   private async introduce(account: Account, people: readonly string[], text: string): Promise<string> {
     if (account.isHers !== true || SAYS_WHAT_SHE_IS.test(text)) return text
     const others = people.filter(address => !this.all().some(item => item.address.toLowerCase() === address.toLowerCase()))
-    if ((await Promise.all(others.map(address => this.hasWrittenTo(address, [account])))).every(Boolean)) return text
+    if ((await Promise.all(others.map(address => this.hasWrittenTo(address, account.id)))).every(Boolean)) return text
     const [name, owner] = [this.nameOn(account), this.ownersFirstName()]
     const isChinese = /\p{Script=Han}/u.test(text) && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)
     return `${text}\n\n${isChinese ? `我是 ${name}，${owner === '' ? '一名' : `${owner} 的`} AI 助理。` : `I'm ${name}, ${owner === '' ? 'an AI assistant' : `the AI assistant of ${owner}`}.`}`
@@ -518,7 +575,7 @@ export class AccountBook {
     const checks = mail.headers.get('authentication-results') ?? ''
     const words = readableText(mail)
     return {
-      ...(this.hers === undefined ? {} : { account: this.whose(account) }),
+      ...(this.mailboxes.length > 1 || account.isHers === true ? { account: this.whose(account) } : {}),
       from: mail.from.map(showAddress).join(', '),
       ...(mail.replyTo.length > 0 && mail.replyTo[0]?.address.toLowerCase() !== mail.from[0]?.address.toLowerCase() ? { answersGoTo: mail.replyTo.map(showAddress).join(', ') } : {}),
       to: mail.to.map(showAddress).join(', '),
@@ -561,7 +618,7 @@ export class AccountBook {
   /** Put a mail together for the owner to look at. */
   async prepareMail(input: { readonly to?: unknown, readonly cc?: unknown, readonly bcc?: unknown, readonly subject?: string, readonly text: string, readonly answers?: string, readonly account?: string, readonly files?: readonly string[] }): Promise<{ readonly title: string, readonly target: string, readonly payload: Record<string, unknown>, readonly people: readonly string[], readonly from: string }> {
     const original = input.answers === undefined || input.answers === '' ? undefined : await this.open(input.answers)
-    const account = input.account === undefined && original !== undefined ? original.account : this.mailAccount(input.account)
+    const account = !input.account?.trim() && original !== undefined ? original.account : this.mailAccount(input.account)
     const given = parseRecipients(input.to)
     // What a mail says about its sender can hold anything, so it is checked like a new address.
     const to = given.length > 0 ? given : original === undefined ? [] : parseRecipients((original.mail.replyTo.length > 0 ? original.mail.replyTo : original.mail.from).map(showAddress))
@@ -577,7 +634,7 @@ export class AccountBook {
       title: subject || 'Mail without a subject',
       target: show(to),
       payload: {
-        // In hers, the owner sees under which name it goes out.
+        technical: { senderId: account.id },
         from: account.isHers === true ? showAddress({ name: this.nameOn(account), address: account.address }) : account.address,
         to: show(to),
         ...(parseRecipients(input.cc).length === 0 ? {} : { cc: show(parseRecipients(input.cc)) }),
@@ -592,16 +649,18 @@ export class AccountBook {
 
   private attach(path: string): Promise<{ readonly content: Buffer, readonly name: string }> { return this.options.workspace.take(path, MAX_ATTACHED) }
 
-  /** Whether a mail from one of these mailboxes went to this address before. */
-  async hasWrittenTo(address: string, mailboxes: readonly Account[] = this.mailboxes): Promise<boolean> {
+  /** A contact from a different account cannot authorize this sender. */
+  async hasWrittenTo(address: string, senderId: string): Promise<boolean> {
+    const mailboxes = this.mailboxes.filter(item => item.id === senderId)
+    const account = mailboxes[0]
+    if (mailboxes.length !== 1 || !account) return false
     const wanted = address.toLowerCase()
-    const seen = await Promise.all(mailboxes.map(account => this.withMailbox(account, async (imap) => {
+    return this.withMailbox(account, async (imap) => {
       await imap.select(await pickFolder(imap, 'sent'))
       // The server also finds a part of an address, so the whole one is compared here.
       const mails = await imap.fetch((await imap.search({ to: address })).slice(0, 5), 8000)
       return mails.some(({ content }) => { const { to, cc } = parseMail(content); return [...to, ...cc].some(item => item.address.toLowerCase() === wanted) })
-    }).catch(() => false)))
-    return seen.includes(true)
+    }).catch(() => false)
   }
 
   /** A positive result attests only to an exact copy under the original provider's Sent label.
@@ -640,7 +699,12 @@ export class AccountBook {
 
   /** Send what the owner said yes to, or what they let her send by herself. */
   async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void, onPrepared?: (evidence: SentEvidence) => void, checkSender?: (tag: (nonce: string) => string) => void): Promise<Record<string, unknown>> {
-    const account = this.mailAccount(parseRecipients(payload.from)[0]?.address)
+    const from = parseRecipients(payload.from)
+    const sender = (payload.technical as { senderId?: unknown } | undefined)?.senderId
+    if (payload.from !== undefined && from.length !== 1) throw new Error(SENDER_CHANGED)
+    const account = payload.technical === undefined ? this.mailAccount(from[0]?.address)
+      : this.mailboxes.find(item => item.id === sender && item.address === from[0]?.address)
+    if (!account) throw new Error(SENDER_CHANGED)
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
     const files = await Promise.all((Array.isArray(payload.files) ? payload.files as { path?: unknown, sha256?: unknown }[] : []).map(async (file) => {
@@ -672,6 +736,7 @@ export class AccountBook {
       if (recorded) return
       try { onAccepted?.(); recorded = true } catch { throw new MaybeSentError(way.name) }
     }
+    if (!this.mailboxes.some(current => current.id === account.id && current.address === account.address)) throw new Error(SENDER_CHANGED)
     await way.send(account, who, { from: account.address, to: people, raw, onAccepted: accepted }).catch((error: unknown) => {
       if (recorded) return
       throw wasSent(error) === 'no' || error instanceof MaybeSentError ? error : new MaybeSentError(way.name)

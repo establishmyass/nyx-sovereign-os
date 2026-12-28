@@ -137,8 +137,9 @@ export class Imap implements MailSession {
     const tag = `N${this.count}`
     const answers: Item[][] = []
     this.wire.write(`${tag} `)
-    const next = async (): Promise<'go' | 'done'> => {
+    const next = async (budgetAtSend?: number): Promise<'go' | 'done'> => {
       for (;;) {
+        const firstReply = mode === 'sent-query' && this.probe && budgetAtSend === this.remaining && answers.length === 0
         const { parts, first } = await this.readAnswer()
         if (first.startsWith('+')) return 'go'
         if (first.startsWith('* ')) {
@@ -149,6 +150,11 @@ export class Imap implements MailSession {
         }
         if (!first.startsWith(`${tag} `)) continue
         const words = first.slice(tag.length + 1)
+        // RFC 5530. Only the first tagged response after the entire read-only query
+        // qualifies. A denial mentioning the code, a literal or a partial result cannot defer.
+        if (firstReply && parts.length === 1 && /^NO \[UNAVAILABLE\](?: [^\r\n]+)?$/i.test(words) && !words.includes('\0')) {
+          throw new InterruptedLookup()
+        }
         if (mode === 'read-only' && !/^OK \[READ-ONLY\](?: |$)/i.test(words)) throw new Error('Expected a read-only mailbox.')
         if (/^OK\b/i.test(words)) return 'done'
         throw new Error(words.replace(/^(?:NO|BAD)\s*(?:\[[^\]]*\]\s*)?/i, '').slice(0, 300) || 'The mail server said no.')
@@ -167,7 +173,7 @@ export class Imap implements MailSession {
     // Every complete response line consumes the probe budget. Wire also checks partial bytes.
     const before = this.remaining
     try {
-      while (await next() !== 'done') { check(this.probe); this.wire.write('\r\n') }
+      while (await next(before) !== 'done') { check(this.probe); this.wire.write('\r\n') }
     } catch (error) {
       if (mode === 'sent-query' && this.probe && this.remaining === before && answers.length === 0 &&
           this.wire.resetWithoutData(error)) throw new InterruptedLookup()

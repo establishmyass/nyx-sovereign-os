@@ -15,7 +15,7 @@ export async function startImapStandin(options: {
   readonly gmail?: boolean
   readonly hang?: string
   readonly change?: (line: string) => string
-  readonly fault?: (command: string) => 'reset' | 'reject' | 'close' | undefined
+  readonly fault?: (command: string) => 'reset' | 'reject' | 'close' | 'unavailable' | undefined
 } = {}): Promise<ImapStandin> {
   const folders: ImapStandin['folders'] = new Map([['INBOX', []], ['Sent', []], ['Trash', []]])
   const commands: string[] = []
@@ -43,6 +43,7 @@ export async function startImapStandin(options: {
       if (fault === 'reset') { socket.resetAndDestroy(); return }
       if (fault === 'close') { socket.end(); return }
       if (fault === 'reject') { say(`${tag} NO [NOPERM] ECONNRESET`); return }
+      if (fault === 'unavailable') { say(`${tag} NO [UNAVAILABLE] Temporarily unavailable`); return }
       if (name === 'CAPABILITY') say(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS${options.gmail ? ' X-GM-EXT-1' : ''}`)
       if (name === 'LOGIN' && literals[1]?.toString() !== 'app-pass') { say(`${tag} NO [AUTHENTICATIONFAILED] Wrong user or password`); return }
       if (name === 'LIST') for (const item of folders.keys()) say(`* LIST (\\HasNoChildren${item === 'INBOX' ? '' : ` \\${item}`}) "/" "${item}"`)

@@ -70,6 +70,15 @@ it('asks for a password as long as the sign-in wants it, in both languages', () 
 })
 
 describe('i18n', () => {
+  it('distinguishes personal and dedicated senders and explains optional sent-copy checks', () => {
+    expect(t('Default personal sender', 'zh')).toBe('默认个人发件邮箱')
+    expect(t('Default dedicated sender', 'zh')).toBe('默认专用发件邮箱')
+    expect(t('No default', 'zh')).toBe('不设默认')
+    expect(t('The sending account changed. Create a new draft.', 'zh')).toContain('新建草稿')
+    expect(t('Replies use the receiving mailbox unless you specify another sender.', 'zh')).toContain('原收件邮箱')
+    expect(t('When allowed, Nyx can check Gmail for a matching sent copy after an interruption. Large messages and Bcc may need review. A copy cannot confirm receipt by the recipient.', 'zh')).toContain('不能证明')
+  })
+
   it('keeps English verbatim in en mode and translates labels and dynamic patterns in zh mode', () => {
     expect(t('Chat', 'en')).toBe('Chat')
     expect(t('Test the connection', 'en')).toBe('Test the connection')

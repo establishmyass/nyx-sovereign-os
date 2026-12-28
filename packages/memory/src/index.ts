@@ -164,7 +164,7 @@ export class NyxMemoryService extends BaseNyxService {
             name: 'nyx:identity',
             order: -1000,
             // A helper is somebody of its own, and what the owner wants Nyx to be like is hers.
-            render: reader => renderPersonaCharter(reader === undefined ? this.getPersona() : { ...this.getPersona(), agentName: reader.name, customCharter: '' }, id => kernel.get<AbilityRegistry>('abilities')?.isOn(id) !== false),
+            render: (reader, tools) => renderPersonaCharter(reader === undefined ? this.getPersona() : { ...this.getPersona(), agentName: reader.name, customCharter: '' }, id => kernel.get<AbilityRegistry>('abilities')?.isOn(id) !== false, tools),
           }),
           prompts.registerContext({
             name: 'nyx:personal-memory',
@@ -179,7 +179,7 @@ export class NyxMemoryService extends BaseNyxService {
           prompts.registerContext({
             name: 'nyx:promises',
             order: 145,
-            render: reader => this.renderDuePromises(reader),
+            render: (reader, tools) => tools?.has('memory_recall') === false ? '' : this.renderDuePromises(reader),
           }),
         )
       }
