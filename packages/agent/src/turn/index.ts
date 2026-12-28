@@ -35,6 +35,7 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
     callOff = callOffLater()
     return true
   }
+  let completed = false
   try {
     let isComplete = resumed?.messageSaved === true && await endOpenSteps(ctx, turn)
     let isNew = !isComplete
@@ -47,7 +48,10 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
         isNew = true
       }
       for (const asked of turn.asked.splice(0)) followUp(ctx.parts, { ...turn, req: asked })
-      if (run.beside.size === 0) return resultOf(turn)
+      if (run.beside.size === 0) {
+        completed = true
+        return resultOf(turn)
+      }
       // The chat is free, though something still goes on.
       if (isNew) ctx.answered(run, req, resultOf(turn))
       isNew = false
@@ -60,5 +64,10 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
     throw error
   } finally {
     callOff()
+    const { trial, trialAnswer, trialFailed } = turn.reading
+    if (trial) {
+      trial.finish(completed && !trialFailed && !turn.signal.aborted && !ctx.parts.isStopping ? trialAnswer : undefined)
+      ctx.parts.kernel.emit('agent:learned', { count: 1 })
+    }
   }
 }

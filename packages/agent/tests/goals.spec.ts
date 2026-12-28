@@ -410,7 +410,7 @@ describe('goals', () => {
     // A helper has work of its own in mind.
     expect(kernel.require<SystemPromptRegistry>('prompts').assemble({ id: 'scout', name: 'Scout', job: 'x' }).runtimeContext).toBe('')
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 3_600_000 })
-    try { expect(prompt()).not.toContain('312') } finally { vi.useRealTimers() }
+    try { expect(prompt()).not.toContain(flight); expect(prompt()).not.toContain('312 euros') } finally { vi.useRealTimers() }
   })
 
   it('tells the turn at work what the owner adds, and begins no turn of its own for words that were read', async () => {

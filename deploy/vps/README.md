@@ -18,6 +18,12 @@ If needed, install curl with `sudo apt-get update && sudo apt-get install -y cur
 
 Run `nyx link` to replace an expired link, or `nyx link --revoke` to invalidate one. If the terminal cannot safely display a link, use `nyx setup password` in a trusted terminal. For unattended setup, review the changes first, then set `NYX_DOMAIN=nyx.example.com NYX_YES=1` before `bash`. This approves installation and firewall setup and prints only the public address. Afterwards, run `nyx link` in a private SSH session.
 
+### Local installation time
+
+After the first complete reply in the app or web client, `nyx doctor` shows **Installation to first app reply** and whether the interval exceeded ten minutes. On a fresh one-line install, the timer begins when the downloaded script starts running. It includes the sudo prompt, server preparation, image build, domain setup and the time you spend signing in and choosing a model. It ends when Nyx completes the reply on the server. The initial script download and the time to display the answer on your device are outside the interval.
+
+The timer is automatic. It never submits a test prompt or uploads data. Two clock readings in `$NYX_HOME/.install-timing.json` are replaced by the elapsed milliseconds after the first reply. This private file contains no conversation, account, domain, model or request details. Updates and repeated installs on the same data volume keep the result. The line is absent until a reply completes, on older installs, or when the clocks disagree, for example after a VPS reboot. A server process restart on the same boot keeps the timer running.
+
 ### Runtime and firewall
 
 - A fresh install uses **rootless Podman**. A dedicated account, `nyx-podman`, runs builds and containers with subordinate UID and GID ranges and a persistent systemd user manager. The source checkout and `.env` remain root-owned. The account can read container settings and data, so protect it as a privileged application identity. No engine socket is required or exposed to a container.

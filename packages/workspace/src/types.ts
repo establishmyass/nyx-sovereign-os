@@ -9,6 +9,24 @@ import type { Duplex, Readable, Writable } from 'node:stream'
 export const JOBS = ['bash_exec', 'process_manage', 'fs_read', 'fs_write', 'fs_edit', 'fs_list', 'fs_search', 'git_ops', 'data_query'] as const
 export type JobName = typeof JOBS[number]
 
+/** A durable write intent. All digests are SHA-256. A null preimage means a missing file. */
+export interface FileChange {
+  readonly path: string
+  readonly intent: string
+  readonly before: string | null
+  readonly after: string
+}
+
+/** Supplied by the goal runner, never parsed out of tool arguments. */
+export interface FileChangeGuard {
+  /** Oldest first, only changes from the unfinished work being recovered. */
+  readonly previous: readonly FileChange[]
+  /** Persist synchronously before any write. Throwing cancels the operation. */
+  prepare(change: FileChange): void
+}
+
+export type FileChangeState = 'applied' | 'untouched' | 'unknown'
+
 export interface WorkspaceFile {
   /** From the workspace on, with slashes. */
   readonly path: string
@@ -80,7 +98,9 @@ export interface Workspace {
   /** Whether nothing of Nyx herself can be reached from there: no memory, no key, no sign-in, no network of the owner. */
   isSeparate(): boolean
   /** Do the work of a tool. What comes back can hold anything that a program there wrote. */
-  run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown>
+  run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, guard?: FileChangeGuard): Promise<unknown>
+  /** Read only the original workspace path, with the same safety checks as the guarded write. */
+  inspectChange(change: FileChange, signal?: AbortSignal): Promise<FileChangeState>
   /** Start a program of somebody else. In a container of her own, hers can't get at its keys and files there. */
   startProgram(program: ProgramToStart): Promise<RunningProgram>
   /** Give the programs in there an address that leads to the app. Only where nothing else of the app can be reached from there. */

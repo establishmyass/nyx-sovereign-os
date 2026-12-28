@@ -296,8 +296,23 @@ nyx_make_command() {
   chmod 755 "$command_file"
 }
 
+# A private, optional measurement. Cross-check wall time with Linux uptime so a clock jump
+# or VPS reboot cannot turn an interrupted installation into an artificially fast result.
+nyx_install_clock() {
+  local wall up
+  wall="$(/usr/bin/date +%s%3N 2>/dev/null)" || return 0
+  read -r up _ 2>/dev/null </proc/uptime || return 0
+  if [[ "$wall" =~ ^[1-9][0-9]{12}$ && "$up" =~ ^[0-9]{1,10}\.[0-9]{2}$ ]]; then
+    printf '%s:%s' "$wall" "${up/./}0"
+  fi
+}
+
 nyx_main() {
   set -euo pipefail
+  # The public entry point takes no arguments. Only the sudo continuation receives this
+  # positional value. Never import a start time from the user's environment.
+  local install_clock
+  if [ "$#" -eq 0 ]; then install_clock="$(nyx_install_clock)"; else install_clock="$1"; fi
   NYX_DIR="${NYX_DIR:-/opt/nyx}"
   NYX_REPO="${NYX_REPO:-https://github.com/establishmyass/nyx-sovereign-os.git}"
   NYX_BRANCH="${NYX_BRANCH:-main}"
@@ -317,7 +332,7 @@ nyx_main() {
     # prompts in a background process group (Ubuntu LP #2150073).
     if nyx_has_terminal; then exec </dev/tty; fi
     exec sudo NYX_ENGINE="${NYX_ENGINE:-}" NO_COLOR="${NO_COLOR:-}" NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
-      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_checkpoint nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
+      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_checkpoint nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_install_clock nyx_main); nyx_main \"\$1\"" nyx "$install_clock"
   fi
 
   if [ -n "${NYX_DOMAIN:-}" ] && ! [[ "$NYX_DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]]; then
@@ -416,9 +431,9 @@ nyx_main() {
     nyx_panel 3 "Connect your domain"
     # A failed first build may already have written .env. The setup command checks the data volume itself.
     if [ -n "${NYX_DOMAIN:-}" ]; then
-      bash "$control" setup --before-start --first-install domain "$NYX_DOMAIN" </dev/null || nyx_stop "Set a valid domain with: nyx setup domain"
+      bash "$control" setup --before-start --first-install "--install-clock=$install_clock" domain "$NYX_DOMAIN" </dev/null || nyx_stop "Set a valid domain with: nyx setup domain"
     elif nyx_has_terminal; then
-      bash "$control" setup --before-start --first-install domain </dev/tty || nyx_stop "To finish later, run: nyx setup domain"
+      bash "$control" setup --before-start --first-install "--install-clock=$install_clock" domain </dev/tty || nyx_stop "To finish later, run: nyx setup domain"
     fi
   fi
 

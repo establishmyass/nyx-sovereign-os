@@ -12,8 +12,12 @@ import type { Goal, GoalReport } from './types.ts'
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 
 /** A page or a mail that she reads in the background must not start work, answer for the owner or lift a limit. */
-export function needOwner({ sessionId, actor }: NyxToolCallContext): void {
-  if (MACHINE_CHATS.test(sessionId) || !isOwnerActor(actor)) throw new Error('Only when the owner writes to you in a chat. While you work on a goal, put it into your notes, or end with goal_update "stuck" and say what you need from them. In a plan, tell them in your answer.')
+const ownerOnly = (_args?: unknown, about?: Pick<NyxToolCallContext, 'sessionId' | 'actor'>): string | undefined =>
+  about && (MACHINE_CHATS.test(about.sessionId) || !isOwnerActor(about.actor)) ? 'Only when the owner writes to you in a chat. While you work on a goal, put it into your notes, or end with goal_update "stuck" and say what you need from them. In a plan, tell them in your answer.' : undefined
+
+export function needOwner(ctx: NyxToolCallContext): void {
+  const reason = ownerOnly(undefined, ctx)
+  if (reason) throw new Error(reason)
 }
 
 const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, turns, revision, files, receipt, archivedAt, acceptedAt }: Goal): object => ({
@@ -31,6 +35,7 @@ const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, tu
 export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
   defineTool({
     name: 'goal_start',
+    missing: ownerOnly,
     description: 'Start something bigger that you work on in the background until it is done, so that this chat stays free. Use it for everything that takes more than a few minutes, also when the owner doesn\'t say "goal". Don\'t begin with it here. What comes out, or what you need from the owner, comes into this chat by itself, so plan nothing for that. What you can finish now, just do. For a set time there is schedule_manage.',
     parameters: {
       title: { type: 'string', required: true, description: 'A few words.' },
@@ -73,6 +78,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
   }),
   defineTool({
     name: 'goal_answer',
+    missing: ownerOnly,
     description: 'Do with a goal what the owner just decided: go on with what they said, put it aside, give it up, or take it as done. What they add reaches you there also in the middle of a turn.',
     parameters: {
       id: { type: 'string', required: true, description: 'From goal_list.' },

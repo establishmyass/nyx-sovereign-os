@@ -21,6 +21,7 @@ import {
   importSovereignBackup,
 } from './index.ts'
 import { memoryPlaces } from './her-memory.ts'
+import { installTimingLine } from './install-timing.ts'
 import { SetupStopped } from './setup-questions.ts'
 import { SetupProblem, missingParts, runSetup } from './setup.ts'
 import { answerApprovalsInTerminal } from './terminal-approvals.ts'
@@ -88,11 +89,15 @@ async function runAuthCommand(argv: readonly string[]): Promise<void> {
       case 'close-first-install':
         auth.closeFirstInstall()
         return
-      case 'status':
+      case 'status': {
         console.log(auth.isSetUp
           ? `Set up. ${auth.listDevices().length} device(s) signed in, ${auth.recoveryCodesLeft()} recovery code(s) left.`
           : 'Not set up yet. Run: nyx setup')
+        // The VPS doctor invokes auth status in its running container.
+        const timing = installTimingLine(homeDir)
+        if (timing) console.log(timing)
         return
+      }
       case 'devices':
         for (const device of auth.listDevices()) {
           console.log(`${device.id}  ${device.name}  last used ${new Date(device.lastSeenAt).toISOString()} from ${device.lastIp || 'the server'}`)
@@ -230,8 +235,9 @@ async function main(): Promise<void> {
       process.exit(130)
     })
     const [part, value] = argv.slice(1).filter((word, index, all) => !word.startsWith('--') && all[index - 1] !== '--home')
+    const installClock = argv.find(word => word.startsWith('--install-clock='))?.slice('--install-clock='.length)
     try {
-      await runSetup({ homeDir, firstInstall: part === 'domain' && argv.includes('--first-install'), ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
+      await runSetup({ homeDir, firstInstall: part === 'domain' && argv.includes('--first-install'), ...(installClock ? { installClock } : {}), ...(part === undefined ? {} : { part }), ...(value === undefined ? {} : { value }) })
       if (!argv.includes('--no-hint')) console.log(`Start Nyx with: ${nyx} up${home}\nThen open the displayed address and sign in.`)
     } catch (error) {
       if (!(error instanceof SetupStopped || error instanceof SetupProblem)) throw error
@@ -342,6 +348,8 @@ async function main(): Promise<void> {
       console.log(`Vault Keys: ${os.vault.listVaultKeys().length}`)
       console.log(`Services:   ${os.kernel.listServices().length}`)
       console.log(`Tools:      ${os.tools.list().length}`)
+      const timing = installTimingLine(os.homeDir)
+      if (timing) console.log(timing)
       for (const [label, ok, detail] of checks) {
         console.log(`  ${ok ? '[ok]  ' : '[miss]'} ${label} (${detail})`)
       }

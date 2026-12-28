@@ -34,7 +34,9 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   turn.shownTools = new Set(tools.map(({ name }) => name))
   const rows = await readConversation(parts, turn, countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route)))
   const systemPrompt = turn.systemPrompt
-  turn.reading.sent = sourcesOf([...rows, { contextRefs: turn.reading.fixed }])
+  const trial = turn.reading.trial
+  const refs = trial?.advice() ? [...turn.reading.fixed, trial.reference] : turn.reading.fixed
+  turn.reading.sent = sourcesOf([...rows, { contextRefs: refs }])
   turn.reading.sentKinds = sourceKindsOf(rows)
   const seeing = hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route
   const effort = seeing === route ? turn.route.effort : parts.router?.effortOf('picture')

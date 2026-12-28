@@ -20,6 +20,16 @@ For built-in password-based Gmail, a pending submission without Bcc can retain a
 
 The SQLite guard compares matching submissions within one goal and connector. It cannot deduplicate a different goal, a rewritten message, another provider or a deliberate manual resend. The process trials measure local recovery, without assessing open-ended model quality or a live provider's behavior.
 
+## Interrupted goal file edits
+
+```sh
+node scripts/acceptance/file-recovery.mjs --rounds=100 --out=file-recovery.json
+```
+
+The scripted provider uses loopback. Each case runs real Nyx processes with a disposable workspace and private SQLite state. The child is killed after preparation or after replacing the file, before a result is recorded. The replacement process opens the original databases and runs the normal goal worker explicitly. A repeated edit would insert the same line twice. Check the byte digest, write count, file identity, goal state and receipt even when the initial request does not name the file.
+
+Report the 90 post-write and 10 pre-write cases together as the 100 recovery attempts. One additional extensionless output omits the replay. Five owner modifications and five deletions must pause before any new inference. Record these controls separately. Keep the mail, file and live-provider denominators distinct. A local process kill does not measure disk power loss, remote service availability or a public deployment. If a user restores the original bytes before any acknowledgment or observation survives, hashes alone cannot distinguish that from a write which never occurred.
+
 ## Live interrupted work
 
 ```sh
@@ -37,6 +47,8 @@ node --use-env-proxy scripts/acceptance/first-answer.mjs --live --out=first-live
 ```
 
 The timer includes CLI domain setup, local TLS proxy startup, HTTP owner enrollment, TOTP, credentialed session verification, provider selection and reading the completed response stream. The live run requires `DEEPSEEK_API_KEY`. It permits one public arithmetic question on Flash Max and applies a $0.60 daily budget in a fresh home. The model key stays in the transport process. The cost field uses the local price catalog. Public VPS acceptance still requires a clean machine, actual image downloads, DNS, public TLS, owner interaction and a real app.
+
+On Linux the drill also starts the private installation clock at the beginning of the application test. It compares the value from the server with an independent stopwatch, checks the local doctor output and rejects the timing token in provider requests. This value excludes any preceding package installation or build. Use the outer timer for the source drill. Only a fresh public VPS installation can count toward the deployment target.
 
 ## First answer from source and client links
 

@@ -59,6 +59,7 @@ function bringResults(ctx: TurnContext, turn: Turn): void {
     run.beside.delete(step.id)
     const { outcome } = step
     if (outcome === undefined) continue
+    if (!outcome.ok) turn.reading.trialFailed = true
     const call = { ...step.call, id: laterName(step.callId) }
     const source = ctx.parts.store.getMessage(Number(step.callId.split(':')[0]))
     const contextRefs = sourcesOf([source ?? {}, { contextRefs: recallSources(ctx.parts, call.name, outcome.output) }])
@@ -79,6 +80,8 @@ export function hear(ctx: TurnContext, turn: Turn): boolean {
   const wasOpen = run.beside.size
   bringResults(ctx, turn)
   const { owners, passed } = ctx.takeUp(run)
+  // A new instruction is not the task the owner authorized.
+  if (owners.length || passed.length) turn.reading.trial?.finish()
   for (const { text, read } of passed) {
     ctx.keep(run, { role: 'user', content: `[While you work on this, the owner adds]\n${text}` })
     read?.()

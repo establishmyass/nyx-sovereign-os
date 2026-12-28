@@ -295,6 +295,12 @@ export class LiveRuns implements TurnContext {
       if (isHeardByLater) this.tellHeard(run, result)
       else this.announceAnswer(run, run, done.text)
       this.setStatus(run, 'done')
+      // A content-free signal for local setup timing. An empty reply can contain a synthetic notice.
+      if (run.parentId === '' && req.actor?.startsWith('web-app:') && req.audience === 'private' &&
+        !MACHINE_CHATS.test(run.sessionId) && !run.controller.signal.aborted && !result.saidNothing &&
+        result.steps > 0 && result.routeUsed && result.text.trim()) {
+        this.parts.kernel.emit('agent:private-app-reply', undefined)
+      }
       return done
     }, (reason: unknown) => {
       // Whatever broke off when the time was over, that is why.

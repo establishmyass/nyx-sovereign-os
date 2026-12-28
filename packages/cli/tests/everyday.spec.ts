@@ -145,6 +145,8 @@ describe('what she sees and does every day', () => {
     const alerts: string[] = []
     os.kernel.on<{ title: string, body: string }>('pulse:notify', ({ title, body }) => { alerts.push(`${title}: ${body}`) })
     os.pulse.setQuietHours({ startHour: 0, endHour: 0, timeZone: 'UTC' })
+    const requested: string[] = []
+    os.kernel.on<{ toolName: string }>('sentinel:approval-requested', event => { requested.push(event.toolName) })
     expect(await say('Make both files')).toBe('I am on it.')
     expect((await os.goals.workOnce()).outcome).toBe('went-on')
     expect((await os.goals.workOnce()).outcome).toBe('done')
@@ -153,6 +155,7 @@ describe('what she sees and does every day', () => {
     expect(seen(5)).not.toContain('Make both files')
     // Work in the background gives itself no more work.
     expect(seen(6)).toContain('Only when the owner writes to you')
+    expect(requested).toEqual([])
     expect(os.goals.list()).toHaveLength(1)
     // The one who looks it over can only read, and sees what the steps answered.
     expect(os.goals.list()[0]?.receipt?.files.map(({ path }) => path).sort()).toEqual(['a.txt', 'b.txt'])

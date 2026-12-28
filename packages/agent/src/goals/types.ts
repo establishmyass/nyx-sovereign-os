@@ -3,6 +3,8 @@
  * @module @nyx-os/agent/goals/types
  */
 
+import type { FileChange, FileChangeState } from '@nyx-os/workspace'
+
 /**
  * - `active`: she goes on with it by herself.
  * - `waiting`: nothing to do until `waitUntil`. That costs nothing.
@@ -113,6 +115,7 @@ export interface GoalReport {
 export interface GoalStep {
   /** A restart lost the outcome of a step that may have affected the outside world. */
   readonly unknownDelivery?: boolean
+  readonly uncertainChange?: boolean
   /** Nyx's local assistant row and index. Model-generated identifiers can repeat. */
   readonly callId?: string
   readonly tool: string
@@ -146,7 +149,9 @@ export interface GoalTurn {
 export interface GoalWorker {
   /** Inspect only an already-authorized operation. No execution and no provider-supplied text. */
   reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | undefined>
-  /** Check the actual file through the owner's workspace. */
+  /** Resolve a prepared operation without sending its contents back to the model. */
+  inspectChange?(goal: Goal, step: GoalStep, plan: FileChange, signal: AbortSignal): Promise<FileChangeState>
+  /** Check the actual output through the workspace. */
   inspect?(path: string, goal: Goal): Promise<GoalFile | undefined>
   /** @returns what she said at the end. It throws when the turn broke off. */
   turn(turn: GoalTurn): Promise<string>

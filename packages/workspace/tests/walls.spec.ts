@@ -5,7 +5,7 @@ import { createServer as listenPlain, type AddressInfo } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NoWallsError, WalledWorkspace, whyNotFolder, type AllowedFolder, type WallOptions } from '../src/index.ts'
+import { NoWallsError, WalledWorkspace, whyNotFolder, type AllowedFolder, type FileChange, type WallOptions } from '../src/index.ts'
 import { isThisComputer } from '../src/walls/net.ts'
 import { wallsAround } from '../src/walls/bwrap.ts'
 
@@ -92,6 +92,22 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
     await workspace?.close()
     for (const server of [app, site]) { server.closeAllConnections(); server.close() }
     rmSync(base, { recursive: true, force: true })
+  })
+
+  it('guards interrupted edits across the isolated workspace boundary', async () => {
+    const space = await open()
+    const changes: FileChange[] = []
+    const guard = { previous: changes, prepare(change: FileChange) { changes.push(change) } }
+    const args = { path: 'log.txt', oldText: 'HEADER', newText: 'HEADER\nrow' }
+    const file = join(work, args.path)
+    writeFileSync(file, 'HEADER\n')
+    await space.run('fs_edit', args, undefined, guard)
+    expect(await space.inspectChange(changes[0]!)).toBe('applied')
+    expect(await space.run('fs_edit', args, undefined, guard)).toMatchObject({ recovered: true })
+    expect(readFileSync(file, 'utf8')).toBe('HEADER\nrow\n')
+    writeFileSync(file, 'HEADER\nowner\n')
+    await expect(space.run('fs_edit', args, undefined, guard)).rejects.toThrow()
+    expect(readFileSync(file, 'utf8')).toBe('HEADER\nowner\n')
   })
 
   it('hide her memory, her keys, her sign-in, the owner\'s files and every other program', async () => {

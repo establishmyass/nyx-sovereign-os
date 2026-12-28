@@ -6,13 +6,17 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
-import { MACHINE_CHATS, defineTool, type NyxTool } from '@nyx-os/kernel'
+import type { NyxGoalsService } from '../goals/index.ts'
+import { MACHINE_CHATS, type NyxToolCallContext, defineTool, type NyxTool } from '@nyx-os/kernel'
 import { buildSanitizedChildEnv, type Workspace } from '@nyx-os/workspace'
 import { isTimeZone, ownerTime, readOwnerTime } from '../owner-time.ts'
 import type { AgentSessionStore, ScheduleKind, ScheduledTaskRecord } from '../session-store.ts'
 import type { WebSlots } from '../own-abilities.ts'
 import type { SourceBook } from '../sources.ts'
 import { createWebTools } from './web.ts'
+
+const fileGuard = ({ sessionId, kernel, callId }: NyxToolCallContext) =>
+  /^goal:[^:]+:turn:\d+$/.test(sessionId) ? kernel.require<NyxGoalsService>('goals').fileGuard(sessionId, callId) : undefined
 
 const execFileAsync = promisify(execFile)
 /** How often a plan looks for new mail. */
@@ -88,7 +92,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         path: { type: 'string', required: true },
         content: { type: 'string', required: true },
       },
-      execute: (args, { signal }) => ctx.workspace.run('fs_write', args, signal),
+      execute: (args, context) => ctx.workspace.run('fs_write', args, context.signal, fileGuard(context)),
     }),
     defineTool({
       name: 'fs_edit',
@@ -100,7 +104,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
         newText: { type: 'string', required: true },
         allowMultiple: { type: 'boolean', description: 'True to replace it everywhere in the file.' },
       },
-      execute: (args, { signal }) => ctx.workspace.run('fs_edit', args, signal),
+      execute: (args, context) => ctx.workspace.run('fs_edit', args, context.signal, fileGuard(context)),
     }),
     defineTool({
       name: 'fs_list',

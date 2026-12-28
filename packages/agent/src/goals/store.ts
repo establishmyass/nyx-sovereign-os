@@ -3,6 +3,7 @@
  * @module @nyx-os/agent/goals/store
  */
 
+import { GoalChanges } from './changes.ts'
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { openPrivateDatabase, atOnce } from '@nyx-os/kernel'
@@ -22,6 +23,7 @@ const COLUMNS = {
 export type GoalChange = { -readonly [Key in keyof typeof COLUMNS]?: Goal[Key] }
 
 export class GoalStore {
+  readonly changes: GoalChanges
   private readonly db: DatabaseSync
 
   constructor(path: string) {
@@ -84,6 +86,14 @@ export class GoalStore {
         FROM goal_events WHERE goal_id = OLD.id;
       END;
     `)
+    this.changes = new GoalChanges(this.db)
+  }
+
+  finishTurn(id: string): void {
+    atOnce(this.db, () => {
+      this.note(id, 'ended', '')
+      this.changes.finish(id)
+    })
   }
 
   add(goal: NewGoal & { readonly limitUsd: number, readonly limitTurns: number }, now: number, old?: { readonly id: string, readonly seen: number, readonly change: GoalChange }): Goal {

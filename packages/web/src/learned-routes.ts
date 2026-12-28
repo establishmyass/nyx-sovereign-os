@@ -29,7 +29,12 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     },
   })
   /** The chat stays out when the owner deleted it. A rule for one helper says for whom. */
-  const show = ({ sessionId, scope, ...item }: LearnedRecord): object => ({ ...item, revision: memory().learned.revision(item.id), onlyFor: namesOf(kernel, scope), chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' })
+  const show = ({ sessionId, scope, trialChat: _chat, trialMessageId: _message, ...item }: LearnedRecord): object => {
+    const revision = memory().learned.revision(item.id)
+    const hasAnswer = item.trial === 'review' && memory().learned.trialAnswer(item.id, revision) !== undefined
+    return { ...item, revision, onlyFor: namesOf(kernel, scope), ...(hasAnswer ? { hasAnswer } : {}),
+      chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' }
+  }
   const written = (body: JsonBody): string => {
     const rule = text(body.rule)
     if (rule === '') throw new RequestError('Enter the task for Nyx.')
@@ -64,6 +69,14 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       }, OWNER).record) }
       // Another wording of the same rule keeps the words that taught her.
       return { item: show(memory().learned.change(id, { ...input, from: old.from, quote: old.quote }, OWNER)) }
+    }),
+    post('/api/learned/answer', body => {
+      if (!Number.isSafeInteger(body.revision) || Object.keys(body).some(key => key !== 'revision' && key !== 'id')) throw new RequestError('Review the latest version in Memory.')
+      const proof = memory().learned.trialAnswer(text(body.id), Number(body.revision))
+      if (!proof) throw new RequestError('This answer is gone.', 404)
+      const row = agent().listMessages(proof.chat, 1, proof.message + 1)[0]
+      if (row?.id !== proof.message || row.role !== 'assistant' || row.toolCalls.length || !row.content.trim()) throw new RequestError('This answer is gone.', 404)
+      return { text: row.content.slice(0, 12000).toWellFormed(), truncated: row.content.length > 12000 }
     }),
     post('/api/learned/review', body => {
       const { action } = body

@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/remembered
  */
 
-import { showRule, type MemoryReference, type NyxMemoryService } from '@nyx-os/memory'
+import { privateTo, showRule, type TrialClaim, type MemoryReference, type NyxMemoryService } from '@nyx-os/memory'
 import type { ContextNote } from '../context-notes.ts'
 import type { ContextRow } from '../context.ts'
 import { cutWords } from '../library.ts'
@@ -44,7 +44,10 @@ export class MemoryView {
   private readonly memory: NyxMemoryService | undefined
   private readonly bot: string | undefined
 
-  constructor(memory: NyxMemoryService | undefined, bot?: string) {
+  private readonly trial: TrialClaim | undefined
+
+  constructor(memory: NyxMemoryService | undefined, bot?: string, trial?: TrialClaim) {
+    this.trial = trial
     this.memory = memory
     this.bot = bot
   }
@@ -56,7 +59,10 @@ export class MemoryView {
   }
 
   valid(links: readonly MemoryReference[]): boolean {
-    return links.every(ref => this.read(ref) !== undefined)
+    // A trial's own steps may see each other. No other turn, search or folded summary can reuse them.
+    const allowed = this.trial?.reference
+    return links.every(ref => this.read(ref) !== undefined || (!!allowed && ref.kind === 'rule' && ref.id === allowed.id &&
+      ref.version === allowed.version && ref.scope === allowed.scope && privateTo(this.bot) === ref.scope && !!this.trial?.advice()))
   }
 
   note(note: ContextNote): boolean {

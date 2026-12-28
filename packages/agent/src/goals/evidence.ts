@@ -22,7 +22,7 @@ function namedIn(words: string): string[] {
   return Array.from(local.matchAll(names), match => match[1]!)
 }
 
-function writes(steps: readonly GoalStep[]): string[] {
+export function writes(steps: readonly GoalStep[]): string[] {
   return steps.flatMap(({ ok, input, tool }) => {
     if (!ok || !['fs_write', 'fs_edit'].includes(tool)) return []
     try {
@@ -32,7 +32,7 @@ function writes(steps: readonly GoalStep[]): string[] {
   })
 }
 
-export async function checkFiles(worker: GoalWorker, goal: Goal, report: GoalReport, review: string, steps: readonly GoalStep[]): Promise<GoalReceipt> {
+export async function checkFiles(worker: GoalWorker, goal: Goal, report: GoalReport, review: string, steps: readonly GoalStep[], outputs: ReadonlyMap<string, string | null> = new Map()): Promise<GoalReceipt> {
   const declared = [...goal.files, ...report.files ?? []]
   // The owner can specify an explicit list of deliverables. Review prose may
   // cite other filenames (e.g. a checksum manifest inside a source document).
@@ -41,7 +41,7 @@ export async function checkFiles(worker: GoalWorker, goal: Goal, report: GoalRep
   const names = [goal.wish, goal.doneWhen, ...commentary].flatMap(namedIn)
     .filter(name => !declared.some(file => file.endsWith(` ${name}`)))
   const checked = goal.notes.split('\n').filter(line => /^\s*[-*]\s+\[[xX]\]/.test(line)).flatMap(namedIn)
-  const paths = new Set([...declared, ...names, ...checked, ...writes(steps)].map(p => p.replace(/^\.\//, '')))
+  const paths = new Set([...declared, ...names, ...checked, ...outputs.keys(), ...writes(steps)].map(p => p.replace(/^\.\//, '')))
   const files: GoalFile[] = []
   const missing: string[] = []
   for (const path of paths) {
@@ -52,7 +52,8 @@ export async function checkFiles(worker: GoalWorker, goal: Goal, report: GoalRep
     const safe = !path.includes('\\') && !path.includes(':') && path.split('/').every(part => part !== '' && !part.startsWith('.'))
     const mayRead = !goal.tools || goal.tools.split(',').includes('fs_read')
     const file = safe && mayRead ? await worker.inspect?.(path, goal).catch(() => undefined) : undefined
-    if (file === undefined || file.size <= 0) missing.push(path)
+    const expected = outputs.get(path)
+    if (file === undefined || file.size <= 0 || (expected && file.sha256 !== expected)) missing.push(path)
     else files.push(file)
   }
   return { at: Date.now(), review, files, missing }

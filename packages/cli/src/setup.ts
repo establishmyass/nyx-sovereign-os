@@ -21,6 +21,7 @@ import { AUTONOMY_PRESETS, DEFAULT_POLICY_GROUPS, readOwnChoices } from '@nyx-os
 import { MAIL_SLOT, searchChoices, trySearchKey, type MailWay } from '@nyx-os/slots'
 import { OUTSIDE_SETTING, PLUGIN_PICKS, PluginDesk, SetupRecord, activePair, chooseModels, dayCost, judgeSearch, keyPage, ownersAccounts, readModelChoice, thinksWith, tiersOf, tryAccounts, wordsForTrouble, type CheckResult } from '@nyx-os/web'
 import { readDailyLimit } from './daily-limit.ts'
+import { beginInstallTiming } from './install-timing.ts'
 import { memoryPlaces } from './her-memory.ts'
 import { Questions, SetupStopped, WentBack } from './setup-questions.ts'
 import { GO_BACK, renderBanner, renderStepHeader, renderSummaryBox, style } from './setup-tui.ts'
@@ -47,8 +48,9 @@ function herDomain(settings: SettingsStore, vault: CredentialsVault): string | u
 
 export interface SetupOptions {
   readonly homeDir: string
-  /** Only the first, domain-only Docker deployment. Never used by setup on an existing home. */
+  /** Only the first domain setup on a fresh server. */
   readonly firstInstall?: boolean
+  readonly installClock?: string
   /** Only this part, by its id, such as "model". */
   readonly part?: string
   /** The answer for that part, for a computer where nobody can be asked. Only the domain has one. */
@@ -83,7 +85,7 @@ const APP_PASSWORDS: Readonly<Record<string, readonly string[]>> = {
 }
 
 /** The services that say whether she can be used at all. */
-async function openHome({ homeDir, env = process.env, scryptCost, firstInstall }: Pick<SetupOptions, 'homeDir' | 'env' | 'scryptCost' | 'firstInstall'>) {
+async function openHome({ homeDir, env = process.env, scryptCost, firstInstall, installClock }: Pick<SetupOptions, 'homeDir' | 'env' | 'scryptCost' | 'firstInstall' | 'installClock'>) {
   const state = join(homeDir, 'state')
   const fresh = firstInstall === true && env.NYX_DOMAIN_IN_APP === 'true' &&
     ![state, join(homeDir, 'settings.json'), join(homeDir, '.master.key'), join(homeDir, 'memory')].some(path => existsSync(path))
@@ -95,6 +97,7 @@ async function openHome({ homeDir, env = process.env, scryptCost, firstInstall }
   const abilities = new AbilityRegistry(settings, kernel)
   kernel.provide('abilities', abilities)
   const auth = await kernel.mount(new NyxAuthService({ dbPath: join(state, 'auth.sqlite'), firstInstall: fresh, ...(scryptCost === undefined ? {} : { scryptCost }) }))
+  if (fresh && installClock) beginInstallTiming(homeDir, installClock)
   const llm = await kernel.mount(new NyxLlmService())
   const router = await kernel.mount(new NyxRouterService({ dbPath: join(state, 'router.sqlite'), dailyBudgetUsd: readDailyLimit(settings, vault) }))
   return { state, kernel, vault, settings, auth, llm, router }
