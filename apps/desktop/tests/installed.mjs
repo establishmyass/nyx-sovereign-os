@@ -89,7 +89,7 @@ try {
   }
 
   const connect = await open('connect.html')
-  await until('The first screen', () => connect.run('document.querySelector("#address") !== null'))
+  await until('The first screen', () => connect.run('document.querySelector("form button:enabled") !== null'))
   await connect.picture('1-address')
   await connect.run(`document.querySelector('#address').value = 'localhost:${PORT}'; document.querySelector('button').click()`)
   const signIn = await open('/sign-in')
@@ -150,7 +150,8 @@ try {
   // The app keeps one browser partition. Reconnecting to the same address must start a fresh session.
   await nyx.run('localStorage.setItem("nyx-test-private", "old"); setTimeout(() => nyxDesktop.disconnect(), 50); true')
   const disconnected = await open('connect.html')
-  await until('The server is forgotten', () => disconnected.run('nyxDesktop.settings().then(s => s.server === "")'))
+  await until('The connection form is ready', () => disconnected.run('document.querySelector("form button:enabled") !== null'))
+  if ((await disconnected.run('nyxDesktop.settings()')).server !== '') throw new Error('The previous server was not forgotten.')
   await disconnected.run(`document.querySelector('#address').value = 'localhost:${PORT}'; document.querySelector('button').click()`)
   const again = await open('/sign-in')
   await until('The login and local data are gone', () => again.run('document.querySelector("#code") !== null && localStorage.getItem("nyx-test-private") === null'))

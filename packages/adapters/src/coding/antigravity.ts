@@ -20,7 +20,8 @@ esac
 cache="$HOME/.cache/nyx/agy-${VERSION}"
 mkdir -p "$cache"
 archive="$cache/cli.tar.gz"
-verify() { printf '%s  %s\\n' "$hash" "$1" | sha256sum --check --status; }
+# Keep ACP stdout clean even on Linux implementations that print failed checks with --status.
+verify() { printf '%s  %s\\n' "$hash" "$1" | sha256sum --check --status >/dev/null; }
 if ! verify "$archive" 2>/dev/null; then
   tmp=$(mktemp "$cache/download.XXXXXXXX")
   trap 'rm -f "$tmp"' EXIT

@@ -90,7 +90,8 @@ async function talk(command, steps, seconds = 60) {
       // Do not echo even a partial transcript. It may contain first-owner credentials.
       const stages = ['SERVER SETUP', 'Installing git', 'Build containers', 'Connect your domain', 'Launch', 'Connect']
       const reached = stages.filter(stage => screenNow().includes(stage))
-      throw new Error(`Installer exited with ${ended} before "${words}". Observed stages: ${reached.join(', ') || 'none'}.`)
+      const known = screenNow().match(/unknown mount option|invalid argument|permission denied|operation not permitted|no space left on device|read-only file system|no such file or directory|not found|cannot allocate memory|address already in use|no route to host|connection refused|health check failed|timed out|failed to start|invalid network|network is unreachable|no space left|cgroup (?:mountpoint|controller)|EACCES|ENOSPC|EROFS|EPERM|EINVAL|ENOENT|ERR_MODULE_NOT_FOUND|EADDRINUSE|exit status \d{1,3}/gi) ?? []
+      throw new Error(`Installer exited with ${ended} before "${words}". Observed stages: ${reached.join(', ') || 'none'}. Diagnostics: ${[...new Set(known)].join(', ') || 'none'}.`)
     }
     read = found.at + words.length
     // People don't type before they have read the question.
@@ -256,6 +257,8 @@ try {
   if (kind !== 'older') {
     check(shownAtTheEnd.includes('SERVER SETUP') && shownAtTheEnd.includes('Rootless Podman') &&
       ['Review', 'Runtime', 'Domain', 'Launch', 'Connect'].every(label => shownAtTheEnd.includes(label)), 'the SSH terminal shows the guided install')
+    check(run('engine exec sovereign-agent stat -c "%u:%g:%a" /run/nyx-claim').trim() === '10001:10001:700',
+      'only the unprivileged runtime user owns the ephemeral sign-in directory')
     const mapped = run(`pid="$(engine inspect -f '{{.State.Pid}}' sovereign-agent)"
       awk '/^Uid:/ { print $2 }' "/proc/$pid/status"
       awk -F: '$1 == "nyx-podman" { print $2 + 10000 }' /etc/subuid
