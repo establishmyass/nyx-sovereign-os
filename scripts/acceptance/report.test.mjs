@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { score } from './report.mjs'
 import { cases } from './cases.mjs'
+import * as operations from './operations.mjs'
 import fields from './fields.json' with {type:'json'}
 import { readFields } from '../../packages/agent/dist/index.js'
 
@@ -12,6 +13,18 @@ const rows = tasks.map(task=>({task,kind:'workflow',status:'done',passed:true,ro
 test('public extraction specifications contain field types only',()=>{
   assert.equal(cases.length,40)
   for (const item of cases) assert.deepEqual(readFields(JSON.stringify(item.expected),fields[item.name]),item.expected)
+})
+test('an operations run needs the exact independent manifest, schema and corpus digest',()=>{
+  const fresh = operations.cases
+  assert.equal(fresh.length,40)
+  assert.equal(fresh.filter(t=>t.kind==='routine').length,20)
+  for (const item of fresh) assert.deepEqual(readFields(JSON.stringify(item.expected),operations.fields[item.name]),item.expected)
+  const bundle = { ...header, corpus:operations.id, structured:true, tasks:fresh.filter(t=>t.kind==='multi').map(t=>t.name) }
+  const actual = rows.map((row,i)=>({...row,task:bundle.tasks[i]}))
+  assert.equal(score([bundle,...actual]).gatesMet,true)
+  assert.throws(()=>score([{...bundle,corpus:operations.id+'a'},...actual]))
+  assert.throws(()=>score([{...bundle,corpus:'release'},...actual]))
+  assert.throws(()=>score([bundle,...rows]))
 })
 test('only a complete fixed suite qualifies. Reject duplicates, unaccounted calls and unverifiable output',()=>{
   assert.equal(score([header,...rows]).gatesMet,true)

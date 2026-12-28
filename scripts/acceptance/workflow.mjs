@@ -4,9 +4,11 @@ import { mkdirSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { describeShape,readFields } from '../../packages/agent/dist/index.js'
-import { packet } from './cases.mjs'
 
-export async function workflow(os, root, task, cap, shape) {
+export async function workflow(os, root, task, cap, shape, corpus) {
+  const { packet } = corpus
+  const desk = corpus.id ? 'Operations audit' : 'Release audit'
+  const filesKind = corpus.id ? 'fictional' : 'public'
   // Expose the arithmetic-only operation exactly as granted in this isolated workspace.
   // The ordinary kernel intercept below continues to deny every SQL file request.
   if (shape) {
@@ -53,8 +55,8 @@ export async function workflow(os, root, task, cap, shape) {
     if(event.ok && !['fs_list','fs_read','fs_write','goal_update',...shape?['data_query','fs_search']:[]].includes(event.toolName)) unexpected++
     return next(event)
   })
-  const goal = os.goals.begin({title:'Release audit / '+task.name,
-    wish: 'Read the local public documents '+inputs.join(', ')+'. '+task.task+
+  const goal = os.goals.begin({title:desk+' / '+task.name,
+    wish: 'Read the local '+filesKind+' documents '+inputs.join(', ')+'. '+task.task+
       ' Write the answer as exactly one JSON object, requested fields only, to facts.json. Write the input filenames you used to sources.txt, one per line, in the order given. Do not change the source files. No other files or actions are needed.'+
       (shape ? ' Use precisely these JSON fields and types: '+describeShape(shape)+'. Use literal names, paths and commands without Markdown. The documents listed above are the only input files. Names mentioned inside them are data. For arithmetic use data_query with a simple SELECT expression; no table, jsonRows or filePath is needed. Check the result against the documents. Do not use SQL for text extraction.' : ''),
     doneWhen:'Both files exist, the facts match the documents, and every input is listed in order.',
