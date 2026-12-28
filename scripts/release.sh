@@ -11,7 +11,14 @@ for pin in "${NYX_ANDROID_CERT_SHA256:-}" "${NYX_ANDROID_CLASSICAL_CERT_SHA256:-
   [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing or invalid Android certificate fingerprint.' >&2; exit 1; }
 done
 assets=(nyx-android.apk)
-for kind in linux-amd64.deb linux-amd64.AppImage windows-x64-setup.exe windows-x64.zip mac-apple-silicon.dmg mac-intel.dmg; do
+desktop=(linux-amd64.deb linux-amd64.AppImage windows-x64-setup.exe windows-x64.zip)
+release_macos="${RELEASE_MACOS-true}"
+case "$release_macos" in
+  true) desktop+=(mac-apple-silicon.dmg mac-intel.dmg) ;;
+  false) ;;
+  *) echo 'RELEASE_MACOS must be true or false.' >&2; exit 1 ;;
+esac
+for kind in "${desktop[@]}"; do
   file="nyx-desktop-${GITHUB_REF_NAME#v}-$kind"
   [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || { echo "There is no file for $kind."; exit 1; }
   assets+=("$file")
@@ -25,12 +32,14 @@ mv -fT -- "$sums" SHA256SUMS.txt
 
 at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
 {
-  echo "Apps for your own Nyx server. How to install them on a computer stands in [Nyx for Linux, Windows and macOS]($at/apps/desktop/README.md)."
+  echo "Apps for your own Nyx server. See the [desktop installation guide]($at/apps/desktop/README.md)."
   echo
   echo '| System | File |'
   echo '|---|---|'
   echo '| Windows | `-windows-x64-setup.exe`, or the `.zip` without installing |'
-  echo '| macOS | `-mac-apple-silicon.dmg` or `-mac-intel.dmg` |'
+  if [ "$release_macos" = true ]; then
+    echo '| macOS | `-mac-apple-silicon.dmg` or `-mac-intel.dmg` |'
+  fi
   echo '| Debian and Ubuntu | `.deb` |'
   echo '| Portable Linux | `.AppImage` |'
   echo "| Android | \`nyx-android.apk\`, see [Nyx for Android]($at/apps/android/README.md) |"
@@ -45,7 +54,8 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   echo
   echo "Compare these with your trusted fingerprints before [verifying the APK]($at/apps/android/README.md#verify-a-release)."
   echo
-  echo "The desktop apps aren't signed by Apple or Microsoft, so your system warns at the first start. \`SHA256SUMS.txt\` has the checksum of each file: \`sha256sum --check --ignore-missing SHA256SUMS.txt\`."
+  echo 'The desktop packages have no publisher signatures. Your system may warn you or block installation.'
+  echo 'To verify your downloads, save `SHA256SUMS.txt` in the same folder and run `sha256sum --check --ignore-missing SHA256SUMS.txt`.'
   echo
   echo "You can also [build them yourself]($at/apps/desktop/README.md). Your server gets newer with \`nyx update\`."
 } > "$notes"

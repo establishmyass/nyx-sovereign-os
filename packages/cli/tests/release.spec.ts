@@ -24,10 +24,10 @@ while [ $# -gt 0 ]; do [ "$1" != --notes-file ] || cp "$2" '${at('notes')}'; shi
 })
 afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
 
-const release = (pqc = 'c'.repeat(64)): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
+const release = ({ macos, pqc = 'c'.repeat(64) }: { macos?: string, pqc?: string } = {}): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
   encoding: 'utf8',
   env: {
-    ...process.env, NYX_ANDROID_CERT_SHA256: 'a'.repeat(64), NYX_ANDROID_CLASSICAL_CERT_SHA256: 'b'.repeat(64), NYX_ANDROID_PQC_CERT_SHA256: pqc,
+    ...process.env, RELEASE_MACOS: macos, NYX_ANDROID_CERT_SHA256: 'a'.repeat(64), NYX_ANDROID_CLASSICAL_CERT_SHA256: 'b'.repeat(64), NYX_ANDROID_PQC_CERT_SHA256: pqc,
     PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.1.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx',
   },
 })
@@ -44,10 +44,45 @@ describe('a release', () => {
     expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')).toHaveLength(DESKTOP.length + 1)
     const notes = readFileSync(at('notes'), 'utf8')
     expect(notes).toContain('`.AppImage`')
+    expect(notes).toContain('| macOS | `-mac-apple-silicon.dmg` or `-mac-intel.dmg` |')
+    expect(notes).toContain('no publisher signatures')
     expect(notes).toContain(`NYX_ANDROID_CERT_SHA256=${'a'.repeat(64)}`)
     expect(notes).toContain(`NYX_ANDROID_CLASSICAL_CERT_SHA256=${'b'.repeat(64)}`)
     expect(notes).toContain(`NYX_ANDROID_PQC_CERT_SHA256=${'c'.repeat(64)}`)
     expect(notes).toContain('https://github.com/someone/nyx/blob/v4.1.0/apps/desktop/README.md')
+  })
+
+  it('omits macOS from the upload, checksums and notes only when explicitly disabled', () => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    expect(release({ macos: 'true' }).status).toBe(0)
+    expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8')).toContain('.dmg')
+    const names = ['nyx-android.apk', ...DESKTOP.filter(name => !name.endsWith('.dmg'))].sort()
+    // Reuse the previous output, including both DMGs and the old manifest.
+    expect(release({ macos: 'false' }).status).toBe(0)
+    const asked = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
+    expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', ...names].sort())
+    const sums = readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')
+    expect(sums.map(line => line.slice(66)).sort()).toEqual(names)
+    execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
+    const notes = readFileSync(at('notes'), 'utf8')
+    expect(notes).not.toMatch(/macOS|\.dmg|Apple/)
+    expect(notes).toContain('no publisher signatures')
+    for (const name of DESKTOP.filter(name => name.endsWith('.dmg'))) rmSync(at(`files/${name}`))
+    expect(release({ macos: 'false' }).status).toBe(0)
+    expect(release({ macos: 'true' }).status).toBe(1)
+  })
+
+  it.each(['', 'flase', 'TRUE', '0'])('rejects invalid RELEASE_MACOS=%j before publication', macos => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    expect(release({ macos }).status).toBe(1)
+    expect(existsSync(at('asked'))).toBe(false)
+  })
+
+  it.each(['nyx-android.apk', ...DESKTOP.filter(name => !name.endsWith('.dmg'))])('still requires %s without macOS', name => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    rmSync(at(`files/${name}`))
+    expect(release({ macos: 'false' }).status).toBe(1)
+    expect(existsSync(at('asked'))).toBe(false)
   })
 
   it('can run twice without including stale files or hashing the manifest itself', () => {
@@ -65,7 +100,7 @@ describe('a release', () => {
 
   it('stops before publication if a certificate fingerprint is missing', () => {
     writeFileSync(at('files/nyx-android.apk'), 'apk')
-    expect(release('').status).toBe(1)
+    expect(release({ pqc: '' }).status).toBe(1)
     expect(existsSync(at('asked'))).toBe(false)
   })
 
