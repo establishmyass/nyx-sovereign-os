@@ -30,7 +30,7 @@ function validUsage(gemini, data) {
   return count(writes) && writes<=input && reads.every(n=>n===undefined || (count(n) && n+writes<=input))
 }
 
-function observer(config, record) {
+function observer(config, record, onUsage) {
   const gemini = config.protocol==='gemini'
   const decoder = new TextDecoder()
   let tail = ''
@@ -51,7 +51,19 @@ function observer(config, record) {
     const reason = gemini ? event.candidates?.[0]?.finishReason ?? event.promptFeedback?.blockReason : event.choices?.[0]?.finish_reason
     if (typeof reason==='string' && reason.length) record.finish=true
     const usage = gemini ? event.usageMetadata : event.usage
-    if (usage!=null && record.usage!=='invalid') record.usage=validUsage(gemini,usage) ? 'valid' : 'invalid'
+    if (usage!=null && record.usage!=='invalid') {
+      record.usage=validUsage(gemini,usage) ? 'valid' : 'invalid'
+      // Optional reconciliation for the bounded two-model experiment. Only numbers
+      // cross this boundary. Never pass a provider event or a free-form usage object.
+      if (onUsage && record.usage==='valid') {
+        const prompt = gemini ? usage.promptTokenCount : usage.prompt_tokens
+        const cached = gemini ? usage.cachedContentTokenCount ?? 0 :
+          usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0
+        const written = gemini ? 0 : usage.prompt_tokens_details?.cache_write_tokens ?? 0
+        const output = gemini ? (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0) : usage.completion_tokens
+        onUsage({inputTokens:prompt-cached-written,cacheReadTokens:cached,cacheWriteTokens:written,outputTokens:output})
+      }
+    }
   }
   return (chunk, eof) => {
     const lines = decoder.decode(chunk,{stream:!eof}).split('\n')
@@ -72,7 +84,7 @@ function observer(config, record) {
 
 // Pull only on demand. An upstream reset, local cancellation and a clean EOF have
 // different meanings. Never let data following the driver's first [DONE] repair a receipt.
-export async function observeResponse(config, record, send, signal) {
+export async function observeResponse(config, record, send, signal, onUsage) {
   let response
   try { response=await send() } catch (error) {
     record.end=signal?.aborted ? 'aborted' : 'fetch-error'
@@ -90,7 +102,7 @@ export async function observeResponse(config, record, send, signal) {
     })
   }
   const reader=response.body.getReader()
-  const observe=observer(config,record)
+  const observe=observer(config,record,onUsage)
   return new Response(new ReadableStream({
     async pull(controller) {
       let next

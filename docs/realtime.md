@@ -65,4 +65,24 @@ Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests
 
 After building the server, run `node scripts/check-screens/check.mjs chromium /tmp/nyx-voice 31-dictation,33-voice,34-realtime,79-voice-task` for browser coverage. It uses a local speech server, generated sound and screen patterns, native browser SDP and a simulated data channel. This verifies the interface and signaling on systems without working ICE. It does not certify provider connectivity, speech quality or hardware support.
 
-For a real local WebRTC connection on Linux, install the desktop dependencies and run `xvfb-run -a apps/desktop/node_modules/electron/dist/electron apps/desktop/tests/realtime.mjs`. The isolated desktop test uses a pair of native peers on loopback, verifies nonzero received audio energy on both ends, sends a JPEG over SCTP and checks that peer loss, offline status and a stopped Nyx server each end capture. It uses generated tones and images without an external model or STUN service.
+### Native WebRTC on Linux
+
+After building the server, install the desktop dependencies, Xvfb, xauth and D-Bus. With Electron's sandbox available, run these checks from the repository root. Linux desktop CI runs the same three tests using the matching sandbox from the installed package.
+
+```sh
+run_nyx_webrtc() {
+  xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- \
+    apps/desktop/node_modules/electron/dist/electron "$@"
+}
+run_nyx_webrtc apps/desktop/tests/realtime.mjs
+run_nyx_webrtc apps/desktop/tests/realtime-devices.mjs
+run_nyx_webrtc apps/desktop/tests/realtime.mjs --share-limit
+```
+
+- **Call lifecycle.** The peers exchange audio in both directions and an approved JPEG over SCTP. Peer loss, offline status, a stalled access check, device removal and server shutdown must each stop capture. Restoring access must leave capture off.
+- **Two active calls.** Independent browser sessions sign in to one disposable account. One session removes the other. The test checks that only the removed session loses access, the remaining call keeps exchanging audio and sharing images, and signing in again requires a fresh call. Disabling the service then ends both calls.
+- **One-minute sharing limit.** The receiving peer checks the marker and size of all 15 JPEGs, then waits another sharing interval to catch extra images. The test also checks reply interruption, mute and unmute, and that only audio travels over RTP.
+
+To check the full 15-minute call limit manually, run `run_nyx_webrtc apps/desktop/tests/realtime.mjs --call-limit` in the same shell. It repeats the sharing checks, samples two-way audio and waits for automatic hangup in real time. CI skips this longer run.
+
+All of these tests use native WebRTC over loopback, a local signaling service, generated tones and a synthetic canvas on a virtual display. They use no external model, STUN or TURN service. They do not measure physical device support, speech quality or connectivity across public networks.

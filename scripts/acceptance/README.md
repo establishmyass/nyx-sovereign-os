@@ -92,3 +92,19 @@ The default structured Flash workflow uses three workers with a third of the bud
 - Time a fresh public VPS from the installation command through the first real answer, including domain, image and enrollment steps. Require at most ten minutes. The prebuilt loopback drill cannot close this gate.
 
 Saved task requests, production credentials, real purchases and messages to third parties are outside this suite.
+
+## Paired routing research
+
+Build once with `pnpm build`. Use a new output file for each study. With no `--live` flag this runs the Nyx agent and router with scripted provider streams. Only the second command spends money.
+
+```sh
+node scripts/acceptance/routing-pair.mjs --out=example-scripted.jsonl
+node --use-env-proxy scripts/acceptance/routing-pair.mjs --live --out=example-live.jsonl
+node scripts/acceptance/routing-pair.mjs --score=example-live.jsonl
+```
+
+The study reuses two known misses from the public release packet. Both final decision makers receive the same inline extracts, question and field types. This differs from the full acceptance trial where the model has to fetch the sources. The first case starts with Flash Max and the second starts with the paired route. Each arm has a fresh Nyx home. Flash alone has no actions. In the paired arm Neon xhigh delegates once to Flash Max, then checks its work. The worker sees what the coordinator supplies and has no tools. Both arms have a plain JSON output requirement. Model endpoints and estimates are listed in [the coordinator guide](../try-day/orchestrator/README.md).
+
+At most eight calls share one $0.50 local reservation ceiling. Never retry an incomplete attempt or combine rows from separate studies. A local refusal before dispatch has zero network calls. A dispatch with missing evidence retains its estimated reservation. An incomplete handoff halts the study. The operator should review the per-arm pass counts even when the command exits successfully. Completion means the observations are available for comparison.
+
+The journal contains digests of the inputs and grading key, mismatched field names, durations, usage and transport evidence. The grader compares the entire object before discarding the response. Replay verifies the recorded grades and their consistency with the protocol. It cannot independently grade a discarded answer or authenticate a contributor's logs. These selected cases are diagnostic only. Keep their results separate from the original failures and the acceptance suite.
