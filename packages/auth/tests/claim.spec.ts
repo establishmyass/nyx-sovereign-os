@@ -29,7 +29,7 @@ describe('claiming one new installation', () => {
     kernel.provide('http', http)
     kernel.provide('vault', new CredentialsVault({ homeDir, env: {} }))
     const options = { dbPath, claimDirectory, publicOrigin: () => origin, now: () => now, scryptCost: 1024 }
-    auth = await kernel.mount(new NyxAuthService({ ...options, firstInstall }))
+    auth = await kernel.mount(new NyxAuthService({ ...options, firstInstall, releaseFile: join(root, '.release'), releaseVersion: '5.0.0' }))
     terminal = new NyxAuthService(options)
     terminal.start(new NyxKernel())
     http.register({ kind: 'exact', path: '/', method: 'GET', auth: 'required', handler: (_req, res) => writeJson(res, 200, { signedIn: true }) })
@@ -183,6 +183,50 @@ describe('claiming one new installation', () => {
     for (let i = 0; i < 10; i += 1) expect((await start('invalid', from('2001:db8::1'))).status).toBe(403)
     expect((await start(token, from('2001:0db8:0:0::2'))).status).toBe(429)
     expect((await start(token, from('2001:db8:0:1::1'))).status).toBe(200)
+  })
+
+  it('serves the QR destination with the exact testing tag and the 5.0.0 client filenames', async () => {
+    const token = mint()
+    const repo = 'https://github.com/establishmyass/nyx-sovereign-os/releases'
+    const apk = 'nyx-android.apk'
+    const appImage = 'nyx-desktop-5.0.0-linux-amd64.AppImage'
+    const a = 'a'.repeat(64), b = 'b'.repeat(64)
+    for (const tag of ['5.0-dev-testing', 'v5.0.0']) {
+      writeFileSync(join(root, '.release'), `${tag}\n${a}  ${apk}\n${b}  ${appImage}\n`)
+      for (const [agent, platform, file, sum] of [
+        ['Linux Android', 'Android', apk, a], ['Linux', 'Linux', appImage, b],
+      ] as const) {
+        const page = await call('/download', undefined, { 'user-agent': agent })
+        expect(page).toMatchObject({ status: 200, cookie: '', cache: 'no-store' })
+        expect(page.text).not.toContain(token)
+        const primary = page.text.split('<details>')[0]!
+        expect(primary).toContain(`<h2>${platform} · ${tag}</h2>`)
+        expect(primary).toContain(`data-checksum="${sum}"`)
+        expect(primary).toContain(`href="${repo}/download/${tag}/${file}"`)
+        expect(primary).toContain(`SHA-256 ${sum}`)
+        expect(page.text).toContain(`href="${repo}/download/${tag}/SHA256SUMS.txt"`)
+        expect(page.text).toContain(`href="${repo}/tag/${tag}"`)
+      }
+    }
+  })
+
+  it('rejects near-match testing tags, mismatched versions and ambiguous testing downloads', () => {
+    const file = join(root, '.release')
+    const sum = 'a'.repeat(64)
+    const apk = `${sum}  nyx-android.apk\n`
+    const tag = '5.0-dev-testing'
+    for (const wrong of ['v' + tag, '5.0.0-dev-testing', tag + '-2', tag + '/../v5.0.0', tag + '"><script>']) {
+      writeFileSync(file, wrong + '\n' + apk)
+      expect(downloadPage('Android', file, '5.0.0').html).not.toMatch(/\/releases\/(download|tag)\//)
+    }
+    writeFileSync(file, tag + '\n' + apk)
+    expect(downloadPage('Android', file, '5.0.1').html).not.toContain('/releases/download/')
+    expect(downloadPage('Android', file, tag).html).not.toContain('/releases/download/')
+    for (const invalid of [apk + apk, 'abc  nyx-android.apk', `${sum}  nyx-desktop-5.0.1-linux-amd64.AppImage`,
+      `${sum}  nyx-desktop-${tag}-linux-amd64.AppImage`, `${sum}  nyx-desktop-5.0.0-linux-amd64.AppImage.exe`]) {
+      writeFileSync(file, tag + '\n' + invalid)
+      expect(downloadPage('Linux', file, '5.0.0').html).not.toContain('/releases/download/')
+    }
   })
 
   it('lists only official filenames with their release digest and offers the web app on missing platforms', () => {

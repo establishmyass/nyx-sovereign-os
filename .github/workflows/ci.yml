@@ -307,12 +307,11 @@ jobs:
   desktop:
     uses: ./.github/workflows/desktop.yml
 
-  # A single main push that changes only release orchestration has no new Mac code.
-  # Check all PRs, code changes, multi-commit pushes and unknown bases as usual.
+  # This preview ships Android, Linux and Windows. Keep normal Mac checks on PRs and stable builds.
   mac-scope:
     runs-on: ubuntu-latest
     outputs:
-      release_only: ${{ steps.changes.outputs.release_only }}
+      skip_mac: ${{ steps.changes.outputs.skip_mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -324,14 +323,16 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ "$(git rev-parse --verify HEAD^ 2>/dev/null)" == "$BEFORE" ]] &&
+          if [[ -f deploy/vps/RELEASE_TAG && "$(<deploy/vps/RELEASE_TAG)" == 5.0-dev-testing ]]; then
+            echo 'skip_mac=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$(git rev-parse --verify HEAD^ 2>/dev/null)" == "$BEFORE" ]] &&
              git diff --quiet "$BEFORE" HEAD -- . ':(exclude).github/workflows/ci.yml' \
                ':(exclude).github/workflows/release.yml' ':(exclude)scripts/release.sh' \
                ':(exclude)packages/cli/tests/release.spec.ts'; then
-            echo 'release_only=true' >> "$GITHUB_OUTPUT"
+            echo 'skip_mac=true' >> "$GITHUB_OUTPUT"
           fi
 
   mac:
     needs: mac-scope
-    if: needs.mac-scope.outputs.release_only != 'true'
+    if: needs.mac-scope.outputs.skip_mac != 'true'
     uses: ./.github/workflows/mac.yml

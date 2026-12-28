@@ -35,6 +35,10 @@ jobs:
           set -euo pipefail
           tag="v$(node -p "require('./package.json').version")"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [ -f deploy/vps/RELEASE_TAG ]; then
+            [ "$tag" = v5.0.0 ] && [ "$(<deploy/vps/RELEASE_TAG)" = 5.0-dev-testing ] || exit 1
+            tag=5.0-dev-testing
+          fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ] || exit 1
           scripts/check-android-release.sh
           [ "$(git rev-parse origin/main)" = "$GITHUB_SHA" ] || { echo '::error::Use the current commit on main.'; exit 1; }
@@ -188,4 +192,9 @@ jobs:
           (cd files && { cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt; }) | LC_ALL=C sort | diff -u - "$RUNNER_TEMP/remote-sums"
           [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" ]
           [ "$(git ls-remote origin "refs/tags/$TAG" | cut -f1)" = "$GITHUB_SHA" ]
-          gh api -X PATCH "$releases/$draft" -F draft=false | jq -e '.draft == false'
+          publish=(-F draft=false)
+          if [ "$TAG" = 5.0-dev-testing ]; then
+            publish+=(-F prerelease=true -f make_latest=false)
+          fi
+          gh api -X PATCH "$releases/$draft" "${publish[@]}" |
+            jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag and .prerelease == ($tag == "5.0-dev-testing")'

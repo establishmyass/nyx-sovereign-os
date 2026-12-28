@@ -73,11 +73,44 @@ describe('a release', () => {
     }
   })
 
+  it('keeps the signed testing channel distinct from the stable tag all the way to the QR download', () => {
+    const tag = '5.0-dev-testing'
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    for (const old of DESKTOP) writeFileSync(at('files/' + old.replace('4.2.0', '5.0.0')), 'client')
+    expect(release({ tag, macos: 'false' }).status).toBe(0)
+    const args = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
+    expect(args.slice(0, 3)).toEqual(['release', 'create', tag])
+    expect(args).toContain('--prerelease')
+    expect(args).not.toContain('--latest')
+    expect(readFileSync(at('notes'), 'utf8')).toContain('/5.0-dev-testing/install.sh | NYX_BRANCH=5.0-dev-testing bash')
+    const installer = readFileSync(join(import.meta.dirname, '../../../install.sh'), 'utf8')
+    const block = installer.slice(installer.indexOf('  local release='), installer.indexOf("  nyx_say '  Building images"))
+    mkdirSync(at('deploy/vps'), { recursive: true })
+    writeFileSync(at('package.json'), JSON.stringify({ version: '5.0.0', private: true }, null, 2))
+    writeFileSync(at('deploy/vps/RELEASE_TAG'), tag + '\n')
+    const run = () => execFileSync('bash', ['-ec', [
+      'NYX_REPO=https://github.com/establishmyass/nyx-sovereign-os.git',
+      'NYX_DIR=$PWD',
+      'curl() { echo "$@" > request; cat files/SHA256SUMS.txt; }',
+      'manifest() {', block, '}', 'manifest',
+    ].join('\n')], { cwd: folder })
+    run()
+    expect(readFileSync(at('request'), 'utf8')).toContain('/releases/download/5.0-dev-testing/SHA256SUMS.txt')
+    for (const [platform, file] of [['Android', 'nyx-android.apk'], ['Linux', 'nyx-desktop-5.0.0-linux-amd64.AppImage']] as const) {
+      expect(downloadPage(platform, at('deploy/vps/.release'), '5.0.0').html).toContain('/releases/download/' + tag + '/' + file + '"')
+    }
+    writeFileSync(at('deploy/vps/RELEASE_TAG'), '../unexpected')
+    run()
+    expect(readFileSync(at('request'), 'utf8')).toContain('/releases/download/v5.0.0/SHA256SUMS.txt')
+    expect(release({ tag: 'v5.0.0-dev-testing', macos: 'false' }).status).toBe(1)
+  })
+
   it('lists all required clients and their checksums', () => {
     writeFileSync(at('files/nyx-android.apk'), 'apk')
     expect(release().status).toBe(0)
     const asked = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
     expect(asked).toContain('--draft')
+    expect(asked).not.toContain('--prerelease')
     expect(asked.slice(0, 3)).toEqual(['release', 'create', 'v4.2.0'])
     expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', 'nyx-android.apk', ...DESKTOP].sort())
     execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
