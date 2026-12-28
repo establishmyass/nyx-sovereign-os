@@ -3,7 +3,7 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { renderPage, type AuthPage } from './pages.ts'
 
 const REPO = 'https://github.com/establishmyass/nyx-sovereign-os/releases'
-const VERSION = /^v\d+\.\d+\.\d+$/
+const STABLE_TAG = /^v\d+\.\d+\.\d+$/
 const FILE = /^([a-f0-9]{64})  (nyx-android\.apk|nyx-desktop-\d+\.\d+\.\d+-(windows-x64-setup\.exe|windows-x64\.zip|linux-amd64\.(?:deb|AppImage)|mac-(?:intel|apple-silicon)\.dmg))$/
 type Platform = 'Android' | 'Windows' | 'Linux' | 'macOS' | 'iOS' | 'Web'
 
@@ -27,14 +27,16 @@ function listing(file?: string): string[] {
 
 export function downloadPage(agent: string, file?: string, expectedVersion?: string): AuthPage {
   const here = platform(agent)
-  const [version = '', ...lines] = listing(file)
+  const [tag = '', ...lines] = listing(file)
+  // The testing release has one exact GitHub tag. Its server and desktop binaries use 5.0.0.
+  const version = tag === '5.0-dev-testing' ? '5.0.0' : STABLE_TAG.test(tag) ? tag.slice(1) : undefined
   const groups = new Map<Platform, string[]>()
   const seen = new Set<string>()
-  if (VERSION.test(version) && (expectedVersion === undefined || version === `v${expectedVersion}`)) for (const line of lines) {
+  if (version !== undefined && (expectedVersion === undefined || version === expectedVersion)) for (const line of lines) {
     const match = FILE.exec(line)
     if (!match) continue
     const [, sha, name = '', suffix = ''] = match
-    if (suffix !== '' && !name.startsWith(`nyx-desktop-${version.slice(1)}-`)) continue
+    if (suffix !== '' && !name.startsWith(`nyx-desktop-${version}-`)) continue
     // Ambiguous checksum lists must never present a download as verified.
     if (seen.has(name)) {
       groups.clear()
@@ -42,12 +44,12 @@ export function downloadPage(agent: string, file?: string, expectedVersion?: str
     }
     seen.add(name)
     const target = suffix === '' ? 'Android' : suffix.startsWith('windows') ? 'Windows' : suffix.startsWith('linux') ? 'Linux' : 'macOS'
-    const link = `<div data-checksum="${sha}"><a rel="noreferrer noopener" href="${REPO}/download/${version}/${name}">${name}</a><code>SHA-256 ${sha}</code>
+    const link = `<div data-checksum="${sha}"><a rel="noreferrer noopener" href="${REPO}/download/${tag}/${name}">${name}</a><code>SHA-256 ${sha}</code>
 <button type="button" hidden>Check a downloaded file</button><input type="file" hidden>
 <p class="hint">Checks SHA-256 on this device. The file stays here.</p><p role="status"></p></div>`
     groups.set(target, [...groups.get(target) ?? [], link])
   }
-  const section = (target: Platform, files: string[]) => `<section class="files"><h2>${target} · ${version}</h2>
+  const section = (target: Platform, files: string[]) => `<section class="files"><h2>${target} · ${tag}</h2>
 <p>${target === 'Android' ? 'Check the APK before installing. Android verifies the app signature during installation.' : 'Desktop packages have no publisher signature. Check the SHA-256 before installing.'}</p>
 ${files.join('')}</section>`
   const own = groups.get(here)
@@ -60,8 +62,8 @@ ${files.join('')}</section>`
 <p class="center files"><a href="/">Open in the browser</a></p>
 ${here === 'iOS' ? '<p>On iPhone, open Nyx in Safari, tap Share and choose Add to Home Screen.</p>' : own ? section(here, own) : '<p>No release package is listed here for this platform. Use the web app.</p>'}
 ${others ? `<details><summary>Other platforms</summary>${others}</details>` : ''}
-${groups.size ? `<p><a href="${REPO}/download/${version}/SHA256SUMS.txt" target="_blank" rel="noreferrer noopener">SHA256SUMS.txt</a></p>` : ''}
-<p><a href="${REPO}${groups.size ? '/tag/' + version : ''}" target="_blank" rel="noreferrer noopener">Official release on GitHub</a></p>`, `
+${groups.size ? `<p><a href="${REPO}/download/${tag}/SHA256SUMS.txt" target="_blank" rel="noreferrer noopener">SHA256SUMS.txt</a></p>` : ''}
+<p><a href="${REPO}${groups.size ? '/tag/' + tag : ''}" target="_blank" rel="noreferrer noopener">Official release on GitHub</a></p>`, `
 $('server').textContent=location.origin;
 // Compare only with the digest next to the selected asset. No upload, telemetry or storage.
 for (const row of document.querySelectorAll('[data-checksum]')) {

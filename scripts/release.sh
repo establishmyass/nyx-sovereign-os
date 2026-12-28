@@ -5,7 +5,14 @@
 set -euo pipefail
 
 # Exactly the assets for the requested version, even if a previous build left files here.
-[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag.'; exit 1; }
+channel=()
+if [[ "$GITHUB_REF_NAME" == 5.0-dev-testing ]]; then
+  version=5.0.0
+  channel+=(--prerelease)
+else
+  [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag.'; exit 1; }
+  version=${GITHUB_REF_NAME#v}
+fi
 for pin in "${NYX_ANDROID_CERT_SHA256:-}" "${NYX_ANDROID_CLASSICAL_CERT_SHA256:-}" "${NYX_ANDROID_PQC_CERT_SHA256:-}"; do
   [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing or invalid Android certificate fingerprint.' >&2; exit 1; }
 done
@@ -32,7 +39,7 @@ case "$release_macos" in
   *) echo 'RELEASE_MACOS must be true or false.' >&2; exit 1 ;;
 esac
 for kind in "${desktop[@]}"; do
-  file="nyx-desktop-${GITHUB_REF_NAME#v}-$kind"
+  file="nyx-desktop-$version-$kind"
   [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || { echo "There is no file for $kind."; exit 1; }
   assets+=("$file")
 done
@@ -45,9 +52,19 @@ mv -fT -- "$sums" SHA256SUMS.txt
 
 at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
 {
+  if [[ "$GITHUB_REF_NAME" == 5.0-dev-testing ]]; then
+    echo 'Development preview. Keep a separate encrypted backup and recovery key before upgrading from 4.2.'
+    echo
+    echo '```bash'
+    echo "curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/install.sh | NYX_BRANCH=$GITHUB_REF_NAME bash"
+    echo '```'
+    echo
+    echo 'The Android preview uses the regular signing identity and app data. To return to 4.2, restore the pre-upgrade backup on a separate installation.'
+    echo
+  fi
   echo "Apps for your own Nyx server. See the [desktop installation guide]($at/apps/desktop/README.md)."
   echo
-  if [ "$GITHUB_REF_NAME" = v5.0.0 ]; then
+  if [ "$version" = 5.0.0 ]; then
     echo '## What changed in 5.0'
     echo
     echo '- Review completed work, check file receipts, request revisions and recover interrupted jobs.'
@@ -92,11 +109,11 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   echo 'To verify your downloads, save `SHA256SUMS.txt` in the same folder and run `sha256sum --check --ignore-missing SHA256SUMS.txt`.'
   echo
   echo "You can also [build them yourself]($at/apps/desktop/README.md)."
-  if [ "$GITHUB_REF_NAME" = v5.0.0 ]; then
+  if [ "$version" = 5.0.0 ]; then
     echo 'Upgrading from 4.2 requires a backup and the new 5.0 installer. The old updater lacks the new rollback checks.'
   else
     echo 'Run `nyx update` to update your server.'
   fi
 } > "$notes"
 
-gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Nyx ${GITHUB_REF_NAME#v}" --notes-file "$notes" -- "${assets[@]}" SHA256SUMS.txt
+gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${channel[@]}" --title "Nyx ${GITHUB_REF_NAME#v}" --notes-file "$notes" -- "${assets[@]}" SHA256SUMS.txt

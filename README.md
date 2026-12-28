@@ -10,6 +10,8 @@ Your server stores chats, memory and credentials. There is no central Nyx accoun
 
 ## Install
 
+The current main branch is **5.0-dev-testing**. Use a separate backup and recovery key before upgrading from 4.2. This preview shares the Android app identity and local data with the stable channel. Review the [migration guide](docs/5.0.md) before switching.
+
 You need:
 
 - a full Ubuntu or Debian VPS with systemd, cgroup v2, user namespaces and 10 GB free. Allow 4 GB of memory with Chromium or 2 GB without it

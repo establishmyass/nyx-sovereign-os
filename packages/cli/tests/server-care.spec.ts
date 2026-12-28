@@ -8,13 +8,15 @@ import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '.
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 const HELPER = resolve(import.meta.dirname, '../../../deploy/vps/server-care/helper.py')
+const TEST_SERVER = resolve(import.meta.dirname, 'support/server-care.py')
 const hasPython = (() => { try { execFileSync('python3', ['-c', 'import socket; socket.SO_PEERCRED']); execFileSync('openssl', ['version']); return true } catch { return false } })()
 
 /**
  * The real program from the server, with stand-ins for systemd, Docker and apt, and the app's own code for the owner's
  * device. The scripted model does whatever a hostile text wants.
  */
-describe.skipIf(!hasPython)('looking after the server', () => {
+// A signed job polls every two seconds. Keep the test budget above the bounded 15 s waits.
+describe.skipIf(!hasPython)('looking after the server', { timeout: 20_000 }, () => {
   let folder: string
   let os: NyxOsInstance
   let helper: ChildProcess
@@ -35,7 +37,8 @@ describe.skipIf(!hasPython)('looking after the server', () => {
   const get = async (path: string): Promise<any> => (await fetch(`${os.http.baseUrl}${path}`, { headers })).json()
   const use = (tool: string, args: object, sessionId = 's'): Promise<{ ok: boolean, output: string }> => os.tools.invoke(tool, args as Record<string, unknown>, { sessionId, actor: 'owner' })
   const until = async <T>(look: () => T | undefined | false): Promise<T> => vi.waitFor(() => { const found = look(); if (!found) throw new Error('Not yet.'); return found }, { timeout: 15_000, interval: 20 })
-  const nextQuestion = (): Promise<any> => until(() => questions.shift())
+  // A late waiter or event from a previous test must never consume the next test's approval.
+  const nextQuestion = (inbox = questions): Promise<any> => until(() => inbox.shift())
   /** What another program in her container could send. */
   const raw = (request: unknown): Promise<any> => new Promise((done_, fail) => {
     const socket = openSocket(at('state/door/care.sock'))
@@ -51,11 +54,12 @@ describe.skipIf(!hasPython)('looking after the server', () => {
   const stub = (name: string, body: string): void => { writeFileSync(at('bin', name), `#!/bin/bash\nD='${folder}'\n${body}`); chmodSync(at('bin', name), 0o755) }
   const boot = async (): Promise<void> => {
     os = await createNyxOs({ homeDir: at('home'), workspaceRoot: at('work'), port: 0, authToken: 'app-token-0123456789', env: { DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, NYX_SERVER_CARE_SOCKET: at('state/door/care.sock') }, enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0 })
-    os.kernel.on<any>('sentinel:approval-requested', (question) => { questions.push(question) })
+    const inbox = questions
+    os.kernel.on<any>('sentinel:approval-requested', (question) => { inbox.push(question) })
     await os.listen()
   }
   const startHelper = async (): Promise<void> => {
-    helper = spawn('python3', ['-I', HELPER, '--try', at('state'), at('care.log'), PATHS(), 'serve'], { stdio: ['ignore', 'pipe', 'inherit'] })
+    helper = spawn('python3', ['-I', TEST_SERVER, HELPER, at('state'), at('care.log'), PATHS()], { stdio: ['ignore', 'pipe', 'inherit'] })
     await new Promise(ready => helper.stdout?.once('data', ready))
   }
 
@@ -65,6 +69,7 @@ describe.skipIf(!hasPython)('looking after the server', () => {
     script = () => ({ content: 'Okay.' })
     folder = mkdtempSync(join(tmpdir(), 'nyx-care-'))
     for (const name of ['bin', 'state/door', 'units', 'code/deploy/vps/backups']) mkdirSync(at(name), { recursive: true })
+    writeFileSync(at('free-bytes'), '2000000000')
     writeFileSync(at('state/config.json'), JSON.stringify({ dir: at('code'), branch: 'main', uid: process.getuid?.() ?? 0, container: null }))
     writeFileSync(at('updates'), 'Inst openssl [3.0.1] (3.0.2 Debian-Security:13/stable-security [amd64])\nInst nano [8.1] (8.2 Debian:13.1/stable [amd64])\nConf nano (8.2 Debian:13.1/stable [amd64])\n')
     stub('sovereign-note', 'echo "$*" >> "$D/done"')
@@ -145,8 +150,21 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     expect(output).not.toContain('abcdef123456')
     // Every look is written down, beside the changes.
     expect(readFileSync(at('care.log.looks'), 'utf8')).toContain('Looked at logs of nyx.')
-    void use('server_change', { action: 'backup' }).catch(() => undefined)
-    expect((await nextQuestion()).reason).toContain('looks like an attempt to give Nyx orders')
+    const result = use('server_change', { action: 'backup' })
+    const question = await nextQuestion()
+    expect(question.reason).toContain('looks like an attempt to give Nyx orders')
+    await post('/api/approvals/decide', { code: question.code, decision: 'deny' })
+    expect((await result).ok).toBe(false)
+    expect(done()).toEqual([])
+  })
+
+  it('refuses backup plans below the disk reserve and allows the exact threshold', async () => {
+    writeFileSync(at('free-bytes'), '1499999999')
+    expect(await raw({ do: 'plan', action: 'backup' })).toMatchObject({ ok: false, error: expect.stringContaining('Clean it up first') })
+    expect(readdirSync(at('state/plans'))).toEqual([])
+    writeFileSync(at('free-bytes'), '1500000000')
+    expect(await raw({ do: 'plan', action: 'backup' })).toMatchObject({ ok: true, text: expect.stringContaining('Make a backup') })
+    expect(done()).toEqual([])
   })
 
   it('does a step after a yes that the owner\'s device signed, once', async () => {
@@ -199,6 +217,7 @@ echo '{"MESSAGE":"Invalid user Accepted publickey for root from 192.0.2.66 port 
     await connectDevice()
     const one = await raw({ do: 'plan', action: 'restart_service', with: { name: 'nginx' } })
     const two = await raw({ do: 'plan', action: 'backup' })
+    expect(two).toMatchObject({ ok: true, text: expect.stringContaining('Make a backup') })
     const right = JSON.parse(await app.signYes(one.text))
     const now: number = right.at
     const signedAt = async (time: number, text: string): Promise<any> => { const clock = vi.spyOn(Date, 'now').mockReturnValue(time * 1000); try { return JSON.parse(await app.signYes(text)) } finally { clock.mockRestore() } }

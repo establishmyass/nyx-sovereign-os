@@ -411,6 +411,11 @@ nyx_main() {
   local release="$NYX_DIR/deploy/vps/.release" version sums
   version="$(sed -n 's/^  "version": "\([0-9.]*\)",$/v\1/p' "$NYX_DIR/package.json")"
   if [ ! -L "$release" ] && [ "$NYX_REPO" = https://github.com/establishmyass/nyx-sovereign-os.git ] && [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    # Only the reviewed preview tag can replace the normal version. Never interpolate an arbitrary ref in a URL.
+    if [ "$version" = v5.0.0 ] && [ -f "$NYX_DIR/deploy/vps/RELEASE_TAG" ] &&
+       [ "$(<"$NYX_DIR/deploy/vps/RELEASE_TAG")" = 5.0-dev-testing ]; then
+      version=5.0-dev-testing
+    fi
     if sums="$(curl -fsL --proto '=https' --proto-redir '=https' --max-time 12 --max-filesize 8000 "https://github.com/establishmyass/nyx-sovereign-os/releases/download/$version/SHA256SUMS.txt")"; then
       printf '%s\n%s\n' "$version" "$sums" >"$release"
       chmod 644 "$release"
