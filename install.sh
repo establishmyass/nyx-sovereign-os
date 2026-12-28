@@ -279,6 +279,10 @@ nyx_main() {
   esac
   if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
+    # The script has finished loading. Give sudo the controlling terminal
+    # instead of curl's pipe. sudo-rs can otherwise start stty and the
+    # prompts in a background process group (Ubuntu LP #2150073).
+    if nyx_has_terminal; then exec </dev/tty; fi
     exec sudo NYX_ENGINE="${NYX_ENGINE:-}" NO_COLOR="${NO_COLOR:-}" NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
       bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_main); nyx_main"
   fi

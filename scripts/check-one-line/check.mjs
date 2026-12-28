@@ -91,7 +91,15 @@ async function talk(command, steps, seconds = 60) {
     const found = await until(`"${words}"`, () => {
       const at = screenNow().indexOf(words, read)
       return at >= 0 || ended !== undefined ? { at } : undefined
-    }, inDomain ? 90 : seconds).catch(error => { terminal.kill(); throw error })
+    }, inDomain || words === 'Go on? [Y/n]' ? 90 : seconds).catch(error => {
+      try {
+        if (words === 'Go on? [Y/n]') {
+          // Show foreground/background states, never arguments or terminal contents.
+          console.log(run('sudo --version | head -n1; ps -C sudo,sudo-rs,stty,bash,curl -o pid,ppid,pgid,tpgid,stat,comm || true'))
+        }
+      } finally { terminal.kill() }
+      throw error
+    })
     if (found.at < 0) {
       // Do not echo even a partial transcript. It may contain first-owner credentials.
       if (kind !== 'older' && words === 'Your domain') {
@@ -420,7 +428,14 @@ try {
   check(run('test -x /opt/nyx/deploy/vps/sovereignctl && nyx help').includes('Looks after Nyx'), 'and the command nyx works')
   await until('Her return', async () => (await call('/api/nyx')).status === 200)
   const { data: kept } = await call('/api/nyx')
-  check(await remembers() && kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
+  check(await remembers(), 'the existing conversation survives the update')
+  check(kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6, 'the updated name and budget survive')
+  const sentBefore = model.requests.length
+  const followUp = await say('Still there?')
+  check(followUp.problem === '', 'the conversation continues after the update', {
+    requests: model.requests.length - sentBefore,
+    problem: String(followUp.problem).replaceAll(KEY, '[redacted]').replaceAll(STANDIN_TOKEN, '[redacted]').slice(0, 200),
+  })
 
   await checkServerCare({
     run, talk, call, until, check, appImage: kind === 'older' ? 'sovereign-sovereign' : 'localhost/nyx-runtime',
