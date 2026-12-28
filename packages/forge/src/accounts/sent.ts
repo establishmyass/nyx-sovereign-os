@@ -13,12 +13,15 @@ type Sender = MailPlace & { readonly id: string, readonly user: string, readonly
 
 /** Other providers and custom servers may use folders writable by the client for their copies.
  * Restrict the probe to Gmail's own paired services, the same login, role and credential. */
-export function canCheckSent(account: Sender, messageId: string): boolean {
+export function supportsSentCheck(account: Sender): boolean {
   return account.provider === 'gmail' && account.microsoftClient === undefined && account.user === account.address &&
     /^[0-9a-f]{8}$/.test(account.id) && /^[a-z0-9.]+@(?:gmail|googlemail)\.com$/i.test(account.address) &&
     account.smtp?.host === 'smtp.gmail.com' && account.smtp.port === 465 && account.smtp.security === 'tls' &&
-    account.imap?.host === 'imap.gmail.com' && account.imap.port === 993 && account.imap.security === 'tls' &&
-    /^<[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@(gmail|googlemail)\.com>$/i.test(messageId) &&
+    account.imap?.host === 'imap.gmail.com' && account.imap.port === 993 && account.imap.security === 'tls'
+}
+
+export function canCheckSent(account: Sender, messageId: string): boolean {
+  return supportsSentCheck(account) && /^<[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}@(gmail|googlemail)\.com>$/i.test(messageId) &&
     messageId.endsWith(`@${account.address.split('@')[1]}>`)
 }
 

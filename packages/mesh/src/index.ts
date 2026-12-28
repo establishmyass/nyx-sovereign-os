@@ -290,7 +290,7 @@ export class NyxMeshService extends BaseNyxService {
         this.disposers.push(prompts.registerContext({
           name: 'nyx:mesh-presence',
           order: 145,
-          render: () => this.renderPresenceContext(),
+          render: (_, tools) => !tools || tools.has('mesh_list_nodes') || tools.has('mesh_dispatch') ? this.renderPresenceContext() : '',
         }))
       }
     }

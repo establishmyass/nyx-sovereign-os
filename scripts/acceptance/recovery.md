@@ -10,6 +10,7 @@ node scripts/try-day/recovery.mjs --ambiguous=10
 node scripts/try-day/recovery.mjs --sent=10
 node scripts/try-day/recovery.mjs --delayed=10
 node scripts/try-day/recovery.mjs --read-reset=10
+node scripts/try-day/recovery.mjs --read-unavailable=10
 pnpm exec vitest run packages/forge/tests/delivery.spec.ts packages/agent/tests/goals.spec.ts packages/cli/tests/goals.spec.ts
 ```
 
@@ -21,9 +22,11 @@ SMTP acceptance establishes only that the outgoing transport took the message. I
 
 The separate `--sent=10` trial models ten missing SMTP acknowledgments with a matching Gmail-style Sent copy and five with missing, altered, duplicated or unauthorized evidence. Both mail endpoints are local, transport security is replaced in the fixture, non-loopback sockets are rejected, and the test never contacts Gmail. Preserve both denominators. Never pool these recoveries with the ten generic acknowledgments that were lost.
 
-Run `--delayed=10` separately to model late indexing. A successful, authorized search of the original Sent folder with zero hits can defer another check by 30 and then 90 seconds. The retry count survives a reboot. The trial reopens the database and advances scheduler ticks explicitly, so the elapsed test duration does not measure those waits. Ten delayed copies should allow completion. An altered copy and revoked access should each stop before another model request. The missing-copy control in `--sent=10` also advances scheduler ticks. An empty search never establishes that a message was sent or failed. A second case for deferral is a silent TCP reset during a read-only search or fetch, described below. Other inconclusive evidence requires review immediately.
+Run `--delayed=10` separately to model late indexing. A successful, authorized search of the original Sent folder with zero hits can defer another check by 30 and then 90 seconds. The retry count survives a reboot. The trial reopens the database and advances scheduler ticks explicitly, so the elapsed test duration does not measure those waits. Ten delayed copies should allow completion. An altered copy and revoked access should each stop before another model request. The missing-copy control in `--sent=10` also advances scheduler ticks. An empty search never establishes that a message was sent or failed. Two other eligible read failures share the same limit, as described below. Other inconclusive evidence requires review immediately.
 
 Run `--read-reset=10` separately. After authentication and an explicit read-only EXAMINE, a reset following the full UID SEARCH or FETCH command but before any response bytes can trigger the same two bounded checks. The fixture simulates scheduler ticks and uses loopback servers and a scripted model. Expect ten confirmations and four pauses for revoked access, a refusal, duplicate copies and exhausted retries. No SMTP resend is allowed. Report these cases separately from the original 110 interruptions.
+
+Run `--read-unavailable=10` to simulate a matching tagged `NO [UNAVAILABLE]` as the first response to a complete read-only query. Expect five search and five fetch recoveries. Revocation, refusal, duplicates, exhausted checks and mixed reset/outage exhaustion must all pause. The two checks are shared across causes. Partial results, auth failures and unrelated errors do not qualify. These loopback trials advance scheduler time explicitly.
 
 For built-in password-based Gmail, a pending submission without Bcc can retain an encrypted comparison record tied to its original action, login and credential. Verification requires the original permissions and paired TLS endpoints, an unambiguous server-designated Sent mailbox, Gmail metadata, a single matching random Message-ID and a matching digest of the generated MIME. It uses a read-only lookup with a deadline. Oversized, rewritten or ambiguous evidence stays unresolved. The check confirms a matching stored copy only. A real Gmail server can rewrite messages, and the mock cannot establish its behavior. Do not automatically retry SMTP when no proof exists.
 
@@ -49,6 +52,15 @@ NYX_TEST_REAL_TIMER=1 node --test scripts/acceptance/post-write.test.mjs
 Both commands use simulated provider responses. The second includes two additional cases with a real one-minute backoff and the normal 30-second scheduler after reopening the home. Allow several minutes. The initial turn writes two files, reads them, then gets HTTP 502 on call five. The reopened router must retain the unresolved reservation. Under the lower initial budget the goal must pause before another model dispatch. With sufficient budget the scripted model repeats both writes and the reviewer can confirm completion. Check unchanged file identity, exact hashes and a single physical write per file. The resumed task keeps the original budget and unresolved hold in both cases.
 
 The harness deliberately closes and reopens Nyx services in a single process. It uses controlled inputs and a fresh provider adapter on restart. These checks provide no evidence of automatic recovery of a particular live job. Keep them separate from the process-loss trial below.
+
+### Process loss during an unconfirmed model request
+
+```sh
+node --test scripts/acceptance/post-write-crash.test.mjs
+NYX_TEST_REAL_TIMER=1 node --test scripts/acceptance/post-write-crash.test.mjs
+```
+
+On a system with SIGKILL, a child stops during dispatch of request five or after persisting its HTTP 502 backoff. A different process reopens the same databases. The timer run also exercises the regular scheduler for each of those two windows at each budget. At $0.70 the goal should pause with zero additional requests. At $1.00 the two result files should be verified without further physical writes. The unconfirmed reservation stays on the ledger in both cases. All model responses are simulated. The test parent restarts the service, so a process supervisor is still required in deployment.
 
 ## Live interrupted work
 

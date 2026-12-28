@@ -95,7 +95,7 @@ export function draftCard(draft, onDone) {
       rows.length === 0 ? '' : h('dl', {}, rows),
       typeof words === 'string' ? h('pre.letter', { tabindex: 0, dir: 'auto' }, words) : '',
       isOwnKind && Array.isArray(now.files) ? h('div.files', {}, now.files.map((/** @type {any} */ file) => h('span.file', {}, `${file.name}, ${showSize(file.size)}`))) : '',
-      problem ? h('p.problem', { role: 'alert' }, `Nothing went out. ${problem}`) : '',
+      problem ? h('p.problem', { role: 'alert' }, 'Nothing went out.', ' ', problem) : '',
       h('div.buttons', {},
         h('button.primary', { type: 'button', onclick: () => answer('approve') }, yes),
         isOwnKind && draft.kind !== 'calendar:remove' ? h('button', { type: 'button', onclick: change }, 'Change') : '',
@@ -110,7 +110,9 @@ export function draftCard(draft, onDone) {
       const isLong = name === 'text' || name === 'notes'
       return h('div', {}, h('label', { for: id }, name === 'text' ? 'Mail' : LABELS[name] ?? name), h(isLong ? 'textarea' : 'input', { id, name, ...(isLong ? { rows: name === 'text' ? 9 : 3 } : { type: 'text' }), dir: 'auto', value: payload[name] ?? '' }))
     }))
-    card.replaceChildren(h('small', {}, kind), form, h('div.buttons', {},
+    card.replaceChildren(h('small.kind', {}, kind, ' · ', h('bdi', {}, bot)),
+      ...(draft.kind === 'mail:send' && payload.from ? [h('dl', {}, h('div', {}, h('dt', {}, 'From'), h('dd', { dir: 'auto' }, payload.from)))] : []),
+      form, h('div.buttons', {},
       h('button.primary', { type: 'button', onclick: () => answer('approve') }, yes),
       h('button', { type: 'button', onclick: () => show(payload) }, 'Back')))
     form.querySelector('textarea')?.focus()

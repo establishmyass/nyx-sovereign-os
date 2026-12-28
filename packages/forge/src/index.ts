@@ -320,7 +320,13 @@ export class NyxForgeService extends BaseNyxService {
     if (tools !== undefined) {
       if (this.book !== undefined && this.opts.registerTools !== false) {
         for (const tool of createAccountTools(this.book, timeZone, (draft, what, ctx, people) => this.prepare(draft, what, ctx.sessionId, workBot(ctx) ?? '', people, ctx.callId))) this.disposers.push(tools.register(tool))
-        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({ name: 'nyx:mailbox', order: 110, render: () => kernel.get<AbilityRegistry>('abilities')?.isOn('mail') === false ? '' : this.accounts.aboutMailboxes() })
+        const mailbox = kernel.get<SystemPromptRegistry>('prompts')?.registerContext({
+          name: 'nyx:mailbox', order: 110,
+          render: (_, tools) => {
+            if (tools && !['mail_search', 'mail_read', 'mail_draft', 'mail_organize'].some(name => tools.has(name))) return ''
+            return kernel.get<AbilityRegistry>('abilities')?.isOn('mail') === false ? '' : this.accounts.aboutMailboxes()
+          },
+        })
         if (mailbox !== undefined) this.disposers.push(mailbox)
       }
       for (const srv of this.storeInstance.listMcpServers()) {
@@ -725,7 +731,7 @@ export class NyxForgeService extends BaseNyxService {
     if (previous === 'same') return { alreadyAccepted: true, say: 'This goal already has a matching acceptance receipt. Nothing was sent again.' }
     if (previous === 'unknown') return waits(this.stageDraft(input, sessionId, bot, true), 'An earlier operation has no receipt. Verify it before approving another attempt.')
     // Asking the mail server takes a moment, so it comes only when the answer matters.
-    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input, sessionId, bot, !!origin))
+    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId, input.payload))) return waits(this.stageDraft(input, sessionId, bot, !!origin))
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
     const step = callId ? { sessionId, callId, tool: input.kind === 'mail:send' ? 'mail_draft' : 'connector_execute' } : undefined
     const draft = await this.runDecision({ id: this.store.createDraft(input, bot).id, decision: 'approve', actor: 'nyx' }, step)
@@ -735,9 +741,11 @@ export class NyxForgeService extends BaseNyxService {
     return waits(draft, draft.resultOutput)
   }
 
-  private async areKnown(people: readonly string[], sessionId: string): Promise<boolean> {
+  private async areKnown(people: readonly string[], sessionId: string, payload: Record<string, unknown>): Promise<boolean> {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
-    const known = await Promise.all(people.map(async address => sentinel?.hasNamed(sessionId, address) === true || await this.book?.hasWrittenTo(address) === true))
+    const sender = (payload.technical as { senderId?: unknown } | undefined)?.senderId
+    const known = await Promise.all(people.map(async address => sentinel?.hasNamed(sessionId, address) === true ||
+      (typeof sender === 'string' && await this.book?.hasWrittenTo(address, sender) === true)))
     return people.length > 0 && known.every(Boolean)
   }
 
@@ -846,7 +854,10 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   private runOwn(kind: string, payload: Record<string, unknown>, attempt?: DeliveryAttempt): Promise<unknown> {
-    if (kind === 'mail:send') return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail, attempt?.checkSender)
+    if (kind === 'mail:send') {
+      if (!payload.technical) throw new ForgeValidationError('The sending account changed. Create a new draft.')
+      return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail, attempt?.checkSender)
+    }
     if (kind === 'calendar:add') return this.accounts.addEvent(payload)
     if (kind === 'calendar:remove') return this.accounts.removeEvent(payload)
     throw new ForgeValidationError(`Nobody knows how to do "${kind}".`)

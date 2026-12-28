@@ -241,12 +241,13 @@ export function bringTools({ tools, abilities, foundTools }: AgentParts, session
 /** What she is told about herself and the owner in a private conversation. */
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, about: PromptReader | undefined, limit: ReadonlySet<string> | undefined): string {
   const skills = limit?.has('skill_read') === false ? [] : parts.skills.listSkills().slice(0, 40)
-  const assembled = parts.prompts?.assemble(about)
+  const assembled = parts.prompts?.assemble(about, limit)
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',
     // With a few tools of its own, a helper needn't hear what the others are.
     limit === undefined && parts.tools !== undefined ? listAbilities(parts.abilities, parts.tools.list()) : '',
+    limit === undefined ? '' : 'Only the tools supplied with this request are available. Complete the task within that scope. If a tool is absent, do not call it or try to expand access.',
     assembled?.runtimeContext ?? '',
     helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}`,
     helper && (!limit || [...limit].some(name => /^(?:fs_|bash_exec|git_ops|data_query|process_manage|file_show)/.test(name)))

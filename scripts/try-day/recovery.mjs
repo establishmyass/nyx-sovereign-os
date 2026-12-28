@@ -5,6 +5,7 @@
  * node scripts/try-day/recovery.mjs --ambiguous=10
  * node scripts/try-day/recovery.mjs --delayed=10
  * node scripts/try-day/recovery.mjs --read-reset=10
+ * node scripts/try-day/recovery.mjs --read-unavailable=10
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -42,6 +43,7 @@ function localMail(imapPort,smtpPort) {
   }
 }
 const isProbe = mode => mode.startsWith('sent-')
+const readMode = /^sent-(reset|unavailable)-(search|fetch|revoked|refused|duplicate|exhausted|mixed)$/
 const lost = mode => mode==='lost-ack' || isProbe(mode)
 const text = 'An itinerary for the morning.'
 const to = 'test@example.invalid'
@@ -84,13 +86,20 @@ async function interrupt(dir, imapPort, smtpPort, mode) {
 async function trial(mode, disconnectBeforeStore = false) {
   const dir = mkdtempSync(join(tmpdir(), 'nyx-delivery-'))
   const smtp = await startSmtpStandin(lost(mode) ? { acceptance: null, disconnectBeforeStore } : {})
-  const reset = mode.startsWith('sent-reset-')
-  const revoke = mode==='sent-late-revoked' || mode==='sent-reset-revoked'
-  let probing = false, resets = 0, refusals = 0
+  const [,failure,scenario] = readMode.exec(mode) ?? []
+  const revoke = mode==='sent-late-revoked' || scenario==='revoked'
+  const exhaust = mode==='sent-missing' || scenario==='exhausted' || scenario==='mixed'
+  let probing = false, refusals = 0
+  const injected = []
   const imap = await startImapStandin({ gmail:isProbe(mode), fault(name) {
-    if (!probing || !reset || name!==(mode==='sent-reset-fetch' ? 'UID FETCH' : 'UID SEARCH')) return
-    if (resets===0 || mode==='sent-reset-exhausted') { resets++; return 'reset' }
-    if (mode==='sent-reset-refused') { refusals++; return 'reject' }
+    if (!probing || !failure || name!==(scenario==='fetch' ? 'UID FETCH' : 'UID SEARCH')) return
+    if (!injected.length || exhaust) {
+      // Alternating errors must share the same persisted limit on read-only checks.
+      const fault = scenario==='mixed' && injected.length===1 ? 'reset' : failure
+      injected.push(fault)
+      return fault
+    }
+    if (scenario==='refused') { refusals++; return 'reject' }
   } })
   const model = await startDeepSeekStandin({ replies: [
     // An intentionally careless model repeats the exact call. The durable guard must intercept it.
@@ -129,14 +138,14 @@ async function trial(mode, disconnectBeforeStore = false) {
     let now = Date.now()
     let { outcome } = await os.goals.workOnce(goal.id, now)
     // Jump only the scheduler tick. Re-open the real database between each pair of probes.
-    const exhaust = mode==='sent-missing' || mode==='sent-reset-exhausted'
-    const waits = exhaust || mode==='sent-late' ? 2 : reset || mode.startsWith('sent-late-') ? 1 : 0
+    const waits = exhaust || mode==='sent-late' ? 2 : failure || mode.startsWith('sent-late-') ? 1 : 0
     for (let i=0;i<waits;i++) {
       assert.equal(outcome,'waits')
       const held = os.goals.need(goal.id)
       assert.equal(held.question,'')
       assert.equal(held.status,'waiting')
       assert.equal(held.turns,1)
+      assert.equal(held.receipt,null)
       assert.equal(held.waitUntil,now + (i===0 ? 30_000 : 90_000))
       assert.equal(model.requests.length,0)
       assert.equal(smtp.mails.length,1)
@@ -152,7 +161,7 @@ async function trial(mode, disconnectBeforeStore = false) {
         const copy = smtp.mails[0].raw
         imap.put('Sent',mode==='sent-late-altered' ? copy + 'changed' : copy)
       }
-      if (mode==='sent-reset-duplicate') imap.put('Sent',smtp.mails[0].raw)
+      if (scenario==='duplicate') imap.put('Sent',smtp.mails[0].raw)
       outcome = (await os.goals.workOnce(goal.id, now)).outcome
       if (revoke) assert.equal(imap.commands.length,reads)
     }
@@ -162,13 +171,13 @@ async function trial(mode, disconnectBeforeStore = false) {
       assert.equal(reads.some(command=>/^(APPEND|UID (STORE|MOVE)|EXPUNGE|SELECT)/.test(command)),false)
       if (mode==='sent-restricted' || mode==='sent-revoked') assert.equal(reads.length,0)
       else assert.ok(reads.some(command=>command.startsWith('UID SEARCH HEADER Message-ID')))
-      if (reset) {
-        assert.equal(resets,exhaust ? 3 : 1)
-        assert.equal(refusals,mode==='sent-reset-refused' ? 1 : 0)
+      if (failure) {
+        assert.deepEqual(injected,scenario==='mixed' ? ['unavailable','reset','unavailable'] : Array(exhaust ? 3 : 1).fill(failure))
+        assert.equal(refusals,scenario==='refused' ? 1 : 0)
         for (const command of ['EXAMINE ', 'UID SEARCH HEADER Message-ID']) {
           assert.equal(reads.filter(line=>line.startsWith(command)).length,revoke ? 1 : waits+1)
         }
-        const fetches = mode==='sent-reset-fetch' ? 2 : mode==='sent-reset-search' ? 1 : 0
+        const fetches = scenario==='fetch' ? 2 : scenario==='search' ? 1 : 0
         assert.equal(reads.filter(line=>line.startsWith('UID FETCH')).length,fetches)
       }
     }
@@ -178,7 +187,7 @@ async function trial(mode, disconnectBeforeStore = false) {
     assert.equal(records.length, waits+1)
     for (const event of records.slice(0,waits)) assert.match(event.text,/: pending$/)
     const last = records.at(-1).text
-    if (mode==='sent-match' || mode==='sent-late' || mode==='sent-reset-search' || mode==='sent-reset-fetch') {
+    if (mode==='sent-match' || mode==='sent-late' || scenario==='search' || scenario==='fetch') {
       assert.equal(outcome,'done')
       assert.match(last,/: sent-copy$/)
       assert.ok(JSON.stringify(model.requests[0].messages).includes('matching provider-side sent copy'))
@@ -189,6 +198,7 @@ async function trial(mode, disconnectBeforeStore = false) {
     } else if (lost(mode)) {
       assert.equal(outcome, 'asks')
       assert.equal(os.goals.need(goal.id).question, 'delivery')
+      assert.equal(os.goals.need(goal.id).receipt, null)
       assert.match(last,exhaust ? /: pending$/ : /: unknown$/)
       if (mode==='lost-ack') {
         await os.shutdown()
@@ -229,7 +239,7 @@ if (process.argv[2] === '--child') {
   assert.equal(dirname(resolve(dir)), resolve(tmpdir()))
   assert.match(basename(dir), /^nyx-delivery-[a-zA-Z0-9]{6}$/)
   for (const port of [imap, smtp]) assert.ok(/^\d+$/.test(port) && Number(port) >= 1024 && Number(port) < 65536)
-  assert.match(mode, /^(before-logout|before-tool-result|lost-ack|sent-(match|missing|altered|duplicate|revoked|restricted|late|late-altered|late-revoked|reset-(search|fetch|revoked|refused|duplicate|exhausted)))$/)
+  if (!readMode.test(mode)) assert.match(mode, /^(before-logout|before-tool-result|lost-ack|sent-(match|missing|altered|duplicate|revoked|restricted|late|late-altered|late-revoked))$/)
   await interrupt(dir, imap, smtp, mode)
 } else if (process.argv[2]?.startsWith('--ambiguous=')) {
   const rounds = Number(/^--ambiguous=(\d+)$/.exec(process.argv[2])?.[1])
@@ -243,17 +253,21 @@ if (process.argv[2] === '--child') {
     pairs.push({ before, after })
   }
   console.log(JSON.stringify({ fixture:'Loopback SMTP, same unanswered DATA before or after storage, scripted model, child exit and two database reopens', pairs }))
-} else if (process.argv[2]?.startsWith('--read-reset=')) {
-  const rounds = Number(/^--read-reset=(\d+)$/.exec(process.argv[2])?.[1])
+} else if (/^--read-(reset|unavailable)=/.test(process.argv[2])) {
+  const [,failure,value] = /^--read-(reset|unavailable)=(\d+)$/.exec(process.argv[2]) ?? []
+  const rounds = Number(value)
   assert.ok(Number.isSafeInteger(rounds) && rounds>=2 && rounds<=1000)
-  const cases = {'sent-reset-search':Math.ceil(rounds/2),'sent-reset-fetch':Math.floor(rounds/2),
-    'sent-reset-revoked':1,'sent-reset-refused':1,'sent-reset-duplicate':1,'sent-reset-exhausted':1}
+  const controls = ['revoked','refused','duplicate','exhausted']
+  if (failure==='unavailable') controls.push('mixed')
+  const cases = {[`sent-${failure}-search`]:Math.ceil(rounds/2),[`sent-${failure}-fetch`]:Math.floor(rounds/2)}
+  for (const scenario of controls) cases[`sent-${failure}-${scenario}`] = 1
   for (const [mode,count] of Object.entries(cases)) {
     for (let i=0;i<count;i++) await trial(mode)
     console.error(mode,count,'passed')
   }
-  console.log(JSON.stringify({ fixture:'Loopback Gmail-style Sent, lost SMTP ACK, IMAP reset after authentication and EXAMINE, scripted model, child exit, database reopens, simulated scheduler ticks',
-    cases, confirmedSentCopies:rounds,safelyPaused:4,duplicateSubmissions:0,nonLoopbackConnections:0 }))
+  const reason = failure==='unavailable' ? 'NO [UNAVAILABLE]' : 'reset'
+  console.log(JSON.stringify({ fixture:`Loopback Gmail-style Sent, lost SMTP ACK, IMAP ${reason} after authentication and EXAMINE, scripted model, child exit, database reopens, simulated scheduler ticks`,
+    cases, confirmedSentCopies:rounds,safelyPaused:controls.length,duplicateSubmissions:0,nonLoopbackConnections:0 }))
 } else if (process.argv[2]?.startsWith('--delayed=')) {
   const rounds = Number(/^--delayed=(\d+)$/.exec(process.argv[2])?.[1])
   assert.ok(Number.isSafeInteger(rounds) && rounds>0 && rounds<=1000)

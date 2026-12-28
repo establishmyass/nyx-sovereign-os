@@ -246,6 +246,12 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
     }),
     post('/api/nyx/account/microsoft', async body => inWords(() => needAccounts().startMicrosoft({ client: text(body.client), address: text(body.address), name: text(body.name) }))),
     post('/api/nyx/account/microsoft/finish', async body => ({ account: await inWords(() => needAccounts().finishMicrosoft(text(body.id))) ?? null })),
+    post('/api/nyx/account/default-sender', body => inWords(async () => {
+      if (typeof body.id !== 'string' || !/^[0-9a-f]{8}$/.test(body.id) || typeof body.enabled !== 'boolean' ||
+        Object.keys(body).some(key => key !== 'id' && key !== 'enabled')) throw new RequestError('Choose a connected mailbox and a valid sender setting.')
+      needAccounts().setDefaultSender(body.id, body.enabled)
+      return { saved: true }
+    }), 1024),
     post('/api/nyx/account/remove', body => ({ removed: needAccounts().remove(text(body.id)) })),
     post('/api/nyx/daily-limit', (body) => {
       const usd = typeof body.usd === 'number' || text(body.usd) !== '' ? Number(body.usd) : Number.NaN

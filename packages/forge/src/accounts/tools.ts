@@ -10,7 +10,7 @@ import { readTime, showTime, type AccountBook } from './index.ts'
 
 const text = (value: unknown): string | undefined => typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined
 const DAY = 86_400_000
-const WHICH = 'One mailbox: "own" for your own, "owner" or an address for one of the owner\'s.'
+const WHICH = 'One mailbox: "own" for the default dedicated address, "owner" for the personal default, or a specific address of either kind.'
 
 /** Carry a step out when the owner lets her, and otherwise put it before them. `people` are the addresses that it reaches. */
 export type Prepare = (draft: StageDraftInput, what: string, ctx: NyxToolCallContext, people?: readonly string[]) => Promise<object>
@@ -71,7 +71,7 @@ export function createAccountTools(book: AccountBook, zone: () => string, prepar
         subject: { type: 'string' },
         answers: { type: 'string', description: 'The id of the mail that this answers.' },
         files: { type: 'array', items: { type: 'string' }, description: 'Paths of files in your workspace, at most 15 MB each.' },
-        account: { type: 'string', description: `${WHICH} Default: for an answer the one where the mail came in, and otherwise the owner's.` },
+        account: { type: 'string', description: `${WHICH} Replies use the original mailbox. New mail uses the personal default. With several mailboxes and no default, specify the requested address. Never guess.` },
       },
       execute: async (args, ctx) => {
         const [subject, answers, account] = [args.subject, args.answers, args.account].map(text)

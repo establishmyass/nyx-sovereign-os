@@ -49,6 +49,10 @@ export default async function ({ page, api, answer, wait, until }) {
       await page.sees('Monday, December 28, 3:00 PM to 4:00 PM')
       await page.shot('44-drafts')
       await page.press('Change')
+      await until('The draft still identifies the sender without an editable From field', () => page.run(`(() => {
+        const card = document.querySelector('.draft:has(.fields textarea[name="text"])')
+        return card?.querySelector('dd')?.textContent === 'owner@example.com' && !card.querySelector('[name="from"]')
+      })()`))
       await page.fill('Mail', 'Hi Mom,\n\nYes! I bring dessert.')
       await page.shot('45-change')
       const sent = smtp.mails.length
@@ -62,6 +66,46 @@ export default async function ({ page, api, answer, wait, until }) {
       if (dav.files.size === 0) throw new Error('There is no event.')
       await page.open('/activity')
       await page.shot('47-activity')
+
+      // All new accounts point at the same local fixture. Sender settings never send mail.
+      const count = smtp.mails.length
+      const connect = async (address, isHers) => (await api('/api/nyx/account', {
+        provider: 'other', address, isHers, password: 'app-pass',
+        imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}`,
+      })).account
+      const work = await connect('work@example.com', false)
+      await connect('bot@example.com', true)
+      const reports = await connect('reports@example.com', true)
+      const expectDefaults = (...addresses) => until('The saved personal and dedicated senders match the selectors', async () => {
+        const defaults = (await api('/api/nyx')).accounts.filter(item => item.defaultSender).map(item => item.address)
+        const shown = await page.run(`[...document.querySelectorAll('#accounts .pick, #her-mailbox .pick')]
+          .filter(row => row.querySelector('small').textContent === 'For new messages')
+          .map(row => row.querySelector('select').selectedOptions[0].textContent)`)
+        return [defaults, shown].every(list => list.length === addresses.length && addresses.every(address => list.includes(address)))
+      })
+      await page.open('/connections?part=email')
+      await page.sees('Specify the sender address for each new message.')
+      await expectDefaults()
+      await page.press('More about work@example.com')
+      await page.sees('Nyx cannot automatically verify sent copies for this connection.')
+      await page.press('Close')
+      await page.fill('Default personal sender', work.id)
+      await expectDefaults(work.address)
+      await page.fill('Default dedicated sender', reports.id)
+      await expectDefaults(work.address, reports.address)
+      await page.open('/connections?part=email')
+      await expectDefaults(work.address, reports.address)
+      if (size === 'phone' && !await page.run(`[...document.querySelectorAll('#accounts .pick .value, #her-mailbox .pick .value')]
+        .every(value => value.getBoundingClientRect().top >= value.previousElementSibling.getBoundingClientRect().bottom &&
+          value.scrollWidth <= value.clientWidth && value.clientHeight < 2 * parseFloat(getComputedStyle(value).fontSize))`)) {
+        throw new Error('The selected sender is split or clipped on mobile.')
+      }
+      await page.shot('48-senders')
+      await page.fill('Default personal sender', '')
+      await expectDefaults(reports.address)
+      await page.fill('Default dedicated sender', '')
+      await expectDefaults()
+      if (smtp.mails.length !== count) throw new Error('Editing sender preferences sent mail.')
     }
   } finally {
     await Promise.all([imap.close(), smtp.close(), dav.close()])

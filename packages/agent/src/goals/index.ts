@@ -87,7 +87,7 @@ export class NyxGoalsService extends BaseNyxService {
     )
     const prompts = kernel.get<SystemPromptRegistry>('prompts')
     // Each bot has its own work. Never inject another bot’s goals into its context.
-    if (prompts !== undefined) this.disposers.push(prompts.registerContext({ name: 'nyx:goals', order: 140, render: reader => reader === undefined ? this.renderGoals() : '' }))
+    if (prompts !== undefined) this.disposers.push(prompts.registerContext({ name: 'nyx:goals', order: 140, render: (reader, tools) => reader === undefined && tools?.has('goal_list') !== false ? this.renderGoals() : '' }))
     const tools = kernel.get<ToolRegistry>('tools')
     if (tools !== undefined) this.disposers.push(...createGoalTools(this).map(tool => tools.register(tool)))
 

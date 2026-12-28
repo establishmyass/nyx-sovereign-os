@@ -24,7 +24,7 @@ describe('a lost SMTP reply and the provider’s Sent copy', () => {
   let book: AccountBook
   let reopen: () => AccountBook
   let change: (line: string) => string
-  let fault: (command: string) => 'reset' | 'reject' | 'close' | undefined
+  let fault: (command: string) => 'reset' | 'reject' | 'close' | 'unavailable' | undefined
   let id: string
 
   beforeEach(async () => {
@@ -202,11 +202,14 @@ describe('a lost SMTP reply and the provider’s Sent copy', () => {
     expect(smtp.mails).toHaveLength(1)
   })
 
-  it.each(['UID SEARCH', 'UID FETCH'])('defers a silent TCP reset on %s only until a fresh authorized probe', async command => {
+  it.each([
+    ['UID SEARCH', 'reset'], ['UID FETCH', 'reset'],
+    ['UID SEARCH', 'unavailable'], ['UID FETCH', 'unavailable'],
+  ] as const)('defers %s after %s only until a fresh authorized probe', async (command, action) => {
     const { proof, raw } = await loseReply()
     imap.put('Sent', raw)
     let pending = 0
-    fault = name => name === command ? 'reset' : undefined
+    fault = name => name === command ? action : undefined
     expect(await book.confirmSent(proof, signal, () => true, () => pending++)).toBe(false)
     expect(pending).toBe(1)
     expect(imap.commands.filter(cmd => cmd.startsWith(command))).toHaveLength(1)
@@ -218,6 +221,39 @@ describe('a lost SMTP reply and the provider’s Sent copy', () => {
     expect(await reopen().confirmSent(proof, signal, () => true, () => pending++)).toBe(true)
     expect(imap.commands.filter(cmd => cmd.startsWith('UID SEARCH'))).toHaveLength(2)
     expect(pending).toBe(1)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('requires the current tagged NO [UNAVAILABLE] as the first response to a complete read-only query', async () => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    let pending = 0
+    const probe = () => book.confirmSent(proof, signal, () => true, () => pending++)
+    for (const command of ['LOGIN', 'LIST', 'EXAMINE']) {
+      imap.commands.length = 0
+      fault = name => name === command ? 'unavailable' : undefined
+      expect(await probe()).toBe(false)
+      expect(imap.commands.some(cmd => cmd.startsWith(command))).toBe(true)
+    }
+    fault = name => name === 'UID SEARCH' ? 'unavailable' : undefined
+    for (const altered of [
+      'BAD [UNAVAILABLE] Invalid', 'NO [NOPERM] [UNAVAILABLE]', 'NO [LIMIT] Busy', 'NO [AUTHENTICATIONFAILED] Unavailable',
+      'NO [UNAVAILABLE]suffix', 'NO Temporarily [UNAVAILABLE]', 'NO [UNAVAILABLE] {2}\r\nOK',
+    ]) {
+      change = line => line.replace('NO [UNAVAILABLE] Temporarily unavailable', altered)
+      expect(await probe()).toBe(false)
+    }
+    for (const prefix of ['* SEARCH 1', '* NO [UNAVAILABLE] Busy', 'Other NO [UNAVAILABLE] Busy']) {
+      change = line => line.includes('NO [UNAVAILABLE]') ? prefix + '\r\n' + line : line
+      expect(await probe()).toBe(false)
+    }
+    // Reject before the synchronized Message-ID literal is sent.
+    imap.commands.length = 0
+    change = line => line === '+ Go on' && imap.commands.at(-1) === 'EXAMINE '
+      ? 'N' + (imap.commands.length + 1) + ' NO [UNAVAILABLE] Too early' : line
+    expect(await probe()).toBe(false)
+    expect(imap.commands.at(-1)).toBe('EXAMINE ')
+    expect(pending).toBe(0)
     expect(smtp.mails).toHaveLength(1)
   })
 
