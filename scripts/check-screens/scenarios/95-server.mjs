@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const title = 'The owner connects a device with the server, and only its yes makes a backup there'
@@ -10,7 +10,19 @@ export default async function ({ page, api, answer, until, folder }) {
   const bin = join(care, 'bin')
   for (const name of [join(care, 'door'), bin, join(folder, 'code/deploy/vps/backups')]) mkdirSync(name, { recursive: true })
   const program = (path, body) => { writeFileSync(path, `#!/bin/bash\n${body}\n`); chmodSync(path, 0o755) }
-  program(join(folder, 'code/deploy/vps/sovereignctl'), 'echo "Backup created: sovereign-backup.tar.gz"')
+  // The real planner refuses low disk space before it creates a question. A model reply cannot verify execution.
+  const disk = statfsSync(join(folder, 'code'), { bigint: true })
+  if (disk.bavail * disk.bsize < 1_500_000_000n) throw new Error('Server backup approval test needs at least 1.5 GB free in the test filesystem.')
+  const record = join(folder, 'code/deploy/vps/backup-actions')
+  writeFileSync(record, '', { flag: 'wx', mode: 0o600 })
+  const checkActions = expected => {
+    if (readFileSync(record, 'utf8') !== expected) throw new Error('Unexpected server command count or arguments during backup approval.')
+  }
+  program(join(folder, 'code/deploy/vps/sovereignctl'), [
+    'echo "$*" >> "$(dirname "$0")/backup-actions" || exit 1',
+    '[[ $# == 1 && $1 == backup ]] || exit 1',
+    'echo "Backup created: sovereign-backup.tar.gz"',
+  ].join('\n'))
   program(join(bin, 'systemd-run'), 'while [ "$1" != -- ]; do shift; done; shift; setsid "$@" >/dev/null 2>&1 </dev/null &')
   program(join(bin, 'systemctl'), 'echo active')
   program(join(bin, 'docker'), 'if [ "$1" = ps ]; then printf "sovereign-agent\\tnyx\\trunning\\tUp\\n"; fi')
@@ -19,15 +31,17 @@ export default async function ({ page, api, answer, until, folder }) {
   const helper = ['-I', join(import.meta.dirname, '../../../deploy/vps/server-care/helper.py'), '--try', care, join(folder, 'care.log'), `${bin}:/usr/bin:/bin`]
   const server = spawn('python3', [...helper, 'serve'], { stdio: ['ignore', 'pipe', 'inherit'] })
   await new Promise(ready => server.stdout.once('data', ready))
-  answer(/back yourself up/, { toolCalls: [{ name: 'server_change', arguments: { action: 'backup' } }] }, { content: 'The backup is made.' })
+  answer(/back yourself up/, { toolCalls: [{ name: 'server_change', arguments: { action: 'backup' } }] }, { content: 'Backup request finished.' })
   try {
     await page.size('phone')
     const id = await page.openArchive('backup')
     await page.write('Please back yourself up on the server')
     await page.sees('Make a backup of Nyx on the server')
     await page.shot('95-question')
+    checkActions('')
     await page.press('Approve')
     await page.sees('isn\'t connected with your server yet')
+    checkActions('')
 
     await page.open('/settings?page=server')
     await page.press('Connect this device')
@@ -44,6 +58,7 @@ export default async function ({ page, api, answer, until, folder }) {
 
     await page.open('/activity')
     await page.sees('Make a backup of Nyx on the server')
+    checkActions('')
     await page.press('Approve')
     await page.sees('You said yes.')
     await page.size('desktop')
@@ -56,9 +71,10 @@ export default async function ({ page, api, answer, until, folder }) {
     await until('The backup', async () => {
       const chats = (await api('/api/home')).chats
       const backup = chats.find(chat => chat.id === id)
-      if (backup?.words.includes('The backup is made.')) return true
+      if (backup?.words.includes('Backup request finished.')) return true
       throw new Error(`Backup status: ${backup?.isWaiting ? 'awaiting approval' : backup?.isBusy ? 'busy' : backup?.words ?? 'chat missing'}`)
     }, 20)
+    checkActions('backup\n')
   } finally {
     server.kill()
   }
