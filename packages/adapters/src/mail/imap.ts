@@ -8,6 +8,7 @@ import { FOR_A_WHOLE_MAIL, Wire, plainSignIn, xoauth2 } from './wire.ts'
 
 /** A piece of an answer: text, bytes, nothing, or a list of these. */
 type Item = string | Buffer | null | Item[]
+class InterruptedLookup extends Error {}
 
 interface ReadProbe {
   readonly signal: AbortSignal
@@ -130,7 +131,7 @@ export class Imap implements MailSession {
   }
 
   /** Send a command and return what the server said to it. `bytes` go as a counted string, so nothing in them can be a command. */
-  private async run(command: readonly (string | { readonly bytes: string | Buffer })[], requireReadOnly = false): Promise<Item[][]> {
+  private async run(command: readonly (string | { readonly bytes: string | Buffer })[], mode?: 'read-only' | 'sent-query'): Promise<Item[][]> {
     check(this.probe)
     this.count += 1
     const tag = `N${this.count}`
@@ -148,7 +149,7 @@ export class Imap implements MailSession {
         }
         if (!first.startsWith(`${tag} `)) continue
         const words = first.slice(tag.length + 1)
-        if (requireReadOnly && !/^OK \[READ-ONLY\](?: |$)/i.test(words)) throw new Error('Expected a read-only mailbox.')
+        if (mode === 'read-only' && !/^OK \[READ-ONLY\](?: |$)/i.test(words)) throw new Error('Expected a read-only mailbox.')
         if (/^OK\b/i.test(words)) return 'done'
         throw new Error(words.replace(/^(?:NO|BAD)\s*(?:\[[^\]]*\]\s*)?/i, '').slice(0, 300) || 'The mail server said no.')
       }
@@ -162,7 +163,16 @@ export class Imap implements MailSession {
       this.wire.write(bytes)
     }
     this.wire.write('\r\n')
-    while (await next() !== 'done') { check(this.probe); this.wire.write('\r\n') }
+    // Begin only after sending the full command, including any synchronized literal.
+    // Every complete response line consumes the probe budget. Wire also checks partial bytes.
+    const before = this.remaining
+    try {
+      while (await next() !== 'done') { check(this.probe); this.wire.write('\r\n') }
+    } catch (error) {
+      if (mode === 'sent-query' && this.probe && this.remaining === before && answers.length === 0 &&
+          this.wire.resetWithoutData(error)) throw new InterruptedLookup()
+      throw error
+    }
     return answers
   }
 
@@ -179,14 +189,14 @@ export class Imap implements MailSession {
       const flags = sent[0]?.[1]
       const folder = text(sent[0]?.[3])
       if (sent.length !== 1 || !folder || !Array.isArray(flags) || flags.some(item => /^\\(?:noselect|nonexistent|trash|junk|drafts|all)$/i.test(text(item)))) return
-      await imap.run(['EXAMINE ', { bytes: folder }], true)
-      const results = (await imap.run(['UID SEARCH HEADER Message-ID ', { bytes: messageId }])).filter(line => text(line[0]).toUpperCase() === 'SEARCH')
+      await imap.run(['EXAMINE ', { bytes: folder }], 'read-only')
+      const results = (await imap.run(['UID SEARCH HEADER Message-ID ', { bytes: messageId }], 'sent-query')).filter(line => text(line[0]).toUpperCase() === 'SEARCH')
       check(probe)
       // Only a successful empty search may need more time for indexing.
       if (results.length === 1 && results[0]?.length === 1) return 'pending'
       const uid = text(results[0]?.[1])
       if (results.length !== 1 || results[0]?.length !== 2 || !/^[1-9]\d{0,9}$/.test(uid) || Number(uid) > 0xffffffff) return
-      const found = (await imap.run([`UID FETCH ${uid} (UID FLAGS X-GM-MSGID X-GM-LABELS RFC822.SIZE BODY.PEEK[]<0.524288>)`]))
+      const found = (await imap.run([`UID FETCH ${uid} (UID FLAGS X-GM-MSGID X-GM-LABELS RFC822.SIZE BODY.PEEK[]<0.524288>)`], 'sent-query'))
         .filter(line => text(line[1]).toUpperCase() === 'FETCH')
       check(probe)
       const values = found[0]?.[2]
@@ -205,6 +215,11 @@ export class Imap implements MailSession {
       if (!Array.isArray(labels) || new Set(labels).size !== labels.length || !labels.includes('\\Sent') || !labels.every(label => ['\\Sent', '\\Important', '\\Starred'].includes(text(label)))) return
       if (!Array.isArray(state) || state.some(item => typeof item !== 'string' || /^\\(?:Deleted|Draft)$/i.test(item))) return
       if (Buffer.isBuffer(raw) && raw.length <= 524288 && String(raw.length) === text(fields.get('RFC822.SIZE'))) return raw
+    } catch (error) {
+      if (!(error instanceof InterruptedLookup)) throw error
+      check(probe)
+      // Ask the existing bounded scheduler for a fresh authorized lookup, never retry here.
+      return 'pending'
     } finally { imap.wire.close() }
   }
 

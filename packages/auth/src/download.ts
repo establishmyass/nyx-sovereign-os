@@ -42,11 +42,13 @@ export function downloadPage(agent: string, file?: string, expectedVersion?: str
     }
     seen.add(name)
     const target = suffix === '' ? 'Android' : suffix.startsWith('windows') ? 'Windows' : suffix.startsWith('linux') ? 'Linux' : 'macOS'
-    const link = `<a rel="noreferrer noopener" href="${REPO}/download/${version}/${name}">${name}</a><code>SHA-256 ${sha}</code>`
+    const link = `<div data-checksum="${sha}"><a rel="noreferrer noopener" href="${REPO}/download/${version}/${name}">${name}</a><code>SHA-256 ${sha}</code>
+<button type="button" hidden>Check a downloaded file</button><input type="file" hidden>
+<p class="hint">Checks SHA-256 on this device. The file stays here.</p><p role="status"></p></div>`
     groups.set(target, [...groups.get(target) ?? [], link])
   }
   const section = (target: Platform, files: string[]) => `<section class="files"><h2>${target} · ${version}</h2>
-<p>${target === 'Android' ? 'Android APK signed for release. Check the SHA-256 before installing.' : 'Desktop packages have no publisher signature. Check the SHA-256 before installing.'}</p>
+<p>${target === 'Android' ? 'Check the APK before installing. Android verifies the app signature during installation.' : 'Desktop packages have no publisher signature. Check the SHA-256 before installing.'}</p>
 ${files.join('')}</section>`
   const own = groups.get(here)
   const others = [...groups].filter(([name]) => name !== here).map(([name, files]) => section(name, files)).join('')
@@ -61,9 +63,41 @@ ${others ? `<details><summary>Other platforms</summary>${others}</details>` : ''
 ${groups.size ? `<p><a href="${REPO}/download/${version}/SHA256SUMS.txt" target="_blank" rel="noreferrer noopener">SHA256SUMS.txt</a></p>` : ''}
 <p><a href="${REPO}${groups.size ? '/tag/' + version : ''}" target="_blank" rel="noreferrer noopener">Official release on GitHub</a></p>`, `
 $('server').textContent=location.origin;
+// Compare only with the digest next to the selected asset. No upload, telemetry or storage.
+for (const row of document.querySelectorAll('[data-checksum]')) {
+  const button=row.querySelector('button'), input=row.querySelector('input'), status=row.querySelector('[role=status]');
+  const name=row.querySelector('a').textContent;
+  const hint=row.querySelector('.hint');
+  if (!window.crypto?.subtle || !window.Blob?.prototype.arrayBuffer) {hint.hidden=true;continue}
+  button.hidden=false;
+  button.setAttribute('aria-label',t('Check a downloaded file')+' · '+name);
+  const clear=()=>{status.textContent='';status.className='';input.value=''};
+  window.addEventListener('pageshow',clear);
+  button.onclick=()=>{clear();input.click()};
+  input.onchange=async()=>{
+    const file=input.files[0];
+    clear();
+    if(!file || button.disabled)return;
+    for (const other of document.querySelectorAll('[data-checksum] button'))other.disabled=true;
+    status.textContent=t('Checking the file…');
+    try {
+      // WebCrypto needs the whole buffer. Keep the manual digest for larger installers.
+      if(file.size===0 || file.size>256*1024*1024)throw new Error();
+      const bytes=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+      const actual=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+      if(actual===row.dataset.checksum)status.textContent=t('Matches the release checksum.')+' '+name;
+      else {status.className='error';status.textContent=t('Checksum mismatch. Do not install this file.')}
+    }catch{
+      status.className='error';status.textContent=t('Cannot check this file here. Compare SHA-256 manually.');
+    }finally{
+      for (const other of document.querySelectorAll('[data-checksum] button'))other.disabled=false;
+      status.scrollIntoView({block:'nearest'});
+    }
+  };
+}
 $('copy').onclick=async()=>{
   try{await navigator.clipboard.writeText(location.origin);$('copy').textContent=t('Copied')}
   catch{$('copy').textContent=t('Select the address above to copy it.')}
 };
-`)
+`, 'download')
 }

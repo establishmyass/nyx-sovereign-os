@@ -25,6 +25,9 @@ main{min-width:0;overflow-wrap:anywhere}
 .codes{white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;line-height:1.7;text-align:center}
 .files a{display:block;padding:12px 0;font-weight:600}
 .files code{display:block;font-size:13px;overflow-wrap:anywhere}
+.files button{margin-top:12px;min-height:44px;font-size:15px;background:var(--raise);color:var(--text)}
+.files [role=status]{margin:8px 0 16px;font-size:14px;font-weight:500}
+.files [role=status]:empty{display:none}
 details{margin:12px auto}
 summary{cursor:pointer}
 .face{display:block;width:112px;height:112px;margin:0 auto 18px}
@@ -103,8 +106,14 @@ const CHINESE: Readonly<Record<string, string>> = {
   'Open in the browser': '在浏览器中打开',
   'On iPhone, open Nyx in Safari, tap Share and choose Add to Home Screen.': '在 iPhone 上，用 Safari 打开本站首页，点分享，再选择添加到主屏幕。',
   'No release package is listed here for this platform. Use the web app.': '暂无这个平台的正式发布清单，请直接使用网页版。',
-  'Android APK signed for release. Check the SHA-256 before installing.': 'Android 正式签名安装包。安装前请核对 SHA-256 校验值。',
+  'Check the APK before installing. Android verifies the app signature during installation.': '请先核对 APK 文件。Android 会在安装时验证应用签名。',
   'Desktop packages have no publisher signature. Check the SHA-256 before installing.': '桌面安装包没有发布者签名。安装前请核对 SHA-256 校验值。',
+  'Check a downloaded file': '核对已下载的文件',
+  'Checks SHA-256 on this device. The file stays here.': '在这台设备上核对 SHA-256，文件不会上传。',
+  'Checking the file…': '正在核对文件…',
+  'Matches the release checksum.': '与发布清单中的校验值一致。',
+  'Checksum mismatch. Do not install this file.': '校验值不一致，请勿安装这个文件。',
+  'Cannot check this file here. Compare SHA-256 manually.': '无法在此核对此文件，请手动比对 SHA-256。',
   'Official release on GitHub': 'GitHub 官方发布页',
   'Other platforms': '其他平台',
 }
@@ -153,7 +162,9 @@ function onSubmit(form,error,run){
 }
 `
 
-export function renderPage(title: string, body: string, script: string, readClaim = false): AuthPage {
+export function renderPage(title: string, body: string, script: string, mode: 'account' | 'claim' | 'download' = 'account'): AuthPage {
+  const readClaim = mode === 'claim'
+  const connections = mode === 'download' ? "'none'" : "'self'"
   const nonce = randomBytes(16).toString('base64')
   return {
     html: `<!doctype html>
@@ -177,7 +188,7 @@ ${body}
 <script nonce="${nonce}">${SHARED_SCRIPT}${script}</script>
 </body>
 </html>`,
-    csp: `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'${readClaim ? ' data:' : ''}; manifest-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'`,
+    csp: `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; img-src 'self'${readClaim ? ' data:' : ''}; manifest-src 'self'; connect-src ${connections}; form-action ${connections}; frame-ancestors 'none'; base-uri 'none'`,
   }
 }
 
@@ -327,5 +338,5 @@ onSubmit($('owner'),$('error'),async()=>{
   window.scrollTo(0,0);
 });
 $('saved').onclick=()=>{clearSecrets();location.replace('/')};
-`, true)
+`, 'claim')
 }

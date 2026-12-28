@@ -8,6 +8,7 @@ Run `pnpm run build` first. The following commands create local fixtures. Only e
 node scripts/try-day/recovery.mjs --rounds=100
 node scripts/try-day/recovery.mjs --sent=10
 node scripts/try-day/recovery.mjs --delayed=10
+node scripts/try-day/recovery.mjs --read-reset=10
 pnpm exec vitest run packages/forge/tests/delivery.spec.ts packages/agent/tests/goals.spec.ts packages/cli/tests/goals.spec.ts
 ```
 
@@ -17,7 +18,9 @@ SMTP acceptance establishes only that the outgoing transport took the message. I
 
 The separate `--sent=10` trial models ten missing SMTP acknowledgments with a matching Gmail-style Sent copy and five with missing, altered, duplicated or unauthorized evidence. Both mail endpoints are local, transport security is replaced in the fixture, non-loopback sockets are rejected, and the test never contacts Gmail. Preserve both denominators. Never pool these recoveries with the ten generic acknowledgments that were lost.
 
-Run `--delayed=10` separately to model late indexing. A successful, authorized search of the original Sent folder with zero hits can defer another check by 30 and then 90 seconds. The retry count survives a reboot. The trial reopens the database and advances scheduler ticks explicitly, so the elapsed test duration does not measure those waits. Ten delayed copies should allow completion. An altered copy and revoked access should each stop before another model request. The missing-copy control in `--sent=10` also advances scheduler ticks. An empty search never establishes that a message was sent or failed. Other inconclusive evidence requires review immediately.
+Run `--delayed=10` separately to model late indexing. A successful, authorized search of the original Sent folder with zero hits can defer another check by 30 and then 90 seconds. The retry count survives a reboot. The trial reopens the database and advances scheduler ticks explicitly, so the elapsed test duration does not measure those waits. Ten delayed copies should allow completion. An altered copy and revoked access should each stop before another model request. The missing-copy control in `--sent=10` also advances scheduler ticks. An empty search never establishes that a message was sent or failed. A second case for deferral is a silent TCP reset during a read-only search or fetch, described below. Other inconclusive evidence requires review immediately.
+
+Run `--read-reset=10` separately. After authentication and an explicit read-only EXAMINE, a reset following the full UID SEARCH or FETCH command but before any response bytes can trigger the same two bounded checks. The fixture simulates scheduler ticks and uses loopback servers and a scripted model. Expect ten confirmations and four pauses for revoked access, a refusal, duplicate copies and exhausted retries. No SMTP resend is allowed. Report these cases separately from the original 110 interruptions.
 
 For built-in password-based Gmail, a pending submission without Bcc can retain an encrypted comparison record tied to its original action, login and credential. Verification requires the original permissions and paired TLS endpoints, an unambiguous server-designated Sent mailbox, Gmail metadata, a single matching random Message-ID and a matching digest of the generated MIME. It uses a read-only lookup with a deadline. Oversized, rewritten or ambiguous evidence stays unresolved. The check confirms a matching stored copy only. A real Gmail server can rewrite messages, and the mock cannot establish its behavior. Do not automatically retry SMTP when no proof exists.
 
@@ -63,6 +66,8 @@ node scripts/acceptance/source-first.mjs --live --clients=/path/to/test-builds -
 Use a trusted, clean commit, Node 24, the repository's pnpm version, its offline package store, tar, git and OpenSSL. The source drill exports HEAD to a new temporary directory. It runs a frozen offline install with lifecycle scripts disabled, compiles from scratch, then runs the first-answer drill. Only the last command receives the model key in live mode. This measures local preparation and the complete answer, with a ten-minute limit. It excludes network provisioning, public deployment, client builds and human interaction.
 
 Optional `--clients` expects `nyx-android-5.0.0-test-key.apk` and `nyx-desktop-5.0.0-linux-amd64.AppImage` for 5.0.0. It hashes the files locally and stages a synthetic release manifest. Two unauthenticated user agents open the download landing page via loopback HTTPS. Check the platform ordering and checksums. The model gets the file sizes for an arithmetic check. The trial neither follows GitHub links nor installs packages, verifies signing keys or publishes files.
+
+To exercise verification in Chromium, set NYX_SCREEN_TEST_BUILDS to that same absolute test-builds directory and run the 99-verify-download scenario with scripts/check-screens/check.mjs. Without that variable the test uses tiny fixtures. It selects both files in the public landing page, confirms the SHA-256 comparison, replaces each with a damaged file and checks that no additional resource was loaded. The page disables network connections and form submissions through CSP. The digest check compares the bytes with a local release manifest. It cannot authenticate the publisher. Files over 256 MiB require manual verification.
 
 ## Revoking attachment access
 

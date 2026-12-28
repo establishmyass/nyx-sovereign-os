@@ -190,12 +190,16 @@ describe('claiming one new installation', () => {
     expect(downloadPage('Android', file).html).toContain('Use the web app')
     const sum = 'a'.repeat(64)
     writeFileSync(file, `v4.2.0\n${sum}  nyx-android.apk\n${sum}  nyx-desktop-4.2.0-windows-x64.zip\n${sum}  nyx-desktop-4.2.0-linux-amd64.AppImage\n${sum}  nyx-desktop-4.2.0-linux-amd64.AppImage.exe\n${sum}  <untrusted>.apk\n`)
-    const page = downloadPage('Android', file).html
+    const { html: page, csp } = downloadPage('Android', file)
+    expect(csp).toContain("connect-src 'none'; form-action 'none'")
+    expect(page.match(/<input type="file" hidden>/g)).toHaveLength(3)
+    expect(page).toContain(`data-checksum="${sum}"`)
     expect(page).toContain('github.com/establishmyass/nyx-sovereign-os/releases/download/v4.2.0/nyx-android.apk')
     expect(page).toContain('/releases/download/v4.2.0/SHA256SUMS.txt')
     expect(page).toContain(sum)
     expect(downloadPage('Android', file, '4.2.0').html).toContain('/releases/download/')
     expect(downloadPage('Android', file, '4.2.1').html).not.toContain('/releases/download/')
+    expect(downloadPage('Android', file, '4.2.1').html).not.toContain('<input type="file"')
     const linux = downloadPage('Linux', file).html
     expect(linux).toContain('/releases/download/v4.2.0/nyx-desktop-4.2.0-linux-amd64.AppImage"')
     expect(linux).not.toContain('AppImage.exe')

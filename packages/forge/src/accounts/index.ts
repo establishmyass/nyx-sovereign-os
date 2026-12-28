@@ -606,7 +606,7 @@ export class AccountBook {
 
   /** A positive result attests only to an exact copy under the original provider's Sent label.
    * A miss, an expired permission or a replacement account is inconclusive. Never retry SMTP. */
-  async confirmSent(evidence: SentEvidence, signal: AbortSignal, mayLook: () => boolean = () => true, onEmpty?: () => void): Promise<boolean> {
+  async confirmSent(evidence: SentEvidence, signal: AbortSignal, mayLook: () => boolean = () => true, onPending?: () => void): Promise<boolean> {
     try {
       const { accountId, messageId, sha256 } = evidence
       if (signal.aborted || !mayLook() || typeof messageId !== 'string' ||
@@ -630,7 +630,8 @@ export class AccountBook {
       const expired = new Promise<undefined>(resolve => until.addEventListener('abort', () => { resolve(undefined) }, { once: true }))
       const raw = await Promise.race([expired, way.sentOriginal(account, who, messageId, until, allowed)])
       if (raw === 'pending') {
-        if (allowed()) onEmpty?.()
+        // A clean miss or a silent reset during a read-only query can defer, never confirm, the action.
+        if (allowed()) onPending?.()
         return false
       }
       return raw !== undefined && allowed() && sentDigest(raw, messageId) === sha256

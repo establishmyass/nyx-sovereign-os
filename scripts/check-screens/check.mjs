@@ -72,7 +72,7 @@ function start(program, args, env = {}) {
 const PROGRAM = join(import.meta.dirname, '../../packages/cli/dist/bin.js')
 const { secret, usedStep } = await makeOwner(process.execPath, [PROGRAM, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'home') })
 const startServer = () => start(process.execPath, ['--import', join(import.meta.dirname, 'example-page.mjs'), PROGRAM, 'up', '--port', String(PORT)], {
-  NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_WALLS: 'off', DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
+  NYX_RELEASE_FILE: join(folder, 'test-release'), NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_WALLS: 'off', DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
   NYX_BROWSER_DOOR: join(folder, 'browser'), NYX_DESKTOP_DOOR: join(folder, 'desktop'), NYX_SERVER_CARE_SOCKET: join(folder, 'care/door/care.sock'), NYX_DOMAIN_IN_APP: 'true', NYX_SERVER_ADDRESS: '203.0.113.7',
 })
 let server = startServer()
