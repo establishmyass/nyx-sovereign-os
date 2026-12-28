@@ -81,6 +81,16 @@ export default async function ({ page, api, answer, until }) {
     await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
     await until('Escape returns to the same chat', async () => (await location()) === chat)
+    // A tap can arrive between the first narrow layout and the media-query change event.
+    await page.run(`window.addEventListener('resize', () => {
+      if (innerWidth < 960) document.querySelector('main .menu-button').click()
+    }, { once: true })`)
+    await page.size('phone')
+    await until('An immediate menu tap survives the layout change', () => page.run(`new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(
+        !!document.querySelector('.menu.open:not([inert])') && document.querySelector('main').inert))))`))
+    await page.size('desktop')
+    await until('Returning to desktop restores the conversation', () => page.run(`!document.querySelector('.menu.open') && !document.querySelector('main').inert`))
     await page.size('phone')
     await page.press('Menu', 'main')
     await page.shot('94-bots-menu')

@@ -142,7 +142,7 @@ Each Bot has a persistent Chromium profile on the `browser_profile` volume. The 
 
 **Local models and services** need an address reachable from the app container. Legacy Docker installs can use `http://host.docker.internal:<port>`. Podman host reachability depends on the host network configuration. Nyx does not open local model ports on rootless hosts. Keep these services private.
 
-**Tailscale**, as another way to reach the server: set `TAILSCALE_AUTHKEY` and `COMPOSE_PROFILES=browser,tailnet` in `.env`, then `./sovereignctl start`.
+**Tailscale**. The experimental `tailnet` container has no verified route to the control plane on the isolated networks. Leave it disabled. Use a separately managed host VPN if you need private access.
 
 ## 3. Without Docker (`systemd`)
 

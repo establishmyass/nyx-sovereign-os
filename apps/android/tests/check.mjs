@@ -9,6 +9,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { request as ask } from 'node:http'
 import { createServer } from 'node:https'
@@ -219,7 +220,15 @@ async function beginAgain() {
   isOld = false
   adb('install', '--no-streaming', '-r', resolve(appFile))
 }
-const notices = () => shell(`dumpsys notification --noredact | grep -A60 'pkg=${APP}' || true`)
+// NotificationSession.id hashes even test tags. Check only active keys, never notification text or history.
+const testTag = createHash('sha256').update('nyx-test').digest('base64url')
+function hasTestAlert() {
+  // StatusBarNotification keys start with userId|package|id|tag|uid. Alerts uses 2 for messages, 1 for its service.
+  return shell('cmd notification list').split('\n').some(line => {
+    const [, pkg, id, tag] = line.split('|')
+    return pkg === APP && id === '2' && tag === testTag
+  })
+}
 
 try {
   await until('The start of the server', async () => (await api('/api/health')).ok)
@@ -261,8 +270,9 @@ try {
   shell(`kill -9 ${old}`)
   await until('The end of the app', () => pid() !== old)
   await until('The line comes back by itself', () => pid() !== '' && lines.size > 0, 90)
+  if (hasTestAlert()) throw new Error('A stale notification would mask the restart check.')
   await helpers.alert()
-  await until('The alert comes to the new app', () => notices().includes('nyx-test'))
+  await until('The alert comes to the new app', hasTestAlert)
   console.log('ok      alerts come back after Android ended the app')
 
   // What Android says to the app after a restart of the phone.

@@ -90,6 +90,7 @@ class Runtime(unittest.TestCase):
             self.assertEqual(values['group'], 2345)
             self.assertEqual(values['extra_groups'], [])
             self.assertEqual(values['env']['XDG_RUNTIME_DIR'], '/run/user/1234')
+            self.assertIn('/usr/sbin', values['env']['PATH'].split(':'))
             self.assertNotIn('DOCKER_HOST', values['env'])
             account.pw_uid = 0
             with self.assertRaises(SystemExit):
@@ -219,6 +220,7 @@ class Runtime(unittest.TestCase):
             argv = care.engine_argv('inspect', 'sovereign-agent')
             self.assertEqual(argv[:3], ['/usr/sbin/runuser', '-u', 'nyx-podman'])
             self.assertIn('XDG_RUNTIME_DIR=/run/user/2020', argv)
+            self.assertIn('PATH=' + care.PATH, argv)
             self.assertEqual(argv[-3:], ['/usr/bin/podman', 'inspect', 'sovereign-agent'])
         for account in (None, 0, -1, 'root'):
             with patch.object(care, 'config', return_value=dict(runtime='podman', account=account)):

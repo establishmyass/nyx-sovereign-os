@@ -22,6 +22,8 @@ HERE = Path(__file__).resolve().parent
 ACCOUNT = 'nyx-podman'
 HOME = '/var/lib/nyx-podman'
 PREFIX = 'sovereign_'
+# Netavark on Podman 4 invokes iptables from /usr/sbin, including rootless networks.
+PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 
 
 class Loader(yaml.SafeLoader):
@@ -79,7 +81,7 @@ def podman(*args, capture=False, check=True, variables=None):
     if not account.pw_uid or not account.pw_gid or account.pw_dir != HOME:
         raise SystemExit('Expected a dedicated non-root Nyx account.')
     runtime = f'/run/user/{account.pw_uid}'
-    env = dict(USER=ACCOUNT, LOGNAME=ACCOUNT, HOME=HOME, PATH='/usr/local/bin:/usr/bin:/bin',
+    env = dict(USER=ACCOUNT, LOGNAME=ACCOUNT, HOME=HOME, PATH=PATH,
                XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS='unix:path=' + runtime + '/bus')
     # No keys on the command line, in a build context, or in systemd units.
     with tempfile.NamedTemporaryFile(mode='w', dir='/run', prefix='nyx.') if variables else open(os.devnull, 'w') as file:
@@ -188,7 +190,7 @@ Wants=network-online.target
 [Service]
 User={ACCOUNT}
 Group={ACCOUNT}
-Environment=HOME={HOME} XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
+Environment=HOME={HOME} PATH={PATH} XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus
 ExecStart=/usr/bin/podman run --replace --rm --name sovereign-caddy {' '.join(map(quote, args))}
 ExecStop=-/usr/bin/podman stop --ignore sovereign-caddy
 Restart=on-failure

@@ -100,7 +100,9 @@ export function createMenu(main) {
     else primary.focus()
   }
   const settle = () => { el.inert = !isWide.matches && !el.classList.contains('open') }
-  isWide.addEventListener('change', () => { close(); settle() })
+  // On a narrow screen the first tap may precede this notification.
+  // Only a move to the permanent sidebar should dismiss the drawer.
+  isWide.addEventListener('change', () => { if (isWide.matches) close(); settle() })
   settle()
   el.addEventListener('keydown', (/** @type {KeyboardEvent} */ event) => {
     if (event.key === 'Escape' && !search.value) { event.preventDefault(); close() }

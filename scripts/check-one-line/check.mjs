@@ -51,8 +51,9 @@ const runInside = code => run(`echo ${Buffer.from(code).toString('base64')} | ba
 /** Operate on the same engine as the installer inside the disposable guest. */
 const engine = kind === 'older' ? 'engine() { docker "$@"; }' : `engine() {
   uid="$(id -u nyx-podman)" || return 1
-  (cd /var/lib/nyx-podman && runuser -u nyx-podman -- env -i HOME=/var/lib/nyx-podman PATH=/usr/bin:/bin USER=nyx-podman LOGNAME=nyx-podman XDG_RUNTIME_DIR=/run/user/"$uid" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/"$uid"/bus /usr/bin/podman "$@")
+  (cd /var/lib/nyx-podman && runuser -u nyx-podman -- env -i HOME=/var/lib/nyx-podman PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin USER=nyx-podman LOGNAME=nyx-podman XDG_RUNTIME_DIR=/run/user/"$uid" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/"$uid"/bus /usr/bin/podman "$@")
 }`
+const callback = kind === 'older' ? server : '192.0.2.77' // test-ca-address.service in the disposable guest
 const config = kind === 'older' ? 'Caddyfile' : 'Caddyfile.podman'
 const dataVolume = kind === 'older' ? '/var/lib/docker/volumes' : '/var/lib/nyx-podman/.local/share/containers/storage/volumes'
 
@@ -80,23 +81,31 @@ async function talk(command, steps, seconds = 60) {
     stream.on('data', (part) => { written += part })
   }
   terminal.on('close', (code) => { ended = code })
+  let inDomain = false
   for (const [words, answer] of steps) {
     // Only retry while the installer is alive. A closed SSH session cannot produce a later prompt.
     const found = await until(`"${words}"`, () => {
       const at = screenNow().indexOf(words, read)
       return at >= 0 || ended !== undefined ? { at } : undefined
-    }, seconds)
+    }, inDomain ? 90 : seconds).catch(error => { terminal.kill(); throw error })
     if (found.at < 0) {
       // Do not echo even a partial transcript. It may contain first-owner credentials.
+      if (kind !== 'older' && words === 'Your domain') {
+        // Reproduce a runtime startup failure with a fixed command, without printing the terminal.
+        run('cd /opt/nyx/deploy/vps && /usr/bin/python3 -I podman.py no run --rm --no-deps -T sovereign /usr/bin/true || true')
+      }
       const stages = ['SERVER SETUP', 'Installing git', 'Build containers', 'Connect your domain', 'Launch', 'Connect']
       const reached = stages.filter(stage => screenNow().includes(stage))
       const known = screenNow().match(/unknown mount option|invalid argument|permission denied|operation not permitted|no space left on device|read-only file system|no such file or directory|not found|cannot allocate memory|address already in use|no route to host|connection refused|health check failed|timed out|failed to start|invalid network|network is unreachable|no space left|cgroup (?:mountpoint|controller)|EACCES|ENOSPC|EROFS|EPERM|EINVAL|ENOENT|ERR_MODULE_NOT_FOUND|EADDRINUSE|exit status \d{1,3}/gi) ?? []
       throw new Error(`Installer exited with ${ended} before "${words}". Observed stages: ${reached.join(', ') || 'none'}. Diagnostics: ${[...new Set(known)].join(', ') || 'none'}.`)
     }
     read = found.at + words.length
+    if (words === 'Your domain') inDomain = true
+    console.log(`ok  installer prompt ${words}`)
     // People don't type before they have read the question.
     await wait(300)
     const typed = typeof answer === 'function' ? await answer(screenNow()) : answer
+    if (words === 'Look again?' && typed?.key === 'n') inDomain = false
     if (typeof typed === 'object') terminal.stdin.write(typed.key)
     else if (typed !== undefined) terminal.stdin.write(`${typed}\r`)
   }
@@ -178,7 +187,6 @@ async function prepareDomain() {
     check(run('engine info --format "{{.Host.Security.Rootless}}"').trim() === 'true', 'Podman runs as an unprivileged account')
     check(run('command -v docker || echo absent').trim() === 'absent', 'the new VPS has no Docker engine')
   }
-  const callback = kind === 'older' ? server : '192.0.2.77' // test-ca-address.service in the disposable guest
   run(`cd /opt/nyx/scripts/check-one-line && engine run -d --restart always --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${callback} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
   root = await until('The test certificates', () => run('engine exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
   run(`engine exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
@@ -370,7 +378,9 @@ try {
   await until('The walls around her workspace', () => run('engine logs sovereign-workspace 2>&1').includes('Apart from the rest of the server.'), 90)
     .catch((error) => { throw new Error(`${error.message}\n${run('engine logs sovereign-workspace 2>&1')}`) })
   console.log('ok  her workspace is apart from the rest of the server')
-  await until('Her browser', () => run('engine inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
+  await until('The browser health check', () => kind === 'older'
+    ? run('engine inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy'
+    : run('engine healthcheck run sovereign-browser-vault >/dev/null && echo healthy').trim() === 'healthy', 90)
   console.log('ok  her browser runs')
   if (kind === 'older') {
     const cookies = runInside(`
@@ -428,7 +438,12 @@ try {
   check(run(`nyx setup domain ${DOMAIN}`).includes('Open your Nyx'), 'one command gives it back')
   await untilPorts('The opening of the web ports', 80, 443)
   // The app tries her address from inside of her container, so it has to know the name too.
-  run(`echo "${server} ${DOMAIN}" >> "$(engine inspect -f "{{.HostsPath}}" sovereign-agent)"`)
+  // Keep the inode mounted in the container, removing inherited entries for the guest's primary IP.
+  run(`hosts="$(engine inspect -f '{{.HostsPath}}' sovereign-agent)" &&
+    copy=$(mktemp) && awk -v name="${DOMAIN}" '$2 != name' "$hosts" >"$copy" &&
+    echo "${callback} ${DOMAIN}" >>"$copy" && cat "$copy" >"$hosts" && rm -f "$copy"`)
+  check(run(`engine exec sovereign-agent getent ahostsv4 ${DOMAIN}`).trim().split(/\s+/)[0] === callback,
+    'the app resolves the test domain to the certificate callback address')
   // The server opens her ports now, and the connection breaks off for a moment. The app tries again then, too.
   const tested = await until('The test in the app', async () => {
     const answer = await call('/api/address/test', {})
