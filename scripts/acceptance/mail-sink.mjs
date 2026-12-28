@@ -5,18 +5,48 @@ import { createServer } from 'node:net'
 export const host = '127.0.0.1'
 export const from = 'owner@example.invalid'
 export const draft = { to: 'guest@example.invalid', subject: 'Itinerary', text: 'Meet at the fountain at ten.' }
+export const phases = ['greeting', 'mail', 'rcpt', 'data']
 
-// No timer or production hook controls the fault. Wait for a complete DATA
-// command, withhold 354, and keep counting any bytes until that socket closes.
-export async function sink(row, kill, beforeReply) {
+// Each interrupted connection reaches the chosen command but never gets its
+// reply. A successful retry contributes one full set of commands.
+function exactCounts(row, interrupted, completed) {
+  const at = phases.indexOf(row.phase ?? 'data')
+  const expected = index => completed + (at >= index ? interrupted : 0)
+  return at >= 0 && row.killedAt === phases[at] && row.interruptions === interrupted &&
+    row.before354Bytes === 0 && row.envelopes === expected(1) && row.recipientCommands === expected(2) &&
+    row.dataCommands === expected(3) && row.matchingEnvelopes === expected(3) &&
+    row.submissions === completed && row.matchingBodies === completed
+}
+export const interruptedExactly = (row, count = 1) => exactCounts(row, count, 0)
+export const submittedExactly = row => exactCounts(row, 1, 1)
+
+// Account setup also signs in to SMTP. Arm the greeting fault only after the
+// scripted model gets the first goal request, never during the account probe.
+export async function sink(row, kill, beforeReply, isSending) {
+  const phase = row.phase ?? 'data'
+  if (!phases.includes(phase) || (phase === 'greeting' && !isSending)) throw new Error('Invalid SMTP interruption phase')
+  row.recipientCommands = 0
+  row.interruptions = 0
   const sockets = new Set()
   const interruptions = row.control === 'second-interruption' ? 2 : 1
   const closed = Array.from({ length: interruptions }, () => Promise.withResolvers())
   const server = createServer(socket => {
     sockets.add(socket)
+    const armed = isSending?.() ?? true
     let interrupted
     let buffer = '', state = 'command', sender = '', recipients = [], signedIn = false
     const say = line => socket.write(line + '\r\n')
+    const matchingSender = () => signedIn && sender === '<' + from + '>'
+    const matchingEnvelope = () => matchingSender() && recipients.length === 1 && recipients[0] === '<' + draft.to + '>'
+    const interrupt = at => {
+      if (!armed || phase !== at || row.interruptions >= interruptions) return false
+      state = 'interrupted'
+      interrupted = closed[row.interruptions++]
+      const killed = kill()
+      if (killed) row.killedAt = at
+      if (at === 'data') row.killedAtData = killed
+      return true
+    }
     socket.on('error', () => {})
     socket.on('close', () => {
       sockets.delete(socket)
@@ -56,20 +86,16 @@ export async function sink(row, kill, beforeReply) {
           row.envelopes++
           sender = line.slice(10)
           recipients = []
-          say('250 Sender')
+          if (!matchingSender() || !interrupt('mail')) say('250 Sender')
         } else if (line.startsWith('RCPT TO:')) {
+          row.recipientCommands++
           recipients.push(line.slice(8))
-          say('250 Recipient')
+          if (!matchingEnvelope() || !interrupt('rcpt')) say('250 Recipient')
         } else if (line === 'DATA') {
           row.dataCommands++
-          if (signedIn && sender === '<' + from + '>' && recipients.length === 1 &&
-              recipients[0] === '<' + draft.to + '>') row.matchingEnvelopes++
-          if (row.dataCommands <= interruptions) {
-            state = 'interrupted'
-            interrupted = closed[row.dataCommands - 1]
-            row.killedAtData = kill()
-          } else {
-            if (row.dataCommands === 2 && row.control?.endsWith('-before-354')) {
+          if (matchingEnvelope()) row.matchingEnvelopes++
+          if (!interrupt('data')) {
+            if (row.dataCommands === (phase === 'data' ? 2 : 1) && row.control?.endsWith('-before-354')) {
               try { beforeReply() } catch { row.injectionFailed = true; socket.destroy(); return }
             }
             state = 'body'
@@ -79,7 +105,7 @@ export async function sink(row, kill, beforeReply) {
         else say('500 Unexpected command')
       }
     })
-    say('220 Loopback only')
+    if (!interrupt('greeting')) say('220 Loopback only')
   })
   server.listen(0, host)
   await once(server, 'listening')

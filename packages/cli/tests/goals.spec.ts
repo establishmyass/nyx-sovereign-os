@@ -315,6 +315,42 @@ describe('goals among everything else that she does', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it.each(['unchanged', 'pause', 'drop', 'amend', 'pause then resume'] as const)(
+    'checks the first automatic send again before writing an SMTP body (%s)', async mode => {
+      let dataCommands = 0
+      const smtp = await startSmtpStandin({ before354() {
+        dataCommands++
+        if (mode === 'pause' || mode === 'pause then resume') os.goals.pause(id)
+        if (mode === 'pause then resume') os.goals.answer(id)
+        if (mode === 'drop') os.goals.drop(id)
+        if (mode === 'amend') os.goals.amend(id, 'Hold this message.')
+      } })
+      const imap = await startImapStandin()
+      const { id } = os.goals.begin({ title: 'Delivery', wish: 'Send one itinerary to guest@example.invalid.' })
+      try {
+        await os.forge.accounts.add({ provider: 'other', address: 'owner@example.invalid', password: 'app-pass',
+          imapHost: `127.0.0.1:${imap.port}`, smtpHost: `127.0.0.1:${smtp.port}` })
+        os.kernel.require<SettingsStore>('settings').set('policy', { messages: 'allow' })
+        answer = request => wordsOf(request).includes('[Goal check]') ? { content: 'MET: Sent.' }
+          : steps(request) === 0 ? use('mail_draft', { to: 'guest@example.invalid', text: 'Itinerary.' })
+            : steps(request) === 1 ? use('goal_update', { state: 'done', text: 'Sent.' }) : { content: 'Ready.' }
+        const { outcome } = await os.goals.workOnce(id)
+        expect(dataCommands).toBe(1)
+        if (mode === 'unchanged') {
+          expect(outcome).toBe('done')
+          expect(smtp.submissions).toBe(1)
+          expect(smtp.bodyBytes).toBeGreaterThan(0)
+          expect(os.forge.listDrafts()).toMatchObject([{ status: 'executed' }])
+        } else {
+          await expect.poll(() => os.forge.listDrafts()[0]?.status).toBe('failed')
+          expect(smtp.bodyBytes).toBe(0)
+          expect(smtp.submissions).toBe(0)
+          expect(os.goals.need(id).receipt).toBeNull()
+          expect(os.goals.events(id).some(e => e.kind === 'delivery' && e.text.endsWith(': accepted'))).toBe(false)
+        }
+      } finally { await Promise.all([smtp.close(), imap.close()]) }
+    })
+
   it.each([
     { disconnectBeforeStore: true }, { acceptance: null }, { acceptance: '251 Unrelated status' },
     { acceptance: '250not-a-receipt' }, { acceptance: '250-continue\r\n550 rejected' },

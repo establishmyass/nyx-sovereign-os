@@ -1,5 +1,8 @@
 /**
  * node scripts/acceptance/mail-before-data.mjs --rounds=1
+ * node scripts/acceptance/mail-before-data.mjs --phase=greeting --rounds=1
+ * --phase=mail and --phase=rcpt stop before the corresponding 250 reply.
+ * --phase=data (the default) stops before 354.
  * node scripts/acceptance/mail-before-data.mjs --controls
  * A real SIGKILL and real SQLite reopens. Everything on the wire is simulated.
  * The SMTP sink lives across the interruption and never forwards a message.
@@ -12,8 +15,9 @@ import { Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
 
-import { host, from, draft, sink } from './mail-sink.mjs'
+import { host, from, draft, sink, phases, interruptedExactly, submittedExactly } from './mail-sink.mjs'
 
 const script = fileURLToPath(import.meta.url)
 const edits = {
@@ -119,10 +123,12 @@ async function prepareControl(row, os, id, imap, smtp) {
 }
 
 function checkControl(row) {
-  const count = row.control === 'second-interruption' || row.control.endsWith('-before-354') ? 2 : 1
-  assert.equal(row.envelopes, count)
-  assert.equal(row.dataCommands, count)
-  assert.equal(row.matchingEnvelopes, count)
+  // Only the in-flight withdrawals should get as far as DATA on their replacement connection.
+  const extra = Number(row.control.endsWith('-before-354'))
+  assert.equal(row.envelopes, row.before.envelopes + extra)
+  assert.equal(row.recipientCommands, row.before.recipientCommands + extra)
+  assert.equal(row.dataCommands, row.before.dataCommands + extra)
+  assert.equal(row.matchingEnvelopes, row.dataCommands)
   assert.equal(row.before354Bytes, 0)
   assert.equal(row.unexpectedBytes, 0)
   assert.equal(row.submissions, 0)
@@ -155,7 +161,7 @@ async function trial(row) {
   try {
     // Bind the sink first so a sandbox that disallows loopback produces a
     // failed row instead of an uncaught listen error inside a stand-in.
-    smtp = await sink(row, () => child.kill('SIGKILL'), () => change(row, os, id))
+    smtp = await sink(row, () => child.kill('SIGKILL'), () => change(row, os, id), () => model.requests.length > 0)
     const replies = [
       call('mail_draft', draft),
       ...(row.control === 'claimed-without-sending' ? [] : [call('mail_draft', { ...draft, ...edits[row.control] })]),
@@ -178,12 +184,9 @@ async function trial(row) {
       row[index ? 'retrySignal' : 'signal'] = signal
       assert.equal(status, null)
       assert.equal(signal, 'SIGKILL')
-      assert.equal(row.killedAtData, true)
+      assert.equal(row.killedAt, row.phase)
       await closed.promise
-      assert.equal(row.before354Bytes, 0)
-      assert.equal(row.dataCommands, index + 1)
-      assert.equal(row.matchingEnvelopes, index + 1)
-      assert.equal(row.submissions, 0)
+      assert.ok(interruptedExactly(row, index + 1), 'Unexpected SMTP traffic before recovery')
       assert.equal(model.requests.length, index + 1)
     }
     os = await open(dir, model.baseUrl)
@@ -191,7 +194,8 @@ async function trial(row) {
     const goals = os.goals.list()
     assert.equal(goals.length, 1)
     id = goals[0].id
-    row.before = snapshot(os, id)
+    row.before = { ...snapshot(os, id), envelopes: row.envelopes, recipientCommands: row.recipientCommands,
+      dataCommands: row.dataCommands, submissions: row.submissions }
     assert.equal(row.before.turns, smtp.closed.length)
     if (row.control === 'second-interruption') assert.ok(row.before.delivery.includes('not-submitted'))
     else assert.deepEqual(row.before.delivery, [])
@@ -228,6 +232,7 @@ async function trial(row) {
         assert.deepEqual(calls[0].arguments, { ...draft, ...edits[row.control] })
       }
     }
+    if (!row.control) assert.ok(submittedExactly(row), 'Expected one exact submission on recovery')
     await os.shutdown()
     os = await open(dir, model.baseUrl)
     await os.listen()
@@ -249,11 +254,7 @@ async function trial(row) {
     assert.deepEqual(row.after.delivery, ['not-submitted', 'accepted'])
     assert.deepEqual(row.deliveryTurns, [1, 2])
     assert.equal(row.after.drafts.filter(s => s === 'executed').length, 1)
-    assert.equal(row.envelopes, 2)
-    assert.equal(row.matchingEnvelopes, 2)
-    assert.equal(row.dataCommands, 2)
-    assert.equal(row.submissions, 1)
-    assert.equal(row.matchingBodies, 1)
+    assert.ok(submittedExactly(row), 'Expected one exact submission across both attempts and a second restart')
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
@@ -270,13 +271,18 @@ async function trial(row) {
 if (childMode) {
   await interrupt()
 } else {
-  assert.ok(process.argv.length <= 3)
-  const negative = process.argv[2] === '--controls'
-  const rounds = negative ? controls.length : Number(/^--rounds=(\d+)$/.exec(process.argv[2] ?? '--rounds=1')?.[1])
+  const { values } = parseArgs({ options: {
+    controls: { type: 'boolean' }, rounds: { type: 'string' }, phase: { type: 'string', default: 'data' },
+  } })
+  const phase = values.phase
+  assert.ok(phases.includes(phase), 'Use --phase=greeting|mail|rcpt|data')
+  const negative = values.controls === true
+  assert.ok(!negative || !Object.hasOwn(values, 'rounds'), 'Use --controls without --rounds')
+  const rounds = negative ? controls.length : Number(/^\d+$/.exec(values.rounds ?? '1')?.[0])
   assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 100)
   const rows = []
   for (let i = 1; i <= rounds; i++) {
-    const row = { round: i, passed: false, envelopes: 0, dataCommands: 0, matchingEnvelopes: 0,
+    const row = { round: i, phase, passed: false, envelopes: 0, dataCommands: 0, matchingEnvelopes: 0,
       before354Bytes: 0, submissions: 0, matchingBodies: 0 }
     rows.push(row)
     if (negative) Object.assign(row, { control: controls[i - 1], unexpectedBytes: 0 })
@@ -291,7 +297,8 @@ if (childMode) {
     }
     if (row.blockedConnections || row.submissions > (negative ? 0 : 1) || row.error === 'EPERM') break
   }
-  console.log(JSON.stringify({ fixture: 'Loopback SMTP DATA before 354, scripted model, real SIGKILL and SQLite reopens',
+  const stage = { greeting: 'greeting before 220', mail: 'MAIL before 250', rcpt: 'RCPT before 250', data: 'DATA before 354' }[phase]
+  console.log(JSON.stringify({ fixture: 'Loopback SMTP ' + stage + ', scripted model, real SIGKILL and SQLite reopens', phase,
     version: NYX_OS_VERSION, parent: process.pid, rounds, attempted: rows.length,
     passed: rows.filter(row => row.passed).length, failed: rows.filter(row => !row.passed).length,
     submissions: rows.reduce((sum, row) => sum + row.submissions, 0), rows }))

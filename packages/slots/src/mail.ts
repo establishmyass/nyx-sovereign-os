@@ -80,6 +80,8 @@ export interface OutgoingMail {
   readonly from: string
   readonly to: readonly string[]
   readonly raw: Buffer
+  /** Native SMTP only. Synchronously record the start before DNS, TCP or sign-in. */
+  readonly onConnectStart?: () => void
   /** Native SMTP only. Synchronously record the envelope after every RCPT succeeded, before issuing DATA. */
   readonly onEnvelopeReady?: () => void
   /** Native SMTP only. Synchronously claim the send after 354, before writing any body bytes. Failure forbids retry. */

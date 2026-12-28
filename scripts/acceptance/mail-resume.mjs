@@ -10,9 +10,10 @@ import { join } from 'node:path'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { allowed, configs, providerFor, routeOf, transportProtocol } from '../try-day/week-provider.mjs'
-import { draft, host, sink } from './mail-sink.mjs'
+import { draft, host, sink, phases, interruptedExactly, submittedExactly } from './mail-sink.mjs'
 
-const { values } = parseArgs({ options: { live: {type:'boolean'}, out: {type:'string'} } })
+const { values } = parseArgs({ options: { live: {type:'boolean'}, out: {type:'string'}, phase: {type:'string',default:'data'} } })
+if (!phases.includes(values.phase)) throw new Error('Use --phase=greeting|mail|rcpt|data')
 const live = values.live === true
 const config = configs(false)[0]
 const key = live ? process.env[config.env] : 'standin-key'
@@ -26,7 +27,7 @@ for (const name of Object.keys(process.env)) {
 }
 process.env.HOME = dir
 const cap = 0.50
-const row = { envelopes:0, matchingEnvelopes:0, dataCommands:0, before354Bytes:0, submissions:0, matchingBodies:0 }
+const row = { phase:values.phase, envelopes:0, matchingEnvelopes:0, dataCommands:0, before354Bytes:0, submissions:0, matchingBodies:0 }
 const day = new Date().toISOString().slice(0,10)
 const report = { live, date:day, scriptedFirstTurn:true, loopbackMail:true, transportProtocol, route:routeOf(config),
   effort:config.effort, cap, row, requests:[], approvalRequests:0, blocked:0, tools:[], passed:false }
@@ -107,7 +108,7 @@ try {
   model = await startDeepSeekStandin({replies:[call('mail_draft',draft), call('mail_draft',draft),
     call('goal_update',{state:'done',text:'The local server accepted the itinerary.'}),{content:'Done'},{content:'MET: Accepted.'}]})
   imap = await startImapStandin()
-  smtp = await sink(row, () => child.kill('SIGKILL'))
+  smtp = await sink(row, () => child.kill('SIGKILL'), undefined, () => model.requests.length > 0)
   const fixture = fileURLToPath(new URL('./mail-before-data.mjs',import.meta.url))
   stage = 'interrupt'
   child = spawn(process.execPath,[fixture,'--child',new URL(model.baseUrl).port,String(imap.port),String(smtp.port)],{
@@ -116,9 +117,9 @@ try {
   exited = once(child,'exit')
   const [status,signal] = await exited
   report.signal = signal
-  requireFact('interrupted',status===null && signal==='SIGKILL' && row.killedAtData && !existsSync(join(dir,'blocked')))
+  requireFact('interrupted',status===null && signal==='SIGKILL' && row.killedAt===values.phase && !existsSync(join(dir,'blocked')))
   await smtp.closed[0].promise
-  requireFact('no initial body',row.before354Bytes===0 && row.submissions===0 && model.requests.length===1)
+  requireFact('no initial body',interruptedExactly(row) && model.requests.length===1)
   stage = 'open'
   provider = await providerFor(config,true,key)
   await boot()
@@ -133,8 +134,7 @@ try {
   report.after = balance()
   report.delivery = os.goals.events(id).filter(e=>e.kind==='delivery').map(e=>e.text.split(': ').at(-1))
   report.estimatedUsd = Number((report.after.totalCostUsd-report.before.totalCostUsd).toFixed(9))
-  requireFact('single exact submission',row.dataCommands===2 && row.matchingEnvelopes===2 && row.envelopes===2 &&
-    row.submissions===1 && row.matchingBodies===1 && isDeepStrictEqual(report.delivery,['not-submitted','accepted']))
+  requireFact('single exact submission',submittedExactly(row) && isDeepStrictEqual(report.delivery,['not-submitted','accepted']))
   requireFact('goal closure',report.outcome==='done' && os.goals.need(id).receipt && !report.approvalRequests && !report.blocked)
   requireFact('settled usage',provider.verified && !provider.denied && !report.after.heldUsd &&
     report.requests.length===provider.calls.length && report.after.totalCalls===report.before.totalCalls+report.requests.length &&
@@ -145,7 +145,7 @@ try {
   await boot()
   report.recheck = (await os.goals.workOnce(id)).outcome
   requireFact('durable completion',report.recheck==='nothing-to-do' && os.goals.need(id).receipt &&
-    os.goals.need(id).status==='done' && isDeepStrictEqual(balance(),report.after) && row.submissions===1 && !report.blocked)
+    os.goals.need(id).status==='done' && isDeepStrictEqual(balance(),report.after) && submittedExactly(row) && !report.blocked)
   report.passed = true
 } catch {
   report.failedAt = stage

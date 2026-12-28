@@ -53,13 +53,13 @@ export interface GoalNews {
 }
 
 interface MailContinuation extends Operation {
-  readonly wish: string
   readonly began: number
 }
 
 interface OpenTurn {
   readonly resumeMail?: MailContinuation
   readonly goalId: string
+  readonly wish: string
   readonly sessionId: string
   readonly pending: Map<string, FileChange>
   readonly previous: readonly FileChange[]
@@ -121,18 +121,18 @@ export class GoalWork {
     return this.store.reviews.allow(id, session, active ? call : undefined, tool, args, automatic)
   }
 
-  /** Recheck late changes while the retry was waiting for the SMTP server. */
+  /** A stop or an amendment invalidates mail from this turn, even while SMTP is replying. */
   canSubmitMail(session: string): boolean {
     const id = goalOf(session)
     if (!id) return false
     const open = this.open.get(id)
     if (!open || open.sessionId !== session || open.controller.signal.aborted || this.isStopping) return false
     const goal = this.store.need(id)
-    if (goal.status !== 'active' || goal.turns !== Number(session.split(':').at(-1))) return false
+    if (goal.status !== 'active' || goal.turns !== Number(session.split(':').at(-1)) || goal.wish !== open.wish) return false
     const resume = open.resumeMail
     if (!resume) return true
     const age = Date.now() - resume.began
-    return goal.wish === resume.wish && age >= 0 && age <= 300_000
+    return age >= 0 && age <= 300_000
   }
 
   /** A successfully staged draft is not a successful delivery. Only consider the exact retry's durable result. */
@@ -285,7 +285,7 @@ export class GoalWork {
         store.reviews.remember(goalId, [lone])
         const saved = store.reviews.retryable(goalId)
         if (saved && saved.sessionId === operation.sessionId && saved.callId === operation.callId && saved.tool === operation.tool) {
-          resumeMail = { ...operation, wish: before.wish, began: began.at }
+          resumeMail = { ...operation, began: began.at }
           store.note(goalId, 'delivery', operation.sessionId + ' ' + operation.callId + ' mail_draft: not-submitted')
           lone.step = { ...lone.step, ok: false, unknownDelivery: false,
             output: 'SMTP stopped before the body. No message was submitted. If the request still applies, repeat mail_draft once with exactly the JSON above, including the original text. Do not rewrite it, add a greeting, change fields or supply defaults. Wait for the result before reporting completion.' }
@@ -331,7 +331,7 @@ export class GoalWork {
     const about = aboutTurn(known)
     // After a verified write, reverting to its preimage is a new external change.
     const guarded = previous.map(plan => proofs.get(plan.path) === plan.after ? { ...plan, before: plan.after } : plan)
-    const open: OpenTurn = { goalId, ...(resumeMail ? { resumeMail } : {}), previous: guarded, pending: new Map(), sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
+    const open: OpenTurn = { goalId, wish: before.wish, ...(resumeMail ? { resumeMail } : {}), previous: guarded, pending: new Map(), sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
     store.decide(goalId, before.revision, () => {
       store.changes.start(goalId, open.sessionId)
       store.note(goalId, 'began', open.sessionId, now)
