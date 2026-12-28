@@ -2,6 +2,7 @@
  * Exercise real process interruption and SQLite recovery with local mail sinks.
  * No provider key, recipient or external model. Build first with pnpm run build.
  * node scripts/try-day/recovery.mjs --rounds=100
+ * node scripts/try-day/recovery.mjs --ambiguous=10
  * node scripts/try-day/recovery.mjs --delayed=10
  * node scripts/try-day/recovery.mjs --read-reset=10
  */
@@ -80,9 +81,9 @@ async function interrupt(dir, imapPort, smtpPort, mode) {
   process.exit(1)
 }
 
-async function trial(mode) {
+async function trial(mode, disconnectBeforeStore = false) {
   const dir = mkdtempSync(join(tmpdir(), 'nyx-delivery-'))
-  const smtp = await startSmtpStandin(lost(mode) ? { acceptance: null } : {})
+  const smtp = await startSmtpStandin(lost(mode) ? { acceptance: null, disconnectBeforeStore } : {})
   const reset = mode.startsWith('sent-reset-')
   const revoke = mode==='sent-late-revoked' || mode==='sent-reset-revoked'
   let probing = false, resets = 0, refusals = 0
@@ -106,7 +107,8 @@ async function trial(mode) {
     })
     const [status, signal] = await once(child, 'exit')
     assert.equal(status, 73, `Child did not exit at the intended point (${status ?? signal}).`)
-    assert.equal(smtp.mails.length, 1)
+    assert.equal(smtp.submissions, 1)
+    assert.equal(smtp.mails.length, disconnectBeforeStore ? 0 : 1)
     if (isProbe(mode)) {
       localMail(imap.port,smtp.port)
       const copy = smtp.mails[0].raw
@@ -170,7 +172,8 @@ async function trial(mode) {
         assert.equal(reads.filter(line=>line.startsWith('UID FETCH')).length,fetches)
       }
     }
-    assert.equal(smtp.mails.length, 1, 'Second DATA submission')
+    assert.equal(smtp.submissions, 1, 'Second DATA submission')
+    assert.equal(smtp.mails.length, disconnectBeforeStore ? 0 : 1)
     const records = os.goals.events(goal.id).filter(e => e.kind === 'delivery')
     assert.equal(records.length, waits+1)
     for (const event of records.slice(0,waits)) assert.match(event.text,/: pending$/)
@@ -187,6 +190,22 @@ async function trial(mode) {
       assert.equal(outcome, 'asks')
       assert.equal(os.goals.need(goal.id).question, 'delivery')
       assert.match(last,exhaust ? /: pending$/ : /: unknown$/)
+      if (mode==='lost-ack') {
+        await os.shutdown()
+        os = await open(dir, model)
+        await os.listen()
+        assert.equal((await os.goals.workOnce(goal.id)).outcome, 'nothing-to-do')
+        const held = os.goals.need(goal.id)
+        assert.equal(held.status, 'asking')
+        assert.equal(held.question, 'delivery')
+        assert.equal(held.receipt, null)
+        assert.equal(smtp.submissions, 1)
+        assert.equal(smtp.mails.length, disconnectBeforeStore ? 0 : 1)
+        assert.equal(outside, false)
+        assert.equal(model.requests.length, 0)
+        return { submissions: smtp.submissions, stored: smtp.mails.length, status: held.status, question: held.question,
+          receipt: held.receipt, restartModelRequests: model.requests.length }
+      }
       assert.equal(model.requests.length, 0)
     } else {
       assert.equal(outcome, 'done')
@@ -212,6 +231,18 @@ if (process.argv[2] === '--child') {
   for (const port of [imap, smtp]) assert.ok(/^\d+$/.test(port) && Number(port) >= 1024 && Number(port) < 65536)
   assert.match(mode, /^(before-logout|before-tool-result|lost-ack|sent-(match|missing|altered|duplicate|revoked|restricted|late|late-altered|late-revoked|reset-(search|fetch|revoked|refused|duplicate|exhausted)))$/)
   await interrupt(dir, imap, smtp, mode)
+} else if (process.argv[2]?.startsWith('--ambiguous=')) {
+  const rounds = Number(/^--ambiguous=(\d+)$/.exec(process.argv[2])?.[1])
+  assert.ok(Number.isSafeInteger(rounds) && rounds>0 && rounds<=1000)
+  const pairs = []
+  // Only the parent controls whether DATA is stored. The child and recovery logic see the same protocol.
+  for (let i=0;i<rounds;i++) {
+    const before = await trial('lost-ack',true)
+    const after = await trial('lost-ack')
+    assert.deepEqual({ ...before, stored: 1 }, after)
+    pairs.push({ before, after })
+  }
+  console.log(JSON.stringify({ fixture:'Loopback SMTP, same unanswered DATA before or after storage, scripted model, child exit and two database reopens', pairs }))
 } else if (process.argv[2]?.startsWith('--read-reset=')) {
   const rounds = Number(/^--read-reset=(\d+)$/.exec(process.argv[2])?.[1])
   assert.ok(Number.isSafeInteger(rounds) && rounds>=2 && rounds<=1000)

@@ -315,8 +315,11 @@ describe('goals among everything else that she does', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it.each([null, '251 Unrelated status', '250not-a-receipt', '250-continue\r\n550 rejected'])('stops a live goal when the final SMTP receipt is uncertain (%j)', async acceptance => {
-    const smtp = await startSmtpStandin({ acceptance })
+  it.each([
+    { disconnectBeforeStore: true }, { acceptance: null }, { acceptance: '251 Unrelated status' },
+    { acceptance: '250not-a-receipt' }, { acceptance: '250-continue\r\n550 rejected' },
+  ])('stops a live goal when the final SMTP receipt is uncertain (%j)', async options => {
+    const smtp = await startSmtpStandin(options)
     const imap = await startImapStandin()
     try {
       await os.forge.accounts.add({ provider: 'other', address: 'owner@example.invalid', password: 'app-pass',
@@ -329,7 +332,8 @@ describe('goals among everything else that she does', () => {
       expect(os.goals.need(id)).toMatchObject({ status: 'asking', question: 'delivery', turns: 1 })
       expect(os.goals.events(id).filter(e => e.kind === 'delivery')).toMatchObject([{ text: expect.stringMatching(/mail_draft: unknown$/) }])
       expect(model.requests).toHaveLength(1)
-      expect(smtp.mails).toHaveLength(1)
+      expect(smtp.submissions).toBe(1)
+      expect(smtp.mails).toHaveLength('disconnectBeforeStore' in options ? 0 : 1)
       expect(os.forge.listDrafts()).toMatchObject([{ status: 'failed' }])
     } finally { await Promise.all([smtp.close(), imap.close()]) }
   })

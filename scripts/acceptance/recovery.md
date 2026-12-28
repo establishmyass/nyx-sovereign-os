@@ -6,6 +6,7 @@ Run `pnpm run build` first. The following commands create local fixtures. Only e
 
 ```sh
 node scripts/try-day/recovery.mjs --rounds=100
+node scripts/try-day/recovery.mjs --ambiguous=10
 node scripts/try-day/recovery.mjs --sent=10
 node scripts/try-day/recovery.mjs --delayed=10
 node scripts/try-day/recovery.mjs --read-reset=10
@@ -13,6 +14,8 @@ pnpm exec vitest run packages/forge/tests/delivery.spec.ts packages/agent/tests/
 ```
 
 Each round creates an isolated Nyx home. A child exits abruptly. Its parent keeps a loopback SMTP sink alive and opens the same SQLite databases in a fresh Nyx instance. A scripted model attempts the same submission again. The expected result for `--rounds=100` is 50 recoveries after the final SMTP acknowledgment but before QUIT and 50 after the draft commits but before the model receives the tool result. Another 10 trials deliberately lose the final acknowledgment. Nyx should pause all 10 without calling a model. Check all 110 for duplicate DATA submissions.
+
+Run `--ambiguous=10` as a separate control. In each pair the test server reads the full DATA block and disconnects without a final reply. It stores the message only in the second case. The application receives no indication of which case ran. Both cases must remain paused after two database reopens, with one submission, no completion receipt and no new model call. Keep these controls outside the 110-trial recovery rate.
 
 SMTP acceptance establishes only that the outgoing transport took the message. It cannot establish delivery to a recipient. The connector tests simulate lost Google responses and check authenticated, read-only provider metadata. A Gmail lookup requires a unique SENT entry and the exact random Message-ID. Calendar requires the original event ID and confirmed status. The original direct access token, current access policy and connector must still match. An expired or rotated credential, a refresh-only connection, a restricted bot or ambiguous evidence can require owner review. No refresh or resend is part of a lookup.
 
