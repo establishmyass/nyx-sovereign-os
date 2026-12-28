@@ -5,6 +5,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite'
+import { NyxError } from './errors.ts'
 
 /** `found`: it changed while nobody was looking, by hand or through another version of Nyx. */
 export type ChangedBy = 'owner' | 'nyx' | 'tidying' | 'found'
@@ -52,9 +53,23 @@ export function atOnce<Result>(db: DatabaseSync, work: () => Result): Result {
   }
 }
 
-/** Write zeros over what is deleted, and leave no copy in the file next to the database. */
+/** An open reader can keep older snapshots alive. SQLite reports this in a result row, not an exception. */
 export function leaveNothing(db: DatabaseSync): void {
-  db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+  const result = db.prepare('PRAGMA main.wal_checkpoint(TRUNCATE)').get()
+  if (result?.busy === 0) return
+  // The erase transaction is committed. A retry of the original operation
+  // may no longer find its record. Keep a content-free retry flag instead.
+  // A competing writer can also block this flag, so always report failure.
+  try { db.exec('CREATE TABLE IF NOT EXISTS nyx_checkpoint_pending (id INTEGER PRIMARY KEY) STRICT') } catch { /* busy */ }
+  throw new NyxError('SQLite could not clear its journal. Close other readers and retry cleanup.', 'DATABASE_CLEANUP_PENDING')
+}
+
+/** Only stores with an erasure lifecycle should run this. A generic database
+ * may be held under an exclusive lock (for instance the home directory lock). */
+export function resumeCleanup(db: DatabaseSync): void {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'nyx_checkpoint_pending'").get()) return
+  leaveNothing(db)
+  db.exec('DROP TABLE IF EXISTS nyx_checkpoint_pending')
 }
 
 interface Row { readonly item: string, readonly n: number, readonly at: number, readonly by: ChangedBy, readonly chat: string, readonly state: string | null }
@@ -69,6 +84,7 @@ export class VersionLog<State extends object> {
   constructor(db: DatabaseSync, kind: string) {
     this.db = db
     this.kind = kind
+    resumeCleanup(db)
     db.exec(`
       PRAGMA secure_delete = ON;
       CREATE TABLE IF NOT EXISTS versions (
@@ -81,6 +97,7 @@ export class VersionLog<State extends object> {
         state TEXT
       ) STRICT;
       CREATE INDEX IF NOT EXISTS versions_of ON versions (kind, item, n);
+      CREATE INDEX IF NOT EXISTS versions_removed ON versions (kind, n) WHERE state IS NULL;
       CREATE TRIGGER IF NOT EXISTS versions_stay BEFORE UPDATE ON versions
         WHEN NEW.state IS NOT '' OR NEW.n <> OLD.n OR NEW.kind <> OLD.kind OR NEW.item <> OLD.item OR NEW.at <> OLD.at OR NEW.by <> OLD.by
         BEGIN SELECT RAISE(ABORT, 'A version stays as it was.'); END;
@@ -94,7 +111,8 @@ export class VersionLog<State extends object> {
    */
   note(item: string, before: State | undefined, after: State | undefined, { by, chat = '' }: Change, now: number = Date.now()): void {
     this.find(item, before, now)
-    if (write(after) !== write(before)) this.add(item, write(after), by, chat, now)
+    const next = write(after)
+    if (next !== write(before)) this.add(item, next, by, chat, now)
   }
 
   /** Note what stands there now, if no version says so yet. */
@@ -158,10 +176,16 @@ export class VersionLog<State extends object> {
 
   /** What was deleted and can still be brought back, the newest first. */
   gone(): Gone<State>[] {
-    return this.lastOnes().filter(row => row.state === null).flatMap((row) => {
-      const last = this.of(row.item).find(version => version.state !== undefined)
-      return last?.state === undefined ? [] : [{ id: row.item, at: row.at, by: row.by, last: last.state, n: last.n }]
-    })
+    const rows = this.db.prepare(`
+      SELECT gone.item, gone.at, gone.by, prior.n, prior.state FROM versions AS gone
+      JOIN versions AS prior ON prior.n = (
+        SELECT max(n) FROM versions WHERE kind = gone.kind AND item = gone.item AND n < gone.n AND state <> ''
+      )
+      WHERE gone.kind = ? AND gone.state IS NULL
+        AND NOT EXISTS (SELECT 1 FROM versions WHERE kind = gone.kind AND item = gone.item AND n > gone.n)
+      ORDER BY gone.n DESC
+    `).all(this.kind) as unknown as (Row & { state: string })[]
+    return rows.map(({ item, at, by, n, state }) => ({ id: item, at, by, n, last: JSON.parse(state) as State }))
   }
 
   /** Nothing of its text stays. That there was something does. */
@@ -171,7 +195,18 @@ export class VersionLog<State extends object> {
 
   /** The same for some versions of it. What stands there now stays. */
   emptySome(item: string, isIt: (state: State) => boolean): void {
-    for (const { n, state } of this.of(item).slice(1)) if (state !== undefined && isIt(state)) this.db.prepare("UPDATE versions SET state = '', chat = '' WHERE n = ?").run(n)
+    // The visible history is capped. Before the next tidy, older copies can
+    // still exist beyond that window and must be erased as well.
+    atOnce(this.db, () => {
+      const rows = this.db.prepare(`SELECT n, state FROM versions WHERE kind = ? AND item = ? AND state <> ''
+        AND n < (SELECT max(n) FROM versions WHERE kind = ? AND item = ?)`)
+      const matches: number[] = []
+      for (const { n, state } of rows.iterate(this.kind, item, this.kind, item)) {
+        if (isIt(JSON.parse(state as string) as State)) matches.push(n as number)
+      }
+      const erase = this.db.prepare("UPDATE versions SET state = '', chat = '' WHERE n = ?")
+      for (const n of matches) erase.run(n)
+    })
   }
 
   /** @returns what is gone for good now. `isThere` says what somebody put back without this being told. */

@@ -96,8 +96,9 @@ const BESIDE: readonly RegExp[] = [
 ]
 /** The password in an address such as `postgres://user:password@host`. */
 const IN_ADDRESS = /(\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s:/@"'\\]{0,100}:)([^\s/@"'\\]{3,200})(?=@)/gi
-/** In a link only a key is hidden. What signs somebody in or opens something has to stay, or the link is no use. */
-const IN_LINK = /([?&](?:api[_-]?key|access[_-]?key|client[_-]?secret|secret[_-]?key)=)([^\s&"'\\]{8,})/gi
+/** Keep navigation and pagination parameters intact. Remove bearer credentials even in OAuth fragments. */
+const LINK_FIELD = /([?&#](?:amp;)?)([^=?&#\s]{1,96})=([^&#\s"'<>\\]+)/gi
+const SENSITIVE_FIELD = /^(?:api[_-]?key|access[_-]?key|client[_-]?secret|secret[_-]?key|(?:access|id|refresh|auth|bearer)[_-]?token|x-(?:amz|goog)-(?:signature|security-token))$/i
 /** Names that hold the word "token" and mean a place in a list, a count, or a part of a text. */
 const NO_KEY = /(?:pag(?:e|ing|ination)|next|prev|previous|cursor|contin(?:ue|uation)|sync|delta|skip|scroll|resum(?:e|ption)|offset|batch|start|end|max|min|stop|bos|eos|pad|unk|mask|sep|cls|special|input|output|prompt|completion|total)[_-]?token/i
 
@@ -168,6 +169,15 @@ export function hideSecrets(text: string, refer: (value: string, isShape: boolea
   })
   const hideBeside = (part: string, pattern: RegExp): string => part.replace(pattern, (all: string, name: string, value: string) => value.includes(HIDDEN) || isVariable(value) || NO_PASSWORD.test(value) ? all : `${name}${hide(value, 0, false)}`)
 
+  const hideLink = (link: string): string => {
+    // Classify the decoded name only. The original value must not be decoded, logged or forwarded.
+    const clean = link.replace(LINK_FIELD, (match: string, prefix: string, field: string, value: string) => {
+      const name = field.replace(/%([a-f0-9]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+      return SENSITIVE_FIELD.test(name) && !value.includes(HIDDEN) ? `${prefix}${field}=${hide(value, 0, false)}` : match
+    })
+    return around(clean, BLOB, part => hideShapes(part, shape => shape.isUnlike !== true && shape.isLoose !== true))
+  }
+
   // What is like nothing else comes first and everywhere, so that no block of letters around it can cover it.
   let out = hideShapes(hideKeyEnds(text, value => hide(value, 0, true)), shape => shape.isUnlike === true && shape.isInLinks !== true)
   out = around(out, LINK, (words) => {
@@ -177,7 +187,7 @@ export function hideSecrets(text: string, refer: (value: string, isShape: boolea
     rest = hideNamed(rest, KEY, (name, value) => !NO_KEY.test(name) && looksLikeKey(value))
     for (const pattern of [PASSWORD, PASSWORD_FIELD]) rest = hideNamed(rest, pattern, looksLikePassword)
     return rest
-  }, link => hideBeside(around(link, BLOB, part => hideShapes(part, shape => shape.isUnlike !== true && shape.isLoose !== true)), IN_LINK))
+  }, hideLink)
   return hideBeside(out, IN_ADDRESS)
 }
 
@@ -250,7 +260,7 @@ export class HiddenSecrets {
   }
 
   /**
-   * Put the values back into the arguments of a step in her workspace.
+   * Put the values back into the arguments of a step in the workspace.
    * @throws when one can't be put back, because a file would lose it otherwise.
    */
   giveBack(sessionId: string, args: Record<string, unknown>): Record<string, unknown> {

@@ -109,7 +109,7 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     expect(await workspace.save('mail', 'evil.txt', Buffer.from('two'))).toBe('mail/2 evil.txt')
     await expect(workspace.save('../mail', 'x', Buffer.from(''))).rejects.toThrow('outside')
     expect((await workspace.take('mail/evil.txt', 100)).content.toString()).toBe('one')
-    for (const path of ['link.txt', '../secret.txt', join(folder, 'secret.txt')]) await expect(workspace.take(path, 100), path).rejects.toThrow(/Only files in her workspace|can't be taken from her workspace/)
+    for (const path of ['link.txt', '../secret.txt', join(folder, 'secret.txt')]) await expect(workspace.take(path, 100), path).rejects.toThrow(/Only files in the workspace|can't be taken from the workspace/)
     await expect(workspace.take('mail/evil.txt', 2)).rejects.toThrow('too large')
     const file = await workspace.open('mail/2 evil.txt')
     expect(file).toMatchObject({ name: '2 evil.txt', size: 3 })
@@ -193,7 +193,7 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
   })
 })
 
-describe('her memory, seen from her workspace', () => {
+describe('her memory, seen from the workspace', () => {
   it('stands behind her tools for it, also through a link', async () => {
     const folder = mkdtempSync(join(tmpdir(), 'nyx-ws-'))
     mkdirSync(join(folder, 'home', 'memory', 'bots', 'scout'), { recursive: true })

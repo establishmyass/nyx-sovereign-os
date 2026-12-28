@@ -131,7 +131,7 @@ describe.each(['folder', 'door'])('the program of a plugin in a %s', (kind) => {
       return { ended, out: said.out }
     }
     const part = (kind_: number, size: number, bytes: string): Buffer => { const head = Buffer.alloc(5); head.writeUInt8(kind_); head.writeUInt32BE(size, 1); return Buffer.concat([head, Buffer.from(bytes)]) }
-    const away = { code: 137, problem: expect.stringContaining('Her workspace ended the program') }
+    const away = { code: 137, problem: expect.stringContaining('The workspace ended the program') }
     // A length that would have her wait for gigabytes, a kind that there isn't, an end that is no JSON, and one in the middle.
     for (const bad of [part(1, 4_000_000_000, 'x'), part(9, 1, 'x'), part(0, 3, 'abc')]) expect(await answer((line) => { line.write(bad) })).toEqual({ ended: away, out: '' })
     expect(await answer((line) => { line.end(Buffer.concat([part(1, 2, 'ok'), part(1, 10, 'half')])) })).toEqual({ ended: away, out: 'ok' })

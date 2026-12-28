@@ -60,7 +60,7 @@ describe('addresses that could carry something away', () => {
     for (const address of ['https://news.example/', 'https://news.example/a/', 'https://news.example/contact']) expect(could(address)).toBe(false)
   })
 
-  it('is strict once a page tried to give her orders, and keeps chats apart', () => {
+  it('is strict once a page tried to give Nyx orders, and keeps chats apart', () => {
     expect(could('https://en.wikipedia.org/wiki/Austin', true)).toBe(true)
     expect(could('https://news.example/today', true)).toBe(false)
     expect(book.couldCarry('other', 'https://news.example/?d=1', false)).toBe(false)

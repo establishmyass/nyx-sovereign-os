@@ -19,6 +19,7 @@ import type { LlmAttachment } from '@nyx-os/llm'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
+import { checkVoiceComputer } from './computer-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
 const HEARTBEAT_MS = 20_000
@@ -87,15 +88,19 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
     }),
     // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
     // joins the first run and never starts a second one.
-    post('/api/messages', (body, req) => {
+    post('/api/messages', async (body, req) => {
       const message = text(body.text)
       const attachments = readAttachments(body.attachments)
       if (message === '' && attachments.length === 0) throw new RequestError('Write something first.')
       const sessionId = text(body.sessionId)
       // Her own work would break off, and nobody there would read it.
-      if (MACHINE_CHATS.test(sessionId)) throw new RequestError('Nobody reads along here. You find her goals, with a place for your answer, under Activity.')
+      if (MACHINE_CHATS.test(sessionId)) throw new RequestError('Nobody reads along here. Open Activity to view goals and respond.')
+      if (body.computerId !== undefined && body.spoken !== true) throw new RequestError('Start a voice task first.')
+      const computerId = body.computerId === undefined ? undefined : await checkVoiceComputer(kernel, sessionId, body.computerId)
       const clientKey = text(body.clientKey)
       const helper = helperOf(sessionId)
+      // A stale shortcut or queued message must never fall through to the main bot with broader permissions.
+      if (sessionId.startsWith('app-with-') && !helper) throw new RequestError('This bot is no longer available.', 409)
       const effort = text(body.reasoningEffort)
       noteTimeZone(text(body.timeZone))
       const request: AgentChatRequest = {
@@ -108,7 +113,13 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         ...(Number.isSafeInteger(body.replaces) ? { replaces: Number(body.replaces) } : {}),
         ...(body.spoken === true ? { spoken: true } : {}),
         actor: `web-app:${http.principalOf(req)?.name ?? 'owner'}`,
-        durable: true,
+        // Device selection applies to this request only. No delegation or replay after a restart.
+        ...(computerId === undefined ? { durable: true } : {
+          toolTarget: { tool: 'computer', id: computerId },
+          allowedTools: new Set(['computer']),
+          exactTools: true,
+          durable: false,
+        }),
       }
       try {
         const run = agent().startRun(request)
@@ -214,7 +225,8 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       })
     }),
     get('/api/approvals', (_req, res) => {
-      writeJson(res, 200, { ok: true, pending: sentinel().pendingApprovals(), recent: sentinel().recentApprovals(30) })
+      writeJson(res, 200, { ok: true, pending: sentinel().pendingApprovals().map(question => question.toolName === 'browser:hand_over'
+        ? { ...question, bot: agent().handoffBot(question.sessionId) } : question), recent: sentinel().recentApprovals(30) })
     }),
     post('/api/approvals/decide', (body, req) => {
       const decision = text(body.decision) as ApprovalDecisionAction

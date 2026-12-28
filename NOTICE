@@ -51,6 +51,6 @@ upstream revision. A contemporary comparison point dated 2026-12-23 UTC is
 https://github.com/yetone/magpie/commit/ad32d9536cc457d2a67e8103baf08eb9836a0ea6
 The exact upstream revision used for the original list remains unknown.
 
-Nyx maintains its own catalog in @nyx-os/llm (version 4.1.0). Nyx contributors
+Nyx maintains its own catalog in @nyx-os/llm (version 4.2.0). Nyx contributors
 update provider settings and price data from the vendor references recorded
 in that file and docs/architecture.md.

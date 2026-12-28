@@ -31,7 +31,7 @@ export default async function ({ page, api, answer, until }) {
         rows: [['The river', 5, 9], ['Around the block', 3, 7], ['The hill behind the school and back', 8, 4], ['The river', 6, 2], ['Treadmill', 4, 0]].map(([Route, Distance, back]) => ({ Day: day(back), Route, Distance, Outside: Route !== 'Treadmill' })),
       } }] },
       { content: 'Your five runs are in. You are at 26 of 50 km.' })
-    await page.open('/?new=1')
+    await page.openArchive('tracker')
     await page.write('Track my runs: 5, 3, 8, 6 and 4 km. I want to reach 50.')
     await page.sees('Tracker in your library')
     await page.shot('63-in-the-chat')
@@ -51,7 +51,7 @@ export default async function ({ page, api, answer, until }) {
     answer(/dashboard for my runs/,
       { toolCalls: [{ name: 'artifact_publish', arguments: { title: 'Running this month', kind: 'html-dashboard', uses: [runs.id], content: '<h1>Running this month</h1><p id="sum"></p><div id="bars"></div><p><a href="https://example.com/training">A plan for the next weeks</a></p><script>const rows = nyx.trackers.Runs.rows; document.getElementById("sum").textContent = rows.reduce((sum, row) => sum + row.Distance, 0) + " km in " + rows.length + " runs"; for (const row of rows) { const bar = document.createElement("div"); bar.textContent = row.Route + ", " + row.Distance + " km"; bar.style = "margin:8px 0;padding:8px 12px;border-radius:8px;background:var(--gold);color:var(--bg);width:" + (30 + row.Distance * 8) + "%"; document.getElementById("bars").append(bar) }</script>' } }] },
       { content: 'Here it is. It always shows the newest runs.' })
-    await page.open('/?new=1')
+    await page.openArchive('dashboard')
     await page.write('Make a dashboard for my runs')
     await page.sees('Page in your library')
     await page.press('Running this month', '.messages')

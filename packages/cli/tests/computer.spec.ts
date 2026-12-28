@@ -53,20 +53,39 @@ describe('her hand on the owner\'s computer', () => {
   const begin = (): ReturnType<typeof use> => use({ op: 'open', computer: 'computer-1', apps: ['Notes'], minutes: 5, reason: 'The list' })
   const screen = (): number => os.computer.peek('talk')?.screen?.n ?? 0
 
+  it('tracks only the requested desktop and revokes an unused code when the dialog closes', async () => {
+    const first = await post('/api/computers/pair')
+    const second = await post('/api/computers/pair')
+    const status = async (receipt: unknown, cancel = false): Promise<object> => post('/api/computers/pairing', { receipt, cancel })
+    expect(first.receipt).toMatch(/^[a-f0-9]{32}$/)
+    expect(await status(first.receipt)).toEqual({ ok: true, status: 'waiting' })
+    expect(await status(first.code)).toEqual({ ok: true, status: 'expired' })
+    expect((await fetch(os.http.baseUrl + '/api/computers/pairing', { method: 'POST', body: JSON.stringify({ receipt: first.receipt, cancel: true }) })).status).toBe(401)
+    const paired = await pair(os.http.baseUrl, String(first.code), 'computer-1')
+    expect(await status(first.receipt)).toEqual({ ok: true, status: 'paired', id: 'computer-1' })
+    await expect(pair(os.http.baseUrl, String(first.code), 'repeated')).rejects.toThrow('These digits are wrong or too old.')
+    expect(await status(second.receipt)).toEqual({ ok: true, status: 'waiting' })
+    await status(second.receipt, true)
+    await expect(pair(os.http.baseUrl, String(second.code), 'late')).rejects.toThrow('These digits are wrong or too old.')
+    await status(first.receipt, true)
+    computer = dial(paired)
+    await expect.poll(async () => (await rows())[0]).toMatchObject({ id: 'computer-1', isOnline: true })
+  })
+
   it('goes from six digits to a press on the owner\'s screen', async () => {
     expect((await use({ op: 'list' })).output).toContain('"Computer use" is switched off')
     await expect(pair(os.http.baseUrl, '000000', 'computer-1')).rejects.toThrow('These digits are wrong or too old.')
     const { code } = await post('/api/computers/pair')
-    // She may use one now, but there is none yet.
-    expect((await use({ op: 'list' })).output).toContain('The owner connects one in the app under Connections, Connect a computer.')
+    expect((await use({ op: 'list' })).output).toContain('"Computer use" is switched off')
     const pairing = await pair(os.http.baseUrl, ` ${String(code).slice(0, 3)} ${String(code).slice(3)}`, 'computer-1')
+    expect((await use({ op: 'list' })).output).toContain('The owner connects one in the app under Settings, Computers.')
     computer = dial(pairing)
     await expect.poll(async () => (await rows())[0]?.isOnline).toBe(true)
     expect(states).toEqual(['connected'])
 
     expect((await use({ op: 'list' })).output).toContain('"apps":["Notes","Mail","Bank"]')
     expect((await begin()).output).toContain('[b1 button \\"Bold\\"]')
-    expect(asked).toEqual([expect.stringMatching(/^She wants to use Notes on /)])
+    expect(asked).toEqual([expect.stringMatching(/^Nyx wants to use Notes on /)])
     expect((await rows())[0]?.use).toMatchObject({ sessionId: 'talk', apps: ['Notes'], isWithOwner: false })
     expect(JSON.parse((await use({ op: 'press', target: 'b1', screen: screen() })).output.replace(/^<<<.*>>>$/gm, ''))).toMatchObject({ result: 'done' })
     expect(driver.did).toMatchObject([{ do: 'press', thing: { key: 'bold' } }])
@@ -145,7 +164,7 @@ describe('her hand on the owner\'s computer', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('the desktop on her server', () => {
+describe.skipIf(process.platform === 'win32')('the desktop on the server', () => {
   const token = 'app-token-0123456789'
   let folder: string
   let os: NyxOsInstance
@@ -183,7 +202,7 @@ describe.skipIf(process.platform === 'win32')('the desktop on her server', () =>
     expect((await use({ op: 'list' })).output).toContain('"Computer use" is switched off')
     await ask('/api/computers/allow', {})
     expect((await use({ op: 'open', computer: 'server-desktop', apps: ['Notes'], minutes: 5, reason: 'The list' })).output).toContain('[b1 button \\"Bold\\"]')
-    expect(asked).toEqual(['She wants to use Notes on her server\'s desktop.'])
+    expect(asked).toEqual(['Nyx wants to use Notes on the server desktop.'])
     expect(await desktop()).toMatchObject({ isAllowed: true, use: { sessionId: 'talk', apps: ['Notes'], isWithOwner: false } })
 
     // The owner sees all of it, and only what is new.

@@ -25,10 +25,10 @@ export async function openHerWorkspace({ root, door, homeDir, settings, walls, o
   if (door !== undefined) return new DoorWorkspace({ root, door })
   mkdirSync(root, { recursive: true })
   mkdirSync(homeDir, { recursive: true, mode: 0o700 })
-  if (!walls) return new LocalWorkspace({ root, hidden: [homeDir], problem: 'The walls around her programs are switched off (NYX_WALLS=off).' })
+  if (!walls) return new LocalWorkspace({ root, hidden: [homeDir], problem: 'Workspace isolation is off (NYX_WALLS=off).' })
   try {
     return await WalledWorkspace.open({ root, homeDir, ownHosts, folders: () => readFolders(settings) })
   } catch (error) {
-    return new LocalWorkspace({ root, hidden: [homeDir], problem: error instanceof NoWallsError ? error.message : `The walls around her programs could not be built: ${error instanceof Error ? error.message : String(error)}` })
+    return new LocalWorkspace({ root, hidden: [homeDir], problem: error instanceof NoWallsError ? error.message : `Workspace isolation could not be built: ${error instanceof Error ? error.message : String(error)}` })
   }
 }

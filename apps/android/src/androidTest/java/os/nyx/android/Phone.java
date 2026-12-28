@@ -158,10 +158,10 @@ final class Phone {
         return new org.json.JSONTokener(result).nextValue().toString();
     }
 
-    /** Open a chat of its own. */
-    void chat(String id) throws Exception {
-        js("location.href = '/?chat=" + id + "'");
-        untilPage("The chat", "location.search === '?chat=" + id + "' && document.readyState === 'complete' && document.querySelector('.composer textarea') !== null");
+    /** Return to the main bot without creating a new conversation. */
+    void mainBot() throws Exception {
+        js("if (location.pathname !== '/' || location.search) location.assign('/')");
+        untilPage("The main bot", "location.pathname === '/' && location.search === '' && document.readyState === 'complete' && document.querySelector('.composer textarea') !== null");
     }
 
     void write(String message) throws Exception {
@@ -190,19 +190,10 @@ final class Phone {
         tap("#test-link");
     }
 
-    /** Open the long form of an alert in the list. The answers stand only there. */
-    void unfold(String title) {
-        int line = sees(title).getVisibleCenter().y;
-        device.findObjects(By.res("android", "expand_button")).stream()
-            .min(java.util.Comparator.comparingInt(button -> Math.abs(button.getVisibleCenter().y - line)))
-            .filter(button -> !device.hasObject(By.text(Pattern.compile(Pattern.quote(words(R.string.approve)), Pattern.CASE_INSENSITIVE))))
-            .ifPresent(UiObject2::click);
-    }
-
     StatusBarNotification alert(String title) throws Exception {
         return until("The alert \"" + title + "\"", 40, () -> {
             for (StatusBarNotification shown : app.getSystemService(NotificationManager.class).getActiveNotifications()) {
-                if (title.contentEquals(shown.getNotification().extras.getCharSequence("android.title", ""))) return shown;
+                if (shown.getId() != Alerts.LINE_ID && title.contentEquals(shown.getNotification().extras.getCharSequence("android.title", ""))) return shown;
             }
             return null;
         });
@@ -210,7 +201,7 @@ final class Phone {
 
     boolean hasAlert(String title) {
         for (StatusBarNotification shown : app.getSystemService(NotificationManager.class).getActiveNotifications()) {
-            if (title.contentEquals(shown.getNotification().extras.getCharSequence("android.title", ""))) return true;
+            if (shown.getId() != Alerts.LINE_ID && title.contentEquals(shown.getNotification().extras.getCharSequence("android.title", ""))) return true;
         }
         return false;
     }

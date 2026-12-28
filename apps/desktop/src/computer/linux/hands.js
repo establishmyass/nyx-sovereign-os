@@ -187,7 +187,7 @@ export function openHands(x) {
     },
     /** @param {import('../driver.js').Ears} ears */
     async listen({ hand, deaf }) {
-      if (!x.canHear) throw new Error('This screen doesn\'t tell Nyx when you use mouse and keyboard, so she may not use it.')
+      if (!x.canHear) throw new Error('Computer control is disabled because Nyx cannot detect your mouse or keyboard input in this X11 session.')
       const [pretended, signs, { x: left, y: top }] = await Promise.all([x.pretended(), x.keyboard(), x.pointer()])
       mouse = { x: left, y: top }
       let isAsking = false

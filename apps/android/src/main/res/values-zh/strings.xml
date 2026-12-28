@@ -1,14 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="new_chat">新对话</string>
     <string name="talk">语音通话</string>
     <string name="settings_title">应用设置</string>
-    <string name="connect_title">Nyx 在哪里？</string>
+    <string name="connect_title">连接 Nyx</string>
     <string name="connect_about">请输入下载页上的公开服务器地址。首次登录时，核对域名后即可使用私密链接。</string>
     <string name="connect_private">这里只保留了公开地址。请在下一页核对域名，再粘贴私密链接。</string>
     <string name="connect_button">连接</string>
-    <string name="connect_checking">正在寻找她…</string>
-    <string name="connect_no_domain">还没有域名？请在电脑上打开她的应用先设置一个。手机只能通过加密地址连接她。</string>
+    <string name="connect_checking">正在检查连接…</string>
+    <string name="connect_no_domain">请先在服务器上设置域名。手机需要通过 HTTPS 连接。</string>
     <string name="wrong_empty">请输入你的服务器地址。</string>
     <string name="wrong_address">这不像一个地址。应该是你在浏览器里打开的地址，例如 nyx.example.com。</string>
     <string name="wrong_login">地址里请不要包含用户名和密码。</string>
@@ -23,7 +22,7 @@
     <string name="try_again">重试</string>
     <string name="another_address">使用其他地址</string>
     <string name="alerts_ask">应用关闭时，Nyx 可以联系你吗？</string>
-    <string name="alerts_ask_about">当有事情需要你同意时，她会在锁屏上询问你；回答准备好时，也会通知你。\n\n为此，手机会与你的服务器保持一条安静的连接，其他人看不到这些提醒。接下来 Android 会询问两件事：是否允许 Nyx 显示通知，以及是否允许她在后台运行。两项都需要。</string>
+    <string name="alerts_ask_about">接收需要审批的操作和新回复通知。\n\n请允许 Nyx 显示通知并在后台运行，以保持与服务器的连接。</string>
     <string name="turn_on">开启</string>
     <string name="not_now">暂不</string>
     <string name="channel_line">与服务器的连接</string>
@@ -36,14 +35,9 @@
     <string name="line_waiting">正在等待连接</string>
     <string name="line_signed_out">已退出登录。请打开 Nyx 并登录以接收提醒。</string>
     <string name="line_old_server">服务器版本太旧，无法向此应用发送提醒。请在服务器上运行 \"nyx update\"。</string>
-    <string name="approve">同意</string>
-    <string name="deny">拒绝</string>
+    <string name="test_received">通知已启用</string>
     <string name="question_hidden">Nyx 需要你的回答</string>
     <string name="message_hidden">Nyx 有消息给你</string>
-    <string name="not_answered">Nyx 没有收到你的回答</string>
-    <string name="not_answered_about">请打开应用回答。</string>
-    <string name="answered_already">这个问题已经回答过，或已过期。</string>
-    <string name="unlock_first">请先解锁手机，然后再次同意。</string>
     <string name="alerts">提醒</string>
     <string name="alerts_off">已关闭。只有打开应用时 Nyx 才能联系你。</string>
     <string name="alerts_no_permission">Android 不允许 Nyx 显示通知。点按以允许。</string>

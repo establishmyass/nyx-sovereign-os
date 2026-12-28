@@ -151,11 +151,11 @@ function pluginFrom(args: Readonly<Record<string, unknown>>): { readonly name: s
 /** Why the owner has to see a plugin before she adds it, whatever they allowed in general. */
 function whyAskForPlugin({ transport, config }: ReturnType<typeof pluginFrom>, before: McpServerRecord | undefined): string | undefined {
   const keys = secretsOf(config).join(' and ')
-  if (transport === 'stdio') return `She wants to add a plugin that is a program from somebody else. It runs on her server${keys === '' ? '' : ` and gets ${keys}`}.`
+  if (transport === 'stdio') return `Nyx wants to add a plugin that is a program from somebody else. It runs on the server${keys === '' ? '' : ` and gets ${keys}`}.`
   const host = URL.canParse(config.url ?? '') ? new URL(config.url ?? '').hostname : ''
-  if (keys !== '') return `She wants to add a plugin that sends ${keys} to ${host || 'an address that doesn\'t stand there'} each time she uses it.`
-  if (host !== '' && isLocalHost(host)) return `She wants to add a plugin at ${host}, inside your own network.`
-  return before === undefined ? undefined : `She wants to put another plugin in the place of "${before.config.label ?? before.name}".`
+  if (keys !== '') return `Nyx wants to add a plugin that sends ${keys} to ${host || 'an address that doesn\'t stand there'} on each use.`
+  if (host !== '' && isLocalHost(host)) return `Nyx wants to add a plugin at ${host}, inside your own network.`
+  return before === undefined ? undefined : `Nyx wants to put another plugin in the place of "${before.config.label ?? before.name}".`
 }
 
 /** Where a plugin is: its address, or its command without the keys in it. */
@@ -165,7 +165,7 @@ const placeOf = ({ transport, config }: Pick<McpServerRecord, 'transport' | 'con
 function needOwnNames(tools: readonly McpToolDescriptor[]): void {
   const names = tools.map(({ name }) => sanitizeMcpSlug(name))
   const twice = names.findIndex((name, at) => names.indexOf(name) !== at)
-  if (twice >= 0) throw new ForgeValidationError(`Two tools of this plugin have the same name for her: "${tools[names.indexOf(names[twice] ?? '')]?.name ?? ''}" and "${tools[twice]?.name ?? ''}".`)
+  if (twice >= 0) throw new ForgeValidationError(`Two tools of this plugin have the same name: "${tools[names.indexOf(names[twice] ?? '')]?.name ?? ''}" and "${tools[twice]?.name ?? ''}".`)
 }
 
 /** What she needs to know about a plugin. Its settings stay out, because a key may stand in them. */
@@ -514,7 +514,7 @@ export class NyxForgeService extends BaseNyxService {
 
   private whyStillWaits(isMeant: (plugin: McpServerRecord) => boolean): string | undefined {
     const plugin = this.store.listMcpServers().find(item => item.waiting !== undefined && isMeant(item))
-    return plugin === undefined ? undefined : `The tools of "${plugin.config.label ?? plugin.name}" changed, and you haven't accepted the new ones. She would get them without that. You see what changed under Connections, Plugins.`
+    return plugin === undefined ? undefined : `The tools of "${plugin.config.label ?? plugin.name}" changed, and you haven't accepted the new ones. This would grant access without approval. You see what changed under Connections, Plugins.`
   }
 
   /** The owner read the new tools and wants them. `pin` says which ones they saw. */
@@ -655,7 +655,7 @@ export class NyxForgeService extends BaseNyxService {
       this.lookAgain(plugin)
       return said
     } catch (error) {
-      if (error instanceof Error && this.staysOutside(plugin, error.message)) throw new Error(`${error.message} This plugin runs in her workspace, and from there nothing in the owner's own network can be reached. The owner can change that under Connections, Plugins, on the page of "${plugin.config.label ?? plugin.name}".`)
+      if (error instanceof Error && this.staysOutside(plugin, error.message)) throw new Error(`${error.message} This plugin runs in the workspace, and from there nothing in the owner's own network can be reached. The owner can change that under Connections, Plugins, on the page of "${plugin.config.label ?? plugin.name}".`)
       if (!(error instanceof PluginHttpError) || error.status !== 401) throw error
       // The owner sees it on the page Connections, and she can say what to do.
       this.notePluginTrouble(plugin.name, error.message)
@@ -670,7 +670,7 @@ export class NyxForgeService extends BaseNyxService {
   staysOutside({ transport, config }: Pick<McpServerRecord, 'transport' | 'config'>, said: string = ''): boolean {
     if (transport !== 'stdio' || config.isBesideHer === true || !this.keepsProgramsApart) return false
     const isAtHome = (words: string): boolean => (words.match(/(?<=:\/\/)[\w.-]+|\b\d+(?:\.\d+){3}\b|\b[\w-]+\.(?:local|lan|home|internal)\b/g) ?? []).some(place => isLocalHost(place) && !/^(?:localhost$|127\.)/.test(place))
-    return isAtHome(said) || (said === '' || /connect|route|unreachable|EHOST|ENET|time[d-]? ?out/i.test(said)) && !said.startsWith('Her workspace') && isAtHome(JSON.stringify([config.args, config.env]))
+    return isAtHome(said) || (said === '' || /connect|route|unreachable|EHOST|ENET|time[d-]? ?out/i.test(said)) && !said.startsWith('The workspace') && isAtHome(JSON.stringify([config.args, config.env]))
   }
 
   private notePluginTrouble(name: string, lastError: string): void {
@@ -694,7 +694,7 @@ export class NyxForgeService extends BaseNyxService {
     })
     // Asking the mail server takes a moment, so it comes only when the answer matters.
     if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId))) return waits(this.stageDraft(input, sessionId))
-    sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `The owner lets her do this by herself: ${input.title} (${input.target})`.slice(0, 300) })
+    sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
     const draft = await this.decideDraft({ id: this.store.createDraft(input).id, decision: 'approve', actor: 'nyx' })
     if (draft.status === 'executed') return { done: true, result: draft.resultOutput, say: 'It is done, because the owner lets you do this by yourself. Tell them in a few words what you did.' }
     if (draft.status === 'failed') throw new ForgeValidationError(`${draft.resultOutput} Look what became of it before you try again.`)

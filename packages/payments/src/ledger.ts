@@ -5,9 +5,8 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { chmodSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import type { Money, PaymentOrder, Purchase } from '@nyx-os/slots'
 
 /**
@@ -54,9 +53,7 @@ export class PaymentLedger {
   private readonly db: DatabaseSync
 
   constructor(path: string) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    this.db = new DatabaseSync(path)
-    if (path !== ':memory:') chmodSync(path, 0o600)
+    this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;

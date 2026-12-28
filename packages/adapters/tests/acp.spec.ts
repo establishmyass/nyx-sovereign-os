@@ -1,11 +1,14 @@
-import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NotSignedInError, type AgentAtWork, type AgentEvent, type AgentStep, type ProgramCall, type ProgramLine } from '../../slots/src/index.ts'
-import { CODING_AGENTS, openAcp, type AcpOptions } from '../src/index.ts'
+import { CODING_AGENTS, legacyGemini, openAcp, type AcpOptions } from '../src/index.ts'
+import { antigravity } from '../src/coding/agents.ts'
+import { agy } from '../src/coding/antigravity.ts'
 
 const STANDIN = fileURLToPath(new URL('../../coding/tests/support/agent.mjs', import.meta.url))
 const DO = (...acts: object[]): string => `Do this. DO:${JSON.stringify(acts)}`
@@ -153,6 +156,18 @@ describe('the Agent Client Protocol', () => {
     await agent.close()
   })
 
+  it('prefers ACP configOptions and verifies the selected permission mode before sending a task', async () => {
+    const config = [{ group: 'modes', options: [{ value: 'default' }, { value: 'auto' }] }]
+    const agent = await open({ config, hasNoModes: true, echo: true }, { mode: 'default' })
+    await agent.work(DO(), never)
+    expect(said()).toMatch(/^default /)
+    expect(told).toContain('"configId":"agent-mode","value":"default"')
+    expect(told).not.toContain('session/set_mode')
+    await agent.close()
+    await expect(open({ config, ignoreSwitch: true }, { mode: 'default' })).rejects.toThrow('did not confirm')
+    await expect(open({ config: [{ value: 'auto' }] }, { mode: 'default' })).rejects.toThrow('does not offer')
+  })
+
   it('offers neither files nor a terminal, and hears no other session', async () => {
     const agent = await open()
     await agent.work(DO(
@@ -203,7 +218,7 @@ describe('the Agent Client Protocol', () => {
   })
 
   it('limits each coding credential to model requests for that service', () => {
-    for (const { id, provider } of CODING_AGENTS) {
+    for (const { id, provider } of [...CODING_AGENTS, legacyGemini]) {
       const path = id === 'claude' ? '/v1/messages' : id === 'codex' ? '/v1/responses' : '/v1beta/models/gemini-flash:streamGenerateContent'
       expect(provider?.allows('POST', path), id).toBe(true)
       expect(provider?.allows('GET', path), id).toBe(false)
@@ -213,23 +228,68 @@ describe('the Agent Client Protocol', () => {
   })
 
   it('starts each real agent as its maker says, with its own key and nothing else', async () => {
-    for (const { id, key, open: openAgent, signIn, provider } of CODING_AGENTS) {
+    for (const { id, key, open: openAgent, signIn, provider } of [...CODING_AGENTS, legacyGemini]) {
       calls = []
       const started = async (call: ProgramCall): Promise<ProgramLine> => { calls.push(call); throw new Error('not here') }
       await expect(openAgent({ folder, key: 'the-key', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('metered provider')
       expect(calls).toHaveLength(0)
       await expect(openAgent({ folder, key: 'a-token', keyAddress: 'http://127.0.0.1:3129', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
-      expect(calls[0]?.command).toBe('npx')
-      expect(calls[0]?.args[1]).toMatch(/^@[\w-]+\/[\w-]+@\d+\.\d+\.\d+$/)
+      if (id === 'antigravity') {
+        expect(calls[0]?.args.slice(-3)).toEqual(['agy', 'acp', '--process-per-session'])
+        expect(calls[0]?.env).toEqual({ GEMINI_API_KEY: 'a-token', GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:3129' })
+        expect(signIn?.args[1]).toContain('login --no-browser')
+        expect(signIn?.sites).toContain('accounts.google.com')
+      } else {
+        expect(calls[0]?.command).toBe('npx')
+        expect(calls[0]?.args[1]).toMatch(/^@[\w-]+\/[\w-]+@\d+\.\d+\.\d+$/)
+      }
+      expect(JSON.stringify(calls[0]?.args)).not.toContain('a-token')
       expect(Object.values(calls[0]?.env ?? {}).filter(value => value === 'a-token')).toHaveLength(1)
       expect(key.name).toMatch(/^CODING_/)
       expect(provider?.origin, id).toMatch(/^https:\/\/[\w.]+$/)
       expect(Object.values(calls[0]?.env ?? {}).filter(value => value.includes('http://127.0.0.1:3129')), id).toHaveLength(1)
       if (signIn !== undefined) {
+        if (id !== 'antigravity') {
+          expect(signIn.args.slice(0, 2)).toEqual(['--echo', 'never'])
+          expect(signIn.args[3]).toMatch(id === 'claude' ? / --cli auth login$/ : / login --device-auth$/)
+        }
         await expect(openAgent({ folder, key: '', keyAddress: '', usd: 5, start: started, heard: () => undefined, mayI: answer })).rejects.toThrow('not here')
         expect(JSON.stringify(calls[1]?.env)).not.toContain('KEY')
         expect(signIn.sites.length, id).toBeGreaterThan(0)
       }
     }
+  })
+
+  it('selects Antigravity default mode and authenticates with a job token outside the ACP messages', async () => {
+    const agent = await antigravity.open({
+      folder, key: 'test-token', keyAddress: 'http://127.0.0.1:3129', usd: 5,
+      start: call => start({ command: process.execPath, args: [STANDIN], env: { KEY: call.env.GEMINI_API_KEY ?? '', STANDIN: JSON.stringify({ needs: 'gemini-api-key', echo: true }) } }),
+      heard: event => { heard.push(event) }, mayI: answer,
+    })
+    expect(await agent.work(DO(), never)).toBe('done')
+    expect(said()).toMatch(/^default /)
+    expect(told).toContain('"methodId":"gemini-api-key"')
+    expect(told).not.toContain('test-token')
+    await agent.close()
+  })
+
+  it.skipIf(process.platform !== 'linux')('checks the Antigravity download and cache before launching the CLI', () => {
+    const program = agy('acp')
+    const script = program.args[1] ?? ''
+    expect(script).toContain('https://storage.googleapis.com/antigravity-public/antigravity-cli/')
+    expect(script.match(/hash=[0-9a-f]{64}/g)).toHaveLength(2)
+    // Replace the pin and downloader with an offline fixture. Nothing contacts Google.
+    writeFileSync(join(folder, 'antigravity'), '#!/bin/sh\necho "$* auto-update-disabled=$AGY_CLI_DISABLE_AUTO_UPDATE"\n', { mode: 0o700 })
+    execFileSync('tar', ['-czf', 'fixture.tgz', 'antigravity'], { cwd: folder })
+    const digest = createHash('sha256').update(readFileSync(join(folder, 'fixture.tgz'))).digest('hex')
+    const run = () => spawnSync(program.command, ['-c', `curl() { test -z "$(printenv GEMINI_API_KEY)" && cp "$HOME/fixture.tgz" "$tmp"; }\n${script.replaceAll(/hash=[0-9a-f]{64}/g, 'hash=' + digest)}`, ...program.args.slice(2)], {
+      cwd: folder, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: folder, GEMINI_API_KEY: 'test-token' },
+    })
+    expect(run().stdout).toBe('acp --process-per-session auto-update-disabled=true\n')
+    writeFileSync(join(folder, 'fixture.tgz'), 'bad download')
+    expect(run().status).toBe(0)
+    const cache = /cache="\$HOME\/(.+)"/.exec(script)?.[1] ?? ''
+    writeFileSync(join(folder, cache, 'cli.tar.gz'), 'bad cache')
+    expect(run()).toMatchObject({ status: 1, stdout: '', stderr: expect.stringContaining('SHA-256 verification') })
   })
 })

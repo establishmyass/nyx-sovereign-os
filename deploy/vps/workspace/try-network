@@ -85,7 +85,10 @@ if is_only_router:
     places += ['1.1.1.1', '8.8.8.8', '2606:4700:4700::1111']
 own = set(own_addresses())
 places = [place for place in places if place not in own]
-for place, port in [(place, 80) for place in places] + [(place, 53) for place in name_servers()]:
+# The direct Netavark resolver alone is reachable on 53. Probe another
+# port on the same gateway in addition to the normal port 80 checks.
+resolver = found[0][1] if os.environ.get('NYX_NETAVARK_DNS') == '1' and not is_only_router else None
+for place, port in [(place, 80) for place in places] + [(place, 54 if place == resolver else 53) for place in name_servers()]:
     for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
         # A program can also name the network card itself, and then no table of ways is asked.
         for card in (None, device):

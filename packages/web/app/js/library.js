@@ -1,7 +1,8 @@
 /** The Library: pages that she made, trackers that both keep, and the files in her workspace. */
 
-import { OfflineError, call, load, newKey } from './api.js'
+import { OfflineError, call, load } from './api.js'
 import { ask, chooseFrom, go, h, icon, iconButton, shortWhen, toast, when } from './dom.js'
+import { startChat } from './home.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
 import { copy } from './markdown.js'
@@ -50,7 +51,7 @@ async function newTracker() {
   let chosen
   await chooseFrom({
     title: 'What do you want to keep track of?',
-    about: 'You both add to it. She does when you tell her something that belongs in it, or in a plan.',
+    about: 'You both add to it. Nyx does when you tell Nyx something that belongs in it, or in a plan.',
     options: IDEAS.map(idea => [idea[2].length === 1 ? 'plus' : 'list', idea[0], () => { chosen = idea }, { sub: idea[1] }]),
   })
   if (chosen === undefined) return undefined
@@ -82,7 +83,7 @@ function shelf() {
   const list = h('div.stack')
   const search = h('label.search', { hidden: true }, icon('search'), h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search the library', oninput: (/** @type {any} */ event) => { words = event.target.value.trim().toLowerCase(); show() } }))
   const add = async () => { try { const made = await newTracker(); if (made !== undefined) go(`/library?open=${encodeURIComponent(made)}`) } catch (error) { problem(error) } }
-  const view = page({ title: 'Library', about: 'Pages she made, trackers you both keep, and her files.', back: '/', right: iconButton('plus', 'New tracker', add, '.round') }, search, list)
+  const view = page({ title: 'Library', about: 'Pages Nyx made, trackers you both keep, and Nyx files.', back: '/', right: iconButton('plus', 'New tracker', add, '.round') }, search, list)
 
   function show() {
     const fits = (/** @type {string} */ name) => name.toLowerCase().includes(words)
@@ -92,13 +93,13 @@ function shelf() {
     search.hidden = data.items.length + data.files.length < 8
     list.replaceChildren(...[
       items.length === 0
-        ? words !== '' ? nothing('Nothing found.') : h('div.empty', {}, h('span.mark', {}, icon('library')), h('h2', {}, 'Nothing here yet'), h('p', {}, 'Ask her for a report, a plan for a trip or a packing list, or start a tracker.'), h('button.primary', { type: 'button', onclick: add }, 'New tracker'))
+        ? words !== '' ? nothing('Nothing found.') : h('div.empty', {}, h('span.mark', {}, icon('library')), h('h2', {}, 'Nothing here yet'), h('p', {}, 'Ask Nyx for a report, a plan for a trip or a packing list, or start a tracker.'), h('button.primary', { type: 'button', onclick: add }, 'New tracker'))
         : h('div.shelf', {}, items.map((/** @type {any} */ item) => {
           const [image, name] = KINDS[item.kind] ?? ['page', 'Page']
           return h('a.card', { href: `/library?open=${encodeURIComponent(item.id)}`, data: { nav: '1' } }, h('span.mark', {}, icon(image)), h('b.short', { dir: 'auto' }, item.title),
             h('small', {}, [item.kind === 'tracker' ? t(`${item.rowCount} ${item.rowCount === 1 ? 'row' : 'rows'}`) : t(name), shortWhen(item.updatedAt), item.sharedUntil > 0 ? t('Shared') : ''].filter(Boolean).join(' · ')))
         })),
-      files.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Files in her workspace')), h('div.card', {}, shownFiles.map((/** @type {any} */ file) => fileRow(file)),
+      files.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Workspace files')), h('div.card', {}, shownFiles.map((/** @type {any} */ file) => fileRow(file)),
         files.length > shownFiles.length ? row({ title: 'Show more', onclick: () => { allFiles = true; show() } }) : '')),
     ].filter(Boolean))
   }
@@ -152,12 +153,10 @@ function detail(id) {
       title: item.title,
       about: item.sharedUntil > 0 ? `Shared until ${when(item.sharedUntil)}.` : undefined,
       options: [
-        ['chat', 'Ask her to change it', () => {
-          const chat = `app-${newKey().slice(0, 12)}`
-          sessionStorage.setItem(`nyx.draft.${chat}`, `${isTracker ? 'My tracker' : 'The page'} "${item.title}": `)
-          go(`/?chat=${chat}`)
+        ['chat', 'Request changes', () => {
+          startChat(`${isTracker ? 'My tracker' : 'The page'} "${item.title}": `)
         }],
-        isTracker ? ['again', 'Let her keep it up to date', did(async () => { const { hasMail } = await call('/api/plans'); await editPlan({ title: item.title, prompt: `Bring my tracker "${item.title}" up to date. Look where new things for it can be found, add only what you really found, and tell me in a line what is new.`, when: { kind: 'days', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6] } }, { hasMail, refresh: () => toast('Planned. You see it under Plans.') }) })] : undefined,
+        isTracker ? ['again', 'Schedule updates', did(async () => { const { hasMail } = await call('/api/plans'); await editPlan({ title: item.title, prompt: `Bring my tracker "${item.title}" up to date. Look where new things for it can be found, add only what you really found, and tell me in a line what is new.`, when: { kind: 'days', time: '08:00', days: [0, 1, 2, 3, 4, 5, 6] } }, { hasMail, refresh: () => toast('Planned. You see it under Plans.') }) })] : undefined,
         isTracker ? ['edit', 'Name and columns', did(() => editColumns(item))] : ['edit', 'Rename', did(rename)],
         ['send', item.sharedUntil > 0 ? 'Make another link' : 'Share', did(share)],
         item.sharedUntil > 0 ? ['close', 'Stop sharing', did(async () => { await call('/api/library/stop-sharing', { id }); toast('The links don\'t work any more.') })] : undefined,
@@ -177,7 +176,7 @@ function detail(id) {
     const done = await ask({ title: 'Share a link', about: `Anybody who has the link can look at it, without a sign-in.${uses.length > 0 ? ` It also shows your tracker${uses.length > 1 ? 's' : ''} ${uses.map((/** @type {string} */ name) => `"${name}"`).join(', ')}.` : ''} They always see the newest version.`, fields: [h('div', {}, h('label', { for: 'share-days' }, 'It works for'), days)], action: 'Make the link', submit: async (form) => { made = await call('/api/library/share', { id, hours: Number(form.get('hours')) }) } })
     if (!done) return
     const link = made.worksForOthers ? made.link : new URL(made.path, location.origin).href
-    await ask({ title: 'Your link', about: made.worksForOthers ? undefined : 'Others can\'t open it yet, because she has no web address of her own. You set one in Settings, under Her address.', fields: [h('div.address', {}, h('code', {}, link), iconButton('copy', 'Copy the link', () => copy(link)))], action: 'Done', cancel: null, submit: () => undefined })
+    await ask({ title: 'Your link', about: made.worksForOthers ? undefined : 'Others can\'t open it yet, because Nyx has no web address of the dedicated. You set one in Settings, under Nyx address.', fields: [h('div.address', {}, h('code', {}, link), iconButton('copy', 'Copy the link', () => copy(link)))], action: 'Done', cancel: null, submit: () => undefined })
   }
 
   /** @param {any} next */

@@ -56,6 +56,35 @@ describe('the first screen, and what the owner brings along', () => {
     expect((await fetch(`${os.http.baseUrl}/api/home`)).status).toBe(401)
   })
 
+  it('keeps infrequent bots and older private results visible without leaking jobs or rooms', async () => {
+    const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Run.', reach: 'web', budget: '0' })
+    const current = `app-with-${id}--main`
+    const former = `app-with-${id}--old`
+    await talk('app-main', 'Home')
+    await talk(current, 'Coach')
+    await talk(former, 'Practice the pentathlon')
+    expect(os.agent.renameSession(former, 'Vintage advice')).toBe(true)
+    // A shared audience is protected even without the conventional room prefix.
+    await os.agent.chat({ sessionId: 'other-participants', audience: 'shared', message: 'Vintage pentathlon' })
+    for (const key of ['job:hidden', 'a2a:hidden', 'room:tg:hidden', 'app-x:sub:hidden']) os.agent.openChat(key, 'Vintage advice')
+    for (let i = 0; i < 220; i++) os.agent.openChat(`recent-${i}`, 'Recent')
+    const { chats, hasOlder } = await get('/api/home')
+    expect(hasOlder).toBe(true)
+    expect(chats).toHaveLength(82)
+    expect(chats).toContainEqual(expect.objectContaining({ id: current, helper: id, words: 'Okay, **done**.' }))
+    expect(chats).toContainEqual(expect.objectContaining({ id: 'app-main' }))
+    expect(chats).not.toContainEqual(expect.objectContaining({ id: former }))
+    const history = '/api/home/history'
+    expect((await post(history, { bot: id })).chats.map((chat: any) => chat.id)).toEqual([former])
+    expect((await post(history, { bot: '', offset: 160 })).chats).toHaveLength(60)
+    expect((await post(history, { query: 'pentathlon' })).chats).toMatchObject([{ id: former, words: expect.stringContaining('pentathlon') }])
+    expect((await post(history, { query: 'vintage' })).chats).toMatchObject([{ id: former }])
+    expect((await post(history, { id: former })).chats).toMatchObject([{ title: 'Vintage advice' }])
+    expect((await post(history, { id: 'job:hidden' })).chats).toEqual([])
+    expect((await post(history, { id: 'other-participants' })).chats).toEqual([])
+    expect((await fetch(`${os.http.baseUrl}${history}`, { method: 'POST', body: '{}' })).status).toBe(401)
+  })
+
   it('says under Activity what came out, and leaves plain answers in the chat', async () => {
     answers = [{ content: 'Paris.' }]
     await talk('app-1', 'What is the capital of France?')

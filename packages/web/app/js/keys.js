@@ -13,7 +13,7 @@ export function keysPage(isClosed) {
   const write = async (key) => {
     const done = await ask({
       title: key === undefined ? 'Add a key' : key.label,
-      about: key === undefined ? 'For a tool or a plugin that asks for one. She uses it by its name, and never sees what it is.' : 'The new one takes the place of the old one. It is stored encrypted and never shown again.',
+      about: key === undefined ? 'For a tool or a plugin that asks for one. Nyx uses it by its name, and never sees what it is.' : 'The new one takes the place of the old one. It is stored encrypted and never shown again.',
       fields: [
         key === undefined ? h('div', {}, h('label', { for: 'key-name' }, 'Name'), h('input', { id: 'key-name', type: 'text', name: 'name', required: true, maxlength: 80, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', placeholder: 'WEATHER_KEY' })) : '',
         h('div', {}, h('label', { for: 'key-value' }, 'Key'), h('input', { id: 'key-value', type: 'password', name: 'value', required: true, autocomplete: 'off' })),

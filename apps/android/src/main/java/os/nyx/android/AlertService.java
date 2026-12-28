@@ -195,8 +195,9 @@ public final class AlertService extends Service {
 
     private State readLine() throws IOException {
         String server = prefs.server();
-        if (Server.signIn(server) == null) return State.SIGNED_OUT;
-        HttpURLConnection mine = Server.open(server, "/api/push/stream", true);
+        String cookie = Server.signIn(server);
+        if (cookie == null) return State.SIGNED_OUT;
+        HttpURLConnection mine = Server.open(server, "/api/push/stream", cookie);
         synchronized (lock) {
             if (isWoken) return State.WAITING;
             connection = mine;
@@ -214,7 +215,10 @@ public final class AlertService extends Service {
                 // Long enough to show what may come with it. It ends by itself.
                 awake.acquire(5_000);
             });
-            for (EventReader.Event event = events.next(); event != null && !isOver; event = events.next()) take(event);
+            for (EventReader.Event event = events.next(); event != null && !isOver; event = events.next()) {
+                if (!server.equals(prefs.server()) || !cookie.equals(Server.signIn(server))) return State.WAITING;
+                take(event);
+            }
             return State.WAITING;
         } finally {
             synchronized (lock) {

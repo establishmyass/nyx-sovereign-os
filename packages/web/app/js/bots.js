@@ -1,7 +1,7 @@
-/** Helpers: each has a face, a job, a chat and a limit of its own. */
+/** Bot profiles and optional manual setup. */
 
 import { OfflineError, call, load } from './api.js'
-import { home, loadHome, onHome, plain } from './chats.js'
+import { botSession, botUrl, home, loadHome, onHome, plain } from './chats.js'
 import { ask, buzz, go, h, icon, say, shortWhen, toast } from './dom.js'
 import { face } from './face.js'
 import { startChat } from './home.js'
@@ -12,11 +12,11 @@ import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
 import { stepName } from './turn.js'
 
 /** @type {[string, string][]} */
-const REACH = [['all', 'Everything she may use'], ['files', 'Web, library and files'], ['web', 'Only the web']]
+const REACH = [['all', 'All approved tools'], ['files', 'Web, library and files'], ['web', 'Search and read pages'], ['browser', 'Browser only']]
 /** @type {[string, string][]} */
 const THINKS = [['usual', 'As usual'], ['strong', 'Harder, for more money']]
 
-export function helpersScreen() {
+export function botsScreen() {
   const params = new URLSearchParams(location.search)
   const id = params.get('id')
   return params.has('new') ? create() : id === null ? all() : one(id)
@@ -25,24 +25,25 @@ export function helpersScreen() {
 function all() {
   let closed = false
   const list = h('div.helpers')
-  const view = page({ title: 'Helpers', about: 'Each has a job and a chat of its own. She can give them work too. In a chat with her, begin with @ and a name, and that helper answers there.', back: '/', right: h('a.icon.round', { href: '/helpers?new=1', data: { nav: '1' }, 'aria-label': 'New helper', title: 'New helper' }, icon('plus')) }, list)
+  const view = page({ title: 'Bots', about: 'Each bot has one ongoing conversation. Ask Nyx to create a bot for another task.', back: '/', right: h('a.icon.round', { href: '/bots?new=1', data: { nav: '1' }, 'aria-label': 'Set up manually', title: 'Set up manually' }, icon('plus')) }, list)
   const refresh = async () => {
     try {
       await load('/api/crew', ({ helpers }) => {
         if (closed) return
         list.replaceChildren(...helpers.map((/** @type {any} */ helper) => {
-          const last = home.chats.find(chat => chat.helper === helper.id)
-          return h('a.chat', { href: `/helpers?id=${encodeURIComponent(helper.id)}`, data: { nav: '1' } }, face(52, helper.look), h('span.main', {},
-            h('span.top', {}, h('b', { dir: 'auto' }, helper.name), last === undefined ? '' : h('time', {}, shortWhen(last.updatedAt))), h('small', { dir: 'auto' }, last?.words ? plain(last.words) : jobLine(helper.job))))
+          const last = home.chats.find(chat => chat.id === botSession(helper.id))
+          return h('div.bot-line', {}, h('a.chat', { href: botUrl(helper.id), data: { nav: '1' } }, face(52, helper.look), h('span.main', {},
+            h('span.top', {}, h('b', { dir: 'auto' }, helper.name), last === undefined ? '' : h('time', {}, shortWhen(last.updatedAt))), h('small', { dir: 'auto' }, last?.words ? plain(last.words) : jobLine(helper.job)))),
+            h('a.icon', { href: `/bots?id=${encodeURIComponent(helper.id)}`, data: { nav: '1' }, 'aria-label': 'Bot settings', title: 'Bot settings' }, icon('gear')))
         }))
         if (helpers.length === 0) {
           list.append(h('div.empty', {}, h('div.crowd', {}, JOBS.slice(0, 3).map(([, , , , , shape], i) => face(64, { shape, color: ['arctic', 'amber', 'sakura'][i], expression: 'curious', accessory: 'none' }))),
-            h('h2', {}, 'Nobody here yet'), h('p', {}, 'A scout, an editor or a coach can take over a part of the work.'), h('a.button.primary', { href: '/helpers?new=1', data: { nav: '1' } }, 'New helper')))
+            h('h2', {}, 'Nobody here yet'), h('p', {}, 'A scout, an editor or a coach can take over a part of the work.'), h('a.button.primary', { href: '/bots?new=1', data: { nav: '1' } }, 'Set up manually')))
         }
       })
     } catch (error) {
       if (!(error instanceof OfflineError)) say(error)
-      else if (list.childElementCount === 0) list.append(nothing('Your helpers need a connection the first time.'))
+      else if (list.childElementCount === 0) list.append(nothing('Bots need a connection the first time.'))
     }
   }
   const off = onHome(refresh)
@@ -73,7 +74,7 @@ function create() {
       const { id } = await call('/api/crew/helper', { name: name.value, job: job.value, thinks, reach, budget: 1, look: draft })
       buzz()
       await loadHome()
-      history.replaceState(history.state, '', `/helpers?id=${encodeURIComponent(id)}`)
+      history.replaceState(history.state, '', `/bots?id=${encodeURIComponent(id)}`)
       startChat('', { helper: id })
     } catch (error) {
       say(error)
@@ -83,8 +84,8 @@ function create() {
   const check = () => { button.disabled = name.value.trim() === '' || job.value.trim() === '' }
   check()
   return {
-    el: h('div.scroll.create', {}, bar({ title: h('span', {}, 'New helper'), back: '/helpers' }), h('div.page', {}, picker.preview, name, picker.shapes, picker.colors,
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), ideas, job, h('p.note', {}, 'It starts with a limit of $1 a day. Everything that she asks you about, it asks you too.')),
+    el: h('div.scroll.create', {}, bar({ title: h('span', {}, 'Set up manually'), back: '/bots' }), h('div.page', {}, picker.preview, name, picker.shapes, picker.colors,
+      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), ideas, job, h('p.note', {}, 'The initial budget is $1 per day. Your approval rules apply to every bot.')),
       picker.more), h('div.foot', {}, button)),
     close() { /* Nothing goes on here. */ },
   }
@@ -94,19 +95,19 @@ function create() {
 function one(id) {
   let closed = false
   const body = h('div.page.her-page')
-  const el = h('div.scroll', {}, bar({ back: '/helpers' }), body)
+  const el = h('div.scroll', {}, bar({ back: '/bots' }), body)
   let shown = ''
 
   /** @param {any} helper */
   function show(helper) {
     const save = async (/** @type {any} */ patch) => {
+      const next = { ...helper, ...patch }
+      await call('/api/crew/helper', { id: helper.id, name: next.name, job: next.job, thinks: next.thinks, reach: next.reach, budget: String(next.budget).replace(',', '.'), ...(patch.look === undefined ? {} : { look: helper.look }) })
       Object.assign(helper, patch)
-      await call('/api/crew/helper', { id: helper.id, name: helper.name, job: helper.job, thinks: helper.thinks, reach: helper.reach, budget: String(helper.budget).replace(',', '.'), ...(patch.look === undefined ? {} : { look: helper.look }) })
       title.textContent = helper.name
       void loadHome()
     }
     const title = h('h1', { dir: 'auto' }, helper.name)
-    const chats = home.chats.filter(chat => chat.helper === helper.id)
     const job = h('textarea', { rows: 5, maxlength: 8000, 'aria-label': 'Its job', onchange: () => save({ job: job.value.trim() }).then(() => toast('Saved'), say), value: helper.job })
     const changeLook = async () => {
       const draft = { ...helper.look }
@@ -114,12 +115,12 @@ function one(id) {
       if (await ask({ title: 'Change its look', fields: [picker.preview, picker.shapes, picker.colors, picker.more], action: 'Save', submit: () => save({ look: draft }) })) show(helper)
     }
     const letGo = async () => {
-      const done = await ask({ title: `Let ${helper.name} go?`, about: 'Your chats and its files stay.', action: 'Let go', danger: true, submit: () => call('/api/crew/helper/forget', { id: helper.id }) })
-      if (done) { await loadHome(); go('/helpers') }
+      const done = await ask({ title: `Remove ${helper.name}?`, about: 'Messages and files will stay available.', action: 'Remove', danger: true, submit: () => call('/api/crew/helper/forget', { id: helper.id }) })
+      if (done) { await loadHome(); go('/bots') }
     }
     body.replaceChildren(
-      h('header.profile', {}, h('div.look', {}, face(104, helper.look), h('button.pen', { type: 'button', 'aria-label': 'Change its look', title: 'Change its look', onclick: changeLook }, icon('edit'))), title, h('p', {}, 'Your helper'),
-        h('button.primary', { type: 'button', 'aria-label': `Talk with ${helper.name}`, onclick: () => { const [last] = chats; if (last === undefined) startChat('', { helper: helper.id }); else go(`/?chat=${encodeURIComponent(last.id)}`) } }, 'Talk')),
+      h('header.profile', {}, h('div.look', {}, face(104, helper.look), h('button.pen', { type: 'button', 'aria-label': 'Change its look', title: 'Change its look', onclick: changeLook }, icon('edit'))), title, h('p', {}, 'Bot'),
+        h('button.primary', { type: 'button', 'aria-label': `Talk with ${helper.name}`, onclick: () => startChat('', { helper: helper.id }) }, 'Talk')),
       h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), h('div.card.write-card', {}, job)),
       group('', [
         textRow({ title: 'Name', id: 'helper-name', value: helper.name, change: name => save({ name }) }),
@@ -127,10 +128,13 @@ function one(id) {
         selectRow({ title: 'Thinks', label: 'How well it thinks', options: THINKS, value: helper.thinks, change: thinks => save({ thinks }) }),
         textRow({ title: 'Limit for a day, in dollars', id: 'helper-budget', value: String(helper.budget), change: budget => save({ budget }) }),
       ], { note: `Used today: $${helper.spent.toFixed(2)}. 0 means no limit of its own.` }),
+      group('Browser', [
+        row({ title: 'Open browser', lead: 'globe', href: `/settings?page=browser&bot=${encodeURIComponent(id)}` }),
+        row({ title: 'Website sign-ins', href: `/settings?page=logins&bot=${encodeURIComponent(id)}` }),
+        row({ title: 'Browser proxy', href: `/settings?page=way-out&bot=${encodeURIComponent(id)}` }),
+      ], { note: 'Cookies and sign-ins stay with this Bot.' }),
       helper.reach === 'own' ? h('p.note', {}, t('It may use now'), ': ', [...new Set((helper.tools ?? []).map((/** @type {string} */ name) => t(stepName(name))))].join(', ')) : '',
-      chats.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Your chats'), h('button.small', { type: 'button', onclick: () => startChat('', { helper: helper.id }) }, 'New chat')),
-        h('div.card', {}, chats.map(chat => row({ title: chat.title, sub: plain(chat.words), value: shortWhen(chat.updatedAt), href: `/?chat=${encodeURIComponent(chat.id)}` })))),
-      group('', [row({ title: 'Let this helper go', danger: true, onclick: letGo })]),
+      group('', [row({ title: 'Remove bot', danger: true, onclick: letGo })]),
     )
   }
   const refresh = async () => {
@@ -138,20 +142,19 @@ function one(id) {
       await load('/api/crew', ({ helpers }, fresh) => {
         const helper = helpers.find((/** @type {any} */ item) => item.id === id)
         if (closed) return
-        if (helper === undefined) { if (fresh) go('/helpers'); return }
+        if (helper === undefined) { if (fresh) go('/bots'); return }
         // Something new would overwrite a field that is being filled in.
-        const now = JSON.stringify([helper, home.chats.filter(chat => chat.helper === id)])
+        const now = JSON.stringify(helper)
         if (now === shown || body.contains(document.activeElement) && /^(?:INPUT|TEXTAREA)$/.test(document.activeElement?.tagName ?? '')) return
         shown = now
         show(helper)
       })
     } catch (error) {
       if (!(error instanceof OfflineError)) say(error)
-      else if (body.childElementCount === 0) body.append(nothing('Your helpers need a connection the first time.'))
+      else if (body.childElementCount === 0) body.append(nothing('Bots need a connection the first time.'))
     }
   }
   const off = onHome(refresh)
   void refresh()
   return { el, close() { closed = true; off() } }
 }
-

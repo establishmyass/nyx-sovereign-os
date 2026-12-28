@@ -64,7 +64,7 @@ const CHINESE: Readonly<Record<string, string>> = {
   "Nyx can't be reached. Check your connection and try again.": '无法连接 Nyx。请检查网络后再试。',
   'Something went wrong. Please try again.': '出错了，请再试一次。',
   'Nyx has no owner yet': 'Nyx 还没有主人',
-  'The owner is set up on the computer where she runs. Sign in there and run': '主人需要在运行她的那台电脑上设置。请登录那台电脑并运行',
+  'Set up the owner account on the server. Sign in there and run': '请登录服务器，运行以下命令设置所有者账号',
   '. It asks for a password and shows a QR code for an authenticator app.': '。它会让你设置密码，并显示用于身份验证器应用的二维码。',
   'Nyx isn\'t set up yet.': 'Nyx 还没有设置。',
   'That password and code don\'t match. A code works only once, so wait for the next one if you just used it.': '密码和验证码不匹配。每个验证码只能用一次，如果刚用过，请等下一个。',
@@ -196,7 +196,10 @@ export function renderSignInPage(): AuthPage {
   <button type="submit">Sign in</button>
 </form>`, `
 // Nobody is signed in on this device, so it keeps no chats. The app does this too, unless it was closed when the device was removed.
-indexedDB.deleteDatabase('nyx');
+try{localStorage.setItem('nyx.signedOut',crypto.randomUUID());}catch{}
+try{localStorage.removeItem('nyx.mood');}catch{}
+try{for(const k of Object.keys(sessionStorage))if(k.startsWith('nyx.'))sessionStorage.removeItem(k);}catch{}
+try{indexedDB.deleteDatabase('nyx');}catch{}
 $('recovery').addEventListener('click',event=>{
   event.preventDefault();
   document.querySelector('label[for=code]').textContent=t('Recovery code');
@@ -219,7 +222,7 @@ onSubmit($('form'),$('error'),async()=>{
 export function renderNoOwnerPage(): AuthPage {
   return renderPage('Nyx', `
 <h1>Nyx has no owner yet</h1>
-<p>The owner is set up on the computer where she runs. Sign in there and run <span class="command">nyx setup</span>. It asks for a password and shows a QR code for an authenticator app.</p>`, '')
+<p>Set up the owner account on the server. Sign in there and run <span class="command">nyx setup</span>. It asks for a password and shows a QR code for an authenticator app.</p>`, '')
 }
 
 /** The link is read and removed in the document head. No request for a code until the installer confirms the origin. */

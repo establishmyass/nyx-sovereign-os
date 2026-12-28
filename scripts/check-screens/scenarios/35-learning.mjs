@@ -8,7 +8,7 @@ export default async function ({ page, answer, api, wait, folder }) {
   answer(/total first/, { toolCalls: [{ name: 'memory_learn', arguments: { rule: 'Put the total first when you sum up a bill.', from: 'corrected', quote: 'put the total first', fits: 'bills, invoices' } }] }, { content: 'The total first from now on.' })
   for (const size of ['phone', 'desktop']) {
     await page.size(size)
-    await page.open('/?new=1')
+    await page.openArchive('learning')
     await page.write('Please sum up the bill')
     await page.sees('84 dollars')
     await page.write('For bills, put the total first')
@@ -16,7 +16,7 @@ export default async function ({ page, answer, api, wait, folder }) {
     await page.shot('35-learned-in-chat')
 
     await page.press('Do this differently next time')
-    await page.fill('What she should do differently', 'Name the due date too.')
+    await page.fill('Correction', 'Name the due date too.')
     if (await page.run('document.querySelector("dialog input[name=always]").checked')) throw new Error('A correction under an answer must default to this task only.')
     await page.shot('36-correct')
     await page.press('Save')
@@ -25,7 +25,7 @@ export default async function ({ page, answer, api, wait, folder }) {
     if (!correction?.fits?.includes('bill')) throw new Error('The billing condition got lost after the tool call.')
 
     await page.open('/memory')
-    await page.sees('You corrected her: “put the total first”')
+    await page.sees('Your correction: “put the total first”')
     await page.shot('37-what-she-learned')
     await page.press('Put the total first when you sum up a bill.')
     await page.shot('38-change-rule')
@@ -38,10 +38,10 @@ export default async function ({ page, answer, api, wait, folder }) {
     // What the owner changes or deletes here, they can have again.
     await page.press('New memory')
     await page.press('Write it down')
-    await page.fill('What she should remember', 'My sister Mai lives in Hue')
+    await page.fill('Memory text', 'My sister Mai lives in Hue')
     await page.press('Save')
     await page.press('My sister Mai lives in Hue')
-    await page.fill('What she should remember', 'My sister Mai lives in Hanoi')
+    await page.fill('Memory text', 'My sister Mai lives in Hanoi')
     await page.press('Save')
     await page.press('My sister Mai lives in Hanoi')
     await page.shot('40-memory')
@@ -74,7 +74,7 @@ export default async function ({ page, answer, api, wait, folder }) {
   await page.sees('Shall I keep how I did this, as a skill "Monthly report"?')
   await page.shot('43-skill-offer')
   await page.press('Look at it')
-  await page.sees('She would like to keep "Monthly report"')
+  await page.sees('Save skill "Monthly report"')
   await page.shot('44-skill-offer-steps')
   await page.press('Take it')
   await page.press('Monthly report')
@@ -82,7 +82,7 @@ export default async function ({ page, answer, api, wait, folder }) {
   await api('/api/crew/playbook/forget', { id: 'monthly-report' })
 
   await page.open('/settings?page=her')
-  await page.sees('How she should be')
+  await page.sees('Custom instructions')
   await page.press('Tell me when I\'m wrong.')
   await page.sees('Saved')
   await page.shot('39-who-she-is')

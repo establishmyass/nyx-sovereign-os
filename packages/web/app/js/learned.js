@@ -11,7 +11,7 @@ import { earlierButton } from './versions.js'
 /** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string }} Learned */
 
 /** @type {Record<string, string>} */
-const FROM = { said: 'You said', corrected: 'You corrected her', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
+const FROM = { said: 'You said', corrected: 'Your correction', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
 
 /** Why she does it, with the words that taught her. @param {Learned} item */
 const reason = ({ rule, from, quote }) => FROM[from] === undefined ? t('You wrote it') : quote === '' || quote === rule ? t(FROM[from]) : `${t(FROM[from])}: “${quote}”`
@@ -23,10 +23,10 @@ const switchTo = (id, on) => call('/api/learned/switch', { id, on })
 async function edit(item, done) {
   let isTakenBack = false
   const saved = await ask({
-    title: item === undefined ? 'How should she do it?' : 'Change this',
+    title: item === undefined ? 'How should this work?' : 'Change this',
     about: item === undefined ? undefined : h('p', { dir: 'auto' }, reason(item)),
     fields: [
-      h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'What she should do', placeholder: 'For example: Put the total first when you sum up a bill.', value: item?.rule ?? '' }),
+      h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'Instructions', placeholder: 'For example: Put the total first when you sum up a bill.', value: item?.rule ?? '' }),
       h('input', { type: 'text', name: 'fits', maxlength: 120, 'aria-label': 'What it is for', placeholder: 'What it is for, or empty for everything', value: item?.fits ?? '' }),
       item === undefined ? '' : earlierButton('rule', item.id, done),
       item === undefined ? '' : h('button.plain.danger', { type: 'button', onclick: async (/** @type {any} */ event) => {
@@ -38,7 +38,7 @@ async function edit(item, done) {
     action: 'Save',
     submit: form => call('/api/learned/save', { id: item?.id, rule: form.get('rule'), fits: form.get('fits') }),
   })
-  if (isTakenBack) toast('Taken back. She won\'t do it any more.')
+  if (isTakenBack) toast('Taken back. Nyx won\'t do it any more.')
   if (saved || isTakenBack) await done()
 }
 
@@ -64,11 +64,11 @@ export function learnedGroup() {
         h('button', { type: 'button', onclick: () => switchTo(idea.id, false).then(read, say) }, 'No')))))
     const all = () => list.replaceChildren(
       ...rules.slice(0, shown).map((/** @type {Learned} */ item) => row({ title: h('span', { dir: 'auto' }, item.rule), sub: h('small', { dir: 'auto' }, [reason(item), item.fits === '' ? '' : `${t('For')}: ${item.fits}`, item.onlyFor.length === 0 ? '' : t(`Only ${item.onlyFor.join(', ')}`)].filter(Boolean).join(' · ')), onclick: () => edit(item, read) })),
-      rules.length === 0 ? nothing('Nothing yet. Tell her when something should be different, and it will stand here.') : '',
+      rules.length === 0 ? nothing('Nothing yet. Tell Nyx when something should be different, and it will stand here.') : '',
       rules.length > shown ? h('button.row.more', { type: 'button', onclick: () => { shown += 40; all() } }, 'Show more') : '')
     all()
     const showTaken = () => more.replaceChildren(
-      switchRow({ title: 'Look back once a day', sub: 'She reads again what you wrote, and keeps what she should do differently. It is one question to your AI model, or two after a longer job.', on: looksBack, change: on => call('/api/learned/look-back', { on }) }),
+      switchRow({ title: 'Look back once a day', sub: 'Nyx reads again what you wrote, and keeps what Nyx should do differently. It is one question to your AI model, or two after a longer job.', on: looksBack, change: on => call('/api/learned/look-back', { on }) }),
       takenBack.length === 0 ? '' : row({ title: 'What you took back', value: String(takenBack.length), onclick: () => { isOpen = !isOpen; showTaken() } }),
       ...(isOpen ? takenBack.map((/** @type {Learned} */ item) => h('div.row', {}, h('span.main', { dir: 'auto' }, item.rule), h('button.small', { type: 'button', onclick: () => switchTo(item.id, true).then(read, say) }, 'Use it again'))) : []))
     showTaken()
@@ -84,8 +84,8 @@ export function learnedGroup() {
   const off = live.on('agent:learned', () => { void read() })
   return {
     el: h('div.stack', {}, offers,
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'How she works with you'), h('button.small', { type: 'button', onclick: () => edit(undefined, read) }, 'Add')), list,
-        h('p.note', {}, 'She learns this from what you say and do. Press one to see why, to change it, or to take it back.')),
+      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Learned preferences'), h('button.small', { type: 'button', onclick: () => edit(undefined, read) }, 'Add')), list,
+        h('p.note', {}, 'Nyx learns this from what you say and do. Press one to see why, to change it, or to take it back.')),
       h('section.group', {}, more)),
     refresh: read,
     close() { closed = true; off() },
@@ -109,9 +109,9 @@ export function learnedLine(item) {
 /** The owner says what was wrong with an answer. @param {string} sessionId @param {number} messageId @param {() => unknown} done */
 export async function correct(sessionId, messageId, done) {
   const saved = await ask({
-    title: 'What should she do differently?',
+    title: 'What should change?',
     fields: [
-      h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'What she should do differently', placeholder: 'For example: Shorter, and the total first.' }),
+      h('textarea', { name: 'rule', rows: 3, maxlength: 400, required: true, 'aria-label': 'Correction', placeholder: 'For example: Shorter, and the total first.' }),
       h('input', { type: 'text', name: 'fits', maxlength: 120, 'aria-label': 'What it is for', placeholder: 'For tasks like this one, or name a task' }),
       h('label.check', {}, h('input', { type: 'checkbox', name: 'always' }), h('span', {}, 'Apply to every task')),
     ],

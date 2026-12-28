@@ -1,10 +1,7 @@
 # shellcheck shell=bash
-# Lets Nyx look after the server that she runs on. sovereignctl loads this file.
-#
-# It is off until the owner turns it on here, on the server. Then a small program with a fixed list of actions
-# (server-care/helper.py) runs beside Docker, and her container gets the one folder with its socket. She still has no
-# rights on the server, no Docker socket and no command line there. Each change needs a yes that a device of the owner
-# signs, and "nyx server-care device" shows the code that connects such a device.
+# Optional host management, enabled from a trusted terminal. Only the app
+# gets a bind mount for the helper socket. Every change requires a paired
+# device signature. No engine socket or host shell is exposed.
 
 CARE_STATE=/var/lib/nyx-server-care
 CARE_LOG=/var/log/nyx-server-care.log
@@ -20,8 +17,8 @@ care() { /usr/bin/python3 -I "$CARE_PROGRAM" "$@"; }
 care_unit() {
   cat <<UNIT
 [Unit]
-Description=Looks after this server for Nyx, with the owner's yes
-After=docker.service
+Description=Nyx server management with signed approvals
+After=network.target
 
 [Service]
 ExecStart=/usr/bin/python3 -I "$(unit_argument "$CARE_PROGRAM")" serve
@@ -47,19 +44,30 @@ UNIT
 
 # Put the program in place, or its newer version after an update.
 care_start() (
-  local new
+  local new gid=10001 account=0
   care_files_are_safe || return 1
   umask 077
   mkdir -p "$CARE_STATE/door"
-  chown root:root "$CARE_STATE"
-  chmod 700 "$CARE_STATE"
-  chown "root:$CARE_USER" "$CARE_STATE/door"
-  chmod 750 "$CARE_STATE/door"
+  if [ "$RUNTIME" = podman ]; then
+    # Allow the engine to traverse only to the mount point. The private
+    # config, job files and pairing state remain root-only.
+    CARE_USER="$(nyx_mapped_id subuid 10001)"
+    gid="$(nyx_mapped_id subgid 10001)"
+    account="$(id -u nyx-podman)"
+    chown root:nyx-podman "$CARE_STATE"
+    chmod 710 "$CARE_STATE"
+    chmod 751 "$CARE_STATE/door"
+  else
+    chown root:root "$CARE_STATE"
+    chmod 700 "$CARE_STATE"
+    chmod 750 "$CARE_STATE/door"
+  fi
+  chown "root:$gid" "$CARE_STATE/door"
   /usr/bin/python3 -I -c '
 import json, sys
-folder, branch, uid = sys.argv[1:]
-json.dump(dict(dir=folder, branch=branch, uid=int(uid), container="sovereign-agent"), sys.stdout)
-' "$(cd "$SCRIPT_DIR/../.." && pwd -P)" "${NYX_BRANCH:-main}" "$CARE_USER" >"$CARE_STATE/config.json.new"
+folder, branch, uid, gid, runtime, account = sys.argv[1:]
+json.dump(dict(dir=folder, branch=branch, uid=int(uid), gid=int(gid), runtime=runtime, account=int(account), container="sovereign-agent"), sys.stdout)
+' "$(cd "$SCRIPT_DIR/../.." && pwd -P)" "${NYX_BRANCH:-main}" "$CARE_USER" "$gid" "$RUNTIME" "$account" >"$CARE_STATE/config.json.new"
   mv "$CARE_STATE/config.json.new" "$CARE_STATE/config.json"
   new="$(care_unit)"
   if [ "$new" != "$(cat "$CARE_UNIT" 2>/dev/null)" ]; then
@@ -69,6 +77,12 @@ json.dump(dict(dir=folder, branch=branch, uid=int(uid), container="sovereign-age
   fi
   systemctl enable -q nyx-server-care.service
   systemctl restart nyx-server-care.service
+  for _ in {1..30}; do
+    if [ -S "$CARE_STATE/door/care.sock" ] && systemctl is-active -q nyx-server-care.service; then exit 0; fi
+    sleep 0.2
+  done
+  echo "Server management failed to start. Check journalctl -u nyx-server-care." >&2
+  exit 1
 )
 
 # Whoever may change these files would be root through the program.
@@ -81,22 +95,40 @@ care_files_are_safe() {
     open="$(find "$folder" -maxdepth 0 \( ! -user root -o \( -perm -002 ! -perm -1000 \) -o \( -perm -020 ! -group root \) \) -print)" || return 1
   done
   [ -n "$open" ] || return 0
-  echo "$open is a link or can be changed by others than root, so I didn't turn it on. The one line setup puts her code in the right place." >&2
+  echo "$open is a link or can be changed by others than root, so I didn't turn it on. Use the one-line installer to install root-owned code." >&2
   return 1
 }
 
 care_code() {
+  local code
+  code="$(care code)" || return 1
+  [ -n "$code" ] || return 1
   echo
-  echo "Now connect the phone or computer that may say yes, within 15 minutes:"
-  echo "  1. Open Nyx there and sign in."
-  echo "  2. Go to Settings, then Her server, and type this code:"
+  echo "Pair a device within 15 minutes"
+  echo "  1. Sign in on your phone or computer."
+  echo "  2. Open Settings → Server and enter this one-time code."
   echo
-  echo "       $(care code)"
+  echo "       $code"
   echo
-  echo "Give this code to nobody. Another device needs a new one: $ME server-care device"
+  echo "Keep this code private. Request a replacement with $ME server-care device."
 }
 
-care_on() {
+# An initial pairing that fails its end-to-end probe must not leave an
+# enabled root service or a live mount. Never revoke existing devices here.
+care_cancel_setup() {
+  echo "Server management setup did not complete. Disabling the new service." >&2
+  systemctl disable -q --now nyx-server-care.service 2>/dev/null || {
+    if systemctl is-active -q nyx-server-care.service; then
+      echo "Could not stop nyx-server-care.service. Disable it manually." >&2
+    fi
+  }
+  if care_is_on; then
+    set_env NYX_SERVER_CARE_DOOR ./server-care/closed
+    compose up -d --no-deps sovereign || echo "Check $ME status and run $ME start." >&2
+  fi
+}
+
+care_on() (
   if [ ! -d /run/systemd/system ]; then
     echo "This needs a server that runs systemd." >&2
     return 1
@@ -106,27 +138,23 @@ care_on() {
   if ! care_is_on; then
     cat <<'WORDS'
 
-Server care lets you ask Nyx about this server and have her look after it.
+  NYX   ·   SERVER MANAGEMENT
 
-  She can look, without asking you:
-    load, memory, disk, waiting updates, services, containers, logs, the firewall, and who signed in with SSH
+  Read without confirmation
+    Resource usage, updates, services, containers, logs, firewall
+    status and SSH sign-ins. Your model provider may see private
+    data in these results, including secrets missed by redaction.
 
-  She can do this, and only after your yes to each step:
-    install updates, restart a service or her own containers, clean up the disk, update herself, make a backup,
-    restart the server at a time that you pick
+  Require approval on a paired device for every change
+    Install updates, restart services or Nyx containers, reclaim
+    disk space, update Nyx, create a backup or schedule a reboot.
 
-  She can't run commands here. Settings of SSH, the firewall, users and keys she can never change.
+  This enables a restricted root service. It provides no shell,
+  no engine socket and no access to change SSH, users or firewall
+  rules. An approved update trusts the package and code sources.
+  A compromised app could misrepresent an approval request.
 
-What it means for you:
-  - Your yes counts only from a phone or computer that you connect with a code from here. No mail, page or other text
-    can say yes for you, and neither can the AI model.
-  - Somebody who takes over Nyx herself could use this list the next time you open her app, but no more than the list.
-  - What she looks at goes to the company of the AI model that you chose. Logs of your programs can hold names,
-    addresses, and now and then a secret that she doesn't recognize.
-  - A yes to updates trusts the places that this server gets its programs from, and for Nyx her code on GitHub.
-  - The program behind this runs as root on this server. It is small and strict, but a mistake in it would weigh more
-    than one in Nyx, who is locked in.
-  - Every change and every look is written down here. Read it with: nyx server-care log
+  Audit access with nyx server-care log. Disable with nyx server-care off.
 
 WORDS
     if [ "${1:-}" != --yes ]; then
@@ -142,16 +170,30 @@ WORDS
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -qq update >/dev/null </dev/null || true
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -qq install -y --no-install-recommends python3 openssl >/dev/null </dev/null
   fi
+  if ! care_is_on; then trap care_cancel_setup EXIT; fi
   care_start
   if ! care_is_on; then
     set_env NYX_SERVER_CARE_DOOR "$CARE_STATE/door"
     care note "The owner turned server care on."
-    echo "Starting her again, so that she can use it…"
-    start_her >/dev/null
+    echo "Connecting Nyx to the server management service…"
   fi
-  echo "Server care is on. Turn it off at any time with: $ME server-care off"
+  if ! compose up -d --no-deps sovereign || ! wait_for_her ||
+     ! compose exec -T sovereign node -e '
+       const s = require("node:net").connect("/run/nyx-server-care/care.sock")
+       s.setTimeout(15000, () => process.exit(1))
+       let reply = ""
+       s.on("connect", () => s.end(JSON.stringify({do:"status"})+"\n"))
+       s.on("data", data => reply += data)
+       s.on("error", () => process.exit(1))
+       s.on("end", () => { try { process.exit(JSON.parse(reply).ok ? 0 : 1) } catch { process.exit(1) } })
+     ' </dev/null; then
+    echo "Could not verify the management socket. Check journalctl -u nyx-server-care, then retry $ME server-care on or disable with $ME server-care off." >&2
+    return 1
+  fi
   care_code
-}
+  trap - EXIT
+  echo "Server care is on. Turn it off at any time with: $ME server-care off"
+)
 
 care_off() {
   local was_on=false
@@ -167,7 +209,7 @@ care_off() {
   fi
   # The connected devices, open steps and codes. A step that runs now is brought to its end.
   rm -rf /var/lib/nyx-server-care
-  echo "Server care is off, and no device can say yes any more. What happened stays in $CARE_LOG"
+  echo "Server care is off, and device authorizations have been revoked. What happened stays in $CARE_LOG"
 }
 
 care_status() {
@@ -180,7 +222,7 @@ care_status() {
   else
     echo "Server care is on, but its program doesn't run. This says why: journalctl -u nyx-server-care"
   fi
-  echo "These devices can say yes to changes:"
+  echo "Devices authorized to approve changes:"
   if [ -n "$(care devices)" ]; then care devices; else echo "  none yet. Connect one with: $ME server-care device"; fi
   echo "The last things that happened:"
   tail -n 8 "$CARE_LOG" 2>/dev/null | sed 's/^/  /'
@@ -203,7 +245,7 @@ server_care() {
     log)
       echo "Changes, yeses and devices, in $CARE_LOG"
       tail -n 100 "$CARE_LOG" 2>/dev/null | sed 's/^/  /'
-      echo "What she looked at, in $CARE_LOOKS"
+      echo "Read operations in $CARE_LOOKS"
       tail -n 30 "$CARE_LOOKS" 2>/dev/null | sed 's/^/  /'
       ;;
     device) care_code ;;

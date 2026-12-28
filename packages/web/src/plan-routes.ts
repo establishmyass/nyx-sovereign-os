@@ -129,7 +129,7 @@ export function registerPlanRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     post('/api/plans/save', (body) => {
       const old = text(body.id) === '' ? undefined : find(body)
       const prompt = text(body.prompt).slice(0, 8000)
-      if (prompt === '') throw new RequestError('Write what she should do.')
+      if (prompt === '') throw new RequestError('Enter the task for Nyx.')
       const title = text(body.title).replace(/\s+/g, ' ').slice(0, 100)
       const timezone = isTimeZone(body.timeZone) ? body.timeZone : agent().ownerTimeZone()
       const when = typeof body.when === 'object' && body.when !== null ? body.when as Record<string, unknown> : {}

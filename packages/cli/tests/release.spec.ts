@@ -2,10 +2,11 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { downloadPage } from '../../auth/src/download.ts'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 const SCRIPT = join(import.meta.dirname, '../../../scripts/release.sh')
-const DESKTOP = ['linux-amd64.deb', 'linux-amd64.AppImage', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-4.1.0-${kind}`)
+const DESKTOP = ['linux-amd64.deb', 'linux-amd64.AppImage', 'windows-x64-setup.exe', 'windows-x64.zip', 'mac-apple-silicon.dmg', 'mac-intel.dmg'].map(kind => `nyx-desktop-4.2.0-${kind}`)
 
 let folder = ''
 const at = (path: string): string => join(folder, path)
@@ -28,7 +29,7 @@ const release = ({ macos, pqc = 'c'.repeat(64) }: { macos?: string, pqc?: string
   encoding: 'utf8',
   env: {
     ...process.env, RELEASE_MACOS: macos, NYX_ANDROID_CERT_SHA256: 'a'.repeat(64), NYX_ANDROID_CLASSICAL_CERT_SHA256: 'b'.repeat(64), NYX_ANDROID_PQC_CERT_SHA256: pqc,
-    PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.1.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx',
+    PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.2.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx',
   },
 })
 
@@ -38,7 +39,7 @@ describe('a release', () => {
     expect(release().status).toBe(0)
     const asked = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
     expect(asked).toContain('--draft')
-    expect(asked.slice(0, 3)).toEqual(['release', 'create', 'v4.1.0'])
+    expect(asked.slice(0, 3)).toEqual(['release', 'create', 'v4.2.0'])
     expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', 'nyx-android.apk', ...DESKTOP].sort())
     execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
     expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')).toHaveLength(DESKTOP.length + 1)
@@ -49,7 +50,7 @@ describe('a release', () => {
     expect(notes).toContain(`NYX_ANDROID_CERT_SHA256=${'a'.repeat(64)}`)
     expect(notes).toContain(`NYX_ANDROID_CLASSICAL_CERT_SHA256=${'b'.repeat(64)}`)
     expect(notes).toContain(`NYX_ANDROID_PQC_CERT_SHA256=${'c'.repeat(64)}`)
-    expect(notes).toContain('https://github.com/someone/nyx/blob/v4.1.0/apps/desktop/README.md')
+    expect(notes).toContain('https://github.com/someone/nyx/blob/v4.2.0/apps/desktop/README.md')
   })
 
   it('omits macOS from the upload, checksums and notes only when explicitly disabled', () => {
@@ -63,6 +64,13 @@ describe('a release', () => {
     expect(asked.slice(asked.indexOf('--') + 1).sort()).toEqual(['SHA256SUMS.txt', ...names].sort())
     const sums = readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')
     expect(sums.map(line => line.slice(66)).sort()).toEqual(names)
+    // Match what install.sh writes for the public QR destination.
+    writeFileSync(at('.release'), `v4.2.0\n${sums.join('\n')}\n`)
+    for (const [agent, file] of [['Android', 'nyx-android.apk'], ['Linux', 'nyx-desktop-4.2.0-linux-amd64.AppImage']] as const) {
+      const html = downloadPage(agent, at('.release'), '4.2.0').html
+      expect(html).toContain(`/releases/download/v4.2.0/${file}"`)
+      expect(html).toContain(sums.find(line => line.endsWith(file))!.slice(0, 64))
+    }
     execFileSync('sha256sum', ['--check', '--quiet', 'SHA256SUMS.txt'], { cwd: at('files') })
     const notes = readFileSync(at('notes'), 'utf8')
     expect(notes).not.toMatch(/macOS|\.dmg|Apple/)
@@ -94,7 +102,7 @@ describe('a release', () => {
     expect(release().status).toBe(0)
     expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8')).toBe(first)
     expect(readFileSync(at('asked'), 'utf8')).not.toMatch(/notes\.txt|1\.0\.0/)
-    rmSync(at('files/nyx-desktop-4.1.0-mac-intel.dmg'))
+    rmSync(at('files/nyx-desktop-4.2.0-mac-intel.dmg'))
     expect(release().status).toBe(1)
   })
 
@@ -119,7 +127,7 @@ describe('a release', () => {
   })
 
   it('isn\'t made when an app for one system is missing', () => {
-    rmSync(at('files/nyx-desktop-4.1.0-mac-intel.dmg'))
+    rmSync(at('files/nyx-desktop-4.2.0-mac-intel.dmg'))
     const { status, stdout } = release()
     expect([status, stdout]).toEqual([1, 'There is no file for mac-intel.dmg.\n'])
     expect(existsSync(at('asked'))).toBe(false)

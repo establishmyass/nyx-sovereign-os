@@ -10,7 +10,7 @@ export interface CodingJob {
   readonly id: string
   /** The id of the agent, such as `claude`. */
   readonly agent: string
-  /** The folder in her workspace. */
+  /** The folder in the workspace. */
   readonly project: string
   readonly task: string
   /** The chat that it was given in. */

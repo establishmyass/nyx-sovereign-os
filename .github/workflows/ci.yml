@@ -34,9 +34,11 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run build
       # The walls around her programs have to stand here, or nobody would have tried them.
-      - run: sudo apt-get update && sudo apt-get install -y age bubblewrap && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: sudo apt-get update && sudo apt-get install -y age bubblewrap python3-yaml && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Replay the synthetic week and verify the research routes offline
         run: node --test scripts/try-day/week.test.mjs scripts/try-day/orchestrator/test.mjs
+      - run: /usr/bin/python3 -I scripts/check-one-line/test-podman.py
+      - run: /usr/bin/python3 -I scripts/check-one-line/test-uninstall.py
       - run: pnpm test
         env:
           NYX_NEEDS_WALLS: '1'
@@ -228,7 +230,7 @@ jobs:
           - { system: 'debian:12', user: debian, kind: older }
     name: one line (${{ matrix.system }}, ${{ matrix.kind }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       # The code of this branch. On main it is exactly the line from the README.
       SOURCE: https://raw.githubusercontent.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/install.sh
@@ -245,7 +247,7 @@ jobs:
         with:
           node-version: 24
       - run: scripts/check-one-line/server.sh ${{ matrix.system }} ${{ matrix.user }} /tmp/check-key ${{ matrix.kind }}
-      - name: Set her up on it
+      - name: Install, verify and update Nyx
         run: |
           printf -v q_source '%q' "$SOURCE"
           printf -v q_repo '%q' "$REPO"
@@ -266,7 +268,7 @@ jobs:
       - name: What the server said
         if: failure()
         run: |
-          docker exec nyx-check-server sh -c 'journalctl --no-pager -n 40; cd /opt/nyx/deploy/vps && docker compose ps -a && docker compose logs --no-color --tail=80; ufw status verbose; ss -Hltnp; journalctl --no-pager -u nyx-web-ports -n 40' || true
+          docker exec nyx-check-server sh -c 'journalctl --no-pager -n 40; cd /opt/nyx/deploy/vps && nyx status; journalctl --no-pager -u nyx-web -n 40; ufw status verbose; ss -Hltnp; journalctl --no-pager -u nyx-web-ports -n 40' || true
 
   # The app for Linux and Windows has its own packages, and the server never loads them. The Mac is in mac.yml.
   desktop:

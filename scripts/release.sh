@@ -34,6 +34,17 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
 {
   echo "Apps for your own Nyx server. See the [desktop installation guide]($at/apps/desktop/README.md)."
   echo
+  if [ "$GITHUB_REF_NAME" = v4.2.0 ]; then
+    echo '## What changed in 4.2'
+    echo
+    echo '- Open a bot in the sidebar to resume its conversation. Bots have separate browser profiles, saved logins and optional network routes.'
+    echo '- New VPS installations use rootless Podman and a guided setup. Existing Docker installations keep their engine and data.'
+    echo '- Review approvals in the signed-in app. Notifications no longer carry message text or approval codes. Offline reading can be turned off.'
+    echo '- Nyx rebuilds local search indexes on first use. Back up before upgrading and allow extra time and disk space for large histories.'
+    echo
+    echo "[Upgrade notes and privacy changes]($at/docs/4.2.md) · [VPS setup and recovery]($at/deploy/vps/README.md)"
+    echo
+  fi
   echo '| System | File |'
   echo '|---|---|'
   echo '| Windows | `-windows-x64-setup.exe`, or the `.zip` without installing |'

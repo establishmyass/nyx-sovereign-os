@@ -88,7 +88,7 @@ export function hear(ctx: TurnContext, turn: Turn): boolean {
     turn.actor = other.req.actor ?? turn.actor
     turn.isOwners = true
     turn.asked.push(other.req)
-    const { content } = saveMessage(ctx, { run: other, req: other.req, session, helper, reader, isOwners: true, route: route.route, about: aboutMessage(ctx, turn, other.req), partOf: run.id })
+    const { content } = saveMessage(ctx, { run: other, req: other.req, session, helper, reader, isOwners: true, route: route.route, about: aboutMessage(req, other.req), partOf: run.id })
     bringTools(parts, session.id, content, '')
     ctx.publish(run, req, { type: 'owner-wrote', runId: other.id, message: other.req.message, files: (other.req.attachments ?? []).map(file => 'filename' in file && file.filename !== undefined ? file.filename : file.kind) })
   }
@@ -96,14 +96,10 @@ export function hear(ctx: TurnContext, turn: Turn): boolean {
 }
 
 /** What she should know about a message that came in the middle of her work. */
-function aboutMessage({ parts }: TurnContext, { run, req, session }: Turn, { teammateId = '', spoken }: AgentChatRequest): string[] {
-  const other = teammateId === run.helperId ? undefined : parts.teammates.get(teammateId)
-  if (other !== undefined) parts.foundTools.add(session.id, ['teammate_handoff'])
+function aboutMessage(req: AgentChatRequest, { spoken }: AgentChatRequest): string[] {
   return [
     '- [At work] They wrote this while you were at work. Take it up and go on with the rest, unless they want something else now.',
     ...(req.actor === 'scheduler' ? ['- [At work] You were busy with a plan. Answer them in any case, also when the plan itself has nothing to tell.'] : []),
-    ...(other !== undefined ? [`- [At work] They mean your helper ${other.name} with this (id ${other.id}). Hand it over with teammate_handoff and background: true. The answer comes into this chat by itself.`]
-      : run.helperId !== '' && teammateId === '' && !session.id.startsWith('app-with-') ? ['- [At work] They may mean Nyx with this and not you. Answer it if you can. If only Nyx can do it, tell them to ask her when you are done here.'] : []),
     ...(spoken === true && req.spoken !== true ? ['- [At work] They said this in a voice call and hear your answer, so keep it to a few plain sentences.'] : []),
   ]
 }

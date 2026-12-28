@@ -25,6 +25,22 @@ it('shows a page nothing of the server\'s address past a proxy', () => {
   expect(policies).toMatchObject({ WebRtcIPHandling: 'disable_non_proxied_udp' })
 })
 
+it('pins each route to a port on the existing private router and rejects credentials or fallback lists', () => {
+  const env = { NYX_EGRESS: 'http://door-browser:3128', NYX_BROWSER_PROXY: 'socks5://other:1080' }
+  expect(chromiumStart('/main', env).args).toContain('--proxy-server=http://door-browser:3128')
+  for (const port of [18100, 18999]) {
+    const flags = chromiumStart('/bot', env, port).args
+    expect(flags.filter(arg => arg.startsWith('--proxy-server='))).toEqual([`--proxy-server=http://door-browser:${port}`])
+    expect(flags).toContain('--proxy-bypass-list=<-loopback>')
+    expect(flags).toContain('--disable-quic')
+  }
+  expect(() => chromiumStart('/bot', {}, 18100)).toThrow('private router')
+  for (const port of [18099, 19000, -1, 18100.1, NaN]) expect(() => chromiumStart('/bot', env, port)).toThrow('Invalid browser route')
+  for (const proxy of ['http://user:secret@private:3128', 'http://private:3128,direct://', 'http://private:99999', 'http://private:0']) {
+    for (const key of ['NYX_EGRESS', 'NYX_BROWSER_PROXY']) expect(() => chromiumStart('/bot', { [key]: proxy })).toThrow('Invalid browser proxy')
+  }
+})
+
 it('keeps Chromium from asking Google by itself, where that keeps nobody safe', () => {
   // Tried with Chromium 159 behind a proxy that writes down where it wants to go. Without these it asks for the search page, a dictionary and the time.
   expect(policies).toMatchObject({ DefaultSearchProviderEnabled: false, SpellcheckEnabled: false, BrowserNetworkTimeQueriesEnabled: false, MetricsReportingEnabled: false, SyncDisabled: true, AutofillAddressEnabled: false, AutofillCreditCardEnabled: false })

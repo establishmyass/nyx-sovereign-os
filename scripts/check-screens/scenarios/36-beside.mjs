@@ -19,12 +19,12 @@ export default async function ({ page, api, answer, until, wait }) {
   await api('/api/crew/helper', { name: 'Scout', job: 'You look things up.', reach: 'web', budget: 1 })
   for (const size of ['phone', 'desktop']) {
     await page.size(size)
-    await page.open('/?new=1')
+    await page.openArchive('beside')
     await page.write('Please make a file for the trip')
-    await page.sees('She waits until')
+    await page.sees('Approval expires at')
     await page.write('By the way, how is the weather?')
     await page.sees('Sunny, twenty degrees.')
-    await page.sees('She has read this')
+    await page.sees('Received')
     // The question is still there, and the step comes after the yes.
     await page.shot('36-beside')
     await page.press('Approve')
@@ -32,7 +32,7 @@ export default async function ({ page, api, answer, until, wait }) {
     await until('the chat is free again', async () => !(await page.text()).includes('Working on it'))
     await page.shot('37-after-the-yes')
 
-    await page.open('/?new=1')
+    await page.openArchive('flight')
     await page.write('Please find me a flight')
     await page.sees('tell you here')
     await page.sees('Done: Flight to Lisbon')
@@ -40,9 +40,9 @@ export default async function ({ page, api, answer, until, wait }) {
     await page.shot('38-result')
 
     // News come below a question that still stands, and its step ends where it began.
-    await page.open('/?new=1')
+    await page.openArchive('train')
     await page.write('Please find a train and make a list')
-    await page.sees('She waits until')
+    await page.sees('Approval expires at')
     await page.sees('It leaves at ten.')
     await page.shot('38-news-below-a-question')
     await page.press('Approve')
@@ -50,7 +50,7 @@ export default async function ({ page, api, answer, until, wait }) {
     await until('no step is open', () => page.run('[...document.querySelectorAll(".hers details.step")].every(step => step.dataset.state !== undefined && step.dataset.state !== "running")'))
 
     await page.fill('Message Nyx', '@Sc')
-    await page.press('Scout')
+    await page.press('Scout', '.composer .names')
     if (!await page.run('document.querySelector(".talk textarea").value === "@Scout "')) throw new Error('The name isn\'t in the field.')
     await page.write('@Scout when does the museum open?')
     await page.sees('closed on Mondays')
@@ -68,7 +68,8 @@ export default async function ({ page, api, answer, until, wait }) {
       abort() { window.heardBy = undefined }
     }` })
   const say = words => page.run(`window.heardBy.onresult({ resultIndex: 0, results: [Object.assign([{ transcript: ${JSON.stringify(words)} }], { isFinal: true })] })`)
-  await page.open('/?new=1&call=1')
+  const chat = await page.openArchive('voice_followup')
+  await page.press('Voice call')
   await page.sees('Listening')
   await until('the microphone is open', () => page.run('window.heardBy !== undefined'))
   await say('look into my files')
@@ -78,7 +79,6 @@ export default async function ({ page, api, answer, until, wait }) {
   await page.sees('there are three of them')
   await page.press('Hang up')
   await page.sees('there are three of them')
-  const chat = await page.run('new URLSearchParams(location.search).get("chat")')
   const { runs } = await api(`/api/runs?sessionId=${chat}`)
   if (runs.length !== 2 || runs.some(({ status }) => status !== 'done')) throw new Error(`The work ended: ${JSON.stringify(runs.map(({ title, status }) => [title, status]))}`)
   if ((await page.text()).includes('never said')) throw new Error('She answered without the second sentence.')

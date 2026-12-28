@@ -101,7 +101,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       if (domain === undefined) return view('phone')
       const trial = await testDomain(domain)
       return keep('phone', trial.works
-        ? { state: 'works', words: `Your phone reaches her at ${domain}.` }
+        ? { state: 'works', words: `Server reachable at ${domain}.` }
         : { state: 'broken', words: trial.reason ?? 'It didn\'t work.' }, domain)
     },
     async you() { return view('you') },
@@ -116,7 +116,7 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
       : { id, state: last.state, words: last.words, at: last.at }
     switch (id) {
       case 'model': {
-        if (await agent().isKeyMissing()) return { id, state: 'missing', words: 'Without it she can\'t think or answer.' }
+        if (await agent().isKeyMissing()) return { id, state: 'missing', words: 'Without a model key Nyx can\'t think or answer.' }
         const route = await answeringRoute()
         const problem = llm().problemOf(route)
         // What went wrong in a chat since the last test counts more than the test.
@@ -129,29 +129,29 @@ export function registerSetupRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
         // The same here: she searches on with the next one, and the owner should know that theirs doesn't answer.
         if (failing !== undefined && failing.trouble.at > (last?.at ?? 0)) {
           const next = slot.ready.find(maker => maker !== failing.maker)
-          return { id, state: 'broken', words: `${failing.trouble.words}${next === undefined ? '' : ` She asks ${next.name} in its place.`}`, at: failing.trouble.at }
+          return { id, state: 'broken', words: `${failing.trouble.words}${next === undefined ? '' : ` Trying ${next.name} instead.`}`, at: failing.trouble.at }
         }
         return known(searchKeys().join(), 'Not tried yet.')
       }
       case 'accounts': {
         const all = ownersAccounts(accounts())
-        if (all.length === 0) return { id, state: 'missing', words: 'Without them she can\'t see your day, your appointments or who waits for an answer.' }
+        if (all.length === 0) return { id, state: 'missing', words: 'Without these connections Nyx can\'t see your day, your appointments or who waits for an answer.' }
         const problem = all.find(item => item.problem !== '')
         return problem === undefined ? known(all.map(item => item.id).join(), 'Connected, but not tried since.') : { id, state: 'broken', words: `${problem.address || problem.label}: ${problem.problem}` }
       }
       case 'telegram': {
-        if (!vault().has('TELEGRAM_BOT_TOKEN')) return { id, state: 'missing', words: 'You write to her there like to anyone else, also without her app.' }
-        if (telegramUsers().length === 0) return { id, state: 'missing', words: 'The bot is there, but she doesn\'t know yet which account is yours.' }
+        if (!vault().has('TELEGRAM_BOT_TOKEN')) return { id, state: 'missing', words: 'Send messages to Nyx in Telegram, even without the Nyx app.' }
+        if (telegramUsers().length === 0) return { id, state: 'missing', words: 'Connect your Telegram account to the bot.' }
         return known(telegramMark(vault()), 'Connected, but not tried since.')
       }
       case 'phone': {
         const domain = chosenDomain(settings())
-        if (domain !== undefined) return known(domain, `Her address is ${domain}, but not tried yet.`)
+        if (domain !== undefined) return known(domain, `Server address is ${domain}, but not tried yet.`)
         const url = address()
-        return url.startsWith('https:') ? { id, state: 'works', words: `Your phone reaches her at ${url.replace(/^https:\/\//, '')}.` } : { id, state: 'missing', words: 'Without an address of her own you reach her only from this computer.' }
+        return url.startsWith('https:') ? { id, state: 'works', words: `Server reachable at ${url.replace(/^https:\/\//, '')}.` } : { id, state: 'missing', words: 'Set a server address to enable remote access.' }
       }
-      case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'She calls you by no name yet.' : `She calls you ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'What she calls you.' }
-      case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'She does something for you by herself.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
+      case 'you': return isIntroduced() ? { id, state: 'works', words: memory().getPersona().ownerTitle === '' ? 'No preferred name set.' : `Preferred name: ${memory().getPersona().ownerTitle}.` } : { id, state: 'untried', words: 'Your preferred name.' }
+      case 'first': return agent().listScheduledTasks().some(task => task.enabled && task.scheduleKind !== 'once') ? { id, state: 'works', words: 'A scheduled task is enabled.' } : { id, state: 'missing', words: 'Nothing comes by itself yet, like a brief in the morning.' }
     }
   }
 

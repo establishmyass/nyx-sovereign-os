@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/kernel",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Starts and connects the services: the encrypted store for keys, settings, tools, abilities, slots, versions and the web server.",
   "type": "module",
   "license": "MIT",

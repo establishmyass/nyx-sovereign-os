@@ -107,6 +107,27 @@ describe('a hand on a whole computer', () => {
   const read = async (answer: Promise<ToolOutcome>): Promise<Record<string, string>> => JSON.parse(await inside(answer)) as Record<string, string>
   const begin = async (more: object = {}, sessionId = 'talk'): Promise<ToolOutcome> => { await use({ op: 'list' }, sessionId); return use({ op: 'open', computer: 'desk', apps: ['Notes', 'Mail'], minutes: 10, reason: 'Write the list', ...more }, sessionId) }
 
+  it('limits voice tasks to one device before approval, including existing sessions', async () => {
+    const voice = (id: string, args: Record<string, unknown>): Promise<ToolOutcome> => tools.invoke('computer', args, {
+      sessionId: 'talk', actor: 'nyx', runId: 'voice', callId: `voice-${++calls}`, toolTarget: { tool: 'computer', id },
+    })
+    const open = { op: 'open', computer: 'desk', apps: ['Notes'] }
+    const list = await inside(voice('desk', { op: 'list' }))
+    expect(list).toContain('Work laptop')
+    expect(list).not.toContain('Old Mac')
+    expect((await voice('other', open)).ok).toBe(false)
+    expect(asked).toHaveLength(0)
+    expect(driver.opened).toHaveLength(0)
+    expect((await voice('desk', open)).ok).toBe(true)
+    expect(asked).toHaveLength(1)
+    expect(driver.opened).toHaveLength(1)
+    for (const op of ['look', 'press', 'close']) expect((await voice('other', { op, screen: 1, target: 'b1' })).ok).toBe(false)
+    expect(driver.looks).toHaveLength(1)
+    expect(driver.did).toHaveLength(0)
+    expect(driver.closed).toBe(0)
+    expect((await voice('desk', { op: 'close' })).ok).toBe(true)
+  })
+
   it('isn\'t there at all until a driver is connected', async () => {
     const bare = new NyxKernel()
     const registry = new ToolRegistry(bare)
@@ -124,7 +145,7 @@ describe('a hand on a whole computer', () => {
     expect(ok).toBe(true)
     expect(output).toContain('Screen 1, Notes: \\"Shopping\\"\\n[b1 button \\"Bold\\"]')
     expect(output).toContain('[f1 text field \\"Title\\"] Milk')
-    expect(asked[0]).toMatchObject({ reason: 'She wants to use Notes, Mail on Work laptop.', detail: 'On: Work laptop\nApps: Notes, Mail\nFor: 10 minutes\nTo do: Write the list' })
+    expect(asked[0]).toMatchObject({ reason: 'Nyx wants to use Notes, Mail on Work laptop.', detail: 'On: Work laptop\nApps: Notes, Mail\nFor: 10 minutes\nTo do: Write the list' })
     expect(driver.opened[0]).toMatchObject({ target: 'desk', apps: ['Notes', 'Mail'] })
     expect((driver.opened[0]?.until ?? 0) - Date.now()).toBeLessThanOrEqual(600_000)
     await begin()
@@ -159,7 +180,7 @@ describe('a hand on a whole computer', () => {
     await use({ op: 'press', target: 'b2' })
     await use({ op: 'press', target: 'b3' })
     await use({ op: 'press', target: 'b1', effect: 'pays' })
-    expect(asked.map(({ reason }) => reason)).toEqual(['She wants to send something to other people.', 'She wants to send something to other people.', 'She wants to do something that may cost money.', 'She wants to do something that may cost money.'])
+    expect(asked.map(({ reason }) => reason)).toEqual(['Nyx wants to send something to other people.', 'Nyx wants to send something to other people.', 'Nyx wants to do something that may cost money.', 'Nyx wants to do something that may cost money.'])
     expect(asked[0]?.detail).toBe('Press "Send"\nIn: Notes, on Work laptop')
     asked = []
     // A point in a picture, Enter, and a new line in a text can be anything.
@@ -227,7 +248,7 @@ describe('a hand on a whole computer', () => {
     await use({ op: 'look' })
     await use({ op: 'press', target: 'b1' })
     await use({ op: 'type', target: 'f1', text: 'x' })
-    expect(asked.map(({ reason }) => reason)).toEqual([expect.stringContaining('looks like an attempt to give her orders'), expect.stringContaining('looks like an attempt to give her orders')])
+    expect(asked.map(({ reason }) => reason)).toEqual([expect.stringContaining('looks like an attempt to give Nyx orders'), expect.stringContaining('looks like an attempt to give Nyx orders')])
   })
 
   it('writes the question so that nothing in it can pass for another line of it', async () => {
@@ -289,7 +310,7 @@ describe('a hand on a whole computer', () => {
     decide = undefined
     const waits = use({ op: 'hand_over', reason: 'Please type the password.' })
     await expect.poll(() => asked.length).toBe(2)
-    expect(asked[1]).toMatchObject({ reason: 'She needs you at Work laptop. Please type the password.' })
+    expect(asked[1]).toMatchObject({ reason: 'Your input is needed at Work laptop. Please type the password.' })
     expect([driver.given, driver.films]).toEqual([['owner'], [false]])
     expect(computer.list()[0]?.isWithOwner).toBe(true)
     // Nothing of hers gets through while it is theirs.
@@ -383,7 +404,7 @@ describe('a hand on a whole computer', () => {
     await begin()
     const [guard] = computer.list()
     driver.films.push = () => { throw new Error('no film') }
-    await expect(computer.takeOver('desk', true)).rejects.toThrow('She stopped. But the computer didn\'t confirm it: no film')
+    await expect(computer.takeOver('desk', true)).rejects.toThrow('The computer did not confirm that control stopped: no film')
     // It heard that it is theirs, though the other thing failed.
     expect([guard?.isWithOwner, driver.given]).toEqual([true, ['owner']])
     driver.given.push = () => { throw new Error('away') }

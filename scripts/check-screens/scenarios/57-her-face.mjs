@@ -1,6 +1,7 @@
 export const title = 'She feels the mouse and the finger, looks where they are, and says nothing about it'
 
 export default async function ({ page, until, wait }) {
+  await page.clearTestMain()
   const read = expression => page.run(`(() => { const face = document.querySelector('.hero .face'); return ${expression} })()`)
   const felt = what => until(`She feels: ${what}`, async () => await read('face.dataset.felt') === what, 3)
   const mouse = (type, x, y, buttons = 0) => page.send('Input.dispatchMouseEvent', { type, x, y, buttons, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 })

@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/workspace",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "The place where Nyx runs programs and keeps files: a folder on this computer, or a container of its own behind a door.",
   "type": "module",
   "license": "MIT",

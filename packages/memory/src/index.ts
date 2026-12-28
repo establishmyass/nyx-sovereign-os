@@ -252,7 +252,7 @@ export class NyxMemoryService extends BaseNyxService {
   forgetRule(id: string, n: number): Promise<void> { this.store.forgetRule(id, n); return this.reallyGone() }
   private async reallyGone(): Promise<void> {
     await this.store.history?.settled()
-    if (this.store.isWipeOpen) throw new Error('She doesn\'t have it any more, but the history of her memory still does, because Git didn\'t work. She tries again at the next start.')
+    if (this.store.isWipeOpen) throw new Error('Removed from memory. Git history cleanup failed and will resume on startup.')
   }
   listPinned(bot?: string): MemoryRecord[] { return this.store.listPinned(bot) }
   listRecent(limit: number = 50): MemoryRecord[] { return this.store.listRecent(limit) }
@@ -432,7 +432,7 @@ export class NyxMemoryService extends BaseNyxService {
     const memory = idOrKey === '' || sentinel?.hasOutsideText?.(sessionId) !== true ? undefined : this.store.find(idOrKey, bot)
     if (memory === undefined || memory.supersededBy !== undefined || (memory.trustTier !== 'owner-verified' && !memory.pinned) || memory.content === instead) return undefined
     if (instead !== undefined && sentinel?.isOwnersOwn?.(sessionId, instead) === true) return undefined
-    return `She read outside content in this chat, and now wants to ${instead === undefined ? 'forget' : 'replace'} something that you told her: "${firstWords(memory.content, 300)}"`
+    return `Nyx read outside content in this chat, and now wants to ${instead === undefined ? 'forget' : 'replace'} a saved memory: "${firstWords(memory.content, 300)}"`
   }
 
   /** What she may take back of one memory or rule: what it was before her own changes, and nothing from before the owner's last one. */

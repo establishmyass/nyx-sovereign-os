@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/memory",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "What she knows, as Markdown files with Git behind them, and an index of them in SQLite.",
   "type": "module",
   "license": "MIT",

@@ -74,24 +74,25 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     answer = request => answersIn(request).length === 0 ? use('coding_agent', { op: 'start', project: 'site', task }) : { content: 'It is on a branch.' }
     const chat = os.agent.chat({ sessionId: 'talk', message: 'Let the agent change index.js' })
     await expect.poll(() => asked.length, PATIENT).toBe(1)
-    expect(asked[0]).toMatchObject({ sessionId: 'talk', toolName: 'coding_agent', reason: expect.stringContaining('She wants to give Standin a copy of the project "site", so Standin Inc gets to see it.') as string })
+    expect(asked[0]).toMatchObject({ sessionId: 'talk', toolName: 'coding_agent', reason: expect.stringContaining('Nyx wants to give Standin a copy of the project "site", so Standin Inc gets to see it.') as string })
     expect(existsSync(door.plugins)).toBe(false)
     os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')
     await expect.poll(() => asked.length, PATIENT).toBe(2)
     const [question] = os.sentinel.pendingApprovals()
-    expect(question).toMatchObject({ toolName: expect.stringContaining('coding_agent_step') as string, reason: 'She wants to send something to other people.', detail: expect.stringContaining('Standin wants to do this in its copy of the project:\nnpm publish') as string })
+    expect(question).toMatchObject({ toolName: expect.stringContaining('coding_agent_step') as string, reason: 'Nyx wants to send something to other people.', detail: expect.stringContaining('Standin wants to do this in its copy of the project:\nnpm publish') as string })
     os.sentinel.decidePending(question?.code ?? '', 'deny')
     expect((await chat).text).toBe('It is on a branch.')
 
     const [job] = os.coding.list()
     expect(job).toMatchObject({ state: 'done', branch: `agent/${job?.id}` })
     expect(git('show', `${job?.branch}:index.js`)).toBe('two')
-    // Its own key went to it, and neither hers nor its own comes back to her.
-    expect(job?.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+    // Even the temporary job token is absent from the saved report and model inputs.
+    expect(job?.report).toContain('"KEY":"[REDACTED]"')
     expect(job?.report).not.toContain('key-for-the-agent')
     expect(job?.report).not.toContain('standin-key')
     const heard = answersIn(model.requests.at(-1) as StandinRequest).join()
     expect(heard).toContain('Run the tests')
+    expect(heard).not.toMatch(/nyx_[\w-]{40}/)
     expect(heard).not.toContain('key-for-the-agent')
     expect(os.sentinel.hasOutsideText('talk')).toBe(true)
     expect(JSON.stringify(await api('/api/coding'))).not.toContain('key-for-the-agent')
@@ -145,7 +146,7 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
       expect(os.router.dailySummary().totalCostUsd).toBeCloseTo(0.0002, 8)
       expect(heard).toBe('key-that-costs-money')
       expect(job?.report).not.toContain('key-that-costs-money')
-      expect(job?.report).toMatch(/"KEY":"nyx_[\w-]{40}"/)
+      expect(job?.report).toContain('"KEY":"[REDACTED]"')
       await run({ op: 'go_on', id: job!.id, task: DO({ read: 'index.js' }, { cost: 4 }) })
       expect(os.coding.need(job!.id)).toMatchObject({ state: 'done', usd: 0.0002, report: 'two' })
       expect(os.router.dailySummary().totalCostUsd).toBeCloseTo(0.0002, 8)
@@ -217,13 +218,27 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(await os.coding.wait(id, 8000, 'talk')).toMatchObject({ state: 'stopped', note: expect.stringContaining('daily spending limit') })
   })
 
+  it('keeps an existing Gemini CLI key on its own adapter without transferring it to Antigravity', async () => {
+    const legacy = await createNyxOs({
+      homeDir: join(folder, 'legacy'), port: 0, env: { CODING_GEMINI_KEY: 'legacy-gemini-key' },
+      enableTelegramPolling: false, watchdogIntervalMs: 0, schedulerIntervalMs: 0,
+    })
+    try {
+      const agents = legacy.coding.agents()
+      expect(agents.find(agent => agent.id === 'gemini')).toMatchObject({ name: 'Gemini CLI', hasKey: true, isReady: true })
+      expect(agents.find(agent => agent.id === 'antigravity')).toMatchObject({ hasKey: false, isReady: false })
+      expect(JSON.stringify(agents)).not.toContain('legacy-gemini-key')
+    } finally { await legacy.shutdown() }
+  })
+
   it('is connected, shown and stopped in the app', async () => {
     const find = (state: any): any => state.agents.find(({ id }: { id: string }) => id === 'standin')
     const first = await api('/api/coding')
     expect(first).toMatchObject({ ok: true, isPossible: true, isOn: false, signIn: null, jobs: [] })
-    expect(first.agents.map(({ name }: { name: string }) => name)).toEqual(['Claude Code', 'Codex', 'Gemini CLI', 'Standin'])
+    expect(first.agents.map(({ name }: { name: string }) => name)).toEqual(['Claude Code', 'Codex', 'Antigravity', 'Standin'])
+    expect(first.agents[2]).toMatchObject({ id: 'antigravity', plan: 'Google account', key: { name: 'CODING_ANTIGRAVITY_KEY' } })
     expect(find(first)).toMatchObject({ plan: 'Standin plan', isReady: false })
-    expect(await api('/api/coding/sign-in', { agent: 'gemini' })).toEqual({ ok: false, error: 'Gemini CLI works with a key only.' })
+    expect(await api('/api/coding/sign-in', { agent: 'gemini' })).toEqual({ ok: false, error: 'There is no such agent.' })
     expect(await api('/api/coding/sign-in', { agent: 'nobody' })).toEqual({ ok: false, error: 'There is no such agent.' })
 
     await api('/api/coding/sign-in', { agent: 'standin' })

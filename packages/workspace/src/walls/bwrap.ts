@@ -1,6 +1,6 @@
 /**
  * What a program behind the walls sees, as the words that Bubblewrap understands. Whatever isn't named here isn't there:
- * not the owner's files, not the folder where Nyx keeps her memory and keys, no other program and no network.
+ * not the owner's files, not the folder where Nyx stores memory and keys, no other program and no network.
  * @module @nyx-os/workspace/walls/bwrap
  */
 
@@ -82,12 +82,12 @@ export function whyNotFolder(asked: string, homeDir: string, { isWorkspace = fal
   const path = existsSync(asked) ? realpathSync(asked) : undefined
   if (path === undefined || lstatSync(path).isDirectory() !== true) return 'There is no such folder on this computer.'
   const holds = (inner: string): boolean => !isOutsideRoot(path, existsSync(inner) ? realpathSync(inner) : resolve(inner))
-  if (path === '/' || holds(homedir())) return isWorkspace ? 'Her workspace is your whole home folder, so nothing can be kept away from her programs.' : 'This is your whole home folder, with the keys of your other programs in it. Choose a folder in it.'
-  if (holds(homeDir)) return 'Nyx keeps her memory and keys in this folder.'
-  if (mayChange && (holds(PACKAGES) || holds(process.execPath))) return 'The program of Nyx herself lies in this folder.'
+  if (path === '/' || holds(homedir())) return isWorkspace ? 'Choose a workspace inside your home folder to keep personal files private.' : 'This is your whole home folder, with the keys of your other programs in it. Choose a folder in it.'
+  if (holds(homeDir)) return 'Nyx stores memory and keys in this folder.'
+  if (mayChange && (holds(PACKAGES) || holds(process.execPath))) return 'This folder contains the Nyx program.'
   if (/^\/(?:etc|proc|sys|dev|run|boot|root|usr|bin|sbin|lib\w*|opt|var|srv)(?:\/|$)/.test(path) && isOutsideRoot(realpathSync(homeDir), path)) return 'Choose a personal folder outside system and service directories.'
   if (isWorkspace) return undefined
-  if (!isOutsideRoot(realpathSync(homeDir), path)) return 'Nyx keeps her memory and keys in this folder.'
-  if (path.split('/').some(part => part.startsWith('.')) || /^\/(?:home|tmp|mnt|media)$/.test(path)) return 'Settings and keys of other programs lie in such folders, so she gets none of them.'
+  if (!isOutsideRoot(realpathSync(homeDir), path)) return 'Nyx stores memory and keys in this folder.'
+  if (path.split('/').some(part => part.startsWith('.')) || /^\/(?:home|tmp|mnt|media)$/.test(path)) return 'Settings and keys of other programs lie in such folders, so access is blocked.'
   return undefined
 }

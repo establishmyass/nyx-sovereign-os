@@ -1,5 +1,5 @@
 /**
- * What her files said on any day, kept by Git in the folder of her memory.
+ * What her files said on any day, kept by Git in the memory folder.
  *
  * The repository is private. It has no remote, runs no hook, and its settings are written anew at every start, so nobody
  * else's count. Changes go in through `git fast-import`: it takes the words from here and not from the folder, so each
@@ -46,7 +46,7 @@ const quoted = (path: string): string => `"${path.replace(/["\\]/g, '\\$&').repl
 
 /** What a commit says. The words of a memory never stand here, because they have to go with it when it goes. */
 function wordsFor({ by, files }: Commit, isFirst: boolean): string {
-  if (isFirst) return 'Her memory when this history began'
+  if (isFirst) return 'Initial memory snapshot'
   const what = files.every(([, text]) => text === undefined) ? 'Forgot' : files.length === 1 ? 'Wrote down' : 'Changed'
   const things = files.length === 1 ? 'one thing' : `${files.length} files`
   return ({ nyx: `${what} ${things}`, owner: `The owner: ${what.toLowerCase()} ${things}`, tidying: `Tidied up: ${what.toLowerCase()} ${things}`, found: `Changed by hand in the folder: ${things}` })[by]
@@ -70,7 +70,10 @@ export class MemoryHistory {
   /** Once at the start. What changes from now on is a step of its own, also when it comes before this is done. */
   begin(): void {
     const files = this.sources.current()
-    this.next(async () => { await this.open(files) })
+    // Pair the startup snapshot with just the erasures already pending at
+    // that point. Later commits and wipes must run in queue order.
+    const gone = this.sources.gone()
+    this.next(async () => { await this.open(files, gone) })
   }
 
   /** One after the other, because each builds on the one before. */
@@ -83,10 +86,10 @@ export class MemoryHistory {
     for (let line: Promise<void> | undefined; line !== this.line;) { line = this.line; await line }
   }
 
-  private async open(files: Current): Promise<void> {
+  private async open(files: Current, gone: ReturnType<HistorySources['gone']>): Promise<void> {
     await this.git(['version'])
     this.prepare()
-    await this.wipeNow()
+    await this.wipeNow(gone)
     await this.catchUp(files)
   }
 
@@ -98,7 +101,7 @@ export class MemoryHistory {
     if (!existsSync(this.place('.git')) && existsSync(this.place('.git-new'))) renameSync(this.place('.git-new'), this.place('.git'))
     for (const left of ['.git-new', '.git-old']) rmSync(this.place(left), { recursive: true, force: true })
     const about = lstatSync(this.place('.git'), { throwIfNoEntry: false })
-    if (about !== undefined && !about.isDirectory()) throw new Error('Something else is called .git in the folder of her memory.')
+    if (about !== undefined && !about.isDirectory()) throw new Error('Something else is called .git in the memory folder.')
     makeRepository(this.place('.git'))
     // Git writes down there what it was doing when something went wrong, with the names of files.
     for (const name of readdirSync(this.place('.git'))) if (name.startsWith('fast_import_crash_')) rmSync(this.place('.git', name), { force: true })
@@ -161,7 +164,7 @@ export class MemoryHistory {
       const commits = this.waiting.splice(0)
       if (commits.length === 0) return
       // Without what came before, this would be a history with a hole. All of it is compared instead.
-      if (this.why !== '') { await this.open(this.sources.current()); return }
+      if (this.why !== '') { await this.open(this.sources.current(), this.sources.gone()); return }
       await this.commit(commits).catch(async () => { await this.catchUp() })
     })
   }
@@ -239,16 +242,27 @@ export class MemoryHistory {
 
   /** What was deleted for good goes from here too. */
   wipe(): void {
-    if (!existsSync(this.place('.git')) && !existsSync(this.place('.git-new'))) { this.sources.gone()?.done(); return }
-    this.next(async () => { await this.git(['version']); await this.wipeNow(); await this.catchUp() })
+    const gone = this.sources.gone()
+    if (gone === undefined) return
+    this.next(async () => {
+      // The first commit may still be waiting for Git to start when wipe()
+      // is called. Only after it settles is it safe to decide no repo exists.
+      if (!['.git', '.git-new', '.git-old'].some(name => existsSync(this.place(name))) && !this.damaged().length) {
+        gone.done()
+        if (this.why !== '') throw new Error(this.why)
+        return
+      }
+      await this.git(['version'])
+      await this.wipeNow(gone)
+      await this.catchUp()
+    })
   }
 
   /**
    * The same history once more, without those words, in a repository of its own. That takes the place of the old one, and
    * the old one is deleted. So nothing of them is left, also not where Git keeps what nobody needs any more.
    */
-  private async wipeNow(): Promise<void> {
-    const gone = this.sources.gone()
+  private async wipeNow(gone: ReturnType<HistorySources['gone']>): Promise<void> {
     if (gone === undefined) return
     for (const name of readdirSync(this.folder)) if (name.startsWith(DAMAGED)) rmSync(this.place(name), { recursive: true, force: true })
     const repository = this.place('.git-new')

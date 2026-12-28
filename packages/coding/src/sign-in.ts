@@ -5,6 +5,7 @@
  */
 
 import { stripVTControlCharacters } from 'node:util'
+import type { SettingsStore } from '@nyx-os/kernel'
 import type { CodingAgent, ProgramLine } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { startAs } from './desk.ts'
@@ -15,8 +16,8 @@ const TOO_LONG_MS = 900_000
 
 const isOn = (sites: readonly string[], link: string): boolean => {
   if (!URL.canParse(link)) return false
-  const { protocol, hostname, username } = new URL(link)
-  return protocol === 'https:' && username === '' && sites.some(site => hostname === site || hostname.endsWith(`.${site}`))
+  const { protocol, hostname, username, password } = new URL(link)
+  return protocol === 'https:' && !username && !password && sites.some(site => hostname === site || hostname.endsWith(`.${site}`))
 }
 
 export class SignIns {
@@ -38,13 +39,13 @@ export class SignIns {
 
   isRunning(agentId: string): boolean { return this.now?.state === 'running' && this.now.agent.id === agentId }
 
-  async begin(agent: CodingAgent): Promise<void> {
+  async begin(agent: CodingAgent, settings?: SettingsStore): Promise<void> {
     const { signIn } = agent
     if (signIn === undefined) throw new Error(`${agent.name} works with a key only.`)
     this.stop()
     const { turn } = this
     const { command, args, env } = signIn
-    const program = await startAs(this.workspace, agent)({ command, args, env })
+    const program = await startAs(this.workspace, agent, settings)({ command, args, env })
     if (turn !== this.turn) { program.kill(); throw new Error('This sign-in was stopped before it began.') }
     const mine = { agent, program, words: '', state: 'running' as SignInView['state'] }
     this.now = mine
@@ -59,6 +60,7 @@ export class SignIns {
     timer.unref()
     void program.ended.then(({ code, problem }) => {
       clearTimeout(timer)
+      if (turn !== this.turn) return
       mine.state = code === 0 ? 'done' : 'failed'
       if (code === 0) this.done(agent)
       else if (problem !== undefined) hear(Buffer.from(`\n${problem}`))

@@ -46,10 +46,12 @@ const acts = {
   crash: (words) => { process.stderr.write(`${words}\n`); process.exit(3) },
 }
 
+const config = mode => ({ configOptions: [{ id: 'agent-mode', category: 'mode', type: 'select', currentValue: mode, options: options.config }] })
 const answers = {
   initialize: async () => { if (options.starts === false) { writeFileSync(join(process.env.HOME, 'started'), ''); await wait(60_000) } return ({ protocolVersion: options.version ?? 1, agentCapabilities: {}, authMethods: options.needs === undefined ? [] : [{ id: options.needs, name: 'A key' }] }) },
   authenticate: ({ methodId }) => { if (methodId !== options.needs || !process.env.KEY) throw { code: -32000, message: 'No such key' }; isKnown = true; return {} },
-  'session/new': (params) => { if (!isKnown) throw { code: -32000, message: 'Please log in first' }; ({ cwd } = params); return { sessionId, ...(options.hasNoModes ? {} : { modes: { currentModeId: 'auto', availableModes: [] } }) } },
+  'session/new': (params) => { if (!isKnown) throw { code: -32000, message: 'Please log in first' }; ({ cwd } = params); return { sessionId, ...(options.config ? config('auto') : {}), ...(options.hasNoModes ? {} : { modes: { currentModeId: 'auto', availableModes: [] } }) } },
+  'session/set_config_option': ({ value }) => { acts.mode = options.ignoreSwitch ? 'auto' : value; return config(acts.mode) },
   'session/set_mode': ({ modeId }) => { update({ sessionUpdate: 'current_mode_update', currentModeId: modeId }); acts.mode = modeId; return {} },
   'session/prompt': async ({ prompt }) => {
     isCancelled = false

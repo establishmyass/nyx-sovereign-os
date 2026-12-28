@@ -11,7 +11,7 @@ export default async function ({ page, api, until }) {
       await page.size(size)
       await page.open('/connections')
       await page.press('Plugins', '.sides')
-      await page.sees('With a plugin she can work in a service that you use')
+      await page.sees('With a plugin Nyx can work in a service that you use')
       await page.shot('75-none')
 
       await page.press('GitHub', 'main')
@@ -56,7 +56,7 @@ export default async function ({ page, api, until }) {
       notes.offer(TOOLS)
       await page.press('Remove', 'main')
       await page.press('Remove', 'dialog')
-      await page.sees('With a plugin she can work in a service that you use')
+      await page.sees('With a plugin Nyx can work in a service that you use')
 
       await page.press('Skills', '.sides')
       await page.press('Browse templates', 'main')

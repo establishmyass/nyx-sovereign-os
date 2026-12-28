@@ -1,11 +1,11 @@
 /**
- * Hands a task to a coding agent and brings its work back. The agent runs as a user of its own in her workspace's
+ * Hands a task to a coding agent and brings its work back. The agent runs as a user of its own in the workspace's
  * container, in a folder of its own, with a key or a sign-in that is for it alone. Nothing of hers is in there.
  * @module @nyx-os/coding/desk
  */
 
 import { randomBytes } from 'node:crypto'
-import type { ToolOutcome } from '@nyx-os/kernel'
+import { scopedEgressPort, type SettingsStore, type ToolOutcome } from '@nyx-os/kernel'
 import { NotSignedInError, type AgentStep, type CodingAgent, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import type { Pass, Reserve } from './key-door.ts'
@@ -33,6 +33,8 @@ export interface JobLimits {
 export interface DeskDoors {
   readonly store: CodingStore
   readonly workspace: Workspace
+  readonly settings: SettingsStore | undefined
+  readonly redact: (value: string) => string
   /** What the owner gave for this agent, or nothing when they signed in with its own program. */
   readonly keyOf: (agent: CodingAgent) => string
   /** Put a token in the place of the key for one job. Undefined only for a sign-in without a key. */
@@ -60,10 +62,18 @@ interface Running {
 
 /** The name under which its program runs. No plugin can have one that begins like this, so none gets at its sign-in. */
 export const programName = ({ id }: CodingAgent, job?: string): string => job === undefined ? `_agent_${id}` : `_${job}`
-export const startAs = (workspace: Workspace, agent: CodingAgent, job?: string) => async (program: ProgramCall): Promise<ProgramLine> => {
+export const startAs = (workspace: Workspace, agent: CodingAgent, settings?: SettingsStore, job?: string) => async (program: ProgramCall): Promise<ProgramLine> => {
+  // Only the router knows the upstream address and credentials. Keep local key-door traffic inside.
+  const port = await scopedEgressPort('workspace', agent.id, settings)
+  const address = `http://door-workspace:${port}`
+  const local = 'localhost,127.0.0.1,::1'
+  const env = port === 0 ? program.env : {
+    ...program.env, NYX_EGRESS: address, NODE_USE_ENV_PROXY: '1',
+    HTTP_PROXY: address, HTTPS_PROXY: address, NO_PROXY: local, http_proxy: address, https_proxy: address, no_proxy: local,
+  }
   // The container can have come back with its network open since the job began.
-  if (!workspace.isSeparate()) throw new Error('Her workspace isn\'t apart from the rest of the server right now, so no other program starts there.')
-  return workspace.startProgram({ ...program, name: programName(agent, job) })
+  if (!workspace.isSeparate()) throw new Error('The workspace isn\'t apart from the rest of the server right now, so no other program starts there.')
+  return workspace.startProgram({ ...program, env, name: programName(agent, job) })
 }
 
 const FRAME = 'You work in a copy of the project, in the folder where you start. When you stop, what stands in that folder is taken over for a review, so commit nothing, push nothing and publish nothing. Nobody answers questions while you work: where something is open, take the simplest way that fits and say so. At the end say in a few sentences what you changed, how you checked it, and what is left.'
@@ -157,7 +167,7 @@ export class CodingDesk {
     const { signal } = running.stop
     const key = keyOf(agent)
     // A paid CLI has no shared sign-in. Give the whole job its own workspace identity, including parcel transfer.
-    const launch = startAs(workspace, agent, store.isolated(job.id) ? job.id : undefined)
+    const launch = startAs(workspace, agent, this.doors.settings, store.isolated(job.id) ? job.id : undefined)
     const programs = new Set<ProgramLine>()
     const start = async (program: ProgramCall): Promise<ProgramLine> => {
       const line = await launch(program)
@@ -192,6 +202,13 @@ export class CodingDesk {
     let state: CodingJob['state'] = 'failed'
     let isAtWork = false
     let pass: Pass | undefined
+    // A CLI may echo its environment in separate ACP chunks or in an error.
+    // Keep the token out of approval records, live progress and saved job results.
+    let token = ''
+    const scrub = (text: string): string => {
+      const withoutToken = token ? text.replaceAll(token, '[REDACTED]') : text
+      return this.doors.redact(key ? withoutToken.replaceAll(key, '[REDACTED]') : withoutToken)
+    }
     if (key !== '') running.stopPaid = () => {
       halt('A daily spending limit was set. This agent cannot reserve from the shared daily budget.')
       pass?.close()
@@ -228,15 +245,23 @@ export class CodingDesk {
         }
       })
       if (key !== '' && pass === undefined) throw new Error('A paid key requires a metered provider.')
+      token = pass?.token ?? ''
       const session = await agent.open({
-        folder, key: pass?.token ?? '', keyAddress: pass?.address ?? '', start, usd: limits.usd,
+        folder, key: token, keyAddress: pass?.address ?? '', start, usd: limits.usd,
         heard: (event) => {
           isBusy = true
-          if (event.is === 'says') { report = ((isStep ? '' : report) + event.text).slice(-MOST_WORDS); isStep = false; running.now = report.slice(-300) }
-          else if (event.is === 'step') { isStep = true; steps += 1; running.now = event.title }
+          if (event.is === 'says') {
+            report = ((isStep ? '' : report) + event.text).slice(-MOST_WORDS)
+            isStep = false
+            running.now = scrub(report).replace(/nyx_[\w-]{0,39}$/, part => token.startsWith(part) ? '[REDACTED]' : part).slice(-300)
+          } else if (event.is === 'step') { isStep = true; steps += 1; running.now = scrub(event.title) }
         },
         mayI: async (step) => {
           if (step.what === 'inside') return true
+          if (scrub(step.title) !== step.title || scrub(step.command) !== step.command) {
+            note('A step containing a credential was blocked.')
+            return false
+          }
           const now = Date.now()
           while (asked[0] !== undefined && asked[0] < now - 60_000) asked.shift()
           const isLong = step.command.length > MOST_IN_A_STEP || step.title.length > MOST_IN_A_STEP
@@ -283,7 +308,8 @@ export class CodingDesk {
       if (state === 'done') state = 'failed'
       notes.unshift(`Missing verified provider receipt. $${(held / 1_000_000).toFixed(6)} remains reserved.`)
     }
-    if (this.isClosing) return { state: 'stopped', report: report.trim(), branch: job.branch, commit: job.commit, changed: job.changed, note: held > 0 ? notes.join('\n') : ON_AGAIN }
+    report = scrub(report.trim())
+    if (this.isClosing) return { state: 'stopped', report, branch: job.branch, commit: job.commit, changed: job.changed, note: held > 0 ? scrub(notes.join('\n')) : ON_AGAIN }
 
     // Half of the work is worth having too, also after a stop.
     let landed: { readonly branch: string, readonly commit: string, readonly changed: string, readonly left: string } | undefined
@@ -297,6 +323,6 @@ export class CodingDesk {
       }
     }
     // What came back in an earlier round is still there when this one brought nothing.
-    return { state, report: report.trim(), branch: landed?.branch ?? job.branch, commit: landed?.commit ?? job.commit, changed: landed?.changed ?? job.changed, note: notes.join('\n').slice(0, 4000) }
+    return { state, report, branch: landed?.branch ?? job.branch, commit: landed?.commit ?? job.commit, changed: scrub(landed?.changed ?? job.changed), note: scrub(notes.join('\n')).slice(0, 4000) }
   }
 }

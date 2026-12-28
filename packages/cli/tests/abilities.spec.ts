@@ -112,8 +112,8 @@ describe('what she knows about her own tools', () => {
     // A step behind another tool isn't one more thing to know.
     for (const { name, behind } of all()) expect(new RegExp(`\\b${name}\\b`).test(text), name).toBe(behind === undefined)
     expect(text.length).toBeLessThan(6000)
-    expect(text).toMatch(/Missing for server_look, server_change: .*set up on a server with Docker/)
-    expect(await search('restart the server')).toContainEqual(expect.objectContaining({ name: 'server_change', missing: expect.stringContaining('on a server with Docker') }))
+    expect(text).toMatch(/Missing for server_look, server_change: .*requires the Nyx VPS installer/)
+    expect(await search('restart the server')).toContainEqual(expect.objectContaining({ name: 'server_change', missing: expect.stringContaining('requires the Nyx VPS installer') }))
     expect(await search('run a command on another computer')).toContainEqual(expect.objectContaining({ name: 'mesh_dispatch', missing: expect.stringContaining('mesh_register_node adds one') }))
     expect((await search('git commit'))[0]?.name).toBe('git_ops')
 
@@ -176,9 +176,9 @@ describe('what she knows about her own tools', () => {
     expect(names.filter(name => /^(?:ssh_|mesh_)/.test(name))).toEqual([])
     const text = (await use('tool_search')).output
     expect(text).toMatch(/## Switched off\n(?:- .*\n)*- Your other computers: Runs commands/)
-    expect(text).toContain('under Settings, What she can do')
+    expect(text).toContain('under Settings, Capabilities')
     // A tool of it that she still knows by name doesn't run, and nobody is asked.
-    expect(await use('ssh_exec', { host: 'lan@192.168.1.4', command: 'touch x' })).toEqual({ ok: false, output: '"Your other computers" is switched off. The owner can switch it on in the app under Settings, What she can do.' })
+    expect(await use('ssh_exec', { host: 'lan@192.168.1.4', command: 'touch x' })).toEqual({ ok: false, output: '"Your other computers" is switched off. The owner can switch it on in the app under Settings, Capabilities.' })
     expect(asked).toEqual([])
 
     os.mesh.registerNode({ id: 'home-pc', name: 'Home PC', kind: 'ssh', platform: 'linux', endpoint: 'lan@192.168.1.4' })

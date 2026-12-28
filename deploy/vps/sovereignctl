@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Looks after Nyx on a server that runs her with Docker. After the one line setup it is also the command `nyx`.
+# Manage the local Nyx installation. New VPS installs use rootless Podman.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -26,7 +26,22 @@ if ! grep -qs '^NYX_WORKSPACE_MEMORY=' "$ENV_FILE"; then
   if [ -n "$NYX_WORKSPACE_MEMORY" ]; then export NYX_WORKSPACE_MEMORY; else unset NYX_WORKSPACE_MEMORY; fi
 fi
 
+# An unmarked .env is always an existing Docker deployment. Never move its
+# volume names to an unrelated empty store just because Podman was installed.
+RUNTIME=docker
+if [ -e "$ENV_FILE" ]; then
+  RUNTIME="$(sed -n 's/^NYX_ENGINE=//p' "$ENV_FILE")"
+  RUNTIME="${RUNTIME:-docker}"
+fi
+case "$RUNTIME" in
+  podman|docker) ;;
+  *) echo 'Unknown VPS runtime.' >&2; exit 1 ;;
+esac
+# shellcheck source=podman.sh
+. "$SCRIPT_DIR/podman.sh"
+
 compose() {
+  if [ "$RUNTIME" = podman ]; then podman_compose "$@"; return; fi
   local files=(-f "$COMPOSE_FILE")
   # With the way out, every command has to know it. One that doesn't would start her with the open networks.
   if egress_is_on; then files+=(-f "$SCRIPT_DIR/docker-compose.egress.yml"); fi
@@ -48,7 +63,7 @@ compose() {
 . "$SCRIPT_DIR/egress.sh"
 
 is_running() {
-  docker ps --format '{{.Names}}' | grep -qx sovereign-agent
+  engine ps --format '{{.Names}}' | grep -qx sovereign-agent
 }
 
 # Wait until she answers through her web server.
@@ -58,7 +73,7 @@ wait_for_her() {
     if curl -fsS -o /dev/null --max-time 5 http://127.0.0.1:3080/api/health 2>/dev/null; then return 0; fi
     sleep 1
   done
-  echo "She doesn't answer yet. This shows why: $ME logs" >&2
+  echo "Nyx is not responding yet. Check $ME logs" >&2
   return 1
 }
 
@@ -85,13 +100,29 @@ note_address() {
   if [ "$(read_env NYX_SERVER_ADDRESS)" != "$found" ]; then set_env NYX_SERVER_ADDRESS "$found"; fi
 }
 
+# The optional desktop shares the workspace read-write. Quiesce all active
+# writers together for archives, restores and the legacy workspace migration.
+active_writers() {
+  local running service
+  running="$(compose --profile desktop ps --status running --services sovereign workspace desktop)" || return 1
+  writers=()
+  for service in sovereign workspace desktop; do
+    if grep -qx "$service" <<<"$running"; then writers+=("$service"); fi
+  done
+}
+
+stop_writers() {
+  active_writers || return 1
+  if (( ${#writers[@]} )); then compose --profile desktop stop "${writers[@]}" >/dev/null; fi
+}
+
 # Her files stood beside her memory once, and a backup still brings them back there. They belong into the workspace. No
 # container ever sees both places: one reads the files, and another one writes them down, as the user of her programs.
 move_files() {
   local old=/data/sovereign/workspace count
   compose run --rm --no-deps -T sovereign sh -c "[ -d $old ] && [ ! -L $old ]" </dev/null >/dev/null 2>&1 || return 0
-  echo "Bringing her files into her workspace…"
-  compose stop sovereign workspace >/dev/null 2>&1 || true
+  echo "Moving files into the workspace…"
+  stop_writers
   # What is there now makes room, and stays in a hidden folder beside the files.
   compose run --rm --no-deps -T --user 10003:10003 workspace bash -c '
     cd /workspace && shopt -s dotglob nullglob && files=(*) && [ ${#files[@]} -eq 0 ] && exit 0
@@ -101,7 +132,7 @@ move_files() {
     && [ "$(compose run --rm --no-deps -T --user 10003:10003 workspace sh -c "find /workspace -path '/workspace/.before-*' -prune -o -type f -print | wc -l" </dev/null)" -ge "$count" ]; then
     compose run --rm --no-deps -T sovereign rm -rf "$old" </dev/null
   else
-    echo "Her files could not be moved, so they are still in the old place too. Look at the free space on this server, and start her again." >&2
+    echo "Failed to move files. The old copies are intact. Check free disk space, then restart Nyx." >&2
   fi
 }
 
@@ -118,8 +149,8 @@ start_her() {
   # She waits for the router, and a new version of it keeps its settings.
   if egress_is_on; then egress_start; fi
   # Compose lets a part go on that was turned off in .env.
-  has_part browser || compose --profile browser rm -fs browser-vault >/dev/null 2>&1 || true
-  has_part desktop || compose --profile desktop rm -fs desktop >/dev/null 2>&1 || true
+  if ! has_part browser; then compose --profile browser rm -fs browser-vault >/dev/null; fi
+  if ! has_part desktop; then compose --profile desktop rm -fs desktop >/dev/null; fi
   compose up -d "$@"
   # Its settings are a file that an update replaces, and only a new container reads the new one.
   compose up -d --force-recreate --no-deps caddy
@@ -138,7 +169,7 @@ show_link() {
   local missing address is_reachable=false try server_ip
   missing="$(compose exec -T sovereign node "$NYX_BIN" setup --check </dev/null 2>/dev/null || true)"
   if [ -z "$missing" ]; then
-    echo "She isn't running. Start her with: $ME start" >&2
+    echo "Nyx is offline. Start with: $ME start" >&2
     return 1
   fi
   case "$missing" in
@@ -248,13 +279,32 @@ case "$cmd" in
   egress)
     egress "$@"
     ;;
+  provision-podman)
+    [ "$EUID" = 0 ] || { echo 'Provisioning needs root.' >&2; exit 1; }
+    podman_prepare
+    ;;
+  has-data)
+    # Distinguish an absent volume from any failure to access the rootless store.
+    volumes="$(engine volume ls --format '{{.Name}}')" || exit 2
+    grep -qx sovereign_sovereign_data <<<"$volumes"
+    ;;
+  browser)
+    browser "$@"
+    ;;
   desktop)
     desktop "$@"
     ;;
   web-ports)
     # The server runs this by itself when her domain changes.
     take_turn
-    if set_web_ports && docker inspect sovereign-caddy >/dev/null 2>&1; then compose up -d --no-deps caddy; fi
+    if set_web_ports; then
+      if [ "$RUNTIME" = podman ]; then
+        # After a reboot the socket may be waiting for its very first request.
+        if systemctl is-active -q nyx-web.socket; then compose up -d --no-deps caddy; fi
+      elif engine inspect sovereign-caddy >/dev/null 2>&1; then
+        compose up -d --no-deps caddy
+      fi
+    fi
     ;;
   logs)
     compose logs -f --tail=100 "$@"
@@ -267,7 +317,7 @@ case "$cmd" in
     # Two programs can't look after the same settings, so she rests meanwhile. Her data stays, and she starts again
     # however the setup ends.
     if is_running; then
-      if [ "$before_start" = no ]; then echo "She rests while you do this, and starts again afterwards."; fi
+      if [ "$before_start" = no ]; then echo "Nyx will pause during setup and restart afterwards."; fi
       if [ "$before_start" = no ]; then trap 'trap - EXIT; start_her' EXIT; fi
       compose --progress quiet stop sovereign
     fi
@@ -304,6 +354,10 @@ case "$cmd" in
     if [ "${1:-}" = first-link ]; then echo "Use $ME link in a private terminal."; exit 1; fi
     compose exec sovereign node "$NYX_BIN" auth "$@"
     ;;
+  uninstall)
+    [[ $SCRIPT_DIR == /opt/nyx/deploy/vps ]] || { echo "Only the default /opt/nyx installation supports automatic removal." >&2; exit 1; }
+    exec bash "$SCRIPT_DIR/uninstall.sh" "$@"
+    ;;
   backup)
     # shellcheck source=recovery.sh
     . "$SCRIPT_DIR/recovery.sh"
@@ -312,7 +366,7 @@ case "$cmd" in
   restore)
     archive="${1:-}"
     if [ -z "$archive" ] || { [ ! -f "$archive" ] && ! [[ "$archive" =~ ^nyx-[0-9TZ-]+\.nyxbak$ ]]; }; then
-      echo "Usage: $0 restore <file>. That is a backup.tar.gz.age, an older backup.tar.gz, a copy that you saved in the app, or one of her nights:" >&2
+      echo "Usage: $0 restore <file>. That is a backup.tar.gz.age, an older backup.tar.gz, a copy that you saved in the app, or a nightly backup:" >&2
       compose run --rm --no-deps -T sovereign ls -1 /data/sovereign/backups </dev/null >&2 2>/dev/null || true
       exit 2
     fi
@@ -325,16 +379,16 @@ case "$cmd" in
         inside=/data/sovereign/.incoming.nyxbak
         compose run --rm --no-deps -T sovereign sh -c "umask 077 && cat > $inside" <"$archive"
       fi
-      compose stop sovereign >/dev/null 2>&1 || true
+      stop_writers
       worked=yes
       compose run --rm --no-deps -T -e NYX_BACKUP_PASSPHRASE sovereign node "$NYX_BIN" restore "$inside" </dev/null || worked=no
       compose run --rm --no-deps -T sovereign rm -f /data/sovereign/.incoming.nyxbak </dev/null || true
       if [ "$worked" = no ]; then
-        compose start sovereign >/dev/null 2>&1 || true
-        echo "It didn't work, so she goes on as before." >&2
+        if (( ${#writers[@]} )); then compose --profile desktop start "${writers[@]}" >/dev/null || echo "Check $ME status." >&2; fi
+        echo "Restore failed. The previous state was preserved." >&2
         exit 1
       fi
-      echo "Start her with: $ME start"
+      echo "Start Nyx with: $ME start"
       exit 0
     fi
     # shellcheck source=recovery.sh
@@ -343,7 +397,8 @@ case "$cmd" in
     ;;
   doctor)
     echo "=== Sovereign VPS Doctor ==="
-    for bin in docker curl openssl age age-keygen; do
+    echo "[info] Engine: $RUNTIME"
+    for bin in "$RUNTIME" curl openssl age age-keygen; do
       if command -v "$bin" >/dev/null 2>&1; then
         echo "[ok] $bin found"
       else
@@ -356,7 +411,7 @@ case "$cmd" in
       if grep -q '^SOVEREIGN_DOMAIN=agent.example.com' "$ENV_FILE"; then
         echo "[warn] SOVEREIGN_DOMAIN still uses the placeholder value"
       fi
-      compose exec -T sovereign node "$NYX_BIN" auth status 2>/dev/null || echo "[info] Nyx isn't running, so her sign-in can't be checked"
+      compose exec -T sovereign node "$NYX_BIN" auth status 2>/dev/null || echo "[info] Nyx isn't running, so sign-in cannot be checked"
     else
       echo "[warn] $ENV_FILE missing (copy from .env.example)"
     fi
@@ -367,17 +422,19 @@ case "$cmd" in
     cat <<'EOF'
 Looks after Nyx on this server.
 
-  link                     Her address and app download QR. Replaces any private link on a fresh installation
+  link                     Server URL and app download QR. Replaces any private link on a fresh installation
   link --revoke            Cancel an outstanding private link
-  setup [part]             Set her up: domain, password, model, search, autonomy, mail, plugins
-  update                   Make a backup, get her newest version and start it
+  setup [part]             Configure: domain, password, model, search, autonomy, mail, plugins
+  update                   Back up data, update Nyx and restart
   status                   What is running, and what the internet can reach
   firewall [on|off]        What the internet can reach, or turn the firewall on or off
-  server-care [on|off]     Let her look after this server, with your yes to every change. Off unless you turn it on
-  desktop [on|off]         A screen with an editor and an office on this server, which she uses while you watch. Off unless you turn it on
-  egress [on|off]          Send what she opens through a router, and sites that you pick through your own proxy. Off unless you turn it on
-  logs [service]           Follow what she writes down
-  start, stop, restart     Start her, stop her, or both
+  server-care [on|off]     Manage the server with device approval for each change
+  browser [on|off]         Enable or disable the isolated server browser
+  desktop [on|off]         Enable or disable the isolated server desktop
+  egress [on|off]          Configure network routing and proxies
+  logs [service]           Follow the server logs
+  start, stop, restart     Start, stop or restart Nyx
+  uninstall [backup|purge] Remove the default VPS installation, with or without a verified backup
   backup                   Encrypt a local copy in deploy/vps/backups with a separate host key
   restore <file>           Go back to a backup, or to a copy that you saved in the app
   auth <command>           status, devices, remove-device <id>, reset --yes: your way back in

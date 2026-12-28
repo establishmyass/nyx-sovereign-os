@@ -293,7 +293,7 @@ export class TelegramBotBridge {
     }
     if (approval.toolName === 'browser:hand_over') {
       const site = URL.parse(detail)?.host ?? ''
-      return this.broadcast(`Nyx needs you in her browser${site === '' ? '' : `, on ${site}`}\n${approval.reason}\n\nOpen the app: Settings, Her browser. The page waits for you there.`, {
+      return this.broadcast(`Browser needs your attention${site === '' ? '' : `, on ${site}`}\n${approval.reason}\n\nOpen the app: Settings, Browser. The page waits for you there.`, {
         inline_keyboard: [[{ text: 'Done, go on', callback_data: `sentinel:approve:${approval.code}` }, { text: 'I won\'t do this', callback_data: `sentinel:deny:${approval.code}` }]],
       })
     }
@@ -598,7 +598,7 @@ export class TelegramBotBridge {
         }
       } catch {
         if (!this.running || signal.aborted) break
-        this.problem = 'Your server can\'t reach Telegram right now. She tries again by herself.'
+        this.problem = 'Your server can\'t reach Telegram right now. Nyx will retry automatically.'
         await this.rest(signal)
       }
     }

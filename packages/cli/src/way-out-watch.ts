@@ -45,7 +45,7 @@ export class WayOutNews {
     }, () => { this.tell('The way out works again', 'What waited can go on.', 'normal') })
     for (const { name, health } of status?.proxies ?? []) {
       this.note(`proxy ${name}`, health?.works !== false, () => {
-        this.tell(`Your proxy "${name}" is down`, 'What you send through it stands still until it is back. Nothing went out another way. You can see and change it under Settings, Her way out.', 'normal')
+        this.tell(`Your proxy "${name}" is down`, 'What you send through it stands still until it is back. Nothing went out another way. You can see and change it under Settings, Network and proxies.', 'normal')
       }, () => { this.tell(`Your proxy "${name}" is back`, 'What belongs to it goes out again.', 'normal') })
     }
     for (const what of this.bad.keys()) if (status?.ready === true && what.startsWith('proxy ') && !status.proxies.some(({ name }) => what === `proxy ${name}`)) this.bad.delete(what)

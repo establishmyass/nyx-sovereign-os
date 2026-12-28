@@ -4,7 +4,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openX } from '../../src/computer/linux/x11.js'
@@ -17,7 +17,19 @@ const person = (...what) => { execFileSync('xdotool', what, { stdio: 'ignore' })
 export function addProgram(folder) {
   mkdirSync(join(folder, 'applications'), { recursive: true })
   writeFileSync(join(folder, 'applications/Letters.desktop'), `[Desktop Entry]\nType=Application\nName=Letters\nExec=python3 "${fileURLToPath(new URL('form.py', import.meta.url))}" Letters\nStartupWMClass=Letters\n`)
-  return { XDG_DATA_HOME: folder }
+  // Exercise Electron's desktop handoff without starting a browser or leaving the test machine.
+  mkdirSync(join(folder, 'bin'), { recursive: true })
+  writeFileSync(join(folder, 'bin/xdg-open'), '#!/bin/sh\nprintf "%s" "$1" > "$XDG_DATA_HOME/opened"\n', { mode: 0o700 })
+  return { XDG_DATA_HOME: folder, PATH: `${join(folder, 'bin')}:${process.env.PATH}` }
+}
+
+/** @param {{ run: (code: string) => Promise<any> }} nyx @param {string} folder @param {(what: string, attempt: () => any, seconds?: number) => Promise<any>} until */
+export async function checkExternalLink(nyx, folder, until) {
+  const target = 'https://example.invalid/nyx-test'
+  const before = await nyx.run('location.href')
+  await nyx.run(`(() => { const a = document.createElement('a'); a.href = '${target}'; document.body.append(a); a.click(); a.remove() })()`)
+  await until('The desktop handler receives an external link', () => readFileSync(join(folder, 'opened'), 'utf8') === target, 5)
+  if (await nyx.run('location.href') !== before) throw new Error('The browser link replaced Nyx.')
 }
 
 /** She answers like this. @param {{ messages: readonly { role: string, content?: unknown }[] }} request */
@@ -41,22 +53,33 @@ export async function useThisComputer({ nyx, until, wait, pictures }) {
   const call = (path, body) => nyx.run(`fetch(${JSON.stringify(path)}, ${body === undefined ? '{}' : `{ method: 'POST', headers: { 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))} }`}).then(answer => answer.json())`)
   const mine = async () => (await call('/api/computers')).computers[0]
   const { code } = await call('/api/computers/pair', {})
-  await nyx.run(`globalThis.connecting = nyxDesktop.computer.connect('${code}').then(() => '', error => error.message); 0`)
+  await nyx.run('dispatchEvent(new CustomEvent("nyx:go", { detail: "/settings?page=computers" }))')
+  await until('Enter pairing code on this computer', () => nyx.run(`(() => {
+    const enter = [...document.querySelectorAll('main button.row')].find(item => /Enter pairing code|输入配对码/.test(item.textContent))
+    if (enter) enter.click()
+    return !!enter
+  })()`))
+  await nyx.run(`(() => {
+    const input = document.querySelector('dialog[open] input[name=code]')
+    input.value = '${code}'
+    input.form.requestSubmit()
+  })()`)
   // The question stands in a window of the app itself, and "Cancel" is chosen there. A page can't press it.
-  await until('The question of the app', () => { person('search', '--onlyvisible', '--name', '^(Nyx|nyx-desktop|Question)$', 'windowactivate'); return true })
+  // The native GTK prompt on Linux can have no title. The main window uses a different class.
+  await until('The question of the app', () => { person('search', '--onlyvisible', '--class', '^nyx-desktop$', 'windowactivate'); return true })
   await wait(800)
   person('key', 'Tab')
   person('key', 'Return')
-  const problem = await nyx.run('connecting')
-  if (problem !== '') throw new Error(`The computer didn't connect: ${problem}`)
   await until('The line of the computer', async () => { const row = await mine(); if (row?.missing) throw new Error(row.missing); return row?.isOnline })
+  await until('Connected in Settings', () => nyx.run('/Connected. App access requires approval|已连接。使用应用前需要你的许可/.test(document.body.innerText)'))
   console.log('ok  this computer connects with six digits, after a yes in a window of the app')
 
-  await call('/api/messages', { text: 'Write a title, please', sessionId: 'app-use' })
+  const sessionId = 'app-main'
+  await call('/api/messages', { text: 'Write a title, please', sessionId })
   let answer = ''
   await until('Her work on this computer', async () => {
     for (const { code: question } of (await call('/api/approvals')).pending) await call('/api/approvals/decide', { code: question, decision: 'approve' })
-    answer = (await call('/api/conversation?sessionId=app-use')).messages.findLast(({ role }) => role === 'assistant')?.content ?? ''
+    answer = (await call(`/api/conversation?sessionId=${sessionId}`)).messages.findLast(({ role }) => role === 'assistant')?.content ?? ''
     return answer.includes('It is saved.') || answer.includes('It went wrong')
   }, 90)
   if (!answer.includes('It is saved.')) throw new Error(answer)
@@ -77,4 +100,8 @@ export async function useThisComputer({ nyx, until, wait, pictures }) {
   person('key', 'Escape')
   await until('The end after Escape twice', async () => (await mine()).use === null, 5)
   console.log('ok  the owner takes over with the mouse, and ends it with Escape twice')
+
+  await nyx.run('dispatchEvent(new CustomEvent("nyx:go", { detail: "/" }))')
+  await until('The main bot retains the result of the computer task', () => nyx.run('location.pathname === "/" && location.search === "" && document.body.innerText.includes("It is saved.")'))
+  console.log('ok  reopening the main bot shows the same conversation')
 }

@@ -53,7 +53,7 @@ describe('@nyx-os/llm', () => {
     servers.push(other, first)
     const llm = new NyxLlmService()
     llm.setDynamicEndpointResolver('anthropic', model => ({ provider: 'anthropic', model, baseUrl: `http://127.0.0.1:${(first.address() as { port: number }).port}`, apiKey: 'a-key', protocol: 'anthropic' }))
-    expect(await llm.discoverProviderModels('anthropic', { force: true })).toMatchObject({ source: 'preset', error: expect.stringMatching(/sent her on to http:\/\/localhost:\d+\. She didn't go there/) })
+    expect(await llm.discoverProviderModels('anthropic', { force: true })).toMatchObject({ source: 'preset', error: expect.stringMatching(/redirected to http:\/\/localhost:\d+\. Nyx stopped/) })
     expect(seen).toEqual([])
   })
 

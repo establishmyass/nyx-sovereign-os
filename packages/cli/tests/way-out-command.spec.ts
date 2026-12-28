@@ -19,6 +19,8 @@ describe.skipIf(process.platform !== 'linux')('turning the way out on and off', 
       set_env() { sed -i "/^$1=/d" "$ENV_FILE"; echo "$1=$2" >>"$ENV_FILE"; }
       read_env() { sed -n "s|^$1=||p" "$ENV_FILE" | tail -n 1; }
       has_terminal() { return 1; }
+      engine() { docker "$@"; }
+      has_part() { return 0; }
       docker() {
         case "$1" in
           version) echo ${version} ;;
@@ -35,6 +37,23 @@ describe.skipIf(process.platform !== 'linux')('turning the way out on and off', 
       ${command}`, 'bash', SCRIPT, folder], { encoding: 'utf8' })
     return { code: status, out: stdout + stderr }
   }
+
+  it('keeps credentials out of terminal output and process arguments when entering the proxy field by field', () => {
+    // Supply the terminal input from a test file without changing how read and printf handle spaces.
+    const script = join(folder, 'egress.sh')
+    writeFileSync(script, readFileSync(SCRIPT, 'utf8').replace('exec </dev/tty >/dev/tty', 'exec <"$SCRIPT_DIR/answers"'))
+    writeFileSync(join(folder, 'answers'), '3\n2001:db8::1\n65536\n1080\nuser@example\n  a:@#%/中文  \n2\ny\n')
+    const { status, stdout, stderr } = spawnSync('bash', ['-c', `set -eu
+      . "$1"
+      SCRIPT_DIR="$2"
+      router() { echo "$*"; cat > "$SCRIPT_DIR/received"; }
+      ask_proxy`, 'bash', script, folder], { encoding: 'utf8' })
+    expect(status, stdout + stderr).toBe(0)
+    expect(stdout).toContain('Port must be between')
+    expect(stdout).toContain('begin browser --fields')
+    expect(stdout + stderr).not.toMatch(/user@example|中文/)
+    expect(readFileSync(join(folder, 'received'), 'utf8')).toBe('socks5\n2001:db8::1\n1080\nuser@example\n  a:@#%/中文  \n')
+  })
 
   it('starts the router first, and her after that with the setting that closes the rest', () => {
     const { code, out } = run('egress on')

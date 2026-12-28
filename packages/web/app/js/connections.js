@@ -19,8 +19,8 @@ const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 
 /** @type {Record<string, [any, string, string, () => { el: HTMLElement, close: () => void }]>} */
 const PARTS = {
-  apps: ['plug', 'Apps', 'What she can reach. You decide what she may do there.', appsPart],
-  plugins: ['plugin', 'Plugins', 'More tools for her, from services that you use.', pluginsPart],
+  apps: ['plug', 'Apps', 'Connect services and control access.', appsPart],
+  plugins: ['plugin', 'Plugins', 'Add tools from other services.', pluginsPart],
   skills: ['book', 'Skills', 'How a kind of job is done, step by step.', skillsPart],
 }
 
@@ -30,6 +30,18 @@ export function connectionsScreen() {
   if (id !== null) return pluginScreen(id)
   const chosen = params.get('part') ?? 'apps'
   if (chosen === 'telegram') return telegramScreen()
+  if (chosen === 'email') {
+    const body = h('div.stack')
+    const view = page({ title: 'Email and calendar', back: '/settings' }, body)
+    let closed = false
+    const refresh = async () => {
+      await load('/api/nyx', data => {
+        if (!closed) body.replaceChildren(herMailboxGroup(data, refresh), accountsGroup(data, refresh))
+      }).catch(say)
+    }
+    void refresh()
+    return { el: view.el, close() { closed = true } }
+  }
   const [, , about, open] = PARTS[Object.hasOwn(PARTS, chosen) ? chosen : 'apps'] ?? []
   const part = /** @type {() => { el: HTMLElement, close: () => void }} */ (open)()
   const { el } = page({ title: 'Connections', back: '/', ...(about === undefined ? {} : { about }) },
@@ -71,7 +83,7 @@ function appsPart() {
 
   /** @param {any} data */
   function show(data) {
-    const result = h('small', { role: 'status' }, 'She looks something up and says whether it worked.')
+    const result = h('small', { role: 'status' }, 'Check the search service with a sample query.')
     const trySearch = async (/** @type {any} */ event) => {
       const button = event.currentTarget
       button.disabled = true
@@ -91,7 +103,7 @@ function appsPart() {
       group('Web search', [
         ...data.search.map((/** @type {any} */ key) => row({ title: key.label, sub: key.trouble !== '' ? h('small.bad', {}, key.trouble) : key.configured ? '' : key.about, value: key.configured || key.isOptional ? [dot(key.trouble === '' ? '.good' : '.bad'), 'On'] : 'Set up', onclick: () => openSearch(key) })),
         row({ title: 'Try a search', sub: result, onclick: trySearch }),
-      ], { note: 'She asks the first of these that is on, and the next one when it fails. At the end she tries DuckDuckGo. When a site turns her away, one of them gets the address of that page and reads it for her.' }),
+      ], { note: 'Nyx asks the first of these that is on, and the next one when it fails. At the end Nyx tries DuckDuckGo. When a site turns Nyx away, one of them gets the address of that page and reads it for Nyx.' }),
       computers.el,
     )
     filter()
@@ -102,7 +114,7 @@ function appsPart() {
     try {
       await load('/api/nyx', (data, fresh) => { if (!closed && (fresh || !shown)) { shown = true; show(data) } })
     } catch (error) {
-      if (!closed && list.childElementCount === 0) list.append(nothing('Her connections need a connection the first time.'))
+      if (!closed && list.childElementCount === 0) list.append(nothing('Connect to the server to load services.'))
       else say(error)
     }
   }

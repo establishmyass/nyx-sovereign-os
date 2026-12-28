@@ -40,7 +40,7 @@ export function createPaymentTools(payments: NyxPaymentsService): NyxTool[] {
       missing: args => args?.op === 'pay' ? payments.missing(words(args.id)) : args?.op === undefined || args.op === 'offer' ? payments.missing() : undefined,
       // Only the payment itself belongs to the owner's rule for money. An offer costs nothing.
       groupOf: args => args.op === 'pay' ? { group: 'money', site: payments.need(words(args.id)).order.site, isOnce: true } : undefined,
-      needsYes: args => args.op === 'pay' ? `She wants to pay ${showMoney(payments.need(words(args.id)).order.total)} to ${payments.need(words(args.id)).order.site}.` : undefined,
+      needsYes: args => args.op === 'pay' ? `Nyx wants to pay ${showMoney(payments.need(words(args.id)).order.total)} to ${payments.need(words(args.id)).order.site}.` : undefined,
       describe: args => args.op === 'pay' ? payments.describe(words(args.id)) : undefined,
       execute: async (args, ctx) => {
         const id = words(args.id)

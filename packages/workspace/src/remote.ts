@@ -28,7 +28,7 @@ const TAKE_FILES = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './do
 
 export class WorkspaceAwayError extends Error {
   constructor(why: string) {
-    super(`Her workspace doesn't answer (${why}), so nothing was done. It may be starting. If it stays away, the owner sees why on the server with: nyx logs workspace`)
+    super(`The workspace doesn't answer (${why}), so nothing was done. It may be starting. If it stays away, the owner sees why on the server with: nyx logs workspace`)
   }
 }
 
@@ -52,7 +52,7 @@ async function readAll(answer: IncomingMessage, most: number): Promise<Buffer> {
   let size = 0
   for await (const chunk of answer as AsyncIterable<Buffer>) {
     size += chunk.length
-    if (size > most) { answer.destroy(); throw new Error('Her workspace answered with more than fits.') }
+    if (size > most) { answer.destroy(); throw new Error('The workspace answered with more than fits.') }
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
@@ -89,7 +89,7 @@ function onLine(line: Socket, wanted: Wanted): RunningProgram {
         await new Promise((taken) => { (kind === OUT ? stdout : stderr).write(bytes, taken) })
       }
     } catch { /* Somebody let go of the line. */ }
-    return { code: 137, problem: 'Her workspace ended the program of this plugin. It starts again the next time.' }
+    return { code: 137, problem: 'The workspace ended the program of this plugin. It starts again the next time.' }
   }
   return {
     stdin: line, stdout, stderr,
@@ -211,7 +211,7 @@ export class DoorWorkspace implements Workspace {
   async forgetProgram(name: string): Promise<void> {
     const answer = await this.ask({ socket: 'keeper', method: 'POST', path: '/forget', query: { name } })
     answer.resume()
-    if (answer.statusCode !== 200) throw new Error('Her workspace couldn\'t remove what this program kept. Try it again in a minute.')
+    if (answer.statusCode !== 200) throw new Error('The workspace couldn\'t remove what this program kept. Try it again in a minute.')
   }
 
   /** The app opens each line itself and leaves it there, because nothing leads from there to here. */
@@ -256,7 +256,7 @@ export class DoorWorkspace implements Workspace {
     // It has them already when it ends without listening.
     await pipeline(Readable.from(writeFrames(keepWorkspaceFiles(folder))), taker.stdin, { end: false }).catch(() => undefined)
     const { code, problem } = await taker.ended
-    if (code !== 0) throw new Error(`The files of this plugin could not be brought into her workspace, so it didn't start. ${problem ?? said.trim().split('\n').at(-1) ?? ''}`.trim())
+    if (code !== 0) throw new Error(`The files of this plugin could not be brought into the workspace, so it didn't start. ${problem ?? said.trim().split('\n').at(-1) ?? ''}`.trim())
   }
 
   async save(folder: string, name: string, content: Buffer): Promise<string> {
@@ -273,7 +273,7 @@ export class DoorWorkspace implements Workspace {
   async take(path: string, most: number): Promise<{ readonly name: string, readonly content: Buffer }> {
     const answer = await this.work({ path: '/take', query: { path, most: String(most) } })
     // Why is for the container to say, and a program there could say anything.
-    if (answer.statusCode !== 200) { answer.destroy(); throw new Error(`"${path}" can't be taken from her workspace. It isn't there, it is no file of the workspace, or it is too large.`) }
+    if (answer.statusCode !== 200) { answer.destroy(); throw new Error(`"${path}" can't be taken from the workspace. It isn't there, it is no file of the workspace, or it is too large.`) }
     return { name: basename(path), content: await readAll(answer, most) }
   }
 

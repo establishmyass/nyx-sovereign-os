@@ -125,6 +125,6 @@ async function callTelegram<T>({ token, apiBaseUrl, fetchFn = fetch }: TelegramP
   }
   if (answer.ok === true) return answer.result as T
   if (answer.error_code === 401 || answer.error_code === 404) throw new TelegramProblem('Telegram doesn\'t know this token. Copy it again from @BotFather.')
-  if (answer.error_code === 409) throw new TelegramProblem('Another program uses this bot already. Make a new one with @BotFather, only for her.')
+  if (answer.error_code === 409) throw new TelegramProblem('Another program uses this bot already. Make a new one with @BotFather, only for Nyx.')
   throw new TelegramProblem(`Telegram said no: ${(answer.description ?? 'without a reason').slice(0, 160)}`)
 }

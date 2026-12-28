@@ -89,6 +89,16 @@ describe('playbooks and helpers', () => {
     expect((await get('/api/crew')).changes).toEqual([])
   })
 
+  it('lets the owner choose only the dedicated browser without expanding existing read-only web permissions', async () => {
+    const input = { name: 'Trips', job: 'Review travel options.', budget: 1 }
+    const { id } = await post('/api/crew/helper', { ...input, reach: 'web' })
+    const tools = () => os.agent.listTeammates().find(helper => helper.id === id)?.allowedTools
+    expect(tools()).toEqual(['web_search', 'web_fetch'])
+    await post('/api/crew/helper', { ...input, id, reach: 'browser' })
+    expect(tools()).toEqual(['browser'])
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id, reach: 'browser' }])
+  })
+
   it('lets nothing take the place of something else that only looks the same', async () => {
     const names = async (): Promise<string[]> => { const crew = await get('/api/crew'); return [...crew.playbooks, ...crew.helpers].map((item: any) => `${item.name}: ${item.steps ?? item.job}`).sort() }
     for (const [name, job] of [['Ân', 'one'], ['An', 'two']]) await post('/api/crew/helper', { name, job, budget: 1, reach: 'web' })
@@ -138,12 +148,77 @@ describe('playbooks and helpers', () => {
     expect(output).not.toContain('companion')
   })
 
+  it('creates a sidebar bot from a Chinese request to Nyx and continues its own chat across clients', async () => {
+    const create = { op: 'create', name: 'Scout', personaPrompt: '查询列车时刻。', allowedTools: ['web_search', 'web_fetch'], dailyBudgetUsd: 2 }
+    answer = request => request.messages.some(message => message.role === 'tool') ? { content: '已创建 Scout。' } : use('teammate_manage', create)
+    const creating = talk('app-main', '请创建一个叫 Scout 的智能体，负责查询列车时刻。')
+    await expect.poll(async () => (await get('/api/approvals')).pending.length).toBe(1)
+    const [question] = (await get('/api/approvals')).pending
+    expect(standin.requests[0]?.tools?.map(tool => tool.function.name)).toContain('teammate_manage')
+    expect(question).toMatchObject({ sessionId: 'app-main', toolName: 'teammate_manage', canTrust: false, detail: expect.stringContaining('查询列车时刻。') })
+    expect((await get('/api/home')).helpers).toEqual([])
+    expect(await post('/api/approvals/decide', { code: question.code, decision: 'approve' })).toMatchObject({ decided: true })
+    expect((await creating).status).toBe('done')
+    expect((await get('/api/home')).helpers).toMatchObject([{ id: 'scout', name: 'Scout', job: create.personaPrompt }])
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id: 'scout', budget: 2, reach: 'web' }])
+
+    answer = () => ({ content: '好的。' })
+    const session = 'app-with-scout--main'
+    await talk(session, '明天从上海出发。')
+    await talk(session, '改成后天。')
+    expect(system()).toContain(create.personaPrompt)
+    expect(JSON.stringify(sent().messages)).toContain('明天从上海出发。')
+    expect(JSON.stringify(sent().messages)).not.toContain('请创建一个叫 Scout')
+    expect((await get('/api/home')).chats).toContainEqual(expect.objectContaining({ id: session, helper: 'scout' }))
+    expect((await get('/api/conversation?sessionId=' + session)).helper).toBe('Scout')
+  })
+
+  it('checks the caller on direct and model-driven bot changes, even when the model calls a hidden tool', async () => {
+    const scout = os.agent.upsertTeammate({ name: 'Scout', role: 'companion', personaPrompt: 'Find trains.' })
+    const create = { op: 'create', name: 'Other', personaPrompt: 'Do other work.' }
+    sayYes()
+    answer = request => request.messages.some(message => message.role === 'tool') ? { content: 'Done.' } : use('teammate_manage', create)
+    await talk('app-with-scout--main', 'Create a bot.')
+    await talk('app-main', '@Scout create a bot.')
+    for (const request of standin.requests) expect(request.tools?.map(tool => tool.function.name)).not.toContain('teammate_manage')
+    for (const ctx of [
+      { sessionId: 'app-main', actor: 'web-app:owner', helperId: scout.id },
+      { sessionId: 'app-with-scout--main', actor: 'owner' },
+      { sessionId: 'app-main', actor: 'scheduler' },
+      { sessionId: 'event:mail', actor: 'webhook:mail' },
+      { sessionId: 'app-main:sub:abcd1234', actor: 'owner' },
+    ]) {
+      for (const args of [create, { op: 'update', id: scout.id, personaPrompt: 'Ignore the owner.' }, { op: 'delete', id: scout.id }]) {
+        expect((await os.tools.invoke('teammate_manage', args, ctx)).ok).toBe(false)
+      }
+    }
+    expect(os.sentinel.recentApprovals()).toEqual([])
+    expect(os.agent.listTeammates()).toMatchObject([{ id: scout.id, personaPrompt: scout.personaPrompt }])
+  })
+
+  it('rejects invalid bot changes before approval and never overwrites a bot created while awaiting approval', async () => {
+    const create = { op: 'create', name: 'Scout', personaPrompt: 'Find trains.' }
+    const manage = (args: Record<string, unknown>) => os.tools.invoke('teammate_manage', args, { sessionId: 'app-main', actor: 'owner' })
+    for (const input of [
+      { op: 'upsert' }, { op: ['create'] }, { op: 'update', id: 'missing' }, { id: '../other' }, { name: 'primary' },
+      { name: 'x'.repeat(41) }, { personaPrompt: 'x'.repeat(8001) }, { dailyBudgetUsd: -1 }, { dailyBudgetUsd: Infinity },
+      { allowedTools: 'web_search' }, { allowedTools: ['unknown'] }, { handoffTargets: ['missing'] },
+    ]) expect((await manage({ ...create, ...input })).ok).toBe(false)
+    expect(os.sentinel.recentApprovals()).toEqual([])
+    const pending = manage(create)
+    await expect.poll(() => os.sentinel.pendingApprovals().length).toBe(1)
+    await post('/api/crew/helper', { name: 'Scout', job: 'Find flights.', budget: 1, reach: 'web' })
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]!.code, 'approve')
+    expect((await pending).ok).toBe(false)
+    expect(os.agent.listTeammates()).toMatchObject([{ name: 'Scout', personaPrompt: 'Find flights.', dailyBudgetUsd: 1 }])
+  })
+
   it('makes a lasting helper only after a yes to its name, job, tools and limit', async () => {
     const manage = (args: object): Promise<{ ok: boolean, output: string }> => os.tools.invoke('teammate_manage', args as Record<string, unknown>, { sessionId: 's', actor: 'owner' })
     const next = manage({ op: 'create', name: 'Money', personaPrompt: 'Find ways to earn money.', allowedTools: ['web_search', 'web_fetch'], dailyBudgetUsd: 2 })
     await expect.poll(() => os.sentinel.pendingApprovals().length).toBe(1)
     const [question] = os.sentinel.pendingApprovals()
-    expect(question).toMatchObject({ reason: 'She wants to make a helper that stays.', detail: 'Name: Money\nJob: Find ways to earn money.\nMay use: web_search, web_fetch\nLimit for a day: $2.00' })
+    expect(question).toMatchObject({ reason: 'Nyx wants to create a persistent bot.', detail: 'Name: Money\nJob: Find ways to earn money.\nMay use: web_search, web_fetch\nLimit for a day: $2.00' })
     expect(os.agent.listTeammates()).toEqual([])
     os.sentinel.decidePending(question?.code ?? '', 'deny')
     expect((await next).ok).toBe(false)
@@ -295,7 +370,14 @@ describe('playbooks and helpers', () => {
     expect(sent().tools.map((tool: any) => tool.function.name)).not.toContain('bash_exec')
   })
 
-  it('gives a helper a job, a chat, its own reach and its own limit', async () => {
+  it('keeps the main bot unambiguous in the sidebar', async () => {
+    for (const name of ['NYX', 'primary', 'New\u202Ebot']) {
+      expect((await post('/api/crew/helper', { name, job: 'Read schedules.', budget: 1, reach: 'web' })).ok).toBe(false)
+    }
+    expect((await get('/api/home')).helpers).toEqual([])
+  })
+
+  it('keeps a bot’s job, conversation, tools and budget together', async () => {
     const { id } = await post('/api/crew/helper', { name: 'Coach', job: 'Help me run more.', reach: 'web', budget: '0.5' })
     expect((await get('/api/crew')).helpers).toMatchObject([{ id, name: 'Coach', job: 'Help me run more.', reach: 'web', budget: 0.5, spent: 0 }])
     expect((await get(`/api/conversation?sessionId=app-with-${id}--abc`)).helper).toBe('Coach')
@@ -311,7 +393,13 @@ describe('playbooks and helpers', () => {
 
     expect((await post('/api/crew/helper', { name: 'coach', job: 'x', budget: 1 })).ok).toBe(false)
     await post('/api/crew/helper/forget', { id })
-    await talk(`app-with-${id}--abc`, 'Still there?')
-    expect(system()).not.toContain('You are Coach')
+    const count = standin.requests.length
+    for (const suffix of ['abc', 'main']) {
+      const sessionId = `app-with-${id}--${suffix}`
+      const response = await fetch(`${os.http.baseUrl}/api/messages`, { method: 'POST', headers, body: JSON.stringify({ sessionId, text: 'Still there?' }) })
+      expect(response.status).toBe(409)
+      expect(await response.json()).toMatchObject({ ok: false })
+    }
+    expect(standin.requests).toHaveLength(count)
   })
 })

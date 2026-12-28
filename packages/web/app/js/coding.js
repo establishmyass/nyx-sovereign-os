@@ -1,14 +1,14 @@
 /** Coding agents, such as Claude Code: connecting them with a plan or a key, and what they did. */
 
 import { call } from './api.js'
-import { ask, chooseFrom, h, say, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, say, toast, when } from './dom.js'
 import { isZh, t } from './i18n.js'
 import * as live from './live.js'
 import { group, nothing, row } from './parts.js'
 
 /** @type {Record<string, string>} */
 const STATES = { working: 'Works on it', done: 'Done', stopped: 'Stopped', failed: 'Didn\'t work' }
-const APART = 'This works where her programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There such a program gets nothing of yours but the project.'
+const APART = 'This works where workspace programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There such a program gets nothing of yours but the project.'
 
 /** @param {() => boolean} isClosed */
 export function codingPage(isClosed) {
@@ -91,6 +91,7 @@ export function codingPage(isClosed) {
     /** @type {any[]} */
     const options = [['edit', agent.hasKey ? 'Change the key or remove it' : 'Use a key and pay by use', () => useKey(agent, isOn)]]
     if (agent.plan !== '') options.unshift(['out', agent.isSignedIn ? 'Sign in again' : `Sign in with your ${agent.plan}`, () => begin(agent, isOn)])
+    options.push(['globe', 'Network and proxies', () => go(`/settings?page=way-out&coding=${encodeURIComponent(agent.id)}`)])
     if (agent.isSignedIn) options.push(['trash', 'Sign out', () => signOut(agent), { danger: true }])
     chooseFrom({ title: agent.name, options })
   }
@@ -155,7 +156,7 @@ export function codingPage(isClosed) {
         title: agent.name, sub: stateOf(agent),
         value: agent.isReady ? [h('span.dotted.good'), 'On'] : data.isPossible ? 'Set up' : '',
         ...(data.isPossible ? { onclick: () => open(agent, data.isOn) } : {}),
-      })), { note: data.isPossible ? 'Each of them is a program of its maker. It works on a copy of one project, apart from her memory and your keys, and she looks its work over before it counts. Before one gets to see a project for the first time, she asks you.' : APART }),
+      })), { note: data.isPossible ? 'Each agent works on an isolated copy and can send project content to its provider. Nyx asks before sharing a project with an agent for the first time. Review changes before merging.' : APART }),
     )
     showSignIn(data.signIn, data.agents)
     if (wanted) void showReceipt(wanted)

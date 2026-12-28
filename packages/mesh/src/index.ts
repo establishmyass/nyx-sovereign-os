@@ -41,6 +41,8 @@ export { MeshStore } from './store.ts'
 
 export interface MeshPairingCode {
   readonly code: string
+  /** The owner can follow or cancel this pairing without resending the six digits. */
+  readonly receipt: string
   readonly createdAt: number
   readonly expiresAt: number
   readonly used: boolean
@@ -68,7 +70,7 @@ const NO_NODE = `There is no computer or device on the list that takes commands.
 export class NyxMeshService extends BaseNyxService {
   private readonly opts: NyxMeshOptions
   private readonly disposers: Disposer[] = []
-  private readonly pairingCodes = new Map<string, { createdAt: number; expiresAt: number; used: boolean }>()
+  private readonly pairingCodes = new Map<string, { receipt: string; expiresAt: number; nodeId?: string }>()
   private wrongPairCodes = 0
   private readonly pairFailures = new Map<string, { count: number; resetAt: number }>()
   private storeInstance: MeshStore | undefined
@@ -82,18 +84,33 @@ export class NyxMeshService extends BaseNyxService {
   createPairingCode(ttlMs: number = 600_000): MeshPairingCode {
     const now = Date.now()
     for (const [k, v] of this.pairingCodes) {
-      if (v.expiresAt <= now || v.used) this.pairingCodes.delete(k)
+      if (v.expiresAt <= now) this.pairingCodes.delete(k)
     }
+    // A device may abandon its dialog while offline. Bound both live codes and receipts.
+    const first = this.pairingCodes.keys().next()
+    if (this.pairingCodes.size >= 16 && !first.done) this.pairingCodes.delete(first.value)
     let code = String(randomInt(100_000, 1_000_000))
     while (this.pairingCodes.has(code)) {
       code = String(randomInt(100_000, 1_000_000))
     }
-    const entry = { createdAt: now, expiresAt: now + Math.max(30_000, ttlMs), used: false }
+    const entry = { receipt: randomBytes(16).toString('hex'), expiresAt: now + Math.max(30_000, ttlMs) }
     this.pairingCodes.set(code, entry)
     this.wrongPairCodes = 0
-    return { code, ...entry }
+    return { code, ...entry, createdAt: now, used: false }
   }
 
+  /** A consumed receipt identifies only the paired machine, never its credentials. */
+  pairingStatus(receipt: string, cancel: boolean): { status: 'waiting' | 'expired' | 'paired', id?: string } {
+    for (const [code, entry] of this.pairingCodes) {
+      if (entry.receipt !== receipt) continue
+      if (cancel || entry.expiresAt <= Date.now()) {
+        this.pairingCodes.delete(code)
+        break
+      }
+      return entry.nodeId === undefined ? { status: 'waiting' } : { status: 'paired', id: entry.nodeId }
+    }
+    return { status: 'expired' }
+  }
 
   private get store(): MeshStore {
     if (this.storeInstance === undefined) {
@@ -212,7 +229,7 @@ export class NyxMeshService extends BaseNyxService {
           }
           const code = typeof payload.code === 'string' ? payload.code.trim() : ''
           const entry = this.pairingCodes.get(code)
-          if (entry === undefined || entry.used || entry.expiresAt <= now) {
+          if (entry === undefined || entry.nodeId !== undefined || entry.expiresAt <= now) {
             const nextCount = (failState !== undefined && failState.resetAt > now ? failState.count : 0) + 1
             this.pairFailures.set(ip, { count: nextCount, resetAt: now + 60_000 })
             // Six digits can be guessed from many addresses at once, so after a few wrong tries every open code ends.
@@ -224,7 +241,7 @@ export class NyxMeshService extends BaseNyxService {
             writeJson(res, 401, { ok: false, error: 'invalid_or_expired_pair_code' })
             return
           }
-          entry.used = true
+          // Fail closed if saving either the key or the node fails.
           this.pairingCodes.delete(code)
           this.pairFailures.delete(ip)
           const vault = this.kernelRef?.get<CredentialsVault>('vault')
@@ -232,15 +249,15 @@ export class NyxMeshService extends BaseNyxService {
             writeJson(res, 500, { ok: false, error: 'vault_unavailable' })
             return
           }
-          const wantedId = typeof payload.nodeId === 'string' && payload.nodeId.trim().length > 0
+          const wantedId = typeof payload.nodeId === 'string' && /^[a-z0-9_-]{1,64}$/.test(payload.nodeId.trim()) && payload.nodeId.trim() !== 'server-desktop'
             ? payload.nodeId.trim().slice(0, 64)
             : `pc-${randomBytes(3).toString('hex')}`
           const nodeName = typeof payload.name === 'string' && payload.name.trim().length > 0
             ? payload.name.trim().slice(0, 80)
             : wantedId
-          // Every PC suggests the same id by itself. A second one gets another, or it would push the first one out.
-          const sameId = this.store.listNodes().find(node => node.id === wantedId)
-          const rawId = sameId === undefined || sameId.name === nodeName ? wantedId : `${wantedId.slice(0, 58)}-${randomBytes(2).toString('hex')}`
+          // A name is a label, not proof of ownership. A new pairing cannot replace a saved key.
+          let rawId = wantedId
+          while (this.store.getNode(rawId) !== undefined) rawId = `${wantedId.slice(0, 58)}-${randomBytes(2).toString('hex')}`
           const meshSecret = randomBytes(32).toString('base64url')
           vault.setSecret(pcKeyName(rawId), meshSecret)
           const validPlatforms = new Set<MeshPlatform>(['macos', 'linux', 'windows', 'ios', 'android', 'iot'])
@@ -254,6 +271,9 @@ export class NyxMeshService extends BaseNyxService {
             status: 'online',
             telemetry: { pairedViaCode: true, pairedAt: now },
           })
+          this.pairingCodes.set(code, { ...entry, nodeId: node.id })
+          this.kernelRef?.emit('mesh:paired', { id: node.id })
+          this.kernelRef?.emit('computer:changed', { target: node.id })
           writeJson(res, 200, {
             ok: true,
             nodeId: node.id,
@@ -333,6 +353,7 @@ export class NyxMeshService extends BaseNyxService {
   }
 
   override stop(): void {
+    this.pairingCodes.clear()
     while (this.disposers.length > 0) this.disposers.pop()?.()
     this.storeInstance?.close()
     this.storeInstance = undefined
@@ -347,6 +368,7 @@ export class NyxMeshService extends BaseNyxService {
     this.kernelRef?.get<CredentialsVault>('vault')?.deleteSecret(pcKeyName(id))
     const isRemoved = this.store.removeNode(id)
     this.kernelRef?.emit('mesh:removed', { id })
+    if (isRemoved) this.kernelRef?.emit('computer:changed', { target: id })
     return isRemoved
   }
 

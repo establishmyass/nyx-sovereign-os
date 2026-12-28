@@ -8,13 +8,13 @@ export default async function ({ page, api, answer }) {
   })
   for (const size of ['phone', 'desktop']) {
     await page.size(size)
-    await page.open(`/?new=1`)
+    await page.openArchive('first_answer')
     await page.sees('Ask me something')
     await page.shot('10-welcome')
     await page.write('What could I get my mother for her birthday?')
     await page.sees('Want me to remind you')
-    await page.sees('What she remembered')
-    await page.press('What she remembered')
+    await page.sees('Related memories')
+    await page.press('Related memories')
     await page.sees('My mother Lan loves orchids')
     await page.shot('11-first-answer')
   }

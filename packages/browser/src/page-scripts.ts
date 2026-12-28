@@ -39,6 +39,7 @@ export interface Mark {
 }
 
 export interface PageText {
+  readonly busy: boolean
   readonly title: string
   readonly url: string
   readonly text: string
@@ -299,7 +300,9 @@ ${HELP}
   text = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
   const safe = without(text)
   if (safe !== text) showsSecret = true
-  return { title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, sum: without(sumOf()), isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
+  const busy = document.readyState === 'loading' || [document.documentElement, document.body, document.querySelector('main')].some(el => el?.getAttribute('aria-busy') === 'true') ||
+    [...document.querySelectorAll('progress:not([value]),[role=progressbar]:not([aria-valuenow])')].some(el => isShown(el) && isHere(el.getBoundingClientRect()))
+  return { busy, title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, sum: without(sumOf()), isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
 })`
 
 /** Only where the keyboard is, for a page inside the page that isn't on the screen. */

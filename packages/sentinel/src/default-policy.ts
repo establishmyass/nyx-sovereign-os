@@ -23,7 +23,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'ask-first',
     label: 'Ask me first',
-    summary: 'She shows you each step that changes or sends something, and waits for your yes.',
+    summary: 'Review every change and outgoing message before it happens.',
     policy: {
       commands: 'ask',
       files: 'ask',
@@ -39,7 +39,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'approve-for-me',
     label: 'Approve for me',
-    summary: 'She works in her own workspace and sorts your mail by herself. She asks before anything that goes further.',
+    summary: 'Allow workspace tasks and mail sorting. Other changes need approval.',
     policy: {
       commands: 'allow',
       files: 'ask',
@@ -55,7 +55,7 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'turbo',
     label: 'Turbo',
-    summary: 'She also writes to people, changes files and adds plugins by herself. She asks before she signs in somewhere, spends money or controls another computer.',
+    summary: 'Also allow outgoing messages, file changes and new plugins. Sign-ins, purchases and computer control need approval.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -71,8 +71,8 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'full-access',
     label: 'Full access',
-    summary: 'She does everything by herself, also in your accounts and on your other computers. She still asks before she spends money.',
-    warning: 'She can then write to others, sign in for you and control your computers without a question.',
+    summary: 'Allow actions in your accounts and on other computers. Purchases still need approval.',
+    warning: 'Nyx can send messages, sign in and control your computers without approval.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -97,7 +97,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     label: 'Run commands on the server',
     defaultAction: 'ask',
     needsWalls: true,
-    whenSeparate: { label: 'Run programs and change files in her workspace' },
+    whenSeparate: { label: 'Run programs and change files in the workspace' },
     rules: [
       { toolPattern: '^process_manage$', argEquals: { op: ['list', 'logs'] }, exempt: true },
       { toolPattern: '^bash_exec$', looksOnly: 'command', exempt: true },
@@ -109,11 +109,11 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       // Any other tool that starts a shell.
       { toolPattern: '', runsCommands: true },
     ],
-    reason: 'She wants to run a command on the server.',
+    reason: 'Nyx wants to run a command on the server.',
   },
   {
     id: 'files',
-    label: 'Read and change files outside her workspace',
+    label: 'Read and change files outside the workspace',
     defaultAction: 'ask',
     needsWalls: true,
     // Outside of it there is only the system of her own container.
@@ -124,7 +124,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       { toolPattern: '^data_query$', readsOutside: 'filePath' },
       { toolPattern: '^git_ops$', readsOutside: 'cwd' },
     ],
-    reason: 'She wants to look at or change something outside her workspace.',
+    reason: 'Nyx wants to look at or change something outside the workspace.',
   },
   {
     id: 'tools',
@@ -133,7 +133,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     rules: [
       { toolPattern: '^mcp_connect_server$' },
     ],
-    reason: 'She wants to add a plugin that can act on its own.',
+    reason: 'Nyx wants to add a plugin that can act on its own.',
   },
   {
     id: 'messages',
@@ -145,7 +145,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
       { toolPattern: '^channel_send$', argPresent: ['to'] },
       { toolPattern: '^channel_send$', argPresent: ['targetId'] },
     ],
-    reason: 'She wants to send something to other people.',
+    reason: 'Nyx wants to send something to other people.',
   },
   {
     // Which step in her browser belongs here, the tool itself says: it knows what stands on the button.
@@ -154,7 +154,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     defaultAction: 'ask',
     isOutside: true,
     rules: [],
-    reason: 'She wants to sign in or open an account on a website.',
+    reason: 'Nyx wants to sign in or open an account on a website.',
   },
   {
     // Not part of "Go ahead": that is about writing to people, and this is the owner's money.
@@ -162,14 +162,14 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     label: 'Buy, book and pay on websites',
     defaultAction: 'ask',
     rules: [],
-    reason: 'She wants to do something that may cost money.',
+    reason: 'Nyx wants to do something that may cost money.',
   },
   {
     id: 'mailbox',
     label: 'Sort your mail and change your calendar',
     defaultAction: 'ask',
     rules: [{ toolPattern: '^mail_organize$', argEquals: { action: ['archive', 'trash', 'spam', 'move'] } }],
-    reason: 'She wants to move mail in your mailbox.',
+    reason: 'Nyx wants to move mail in your mailbox.',
   },
   {
     id: 'sharing',
@@ -177,7 +177,7 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     defaultAction: 'ask',
     isOutside: true,
     rules: [{ toolPattern: '^library_share$' }],
-    reason: 'She wants to make a link that anybody can open.',
+    reason: 'Nyx wants to make a link that anybody can open.',
   },
   {
     id: 'devices',
@@ -186,17 +186,17 @@ export const DEFAULT_POLICY_GROUPS: readonly PolicyGroup[] = [
     rules: [
       { toolPattern: '^(?:ssh_exec|mesh_dispatch|mesh_register_node|mesh_remove_node)$' },
     ],
-    reason: 'She wants to control another computer or device of yours.',
+    reason: 'Nyx wants to control another computer or device of yours.',
   },
   {
     id: 'own-requests',
-    label: 'Approve something she proposed herself',
+    label: 'Approve a proposal made by Nyx',
     defaultAction: 'ask',
     isHidden: true,
     rules: [
       { toolPattern: '^(?:draft_decide|skill_decide_diff)$', argEquals: { decision: ['approve'] } },
     ],
-    reason: 'She wants to approve something that she proposed.',
+    reason: 'Nyx wants to approve something that Nyx proposed.',
   },
 ]
 

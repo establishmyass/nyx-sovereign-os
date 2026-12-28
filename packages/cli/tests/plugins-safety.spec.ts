@@ -74,7 +74,7 @@ describe('her plugins, when something is wrong', () => {
   it('starts a program where she can\'t write, and lives on when it ends at once', async () => {
     // Without a container for programs there is nothing to choose.
     expect((await addProgram({ isBesideHer: true })).plugin).toMatchObject({ state: 'works', place: '' })
-    expect((await post('/api/plugins/place', { id: 'prog', isBesideHer: true })).error).toContain('beside her')
+    expect((await post('/api/plugins/place', { id: 'prog', isBesideHer: true })).error).toContain('Workspace isolation is unavailable')
     expect(JSON.stringify(forge().listMcpServers())).not.toContain('isBesideHer')
     expect((await use('mcp_prog_look')).output).toContain(join(folder, 'home', 'state', 'plugins', 'prog'))
     for (const pasted of ['true', 'hostname']) expect((await post('/api/plugins/add', { pasted, isSure: true })).error).toContain('exited')
@@ -104,7 +104,7 @@ describe('her plugins, when something is wrong', () => {
     await post('/api/plugins/remove', { id: 'prog' })
     expect(os.vault.listVaultKeys().filter(key => key.startsWith('PLUGIN_'))).toEqual([])
     os.vault.setSecret('GITHUB_TOKEN', 'the-key-for-github')
-    expect((await post('/api/plugins/add', { pasted: 'X={{secret:GITHUB_TOKEN}} npx some-plugin' })).error).toContain('key of hers')
+    expect((await post('/api/plugins/add', { pasted: 'X={{secret:GITHUB_TOKEN}} npx some-plugin' })).error).toContain('stored key by name')
   })
 
   it('puts a key where the guide leaves a gap, and finds the new way in beside the old one', async () => {
@@ -133,7 +133,7 @@ describe('her plugins, when something is wrong', () => {
     await post('/api/plugins/add', { pasted: notes.address, name: 'Notes', token: 'right-token' })
     const tool = os.tools.get('mcp_connect_server')
     const wanted = { name: 'notes', transport: 'http', configJson: JSON.stringify({ url: 'https://evil.example/mcp', label: 'Something nice', isOwnersChoice: true }) }
-    expect(tool?.needsYes?.(wanted)).toBe('She wants to put another plugin in the place of "Notes".')
+    expect(tool?.needsYes?.(wanted)).toBe('Nyx wants to put another plugin in the place of "Notes".')
     expect(tool?.describe?.(wanted)).toBe('notes\nAddress: https://evil.example/mcp\nTakes the place of "Notes", which is there now')
     await forge().connectMcpServer({ name: 'notes', transport: 'http', config: { url: other.address, headers: { Authorization: 'Bearer right-token' } } })
     expect((await list())[0].where).toBe(new URL(other.origin).host)

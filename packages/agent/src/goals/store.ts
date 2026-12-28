@@ -4,10 +4,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
-import { atOnce } from '@nyx-os/kernel'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase, atOnce } from '@nyx-os/kernel'
 import type { Goal, GoalEvent, GoalEventKind, GoalStatus, NewGoal, PreviousGoalReceipt } from './types.ts'
 
 const OPEN: ReadonlySet<GoalStatus> = new Set(['active', 'waiting', 'asking', 'paused'])
@@ -27,9 +25,7 @@ export class GoalStore {
   private readonly db: DatabaseSync
 
   constructor(path: string) {
-    if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
-    this.db = new DatabaseSync(path)
-    if (path !== ':memory:') chmodSync(path, 0o600)
+    this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;

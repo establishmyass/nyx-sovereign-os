@@ -1,52 +1,86 @@
-/** The menu: her, the 5 streamlined views, and the last chats. Stands at the side of a wide screen, slides in on a phone. */
+/** Navigation is by bot. Message hits only appear during an explicit search. */
 
-import { chatRow, herState, home, onHome, searchChats } from './chats.js'
-import { go, h, icon, iconButton } from './dom.js'
+import { botOf, botSession, botUrl, chatRow, herState, home, onHome, plain, searchChats } from './chats.js'
+import { h, icon, iconButton } from './dom.js'
 import { face, herName, setMood } from './face.js'
+import { startChat } from './home.js'
 import { t } from './i18n.js'
-
-/** Streamlined 4 primary navigation entries + Settings icon in the dock = 5 clean views. @type {[string, any, string][]} */
-export const PLACES = [
-  ['/', 'home', 'Home'],
-  ['/helpers', 'helpers', 'Helpers'],
-  ['/memory', 'memory', 'Memory'],
-  ['/connections', 'plug', 'Connections'],
-]
+import { jobLine } from './jobs.js'
 
 const isWide = matchMedia('(min-width: 960px)')
 
-/** @param {HTMLElement} main what lies under the open menu */
+/** @param {string} url @param {[Parameters<typeof icon>[0], string]} item */
+function shortcut(url, [image, label]) {
+  return h('a.icon.round', { href: url, data: { nav: '1' }, 'aria-label': label, title: label }, icon(image))
+}
+
+/** @param {HTMLElement} main */
 export function createMenu(main) {
   const badge = h('span.badge', { hidden: true })
-  const links = PLACES.map(([path, image, name]) => h('a.place', { href: path, data: { nav: '1' } }, icon(image), h('span', {}, name), path === '/' ? badge : ''))
-  const name = h('b')
-  const herFace = face(44)
-  const her = h('a.her', { href: '/nyx', data: { nav: '1' }, title: 'Her page' }, herFace, name)
-  const list = h('nav.chat-list', { 'aria-label': 'Chats' })
-  const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search your chats', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 180) } })
+  const name = h('b', { dir: 'auto' })
+  const avatar = face(42)
+  const primary = h('a.her', { href: '/', data: { nav: '1' } }, avatar, name)
+  const bots = h('nav.bot-list', { 'aria-label': 'Bots' })
+  const results = h('nav.search-results', { 'aria-label': 'Matching messages', hidden: true })
+  const search = h('input', { type: 'search', placeholder: 'Search', 'aria-label': 'Search bots and messages', oninput: () => { clearTimeout(timer); timer = setTimeout(show, 160) } })
+  const create = () => startChat(t('Create a bot for me that') + ' ')
+  const activity = h('a.icon.round', { href: '/activity', data: { nav: '1' }, title: 'Activity', 'aria-label': 'Activity' }, icon('activity'), badge)
   const el = h('aside.menu', { id: 'menu' },
     h('button.shade', { type: 'button', tabindex: -1, 'aria-label': 'Close the menu', onclick: () => close() }),
-    h('div.sheet', {}, her, h('div.menu-scroll', {}, h('nav.places', { 'aria-label': 'Places' }, links), h('div.label', {}, h('h2', {}, 'Chats')), list),
-      h('div.dock', {}, h('a.icon.round', { href: '/settings', data: { nav: '1' }, 'aria-label': 'Settings', title: 'Settings' }, icon('gear')),
-        h('label.search', {}, icon('search'), search),
-        iconButton('compose', 'New chat', () => go('/?new=1'), '.round'))))
+    h('div.sheet', {},
+      h('header.menu-head', {}, h('div.menu-tools', {}, primary, activity, iconButton('plus', 'New bot', create, '.round')),
+        h('label.search', {}, icon('search'), search)),
+      h('div.menu-scroll', {},
+        h('div.label', {}, h('h2', {}, 'Bots')), bots, results),
+      h('div.dock', {}, h('a.place', { href: '/connections', data: { nav: '1' } }, icon('plug'), h('span', {}, 'Connections')),
+        shortcut('/memory', ['memory', 'Memory']), shortcut('/settings', ['gear', 'Settings']))))
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer
   /** @type {any} */
   let opener
+  let generation = 0
 
   async function show() {
+    const request = ++generation
     const query = search.value.trim()
-    const chats = query === '' ? home.chats : await searchChats(query)
-    if (query !== search.value.trim()) return
-    const current = new URLSearchParams(location.search).get('chat')
-    list.replaceChildren(...chats.slice(0, query === '' ? 30 : 60).map(chat => chatRow(chat, { small: true, current: chat.id === current })))
-    if (chats.length === 0) list.append(h('p.none', {}, query === '' ? 'Your chats show up here.' : 'Nothing found.'))
+    const params = new URLSearchParams(location.search)
+    const selected = (location.pathname === '/bots' ? params.get('id') : params.get('bot')) || botOf(params.get('chat') ?? '')
+    const active = location.pathname === '/' || location.pathname === '/bots'
+    primary.toggleAttribute('data-active', location.pathname === '/' && !selected)
+    if (location.pathname === '/' && !selected) primary.setAttribute('aria-current', 'page')
+    else primary.removeAttribute('aria-current')
+    const rows = home.helpers.filter(bot => bot.name.toLowerCase().includes(query.toLowerCase())).map(bot => {
+      const last = home.chats.find(item => item.id === botSession(bot.id))
+      const preview = last?.isWaiting ? t('Waiting for your answer') : last?.words ? plain(last.words) : jobLine(bot.job)
+      return h('div.bot-line', {},
+        h('a.chat', { href: botUrl(bot.id), data: { nav: '1' }, 'aria-current': active && bot.id === selected ? 'page' : undefined },
+          face(42, bot.look), h('span.main', {},
+            h('span.top', {}, h('b', { dir: 'auto' }, bot.name), last?.isBusy ? h('span.dotted.busy', { role: 'img', 'aria-label': 'Working on it' }) : ''),
+            h(last?.isWaiting ? 'small.waits' : 'small', { dir: 'auto' }, preview))),
+        shortcut(`/bots?id=${encodeURIComponent(bot.id)}`, ['more', 'Bot settings']))
+    })
+    const focused = bots.contains(document.activeElement) ? document.activeElement?.getAttribute('href') : null
+    bots.replaceChildren(...rows)
+    if (focused) {
+      const matches = [...bots.querySelectorAll('a')].find(link => link.getAttribute('href') === focused)
+      if (matches) matches.focus({ preventScroll: true })
+      else primary.focus()
+    }
+    if (!rows.length && !query) bots.append(h('button.add-bot', { type: 'button', onclick: create }, icon('plus'), 'Create a bot'))
+    results.hidden = true
     name.textContent = herName()
-    setMood(herFace, herState())
+    setMood(avatar, herState())
     badge.textContent = String(home.waiting)
     badge.hidden = home.waiting === 0
-    badge.setAttribute('aria-label', t(`${home.waiting} waiting for you`))
+    activity.setAttribute('aria-label', t(home.waiting ? `${home.waiting} waiting for you` : 'Activity'))
+    if (!query) { results.replaceChildren(); return }
+    const found = await searchChats(query)
+    if (query !== search.value.trim() || request !== generation) return
+    const matches = found.filter(item => !home.helpers.some(bot => item.id === botSession(bot.id) && bot.name.toLowerCase().includes(query.toLowerCase())))
+    results.hidden = !matches.length && !!rows.length
+    results.replaceChildren(...(matches.length
+      ? [h('div.label', {}, h('h2', {}, 'Matching messages')), ...matches.map(chatRow)]
+      : [h('p.none', {}, 'Nothing found.')]))
   }
 
   function close() {
@@ -61,28 +95,17 @@ export function createMenu(main) {
     el.inert = false
     el.classList.add('open')
     main.inert = true
-    her.focus()
+    const selected = bots.querySelector('a[aria-current="page"]')
+    if (selected) selected.focus()
+    else primary.focus()
   }
-  /** On a phone the closed menu is out of reach for the keyboard and for screen readers. */
   const settle = () => { el.inert = !isWide.matches && !el.classList.contains('open') }
   isWide.addEventListener('change', () => { close(); settle() })
   settle()
-  el.addEventListener('keydown', (/** @type {KeyboardEvent} */ event) => { if (event.key === 'Escape') close() })
+  el.addEventListener('keydown', (/** @type {KeyboardEvent} */ event) => {
+    if (event.key === 'Escape' && !search.value) { event.preventDefault(); close() }
+  })
   onHome(show)
   void show()
-
-  return {
-    el, open, close,
-    /** @param {string} path */
-    mark(path) {
-      opener = undefined
-      close()
-      const place = path === '/nyx' || path === '/activity' || path === '/plans' ? '/' : path === '/library' ? '/memory' : path
-      for (const link of links) {
-        if (link.pathname === place && !(place === '/' && location.search !== '')) link.setAttribute('aria-current', 'page')
-        else link.removeAttribute('aria-current')
-      }
-      void show()
-    },
-  }
+  return { el, open, close, mark(/** @type {string} */ _path) { opener = undefined; search.value = ''; close(); void show() } }
 }

@@ -134,6 +134,7 @@ describe('the owner\'s logins for websites', () => {
       standin = await startBrowserStandin(join(folder, 'door'), {
         'https://shop.example/login': { fields }, 'http://shop.example/login': { fields }, 'https://login.shop.example/': { fields }, 'https://shop.example.evil.example/': { fields },
         'https://shop.example/other-form': { fields: { ...fields, safe: false } }, 'https://shop.example/changed': { fields: { ...fields, ready: false } },
+        'https://shop.example/wait': { text: 'Please wait…' },
         'https://shop.example/receipt': { text: 'Receipt: coco and quiet moon' },
         'https://shop.example/code': { fields: { codes: 1 } }, 'https://shop.example/boxes': { fields: { codes: 6 } }, 'https://shop.example/new': { fields: { hasUser: true, passwords: 2 } }, 'https://shop.example/': {}, 'https://shop.example/moves': { fields, movedTo: 'https://evil.example/' },
       })
@@ -166,6 +167,31 @@ describe('the owner\'s logins for websites', () => {
       expect(view.picture).toBeUndefined()
       expect(standin.told.join(' ')).not.toContain('Page.captureScreenshot')
     })
+
+    it('masks a dialog that interrupts a passive wait and keeps saved secrets out of tab titles', async () => {
+      book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon' })
+      const waiting = browser.follow(await browser.open('one', 'shop.example/wait'))
+      standin.tell('Page.javascriptDialogOpening', { type: 'confirm', message: 'Keep quiet moon?' })
+      expect((await waiting).text).toContain('Keep •••?')
+      await expect(browser.scroll('one', 1)).rejects.toThrow('Keep •••?')
+      const tab = (await browser.frame()).tab
+      standin.tell('Target.targetInfoChanged', { targetInfo: { targetId: tab, title: 'quiet moon', url: 'https://shop.example/wait' } })
+      await expect.poll(async () => (await browser.tab('one', 'list')).text).toContain('"•••"')
+    })
+
+    it('keeps masking the submitted password through a redirect even after removal from the vault', async () => {
+      const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon' })
+      await browser.open('one', 'shop.example/login')
+      standin.onPress(() => standin.move('https://shop.example/wait'))
+      const pending = await browser.signIn('one')
+      book.remove(id)
+      standin.move('https://shop.example/receipt')
+      const view = await browser.follow(pending)
+      expect(view.text).toContain('pressed Enter')
+      expect(view.text).toContain('Receipt: coco and •••')
+      expect(view.text).not.toContain('quiet moon')
+      expect(standin.hand.filter(item => item.key === 'Enter' && item.type === 'keyUp')).toHaveLength(1)
+    }, 10_000)
 
     it('fills them in at their own site, and she reads nothing of it', async () => {
       const { id } = book.save({ site: 'shop.example', user: 'sam', password: 'quiet moon', code: CODE })

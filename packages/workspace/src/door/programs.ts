@@ -21,7 +21,7 @@ function usersIn(list: string): { readonly name: string, readonly user: number }
   return (existsSync(list) ? readFileSync(list, 'utf8').split('\n').filter(Boolean) : []).map((line) => {
     const [, name = '', user] = /^([a-z0-9_]{1,32}|-) (\d{5})$/.exec(line) ?? []
     // Starting to count again would give one plugin the files of another.
-    if (!isPluginUser(Number(user)) || seen.has(Number(user)) || (name !== '-' && names.has(name))) throw new Error('The list of the plugins\' users in her workspace is damaged, so no program of a plugin starts there.')
+    if (!isPluginUser(Number(user)) || seen.has(Number(user)) || (name !== '-' && names.has(name))) throw new Error('The list of the plugins\' users in the workspace is damaged, so no program of a plugin starts there.')
     seen.add(Number(user))
     names.add(name)
     return { name, user: Number(user) }
@@ -41,7 +41,7 @@ export function userOf(list: string, name: string): number {
   const known = users.find(one => one.name === name)
   if (known !== undefined) return known.user
   const user = users.reduce((highest, one) => Math.max(highest, one.user), FIRST_USER - 1) + 1
-  if (!isPluginUser(user)) throw new Error('There were too many plugins in her workspace.')
+  if (!isPluginUser(user)) throw new Error('There were too many plugins in the workspace.')
   keepUsers(list, [...users, { name, user }])
   return user
 }

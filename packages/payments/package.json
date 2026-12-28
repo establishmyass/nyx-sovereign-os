@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/payments",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "The desk through which money leaves: an offer, the owner's yes to exactly that, and one attempt.",
   "type": "module",
   "license": "MIT",

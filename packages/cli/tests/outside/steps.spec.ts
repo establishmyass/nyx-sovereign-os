@@ -16,7 +16,7 @@ describe('steps and questions, from outside', () => {
   const talk = (text: string): Promise<string> => nyx.talk(text, { sessionId: chat })
   const inOrder = (...replies: Reply[]): void => { let next = 0; nyx.answer = () => replies[next++] }
 
-  it('writes and reads files in her workspace without a question', async () => {
+  it('writes and reads files in the workspace without a question', async () => {
     inOrder(use('fs_write', { path: 'notes/plan.md', content: 'Buy paint.' }), use('fs_read', { path: 'notes/plan.md' }), { content: 'It says: buy paint.' })
     expect(await talk('Write it down')).toBe('It says: buy paint.')
     expect(nyx.file('notes/plan.md')).toBe('Buy paint.')

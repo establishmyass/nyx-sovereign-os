@@ -45,7 +45,7 @@ describe('her files and the settings of this computer', () => {
         expect(searchRes.hits).toHaveLength(0)
         const searchOld = await jobs.run('fs_search', { query: 'fedcba9876543210' }) as { hits: unknown[] }
         expect(searchOld.hits).toHaveLength(0)
-        // Where Nyx keeps her memory and keys, no tool gets, also not through a link.
+        // Where Nyx stores memory and keys, no tool gets, also not through a link.
         for (const path of [secretFile, 'escape-link', outside, 'dangling-escape']) await expect(jobs.run('fs_read', { path }), path).rejects.toThrow('No tool opens that')
         await expect(jobs.run('fs_write', { path: 'dangling-escape', content: 'x' })).rejects.toThrow('No tool opens that')
         await expect(jobs.run('git_ops', { op: 'status', cwd: outside })).rejects.toThrow('No tool opens that')
@@ -54,7 +54,7 @@ describe('her files and the settings of this computer', () => {
         await jobs.close()
       }
 
-      // Her workspace may lie in the very folder that is hidden.
+      // The workspace may lie in the very folder that is hidden.
       expect(assertSafeFilePath(join(ws, 'a.txt'), ws, { hidden: [base] })).toContain('a.txt')
       expect(() => assertSafeFilePath(secretFile, ws, { hidden: [base] })).toThrow('No tool opens that')
 

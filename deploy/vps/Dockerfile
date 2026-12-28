@@ -1,11 +1,11 @@
-# The images for your own server.
+# Base images pinned by digest. Node 24 trixie-slim and Go 1.26.12 alpine.
 # `runtime` is Nyx herself. She runs as a user without rights (10001).
 # `workspace` is where she runs programs and keeps files. It holds nothing of hers, and her programs run as another user (10003). Each plugin's program has a user of its own there.
 # `browser` is her Chromium, as a third user (10002).
 # `desktop` is a screen of her own with a few programs, off until the owner turns it on ("nyx desktop on"). It runs as the user of her workspace, because it shows the same files, and it has no network.
 # `egress` is the router that the first three go through when the owner turned it on ("nyx egress on"), as a user of its own (10004).
 
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS builder
+FROM docker.io/library/node@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS builder
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
@@ -21,7 +21,7 @@ COPY . .
 
 RUN pnpm install --frozen-lockfile --ignore-scripts && pnpm run build && node scripts/stage-runtime.mjs /runtime
 
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS workspace
+FROM docker.io/library/node@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS workspace
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -67,7 +67,7 @@ COPY --from=builder /runtime/packages/workspace /app/packages/workspace
 WORKDIR /workspace
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]
 
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS browser
+FROM docker.io/library/node@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS browser
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -95,7 +95,7 @@ COPY --from=builder /runtime/packages/browser /app/packages/browser
 
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]
 
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS desktop
+FROM docker.io/library/node@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS desktop
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       adwaita-icon-theme \
@@ -129,7 +129,7 @@ RUN chmod -R u=rwX,go=rX /app/apps /app/deploy \
 
 CMD ["/app/deploy/vps/desktop/entrypoint.sh"]
 
-FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS egress-builder
+FROM docker.io/library/golang@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS egress-builder
 
 WORKDIR /src
 COPY sidecars/egress/ ./
@@ -143,7 +143,7 @@ COPY --chmod=0644 LICENSE NOTICE /
 
 ENTRYPOINT ["/nyx-egress"]
 
-FROM node:24-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS runtime
+FROM docker.io/library/node@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \

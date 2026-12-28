@@ -4,8 +4,9 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
-import android.provider.DocumentsContract;
+import android.os.Process;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
@@ -65,7 +66,11 @@ final class Files {
     // ── For her ──────────────────────────────────────────────────────────────
 
     boolean pick(ValueCallback<Uri[]> done, WebChromeClient.FileChooserParams wanted) {
-        if (onFiles != null) onFiles.onReceiveValue(null);
+        if (onFiles != null) {
+            // A second request cannot receive the first picker's result.
+            done.onReceiveValue(null);
+            return true;
+        }
         onFiles = done;
         Set<String> types = new LinkedHashSet<>();
         for (String each : wanted.getAcceptTypes()) {
@@ -75,17 +80,27 @@ final class Files {
                 if (name != null && name.contains("/")) types.add(name);
             }
         }
-        Intent pick = new Intent(Intent.ACTION_GET_CONTENT)
+        // DocumentsUI gives access to the chosen files only. Keep the camera on a separate, explicit path.
+        boolean pictures = !types.isEmpty() && types.stream().allMatch(type -> type.startsWith("image/"));
+        Intent pick = new Intent(pictures ? Intent.ACTION_GET_CONTENT : Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(types.size() == 1 ? types.iterator().next() : "*/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, wanted.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
         if (types.size() > 1) pick.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
-        Intent choose = Intent.createChooser(pick, activity.getString(R.string.choose_file));
-        Intent camera = types.stream().anyMatch(type -> type.startsWith("image/")) ? camera() : null;
+        Intent choose = pictures ? Intent.createChooser(pick, activity.getString(R.string.choose_file)) : pick;
+        Intent camera = pictures ? camera() : null;
         if (camera != null) choose.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] {camera});
         try {
             activity.startActivityForResult(choose, MainActivity.PICK_FILES);
         } catch (ActivityNotFoundException problem) {
+            if (!pictures) {
+                try {
+                    activity.startActivityForResult(pick.setAction(Intent.ACTION_GET_CONTENT), MainActivity.PICK_FILES);
+                    return true;
+                } catch (ActivityNotFoundException ignored) {
+                    // No document provider on this device.
+                }
+            }
             onPicked(Activity.RESULT_CANCELED, null);
             say(R.string.no_app);
         }
@@ -123,7 +138,7 @@ final class Files {
             picked.add(data.getData());
         }
         // Another app could name a file inside this one. Only files that come through Android's own door count.
-        picked.removeIf(file -> !isForeign(file));
+        picked.removeIf(file -> !granted(activity, file, Intent.FLAG_GRANT_READ_URI_PERMISSION));
         if (photo != null) {
             Uri taken = photo;
             photo = null;
@@ -138,8 +153,15 @@ final class Files {
         if (done != null) done.onReceiveValue(picked.isEmpty() ? null : picked.toArray(new Uri[0]));
     }
 
-    static boolean isForeign(Uri file) {
-        return file != null && "content".equals(file.getScheme()) && file.getAuthority() != null && !file.getAuthority().contains(BuildConfig.APPLICATION_ID);
+    static boolean granted(Activity activity, Uri file, int mode) {
+        if (file == null || !"content".equals(file.getScheme())) return false;
+        String authority = file.getAuthority();
+        if (authority == null || authority.isBlank() || authority.contains(BuildConfig.APPLICATION_ID)) return false;
+        try {
+            return activity.checkUriPermission(file, Process.myPid(), Process.myUid(), mode) == PackageManager.PERMISSION_GRANTED;
+        } catch (RuntimeException problem) {
+            return false;
+        }
     }
 
     private boolean hasContent(Uri file) {
@@ -153,10 +175,15 @@ final class Files {
     // ── From her ─────────────────────────────────────────────────────────────
 
     void saveFromServer(String url, String disposition, String type) {
-        if (source != null) { say(R.string.not_saved); return; }
+        if (source != null || !Address.isOnServer(url, server)) { say(R.string.not_saved); return; }
         String path = url.substring(server.length());
+        String cookie = Server.signIn(server);
         source = () -> {
-            HttpURLConnection connection = Server.open(server, path, true);
+            // The document picker may stay open across a sign-out or server change.
+            if (!server.equals(new Prefs(activity).server()) || !java.util.Objects.equals(cookie, Server.signIn(server))) {
+                throw new IOException("Session changed");
+            }
+            HttpURLConnection connection = Server.open(server, path, cookie);
             try {
                 int status = connection.getResponseCode();
                 if (status != 200) throw new IOException("HTTP " + status);
@@ -187,8 +214,9 @@ final class Files {
 
     /** A name, and never a place. */
     static String clean(String name) {
-        String short_ = name.replaceAll("[\\p{Cntrl}/\\\\:*?\"<>|]+", " ").trim();
-        return short_.isEmpty() || short_.startsWith(".") ? "Nyx" + short_ : short_.substring(0, Math.min(120, short_.length()));
+        String safe = name.replaceAll("[\\p{Cc}\\p{Cf}/\\\\:*?\"<>|]+", " ").trim();
+        if (safe.isEmpty() || safe.startsWith(".")) safe = "Nyx" + safe;
+        return safe.substring(0, safe.offsetByCodePoints(0, Math.min(120, safe.codePointCount(0, safe.length()))));
     }
 
     private void discardParts() {
@@ -260,9 +288,10 @@ final class Files {
             return;
         }
         Uri place = data.getData();
-        if (from == null) {
-            // Android ended the app behind its own window, and the bytes are gone. An empty file would look like a saved one.
-            remove(place);
+        // A document provider may return an existing document. Never delete it on failed or stale results.
+        if (from == null || (data.getFlags() & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0
+                || !granted(activity, place, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) {
+            if (temp != null) temp.delete();
             say(R.string.not_saved);
             return;
         }
@@ -274,21 +303,12 @@ final class Files {
                 isSaved = true;
             } catch (IOException | RuntimeException problem) {
                 isSaved = false;
-                remove(place);
             } finally {
                 if (temp != null) temp.delete();
             }
             int text = isSaved ? R.string.saved : R.string.not_saved;
             activity.runOnUiThread(() -> say(text));
         }).start();
-    }
-
-    private void remove(Uri place) {
-        try {
-            DocumentsContract.deleteDocument(activity.getContentResolver(), place);
-        } catch (IOException | RuntimeException problem) {
-            // It stays where it is.
-        }
     }
 
     private void say(int text) {

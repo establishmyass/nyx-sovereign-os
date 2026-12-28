@@ -18,7 +18,7 @@ export default async function ({ page, api, answer }) {
     await page.sees('half as large')
     await page.sees('what-i-did.txt')
     if (!await page.run('(async () => { const image = document.querySelector(".made.file img"); await image.decode(); return image.naturalWidth > 0 })()')) throw new Error('The picture on the card doesn\'t show.')
-    if ((await page.text()).includes('What she remembered')) throw new Error('How she gets at the file stands there as something that she remembered.')
+    if ((await page.text()).includes('Related memories')) throw new Error('How she gets at the file stands there as something that she remembered.')
     await page.shot('65-files')
     const saved = await page.run('fetch(document.querySelector(".made.file .icon").href).then(answer => answer.headers.get("content-disposition"))')
     if (!saved.startsWith('attachment; filename="the food truck.png"')) throw new Error(`Saving gives ${saved}`)

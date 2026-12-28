@@ -23,8 +23,8 @@ async function run(args: readonly string[], until?: string, isWhole = true): Pro
 
 it('says after the setup how to start her here, where nobody has the command nyx', async () => {
   const { said, other } = await run(['setup', 'domain', 'nyx.example.com'])
-  expect(said).toContain(`Start her with: node ${relative(process.cwd(), BIN)} up --home ${other}\n`)
-  expect((await run(['setup', 'domain', 'nyx.example.com', '--no-hint'])).said).not.toContain('Start her')
+  expect(said).toContain(`Start Nyx with: node ${relative(process.cwd(), BIN)} up --home ${other}\n`)
+  expect((await run(['setup', 'domain', 'nyx.example.com', '--no-hint'])).said).not.toContain('Start Nyx')
 })
 
 describe('a second Nyx on the same computer', { timeout: 20_000 }, () => {
@@ -36,7 +36,7 @@ describe('a second Nyx on the same computer', { timeout: 20_000 }, () => {
 
   it('keeps the history of her memory also when --home names a folder from where the owner stands', async () => {
     const { said, other } = await run(['memory', 'status'], undefined, false)
-    expect(said).toContain(`Her memory is in ${join(other, 'memory')}: `)
+    expect(said).toContain(`Memory is in ${join(other, 'memory')}: `)
     expect(existsSync(join(other, 'memory', '.git')), said).toBe(true)
   })
 })

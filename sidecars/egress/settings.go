@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -35,9 +36,10 @@ type Rule struct {
 
 // Settings are all that the router keeps. The file is the only place where the sign-in of a proxy stands.
 type Settings struct {
-	Version int     `json:"version"`
-	Proxies []Proxy `json:"proxies"`
-	Rules   []Rule  `json:"rules"`
+	Version  int       `json:"version"`
+	Proxies  []Proxy   `json:"proxies"`
+	Rules    []Rule    `json:"rules"`
+	Bindings []binding `json:"bindings,omitempty"`
 }
 
 const (
@@ -100,7 +102,7 @@ func (s *Settings) check(doors []string) error {
 			}
 		}
 	}
-	return nil
+	return s.checkBindings(doors)
 }
 
 func loadSettings(path string, doors []string) (*Settings, error) {
@@ -122,7 +124,7 @@ func readSettings(data []byte, doors []string) (*Settings, error) {
 		// The decoder's own words may repeat a piece of the file, and passwords stand in it.
 		return nil, errors.New("the settings can't be read")
 	}
-	if reader.More() {
+	if reader.Decode(new(any)) != io.EOF {
 		return nil, errors.New("something stands behind the settings")
 	}
 	return &settings, settings.check(doors)
@@ -134,6 +136,10 @@ func (s *Settings) save(path string) error {
 	if err != nil {
 		return err
 	}
+	return savePrivate(path, data)
+}
+
+func savePrivate(path string, data []byte) error {
 	file, err := os.CreateTemp(filepath.Dir(path), ".new-*")
 	if err != nil {
 		return err

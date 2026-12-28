@@ -11,14 +11,13 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Consumer;
 
-/** The phone's own voice, for reading aloud and for calls. It starts when it is needed for the first time. */
+/** An explicitly selected offline backup for the speech service. */
 final class Voice {
     private final Context context;
     private final Consumer<JSONObject> tell;
-    /** Says when she begins and when she stops. */
+    /** Indicates when playback begins and ends. */
     Consumer<Boolean> onSpeaking = speaking -> { };
     private TextToSpeech speech;
     private boolean isReady;
@@ -47,6 +46,28 @@ final class Voice {
         });
     }
 
+    private static boolean offline(android.speech.tts.Voice voice) {
+        return voice != null && !voice.isNetworkConnectionRequired()
+            && !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
+    }
+
+    /** An engine can lose a voice pack or change its default after the settings page closes. */
+    private boolean selectBackup(String wanted) {
+        try {
+            if (speech.getVoices() == null) return false;
+            for (android.speech.tts.Voice voice : speech.getVoices()) {
+                if (!offline(voice) || !wanted.equals(voice.getName())) continue;
+                if (speech.setVoice(voice) != TextToSpeech.SUCCESS) return false;
+                android.speech.tts.Voice selected = speech.getVoice();
+                return offline(selected) && wanted.equals(selected.getName());
+            }
+        } catch (RuntimeException problem) {
+            // A missing or failed engine must not fall through to a network voice.
+            return false;
+        }
+        return false;
+    }
+
     void list() {
         whenReady(() -> {
             JSONArray found = new JSONArray();
@@ -54,8 +75,7 @@ final class Voice {
                 android.speech.tts.Voice usual = isReady ? speech.getDefaultVoice() : null;
                 if (isReady && speech.getVoices() != null) {
                     for (android.speech.tts.Voice voice : speech.getVoices()) {
-                        // The others would send her words to somebody else's server, or aren't there yet.
-                        if (voice.isNetworkConnectionRequired() || voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)) continue;
+                        if (!offline(voice)) continue;
                         found.put(new JSONObject()
                             .put("id", voice.getName())
                             .put("name", voice.getLocale().getDisplayName() + " (" + voice.getName() + ")")
@@ -65,25 +85,23 @@ final class Voice {
                 }
                 tell.accept(new JSONObject().put("about", "voices").put("voices", found));
             } catch (JSONException | RuntimeException problem) {
-                // Without a list the page uses the usual voice.
+                // Without a list, the app cannot select a backup.
             }
         });
     }
 
     void speak(JSONObject message) {
         int id = message.optInt("id");
+        String wanted = message.optString("voice");
+        if (wanted.isEmpty()) {
+            say(String.valueOf(id), "error");
+            return;
+        }
         inLine += 1;
         whenReady(() -> {
-            if (!isReady) {
+            if (!isReady || !selectBackup(wanted)) {
                 over(String.valueOf(id), "error");
                 return;
-            }
-            String wanted = message.optString("voice");
-            speech.setLanguage(Locale.forLanguageTag(message.optString("lang", "en")));
-            try {
-                for (android.speech.tts.Voice voice : speech.getVoices()) if (voice.getName().equals(wanted)) speech.setVoice(voice);
-            } catch (RuntimeException problem) {
-                // Some engines have no list.
             }
             speech.setSpeechRate((float) Math.max(0.3, Math.min(3, message.optDouble("rate", 1))));
             speech.setPitch((float) Math.max(0.5, Math.min(2, message.optDouble("pitch", 1))));

@@ -100,7 +100,7 @@ export function explainLlmProblem(error: unknown): LlmProblem | undefined {
     case 'silent': return { kind, words: `${who} didn't answer in time. Try again, and if it stays like this, choose another model in Settings, under AI model.` }
     case 'unreachable': return { kind, words: closedWay(error.message) ?? `Your server can't reach ${who} right now. Try again in a few minutes.` }
     case 'cut-off': return { kind, words: `The connection to ${who} broke off in the middle of the answer. Try again.` }
-    case 'moved': return { kind, words: `The address of ${who} sent her on to ${detail.replace(/^moved to /, '')}. She didn't go there, because your key would have gone along. If you trust it, save it as the new address.` }
+    case 'moved': return { kind, words: `The address of ${who} redirected to ${detail.replace(/^moved to /, '')}. Nyx stopped, because your key would have gone along. If you trust it, save it as the new address.` }
     default: return { kind, words: `${who} couldn't answer. It says: ${detail || `error ${error.status}`}` }
   }
 }

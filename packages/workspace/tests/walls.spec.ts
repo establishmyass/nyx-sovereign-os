@@ -37,9 +37,9 @@ describe('which folder her programs may have', () => {
     expect(asWorkspace(join(folder, 'work'))).toBeUndefined()
     // On a server without a container it lies beside her memory.
     expect(asWorkspace(join(home, 'workspace'))).toBeUndefined()
-    for (const path of [homedir(), '/', join(homedir(), '..')]) expect(asWorkspace(path), path).toContain('whole home folder')
+    for (const path of [homedir(), '/', join(homedir(), '..')]) expect(asWorkspace(path), path).toContain('inside your home folder to keep personal files private')
     for (const path of [home, join(folder, 'data')]) expect(asWorkspace(path), path).toContain('memory and keys')
-    expect(asWorkspace(join(import.meta.dirname, '../../..'))).toContain('program of Nyx')
+    expect(asWorkspace(join(import.meta.dirname, '../../..'))).toContain('Nyx program')
     expect(asWorkspace(join(folder, 'nothing'))).toContain('no such folder')
   })
 
@@ -210,7 +210,7 @@ describe.skipIf(!canBuild && process.env.NYX_NEEDS_WALLS === undefined)('the wal
     renameSync(work, `${work}-away`)
     await workspace?.look()
     expect(workspace?.isSeparate()).toBe(false)
-    expect(workspace?.describe().problem).toContain('Her folder isn\'t where it was')
+    expect(workspace?.describe().problem).toContain('The workspace folder isn\'t where it was')
     // Another one in its place isn't the one behind the walls.
     mkdirSync(work)
     await workspace?.look()

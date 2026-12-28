@@ -4,9 +4,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import type { ActionDraftRecord, ActionDraftStatus, StageDraftInput } from './drafts.ts'
 import { ForgeValidationError } from './checks.ts'
 import type { McpServerConfig, McpServerRecord, McpToolDescriptor, McpTransportKind } from './mcp.ts'
@@ -31,10 +30,7 @@ export class ForgeStore {
   private readonly db: DatabaseSync
 
   constructor(dbPath: string) {
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true })
-    }
-    this.db = new DatabaseSync(dbPath)
+    this.db = openPrivateDatabase(dbPath)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS mcp_servers (
         name TEXT PRIMARY KEY,
@@ -216,7 +212,7 @@ export class ForgeStore {
   /** After a stop in the middle of one, nobody can tell how far it came. An event can't be added twice, but a mail could be sent twice. */
   freeStuckDrafts(): void {
     const stuck = "status = 'approved' AND COALESCE(result_output, '') = ''"
-    this.db.prepare(`UPDATE action_drafts SET status = 'pending', result_output = 'Nyx stopped while she did this.' WHERE ${stuck} AND kind LIKE 'calendar:%'`).run()
+    this.db.prepare(`UPDATE action_drafts SET status = 'pending', result_output = 'Nyx stopped during this operation.' WHERE ${stuck} AND kind LIKE 'calendar:%'`).run()
     this.db.prepare(`UPDATE action_drafts SET status = 'failed', result_output = 'Nyx stopped while this went out. It may or may not have worked, so look there first.' WHERE ${stuck}`).run()
   }
 

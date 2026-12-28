@@ -11,7 +11,7 @@ export function abilitiesPage(isClosed) {
   const show = (all) => {
     const line = (/** @type {any} */ item) => switchRow({ title: item.name, sub: item.about, on: item.isOn, change: isOn => call('/api/abilities', { id: item.id, isOn }) })
     body.replaceChildren(
-      group('What she can do', all.filter(item => !item.isFixed && !item.startsOff).map(line), { note: 'Switch off what you never want her to do. She then no longer sees it.' }),
+      group('Capabilities', all.filter(item => !item.isFixed && !item.startsOff).map(line), { note: 'Disabled capabilities are hidden from the model.' }),
       group('Only when you want it', all.filter(item => item.startsOff).map(line), { note: 'Most people need none of these. They switch themselves on when you connect something for them.' }),
       group('Always there', all.filter(item => item.isFixed).map(item => row({ title: item.name, sub: item.about }))),
     )

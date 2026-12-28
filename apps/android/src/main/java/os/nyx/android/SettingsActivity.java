@@ -105,26 +105,33 @@ public final class SettingsActivity extends Activity {
             .setMessage(R.string.server_change_about)
             .setNegativeButton(R.string.cancel, null)
             .setPositiveButton(R.string.leave, (dialog, button) -> {
-                forgetServer(this);
-                startActivity(new Intent(this, ConnectActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                forgetServer(this, () -> {
+                    if (!isDestroyed() && !isFinishing()) {
+                        startActivity(new Intent(this, ConnectActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
+                    }
+                });
             })
             .show();
     }
 
     /** Sign out at the server, and delete what the app kept of it on this phone. */
-    static void forgetServer(Context context) {
+    static void forgetServer(Context context, Runnable afterClear) {
         Prefs prefs = new Prefs(context);
         String server = prefs.server();
         String cookies = server.isEmpty() ? null : Server.signIn(server);
         prefs.clear();
         AlertService.sync(context);
         Alerts.clear(context);
-        CookieManager.getInstance().removeAllCookies(null);
-        CookieManager.getInstance().flush();
         WebStorage.getInstance().deleteAllData();
+        android.webkit.WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword();
         WebView web = new WebView(context);
         web.clearCache(true);
         web.destroy();
+        // Cookies span ports. Never load the next server before asynchronous deletion has completed.
+        CookieManager.getInstance().removeAllCookies(ignored -> {
+            CookieManager.getInstance().flush();
+            afterClear.run();
+        });
         if (cookies == null) return;
         new Thread(() -> {
             try {

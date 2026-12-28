@@ -76,19 +76,24 @@ export class LoginBook {
   private readonly vault: () => CredentialsVault
   private readonly settings: () => SettingsStore
 
-  constructor(vault: () => CredentialsVault, settings: () => SettingsStore) {
+  private readonly suffix: string
+
+  constructor(vault: () => CredentialsVault, settings: () => SettingsStore, profile = '') {
+    if (profile !== '' && !/^[a-f0-9]{64}$/.test(profile)) throw new LoginError('Invalid browser profile.')
+    this.suffix = profile === '' ? '' : '_' + profile
     this.vault = vault
     this.settings = settings
   }
 
   list(): SavedLogin[] {
-    const saved = this.settings().get(SETTING)
+    const saved = this.settings().get(SETTING + this.suffix)
     return Array.isArray(saved) ? saved as SavedLogin[] : []
   }
 
   /** Save a new one, or change one by its id. An empty password keeps the old one. */
   save(input: { readonly id?: string, readonly site: string, readonly user: string, readonly password: string, readonly code?: string, readonly isHers?: boolean }): SavedLogin {
     const old = this.list().find(login => login.id === input.id)
+    if (input.id !== undefined && !old) throw new LoginError('That login is not available in this browser profile.')
     // Settings sends the short label back when only the username or password changes.
     const url = checkedAddress(old?.site === input.site && old.origin ? old.origin : input.site)
     const site = url.protocol === 'https:' ? bare(url.hostname) + (url.port ? `:${url.port}` : '') : url.origin
@@ -100,29 +105,30 @@ export class LoginBook {
     if (moved && input.password === '') throw new LoginError('For another site, type the password again.')
     const id = old?.id ?? randomBytes(5).toString('hex')
     const code = input.code === undefined ? undefined : codeKey(input.code)
-    if (input.password !== '') this.vault().setSecret(passwordName(id), input.password)
-    if (code !== undefined && code !== '') this.vault().setSecret(codeName(id), code)
-    else if (code === '' || moved) this.vault().deleteSecret(codeName(id))
+    if (input.password !== '') this.vault().setSecret(passwordName(id + this.suffix), input.password)
+    if (code !== undefined && code !== '') this.vault().setSecret(codeName(id + this.suffix), code)
+    else if (code === '' || moved) this.vault().deleteSecret(codeName(id + this.suffix))
     const login: SavedLogin = {
-      id, site, user, savedAt: Date.now(), hasCode: this.vault().has(codeName(id)),
+      id, site, user, savedAt: Date.now(), hasCode: this.vault().has(codeName(id + this.suffix)),
       ...(site === loginSite(url) ? {} : { origin: url.origin }),
       ...(!moved && old?.alsoAt !== undefined ? { alsoAt: old.alsoAt } : {}),
       ...(input.isHers === true || old?.isHers === true ? { isHers: true } : {}),
     }
-    this.settings().set(SETTING, [...this.list().filter(item => item.id !== id), login])
+    this.settings().set(SETTING + this.suffix, [...this.list().filter(item => item.id !== id), login])
     return login
   }
 
   remove(id: string): void {
-    this.settings().set(SETTING, this.list().filter(login => login.id !== id))
-    this.vault().deleteSecret(passwordName(id))
-    this.vault().deleteSecret(codeName(id))
+    if (!this.list().some(login => login.id === id)) return
+    this.settings().set(SETTING + this.suffix, this.list().filter(login => login.id !== id))
+    this.vault().deleteSecret(passwordName(id + this.suffix))
+    this.vault().deleteSecret(codeName(id + this.suffix))
   }
 
   /** The owner allowed this login on one more page. */
   allowAt(id: string, host: string): void {
     const site = loginSite(checkedAddress(host))
-    this.settings().set(SETTING, this.list().map(login => login.id === id ? { ...login, alsoAt: [...new Set([...login.alsoAt ?? [], site])] } : login))
+    this.settings().set(SETTING + this.suffix, this.list().map(login => login.id === id ? { ...login, alsoAt: [...new Set([...login.alsoAt ?? [], site])] } : login))
   }
 
   isFor(login: SavedLogin, address: string): boolean {
@@ -137,7 +143,7 @@ export class LoginBook {
     if (isLookup(host, path)) return
     const site = domainOf(host)
     const known = this.used()
-    if (site !== '' && !known.includes(site)) this.settings().set(USED, [...known, site].slice(-500))
+    if (site !== '' && !known.includes(site)) this.settings().set(USED + this.suffix, [...known, site].slice(-500))
   }
   /** They used it, or saved a login for it: whoever signs in at accounts.example.com is signed in at mail.example.com too. */
   isUsedByOwner(host: string, path = '/'): boolean {
@@ -146,16 +152,16 @@ export class LoginBook {
     return !isLookup(host, path) && site !== '' && (this.used().includes(site) || this.list().some(login => login.isHers !== true && [login.site, ...login.alsoAt ?? []].some(sameSite)))
   }
   private used(): string[] {
-    const saved = this.settings().get(USED)
+    const saved = this.settings().get(USED + this.suffix)
     return Array.isArray(saved) ? saved as string[] : []
   }
 
   /** Whether this is one of the saved passwords, wherever it turned up. */
-  isPassword(words: string): boolean { return words !== '' && this.list().some(login => this.vault().resolve(passwordName(login.id)) === words) }
+  isPassword(words: string): boolean { return words !== '' && this.list().some(login => this.vault().resolve(passwordName(login.id + this.suffix)) === words) }
 
   /** Only the server compares saved passwords. Never hand the page a list of secrets. */
   maskPasswords(text: string, extra: readonly string[] = []): string {
-    const saved = this.list().map(login => this.vault().resolve(passwordName(login.id)) ?? '')
+    const saved = this.list().map(login => this.vault().resolve(passwordName(login.id + this.suffix)) ?? '')
     for (const value of [...saved, ...extra].sort((a, b) => b.length - a.length)) {
       if (value && text.includes(value)) text = text.replaceAll(value, '•••')
     }
@@ -163,8 +169,9 @@ export class LoginBook {
   }
 
   secrets(id: string): LoginSecrets {
-    const code = this.vault().resolve(codeName(id))
-    return { password: this.vault().resolve(passwordName(id)) ?? '', code: code === undefined || code === '' ? undefined : totpCode(code, totpStep()) }
+    if (!this.list().some(login => login.id === id)) return { password: '', code: undefined }
+    const code = this.vault().resolve(codeName(id + this.suffix))
+    return { password: this.vault().resolve(passwordName(id + this.suffix)) ?? '', code: code === undefined || code === '' ? undefined : totpCode(code, totpStep()) }
   }
 }
 

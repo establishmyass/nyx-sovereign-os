@@ -4,7 +4,8 @@
  * @module @nyx-os/router/live-models
  */
 
-import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import { splitRoute, type LiveModel } from '@nyx-os/llm'
 
 export interface LiveList {
@@ -18,7 +19,7 @@ export class LiveModels {
   private readonly lists = new Map<string, LiveList>()
 
   constructor(path: string) {
-    this.db = new DatabaseSync(path)
+    this.db = openPrivateDatabase(path)
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA busy_timeout = 3000;

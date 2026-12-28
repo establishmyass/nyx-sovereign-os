@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/browser",
-  "version": "4.1.0",
+  "version": "4.2.0",
   "description": "Nyx's own browser: a real Chromium that she sees and uses with mouse and keyboard, with the owner's website logins.",
   "type": "module",
   "license": "MIT",

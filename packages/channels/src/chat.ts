@@ -122,7 +122,7 @@ export async function fetchFile(address: string, hosts: readonly string[], { fet
     }
     return readFileFrom(response)
   }
-  throw new Error('She may not open files there.')
+  throw new Error('Nyx cannot open files there.')
 }
 
 /** Only Telegram and Discord make a link out of words with an address behind them. Elsewhere the pages stand below the answer, each once. */

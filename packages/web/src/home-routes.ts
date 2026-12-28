@@ -17,8 +17,9 @@ import { OWNER } from './version-routes.ts'
 const MAX_DOCUMENT_BYTES = 8_650_752
 const MAX_LINES = 300
 
-/** Conversations that belong to her own jobs don't stand among the chats. */
-const isChat = (session: SessionRecord): boolean => session.audience === 'private' && !/^(?:mission|goal|event|a2a|tm|grp|job):|:sub:/.test(session.id)
+const PAGE = 80
+const helperOf = (id: string): string => /^app-with-(.+)--[^-]+$/.exec(id)?.[1] ?? ''
+const botSession = (id: string): string => id ? `app-with-${id}--main` : 'app-main'
 const isHidden = (content: string): boolean => content.trim() === '' || content.trim() === 'NOTHING_TO_TELL' || content.startsWith('[Scheduled Task')
 
 /** Read a document into her memory, in pieces that she can find again. */
@@ -54,7 +55,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
   })
 
   /** The last words of a chat, for the line under its name. */
-  const showChat = (session: SessionRecord, open: readonly RunRecord[]): object => {
+  const showChat = (session: Pick<SessionRecord, 'id' | 'title' | 'updatedAt'>, open: readonly RunRecord[]) => {
     const last = agent().listMessages(session.id, 12).filter(message => (message.role === 'user' || message.role === 'assistant') && !isHidden(message.content)).at(-1)
     return {
       id: session.id,
@@ -64,7 +65,7 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       isMine: last?.role === 'user',
       isBusy: open.some(run => run.sessionId === session.id),
       isWaiting: open.some(run => run.sessionId === session.id && run.status === 'waiting'),
-      helper: /^app-with-(.+)--[^-]+$/.exec(session.id)?.[1] ?? '',
+      helper: helperOf(session.id),
     }
   }
 
@@ -74,9 +75,19 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       handler: async (_req, res) => {
         await sendJson(res, () => {
           const open = agent().listRuns({ open: true })
+          const helpers = agent().listTeammates()
+          const recent = [...agent().ownerChats({ limit: PAGE + 1 })]
+          const visible = recent.slice(0, PAGE)
+          // Resolve inactive bots by primary key. Never scan old messages on a home refresh.
+          if (recent.length > PAGE) {
+            const shown = new Set(visible.map(item => item.id))
+            const ids = ['app-main', ...helpers.map(({ id }) => botSession(id))].filter(id => !shown.has(id))
+            visible.push(...agent().ownerChats({ ids }))
+          }
           return {
-            chats: agent().listSessions(200).filter(isChat).slice(0, 80).map(session => showChat(session, open)),
-            helpers: agent().listTeammates().map(({ id, name, personaPrompt }) => ({ id, name, job: personaPrompt, look: lookOf(memory(), id) })),
+            chats: visible.map(session => showChat(session, open)),
+            ...(recent.length > PAGE ? { hasOlder: true } : {}),
+            helpers: helpers.map(({ id, name, personaPrompt }) => ({ id, name, job: personaPrompt, look: lookOf(memory(), id) })),
             now: currentWork(agent(), kernel.get<NyxGoalsService>('goals'), open),
             waiting: (kernel.get<NyxSentinelService>('sentinel')?.pendingApprovals().length ?? 0) + (kernel.get<NyxForgeService>('forge')?.listDrafts('pending').length ?? 0)
               + (kernel.get<NyxGoalsService>('goals')?.list().filter(goal => goal.status === 'asking').length ?? 0),
@@ -84,6 +95,35 @@ export function registerHomeRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
         })
       },
     }),
+    // History and search are explicit requests. Search terms stay out of URLs and the offline cache.
+    post('/api/home/history', body => {
+      const query = text(body.query).slice(0, 240)
+      const title = query.toLowerCase()
+      const scope = typeof body.bot === 'string' ? body.bot : undefined
+      const id = text(body.id)
+      const offset = typeof body.offset === 'number' && Number.isSafeInteger(body.offset) && body.offset > 0 ? body.offset : 0
+      const names = new Map(agent().listTeammates().map(bot => [bot.id, bot.name.toLowerCase()]))
+      const hits = new Map(query ? agent().searchSessions(query, 50).map(hit => [hit.sessionId, hit.snippet]) : [])
+      // Join hits to private headings before returning any text, including a direct lookup by ID.
+      const headings = []
+      let skipped = 0
+      for (const item of agent().ownerChats(id ? { ids: [id] } : {})) {
+        const bot = helperOf(item.id)
+        if (scope !== undefined && (names.has(bot) ? bot : '') !== scope) continue
+        if (scope !== undefined && item.id === botSession(bot) && (!bot || names.has(bot))) continue
+        if (query && !hits.has(item.id) && !item.title.toLowerCase().includes(title) && !names.get(bot)?.includes(title)) continue
+        if (skipped++ < offset) continue
+        headings.push(item)
+        if (headings.length > PAGE) break
+      }
+      const open = agent().listRuns({ open: true })
+      const chats = headings.slice(0, PAGE).map(item => {
+        const chat = showChat(item, open)
+        const snippet = hits.get(item.id)
+        return snippet && !isHidden(snippet) ? { ...chat, words: snippet.replace(/[«»]|<\/?b>/g, '').slice(0, 240), isMine: false } : chat
+      })
+      return { chats, more: headings.length > PAGE }
+    }, 4096),
     // The owner looked at every line and kept the ones that are true, so they count as the owner's own words.
     post('/api/memories/import', (body) => {
       const lines = Array.isArray(body.lines) ? [...new Set(body.lines.map(line => text(line)).filter(line => line !== ''))] : []

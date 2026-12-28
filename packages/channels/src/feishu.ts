@@ -136,7 +136,7 @@ export async function feishuToken({ api, appId, appSecret, fetchFn }: FeishuWay)
     body: JSON.stringify({ app_id: appId, app_secret: appSecret }), signal: AbortSignal.timeout(15_000),
   })
   const { tenant_access_token: token, msg = '' } = await res.json().catch(() => ({})) as { tenant_access_token?: string, msg?: string }
-  if (token === undefined || token === '') throw new ChatProblem(`Feishu didn't let her in: ${msg.slice(0, 160) || `HTTP ${res.status}`}`, { isFinal: res.status < 500 })
+  if (token === undefined || token === '') throw new ChatProblem(`Feishu sign-in failed: ${msg.slice(0, 160) || `HTTP ${res.status}`}`, { isFinal: res.status < 500 })
   return token
 }
 

@@ -82,17 +82,18 @@ describe('i18n', () => {
   })
 
   it('has the Chinese for every question of hers about walls, plugins and outside text', () => {
-    const [run, look] = ['She wants to run a command on the server.', 'She wants to look at or change something outside her workspace.']
-    const bare = 'Nothing here keeps it from your files or from her own keys, so read it first.'
-    for (const words of [`${run} ${bare}`, `${run} ${look}`, `${run} ${look} ${bare}`, 'The tools of "Notes" changed, and you haven\'t accepted the new ones. She would get them without that. You see what changed under Connections, Plugins.',
-      'She read outside content in this chat (web_fetch), and now wants to add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it.', 'Her folder isn\'t where it was. Put it back, and start Nyx again.']) {
+    const [run, look] = ['Nyx wants to run a command on the server.', 'Nyx wants to look at or change something outside the workspace.']
+    const bare = 'Nothing here keeps it from your files or from stored keys, so read it first.'
+    for (const words of [`${run} ${bare}`, `${run} ${look}`, `${run} ${look} ${bare}`, 'The tools of "Notes" changed, and you haven\'t accepted the new ones. This would grant access without approval. You see what changed under Connections, Plugins.',
+      'Nyx read outside content in this chat (web_fetch), and now wants to add something available in every chat. A page or a mail may have prompted it, so check that you want it.', 'The workspace folder isn\'t where it was. Put it back, and start Nyx again.']) {
       expect(t(words, 'zh').replace(/web_fetch|Notes|Nyx/g, ''), words).not.toMatch(/[A-Za-z]{3}/)
     }
   })
 
   it('says in Chinese what she wants to do on a computer, and leaves names and text as they are', () => {
     expect(t('Press "Send"\nIn: Notes, on Work laptop', 'zh')).toBe('点击 “Send”\n应用：Notes\n电脑：Work laptop')
-    expect(t('Press at 640,300 and type: Buy on time\nIn: Notes, on her server\'s desktop', 'zh')).toBe('点击 画面中的位置 640,300 并输入：Buy on time\n应用：Notes\n电脑：她服务器上的桌面')
+    expect(t('Press at 640,300 and type: Buy on time\nIn: Notes, on the server desktop', 'zh')).toBe('点击 画面中的位置 640,300 并输入：Buy on time\n应用：Notes\n电脑：服务器桌面')
+    expect(t('Nyx wants to use Notes on the server desktop.', 'zh')).toBe('Nyx 想在服务器桌面上使用 Notes。')
     expect(t('Drag "Bold" to at 5,6\nIn: Notes, on Mac', 'zh')).toBe('把 “Bold” 拖到 画面中的位置 5,6\n应用：Notes\n电脑：Mac')
     // A page in her browser keeps its own words.
     expect(t('Press "Sign on" on example.com', 'zh')).toBe('在 example.com 点击 "Sign on"')

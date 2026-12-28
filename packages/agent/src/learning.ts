@@ -68,7 +68,7 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
     needsYes: (args, about) => {
       const old = args.list === true || typeof args.id !== 'string' ? undefined : learned().get(args.id.trim())
       return old === undefined || !hasOutsideText(about?.sessionId ?? '') ? undefined
-        : `She read outside content in this chat, and now wants to ${args.takeBack === true ? 'drop' : 'change'} something that she learned from you: "${old.rule}"`
+        : `Nyx read outside content in this chat, and now wants to ${args.takeBack === true ? 'drop' : 'change'} a preference learned from you: "${old.rule}"`
     },
     execute: (args, { sessionId, helperId: helper }) => {
       const text = (name: string): string => typeof args[name] === 'string' ? (args[name] as string).trim() : ''
@@ -157,7 +157,7 @@ Answer only with JSON:
 - from: said, corrected, turned_down or praised
 - quote: the words that show it, copied letter by letter from one message under "New", or one line under "Turned down or changed"
 - fits: the kind of job it is for, in a few words, or "" when it counts for everything
-- offers: something that they asked for on three or more different days, and that Nyx could do by herself at a fixed time. One at most, as a question to them. quotes: the words of each time, copied letter by letter. Nothing that stands under "Plans".`
+- offers: something that they asked for on three or more different days, and that Nyx could automate at a fixed time. One at most, as a question to them. quotes: the words of each time, copied letter by letter. Nothing that stands under "Plans".`
 
 /**
  * The question about her work is one of its own. Her steps can hold words from a page or a mail, and so they must not

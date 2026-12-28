@@ -67,7 +67,7 @@ export interface AllowedFolder {
   readonly mayChange: boolean
 }
 
-/** Where programs in her workspace reach the app. */
+/** Where programs in the workspace reach the app. */
 export interface InsideAddress {
   readonly address: string
   close(): void

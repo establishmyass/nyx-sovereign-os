@@ -17,10 +17,10 @@ It needs Android 10 or newer, and a current "Android System WebView" from the Pl
 
 ## What it adds
 
-- **Alerts that need nobody else.** Your phone keeps a quiet line to your server and shows her questions on the lock screen, with Approve and Deny. Approve asks you to unlock the phone first.
-- **Voice:** dictation, calls and reading aloud, also with the phone's own voice and speech service. Hold the Nyx icon on your home screen and press **Talk** to call her at once.
+- **Private alerts.** Your phone connects directly to your server. Notifications show a generic reminder, even with older servers. Tap to review and answer in the signed-in app. Android 13 and later hide the app preview in recent tasks.
+- **Voice** supports dictation, calls and reading aloud. Hold the Nyx icon on your home screen and press **Talk** to start a call in the main bot’s conversation.
 - **Files:** photos, camera and documents into a message, and everything she makes saved where you want it.
-- **Share to Nyx** from other apps. Nothing is sent before you press send.
+- **Share to Nyx** from other apps to add files and text to a draft with the main bot. Nothing is sent before you press send.
 - **App settings:** hold the Nyx icon on your home screen. There you turn alerts on or off, send a test, or change the server.
 
 ## Alerts, and why there is a standing notice

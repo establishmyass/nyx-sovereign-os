@@ -158,7 +158,7 @@ describe('her memory, from the app and from her tools', () => {
     writeFileSync(place, readFileSync(place, 'utf8').replace('tea', 'coffee'))
     const nyx = async (...args: string[]): Promise<string> => (await promisify(execFile)(process.execPath, [join(import.meta.dirname, '..', 'dist', 'bin.js'), 'memory', ...args, '--home', home])).stdout
     expect(await nyx('rebuild')).toContain('Read 1 things from the files')
-    expect(await nyx()).toContain(`Her memory is in ${join(home, 'memory')}: 1 files.\nGit keeps its history there.`)
+    expect(await nyx()).toContain(`Memory is in ${join(home, 'memory')}: 1 files.\nGit keeps its history there.`)
     expect(os.memory.listRecent()).toMatchObject([{ content: 'Likes coffee' }])
     // What can't stand in a file is named there, but not said.
     const db = new DatabaseSync(join(home, 'state', 'memory.sqlite'))

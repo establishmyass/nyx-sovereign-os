@@ -154,6 +154,27 @@ function choose(options: readonly unknown[], isYes: boolean): Said {
 
 const ENDS: Readonly<Record<string, AgentEnd>> = { end_turn: 'done', cancelled: 'stopped', refusal: 'refused', max_tokens: 'ran-out', max_turn_requests: 'ran-out' }
 
+// ACP now prefers configOptions. Older agents still use modes and session/set_mode.
+const modeOption = (result: unknown): Said | undefined => list(isSaid(result) ? result.configOptions : undefined)
+  .filter(isSaid).find(option => option.type === 'select' && (option.category === 'mode' || option.id === 'mode'))
+
+async function setMode(line: Line, sessionId: string, session: unknown, mode: string): Promise<void> {
+  const option = modeOption(session)
+  if (option === undefined) {
+    const now = part(session, 'modes').currentModeId
+    if (now === undefined) throw new Error('It doesn\'t say in which mode it works.')
+    if (now !== mode) await line.ask('session/set_mode', { sessionId, modeId: mode }, TO_ANSWER_MS)
+    return
+  }
+  if (option.currentValue === mode) return
+  const configId = text(option.id)
+  const hasMode = (value: unknown): boolean => isSaid(value) && value.value === mode
+  const available = list(option.options).some(item => hasMode(item) || (isSaid(item) && list(item.options).some(hasMode)))
+  if (!configId || !available) throw new Error('The agent does not offer the required permission mode.')
+  const confirmed = modeOption(await line.ask('session/set_config_option', { sessionId, configId, value: mode }, TO_ANSWER_MS))
+  if (confirmed?.id !== configId || confirmed.currentValue !== mode) throw new Error('The agent did not confirm the required permission mode.')
+}
+
 export interface AcpOptions extends ProgramCall {
   /** How the key is handed over, for an agent that doesn't take it from its settings by itself. */
   readonly keyMethod?: string
@@ -219,10 +240,7 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
     const session = await line.ask('session/new', { cwd: folder, mcpServers: [], ...(more === undefined ? {} : { _meta: more }) }, TO_START_MS)
     sessionId = text(isSaid(session) ? session.sessionId : '')
     if (sessionId === '') throw new Error('It opened no session.')
-    const now = part(session, 'modes').currentModeId
-    // In another mode it may not ask before a step.
-    if (mode !== undefined && now === undefined) throw new Error('It doesn\'t say in which mode it works.')
-    if (mode !== undefined && now !== mode) await line.ask('session/set_mode', { sessionId, modeId: mode }, TO_ANSWER_MS)
+    if (mode !== undefined) await setMode(line, sessionId, session, mode)
   } catch (error) {
     line.close()
     throw error

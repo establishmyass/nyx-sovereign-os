@@ -12,7 +12,7 @@ import { NyxVoiceService } from '../src/index.ts'
 const tone = Buffer.from(Array.from({ length: 40_000 }, (_none, i) => i % 251))
 const wav = writeWav({ rate: 16_000, channels: 1, bytes: tone })
 
-describe('her ears and her voice', () => {
+describe('speech services', () => {
   let folder: string
   let kernel: NyxKernel
   let vault: CredentialsVault
@@ -130,7 +130,7 @@ describe('her ears and her voice', () => {
     await voice.speak('Hello')
     expect(asked.map(({ path, auth }) => [path, auth])).toEqual([
       ['/openai/v1/audio/transcriptions', 'Bearer openai-key'], ['/openai/v1/audio/speech', 'Bearer openai-key'],
-      ['/own/v1/audio/transcriptions', undefined], ['/own/v1/audio/speech', 'Bearer home-key'],
+      ['/own/v1/audio/transcriptions', undefined], ['/own/v1/audio/speech', undefined],
     ])
     expect(asked[0]?.body).toContain('filename="voice.ogg"')
     expect(toGemini).toEqual(['audio/ogg'])
@@ -197,6 +197,6 @@ describe('her ears and her voice', () => {
 
   it('takes an address only in a form that somebody knows', () => {
     for (const address of ['tcp://192.168.1.20:10300', 'tcp://piper:10200/', 'tcp://[::1]:10300', 'http://192.168.1.20:8080/v1', 'https://voice.example.com/v1']) expect(voice.knows(address), address).toBe(true)
-    for (const address of ['', 'tcp://192.168.1.20', 'tcp://user@host:1', 'tcp://host:99999', 'file:///etc/passwd', 'unix:///run/x.sock', 'http://']) expect(voice.knows(address), address).toBe(false)
+    for (const address of ['', 'tcp://192.168.1.20', 'tcp://user@host:1', 'tcp://host:99999', 'file:///etc/passwd', 'unix:///run/x.sock', 'http://', 'https://user:pass@example.com/v1', 'https://example.com/v1?key=secret', 'http://voice.example.org', 'http://169.254.169.254/v1', 'tcp://example.org:9000', 'https://voice.example.org/v1#fragment']) expect(voice.knows(address), address).toBe(false)
   })
 })

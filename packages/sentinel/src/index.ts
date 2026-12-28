@@ -131,7 +131,7 @@ export interface NyxSentinelOptions {
   readonly workspaceRoot?: string
   /** Where she keeps files and runs programs. */
   readonly workspace?: Workspace
-  /** Where Nyx keeps her memory, her keys and the owner's sign-in. */
+  /** Where Nyx keeps memory, keys and the owner's sign-in. */
   readonly homeDir?: string
   /** The hosts under which the app itself answers, with their ports. */
   readonly ownHosts?: () => readonly string[]
@@ -216,7 +216,7 @@ export class NyxSentinelService extends BaseNyxService {
         sessionId: req.ctx.sessionId,
         toolName: asName,
         reason,
-        detail: withHiddenNote(describeStep(kernelTool(this.kernelRef, req.toolName), req.shown, req.ctx.sessionId)),
+        detail: withHiddenNote(describeStep(kernelTool(this.kernelRef, req.toolName), req.shown, req.ctx)),
         runId,
         callId,
         argsHash,
@@ -269,8 +269,8 @@ export class NyxSentinelService extends BaseNyxService {
       id = step.id
       const mark = this.taintTracker.inspectSession(ctx.sessionId)
       const warning = mark === undefined ? '' : mark.suspicious
-        ? ` Something she read with ${mark.sourceTool} looks like an attempt to give her orders. Say yes only if you asked for this yourself.`
-        : ` She read outside content in this chat (${mark.sourceTool}), so check that you want this.`
+        ? ` Something Nyx read with ${mark.sourceTool} looks like an attempt to give Nyx orders. Say yes only if you asked for this yourself.`
+        : ` Nyx read outside content in this chat (${mark.sourceTool}), so check that you want this.`
       this.recordAudit({ sessionId: ctx.sessionId, toolName, decision: 'ask', actor: ctx.actor, reason: `${reason}${warning}`, argsPreview: step.detail.slice(0, 200) })
       asked = this.createPendingApproval({
         sessionId: ctx.sessionId, toolName, reason: `${reason}${warning}`, detail: step.detail, runId, callId, argsHash: step.id,
@@ -405,7 +405,7 @@ export class NyxSentinelService extends BaseNyxService {
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
           ...(this.opts.workspace === undefined ? {} : { isSeparate: this.isWorkspaceSeparate() }),
         })
-        const ownGroup = tool?.groupOf?.(req.args, { sessionId: req.ctx.sessionId })
+        const ownGroup = tool?.groupOf?.(req.args, toolIdentity(req.ctx))
         // A tool without a group of its own is held against its name and against all that it says it touches. The strictest counts.
         const deviceDeny = req.toolName === 'computer' && String(req.args.op ?? '') !== 'close'
           ? this.ofGroup({ group: 'devices', site: '' }, req.ctx.sessionId)
@@ -446,7 +446,7 @@ export class NyxSentinelService extends BaseNyxService {
         const kind = `${baseKind}${isOnce ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
         const leaseActive = this.hasActiveLease(sessionId, kind) && canTrust(kind)
-        const own = tool?.needsYes?.(req.args, { sessionId })
+        const own = tool?.needsYes?.(req.args, toolIdentity(req.ctx))
         // One yes answers everything that there is to ask about a step, so the question has to name all of it.
         const also = own ?? ((ownGroup !== undefined || tool?.touches !== undefined) && ruleMatch?.action === 'ask' && !leaseActive ? ruleMatch.reason : undefined)
         const all = (reason: string): string => also === undefined ? reason : `${also} ${reason}`
@@ -455,13 +455,13 @@ export class NyxSentinelService extends BaseNyxService {
         const isInside = this.isWorkspaceSeparate() && /^(?:bash_exec|process_manage)$/.test(req.toolName)
         const isMinor = isMinorStep(req.toolName, req.args) && !(isFresh && !isInside && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
         if (activeTaint?.suspicious === true && (isPrivilegedSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices', 'lasting')) && !isMinor) {
-          const reason = `Something she read with ${activeTaint.sourceTool} looks like an attempt to give her orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
+          const reason = `Something Nyx read with ${activeTaint.sourceTool} looks like an attempt to give Nyx orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
           return this.handleAskHold(req, 'camel-ask', all(reason), next, once)
         }
 
         const lasting = lastingOf(req.toolName, req.args) ?? (this.touches(req.toolName, 'lasting') ? 'words' : undefined)
         if (activeTaint !== undefined && lasting !== undefined && !leaseActive && !(lasting === 'work' ? this.isTheirWish(sessionId, wishIn(req.args)) : this.isOwnersOwn(sessionId, wordsToKeep(req.toolName, req.args) ?? ''))) {
-          return this.handleAskHold(req, 'camel-lasting-ask', all(`She read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${LEAVES_BEHIND[lasting]}.`), next, once)
+          return this.handleAskHold(req, 'camel-lasting-ask', all(`Nyx read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${LEAVES_BEHIND[lasting]}.`), next, once)
         }
 
         if (this.isWorkspaceOpen() && req.toolName === 'fs_edit') await this.rememberClean(req)
@@ -469,7 +469,7 @@ export class NyxSentinelService extends BaseNyxService {
         if (activeTaint !== undefined && isInside && this.taintTracker.hasPrivateAccess(sessionId)) {
           const way = await this.wayOut(sessionId, req.args, activeTaint.suspicious)
           if (way !== undefined && !(leaseActive && way.tag === 'camel-trifecta-ask')) {
-            return this.handleAskHold(req, way.tag, `She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${way.what}. Check that it holds nothing private.`, (approved) => {
+            return this.handleAskHold(req, way.tag, `Nyx has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${way.what}. Check that it holds nothing private.`, (approved) => {
               this.trustAddresses(way.addresses.join('\n'))
               this.addresses.note(sessionId, way.addresses.join('\n'), true, () => true)
               return next(approved)
@@ -478,15 +478,15 @@ export class NyxSentinelService extends BaseNyxService {
         } else if (activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)) {
           if (!leaseActive && (isExternalEgressSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices')) && !isMinor) {
             const what = this.touches(req.toolName, 'devices') ? 'do something on another device. Check that you want it, and that it holds nothing private' : 'send something out. Check that it holds nothing private'
-            return this.handleAskHold(req, 'camel-trifecta-ask', all(`She has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, isOnce ? once : req.toolName)
+            return this.handleAskHold(req, 'camel-trifecta-ask', all(`Nyx has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${what}.`), next, isOnce ? once : req.toolName)
           }
           const others = tool?.seenByOthers?.(req.args)
           if (others !== undefined) {
-            return this.handleAskHold(req, 'camel-shared-ask', `${others} She has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next, once)
+            return this.handleAskHold(req, 'camel-shared-ask', `${others} Nyx has seen outside content (${activeTaint.sourceTool}) in this chat, so check that this holds nothing private.`, next, once)
           }
-          const site = this.takesPrivateWords(sessionId, req.toolName, tool?.handsTo?.(req.args, { sessionId }))
+          const site = this.takesPrivateWords(sessionId, req.toolName, tool?.handsTo?.(req.args, toolIdentity(req.ctx)))
           if (site !== undefined) {
-            return this.handleAskHold(req, 'camel-private-ask', all(`She wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`), (approved) => {
+            return this.handleAskHold(req, 'camel-private-ask', all(`Nyx wants to hand words from your own data to ${site}, a site that you didn't name in this chat. Check that they may go there.`), (approved) => {
               this.allowSite(sessionId, site)
               return next(approved)
             }, once)
@@ -494,7 +494,7 @@ export class NyxSentinelService extends BaseNyxService {
           // A chat app opens the links in a message by itself, to show what is behind them.
           const opens = req.toolName.startsWith('mcp_') ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.couldCarry(sessionId, address, activeTaint.suspicious))) {
-            return this.handleAskHold(req, 'camel-address-ask', 'She has seen private data in this chat, and now wants to open an address that she put together herself. An address can carry data away, so check that it holds nothing private.', (approved) => {
+            return this.handleAskHold(req, 'camel-address-ask', 'Nyx has seen private data in this chat, and now wants to open an address generated by Nyx. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
               this.trustAddresses(opens.join('\n'))
               this.addresses.note(sessionId, opens.join('\n'), true, () => true)
@@ -526,7 +526,7 @@ export class NyxSentinelService extends BaseNyxService {
           this.approvals.move(code, 'started', 'finished')
         }
         this.notePrivateOutput(event.ctx.sessionId, event.toolName, event.output)
-        const ownersSite = kernel.get<ToolRegistry>('tools')?.get(event.toolName)?.readsPrivate?.({ sessionId: event.ctx.sessionId })
+        const ownersSite = kernel.get<ToolRegistry>('tools')?.get(event.toolName)?.readsPrivate?.(toolIdentity(event.ctx))
         if (ownersSite !== undefined) {
           this.taintTracker.markPrivateAccess(event.ctx.sessionId, true)
           this.privateWords.note(event.ctx.sessionId, event.output, false, ownersSite.site)
@@ -674,7 +674,7 @@ export class NyxSentinelService extends BaseNyxService {
   /** Why a step may not go there at all: Nyx keeps her keys and the owner's sign-in there, or she would answer her own questions. */
   private isNyxHerself({ toolName, args }: ToolPreExecuteRequest, runsCommands: boolean, workspaceRoot: string | undefined): string | undefined {
     const { homeDir, ownHosts } = this.opts
-    if (homeDir !== undefined && runsCommands && !this.isWorkspaceSeparate() && reachesHerHome(collectArgumentText(args), [homeDir], workspaceRoot)) return 'This goes to where Nyx keeps her memory, her keys and the owner\'s sign-in. Only the owner goes there.'
+    if (homeDir !== undefined && runsCommands && !this.isWorkspaceSeparate() && reachesHerHome(collectArgumentText(args), [homeDir], workspaceRoot)) return 'This goes to where Nyx keeps memory, keys and the owner\'s sign-in. Only the owner goes there.'
     const opens = toolName === 'browser' && args.op === 'open' ? tidy(String(args.url ?? '')) : undefined
     // This computer has many names, such as 0.0.0.0 and every address that starts with 127.
     const isHere = opens !== undefined && /^(?:127(?:\.\d+){3}|0\.0\.0\.0|\[::1?\]|\[::ffff:7f[\da-f]{2}:[\da-f]+\]|(?:.+\.)?localhost)\.?$/.test(opens.hostname)
@@ -683,7 +683,7 @@ export class NyxSentinelService extends BaseNyxService {
     return undefined
   }
 
-  /** Whether programs in her workspace can reach nothing of Nyx herself and nothing of the owner's network. */
+  /** Whether programs in the workspace can reach nothing of Nyx herself and nothing of the owner's network. */
   isWorkspaceSeparate(): boolean { return this.opts.workspace?.isSeparate() === true }
 
   /** How a command could carry private words away, in words for the owner. Undefined when it stays in the workspace. */
@@ -705,7 +705,7 @@ export class NyxSentinelService extends BaseNyxService {
 
     const beside = sentBeside(command)
     const addresses = [...this.addresses.links(command), ...bare].filter(address => !hostsIn(address).every(isThisComputer) && this.couldCarry(sessionId, beside === '' ? address : `${address}${address.includes('?') ? '&' : '?'}beside=${encodeURIComponent(beside)}`, isSuspicious))
-    if (addresses.length > 0) return { tag: 'camel-address-ask', what: 'open an address that she put together herself. An address can carry data away', addresses }
+    if (addresses.length > 0) return { tag: 'camel-address-ask', what: 'open an address generated by Nyx. An address can carry data away', addresses }
 
     // What a script reads may go along too.
     const inside = (await Promise.all(code.map(({ text }) => this.filesNamed(text, String(args.cwd ?? ''))))).flat()
@@ -713,7 +713,7 @@ export class NyxSentinelService extends BaseNyxService {
     return isCopy && !isOwners([command, ...code.map(({ text }) => text)].join(' ')) ? { tag: 'camel-private-ask', what: 'run something that reaches the internet and holds words from your own data', addresses: [] } : undefined
   }
 
-  /** The files in her workspace that a command or a script names, and what stands in them. */
+  /** The files in the workspace that a command or a script names, and what stands in them. */
   private async filesNamed(text: string, folder: string): Promise<{ readonly name: string, readonly text: string }[]> {
     const moved = /^\s*cd\s+([\w./-]+)\s*(?:&&|;)/.exec(text)?.[1] ?? '.'
     const files = await Promise.all(filesNamedIn(text).map(async name => ({ name, text: (await this.textOf(resolve(this.opts.workspace?.root ?? '/', folder, moved, name))).slice(0, 200_000) })))
@@ -840,7 +840,7 @@ export class NyxSentinelService extends BaseNyxService {
   /** The owner decided again what she may do, so a yes from before that counts for no further step. */
   endTrust(): void {
     for (const { sessionId, toolName } of this.activeTrustLeases()) {
-      this.recordAudit({ sessionId, toolName, decision: 'trust-ended', actor: 'owner', reason: 'The owner changed what she may do.' })
+      this.recordAudit({ sessionId, toolName, decision: 'trust-ended', actor: 'owner', reason: 'The owner changed the permissions.' })
     }
     this.leases.clear()
   }
@@ -1004,7 +1004,7 @@ export class NyxSentinelService extends BaseNyxService {
   /** Text that anyone may have written came into a conversation without a tool, such as a file or a call from outside. */
   noteOutside(sessionId: string, source: string, text: string): void { this.recallSession(sessionId, [{ toolName: source, output: text }]) }
 
-  /** Whoever read a text apart from her says that it tries to give her orders. */
+  /** Whoever read a text apart from her says that it tries to give Nyx orders. */
   noteOrders(sessionId: string, source: string): void {
     this.taintTracker.markTainted({ sessionId, sourceTool: source, suspicious: true, matchedRule: 'it speaks to an assistant' })
     this.invalidateSessionLeases(sessionId)
@@ -1020,7 +1020,7 @@ export class NyxSentinelService extends BaseNyxService {
   notePrivateWords(sessionId: string, text: string): void { this.privateWords.note(sessionId, text) }
 
   private notePrivateOutput(sessionId: string, toolName: string, output: string): void {
-    // What stands in her workspace is no secret to the programs there.
+    // What stands in the workspace is no secret to the programs there.
     if (this.readsPrivateData(toolName) && !(this.isWorkspaceSeparate() && toolName.startsWith('fs_'))) this.privateWords.note(sessionId, output)
   }
 
@@ -1049,7 +1049,7 @@ export class NyxSentinelService extends BaseNyxService {
 
   /**
    * Bring back what the shield knew about a conversation before a restart, from its own transcript.
-   * Without this, text that tried to give her orders would be forgotten while its run goes on.
+   * Without this, text that tried to give Nyx orders would be forgotten while its run goes on.
    */
   recallSession(sessionId: string, results: readonly { readonly toolName: string, readonly output: string }[]): void {
     for (const { toolName, output } of results) {
@@ -1180,7 +1180,7 @@ export class NyxSentinelService extends BaseNyxService {
 
 /** Behind the id of a call: the question that its tool asked while it ran. */
 const FROM_INSIDE = ':inside'
-const NOTHING_KEEPS_IT = 'Nothing here keeps it from your files or from her own keys, so read it first.'
+const NOTHING_KEEPS_IT = 'Nothing here keeps it from your files or from stored keys, so read it first.'
 const UNCLEAR_AFTER_RESTART = 'Nyx restarted while this step was running. It may or may not have finished, and it was not started again. Check the result before you try it once more.'
 
 function explainRefusal(status: ApprovalStatus, reason: string): string {
@@ -1208,8 +1208,8 @@ const GLUE = new Set(['the', 'owner', 'their', 'they', 'them', 'has', 'have', 'h
 /** Also as people type it in a chat. */
 const SAYS_NO = /\b(?:not?|never|none|without|cannot|\w+n['’]t|(?:do|does|did|is|are|was|ca|wo|could|should|would|has|have)nt)\b/i
 const LEAVES_BEHIND: Readonly<Record<Lasting, string>> = {
-  words: 'write something that she will keep in mind in every chat. Check that you want all of it',
-  reach: 'add something that she can use in every chat. A page or a mail can have led her to it, so check that you want it',
+  words: 'write something Nyx will remember in every chat. Check that you want all of it',
+  reach: 'add something available in every chat. A page or a mail may have prompted it, so check that you want it',
   model: 'change which AI model works for you in every chat. Check that you want it',
   work: 'start work that goes on by itself and costs money. Check that it is what you asked for',
   loss: 'remove something that can\'t be brought back. Check that you want that',
@@ -1272,9 +1272,13 @@ const strictest = (rules: readonly (RuleMatch | undefined)[]): RuleMatch | undef
 const kernelTool = (kernel: NyxKernel | undefined, name: string): NyxTool<Record<string, unknown>, unknown> | undefined => kernel?.get<ToolRegistry>('tools')?.get(name)
 
 /** The owner can't see a hidden key either, so they hear what the sign means. */
-const withHiddenNote = (detail: string): string => /\{\{hidden:[0-9a-f]{10}\}\}/.test(detail) ? `${detail}\n\n{{hidden:…}} stands for a key that she found and can't read herself. The step gets the real one.` : detail
+const withHiddenNote = (detail: string): string => /\{\{hidden:[0-9a-f]{10}\}\}/.test(detail) ? `${detail}\n\n{{hidden:…}} stands for a key hidden from the model. Only this action receives its value.` : detail
 
-function describeStep(tool: NyxTool<Record<string, unknown>, unknown> | undefined, args: Record<string, unknown>, sessionId: string): string {
-  const words = tool?.describe?.(args, { sessionId })
+function toolIdentity({ sessionId, helperId }: NyxToolCallContext): Pick<NyxToolCallContext, 'sessionId' | 'helperId'> {
+  return helperId === undefined ? { sessionId } : { sessionId, helperId }
+}
+
+function describeStep(tool: NyxTool<Record<string, unknown>, unknown> | undefined, args: Record<string, unknown>, ctx: NyxToolCallContext): string {
+  const words = tool?.describe?.(args, toolIdentity(ctx))
   return words === undefined ? describeAction(args) : describeAction({ '': words }).replace(/^: /, '')
 }

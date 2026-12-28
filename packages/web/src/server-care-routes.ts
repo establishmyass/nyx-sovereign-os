@@ -18,6 +18,17 @@ export function registerServerCareRoutes(kernel: NyxKernel, http: NyxHttpServer)
     }
   }
   return [
+    // Fixed read-only request. Mutations still require the exact device-signed approval in the agent.
+    http.register({
+      kind: 'exact', method: 'POST', path: '/api/server-care/overview', auth: 'required',
+      handler: async (_req, res) => {
+        await sendJson(res, async () => {
+          if (!door()) throw new RequestError('Server management is unavailable on this deployment.')
+          const { found } = await ask({ do: 'look', what: 'overview' })
+          return { overview: found }
+        })
+      },
+    }),
     http.register({
       kind: 'exact', method: 'GET', path: '/api/server-care', auth: 'required',
       handler: async (_req, res) => {

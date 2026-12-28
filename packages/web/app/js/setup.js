@@ -69,19 +69,19 @@ function keyForm({ name, label, steps, isAddress = false, action, busy, done }) 
 /** @type {{ id: string, title: string, short: string, about: string, build: (tools: Tools) => unknown[], next?: () => Promise<unknown> }[]} */
 const STEPS = [
   {
-    id: 'you', title: 'First, about you', short: 'You', about: 'What should she call you? You can change it at any time.',
+    id: 'you', title: 'First, about you', short: 'You', about: 'Choose a display name. You can change it later.',
     build({ data: { you } }) {
-      const name = h('input', { type: 'text', maxlength: 40, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'What she calls you', value: you.isChosen ? you.ownerTitle : '' })
+      const name = h('input', { type: 'text', maxlength: 40, autocomplete: 'given-name', placeholder: 'Your name', 'aria-label': 'Your name', value: you.isChosen ? you.ownerTitle : '' })
       this.next = () => call('/api/setup/you', { ownerTitle: name.value })
       return [h('section.group', {}, name)]
     },
   },
   {
-    id: 'model', title: 'Give her an AI model', short: 'AI model', about: 'It does the thinking. She uses it with a key from your own account, and you pay the provider only for what she uses.',
+    id: 'model', title: 'Connect a model', short: 'AI model', about: 'It does the thinking. Nyx uses it with a key from your own account, and you pay the provider only for what Nyx uses.',
     build() { return [] }, // opened independently, never in the optional checklist
   },
   {
-    id: 'search', title: 'Let her search the web', short: 'Web search', about: 'For news, prices, opening hours and everything else that changes. It works right away, and with a key of one of these services she can search more.',
+    id: 'search', title: 'Set up web search', short: 'Web search', about: 'For news, prices, opening hours and everything else that changes. It works right away, and with a key of one of these services Nyx can search more.',
     build({ data: { search }, show, reload }) {
       const slot = h('div')
       const choose = (/** @type {string} */ key) => {
@@ -99,17 +99,17 @@ const STEPS = [
     },
   },
   {
-    id: 'accounts', title: 'Connect your mail and calendar', short: 'Mail and calendar', about: 'Then she can tell you what needs you today, find things, and prepare answers. She sends nothing without your yes, unless you allow it.',
+    id: 'accounts', title: 'Connect your mail and calendar', short: 'Mail and calendar', about: 'Then Nyx can tell you what needs you today, find things, and prepare answers. Nyx sends nothing without your yes, unless you allow it.',
     build({ data: { accounts }, reload }) {
       return [
         accounts.length === 0 ? '' : group('Connected', accounts.map((/** @type {any} */ account) => row({ title: account.address || account.label, lead: account.hasMail ? 'mail' : 'calendar', sub: account.hasMail ? account.hasCalendar ? 'Mail and calendar' : 'Mail' : 'Calendar' }))),
         group(accounts.length === 0 ? 'Where is your mail?' : 'Another account', accountWays(async () => { await reload(); await tryStep('accounts', { patient: false }) }),
-          { note: 'She signs in once to see whether it works. The password for apps is stored encrypted on your server.' }),
+          { note: 'Nyx signs in once to see whether it works. The password for apps is stored encrypted on your server.' }),
       ]
     },
   },
   {
-    id: 'first', title: 'Give her something to do', short: 'Her first work', about: 'She works best when some things come by themselves.',
+    id: 'first', title: 'Start a task', short: 'First task', about: 'Try a chat or schedule a recurring task.',
     build({ data, step, reload }) {
       const [, , , prompt = '', time] = IDEAS[0] ?? []
       const has = (/** @type {string} */ id) => data.steps.some((/** @type {Step} */ item) => item.id === id && (item.state === 'works' || item.state === 'weak'))
@@ -119,12 +119,12 @@ const STEPS = [
         'What can you do for me with what is connected now?',
       ]
       return [
-        group('', [step.state === 'works' ? row({ title: 'She does something by herself already', sub: 'You can change it under Plans.', href: '/plans' }) : switchRow({ title: 'A brief every morning at 7:30', sub: 'Your day, what needs an answer, and what is due', on: false, change: async () => {
+        group('', [step.state === 'works' ? row({ title: 'A scheduled task is active', sub: 'You can change it under Plans.', href: '/plans' }) : switchRow({ title: 'A brief every morning at 7:30', sub: 'Your day, what needs an answer, and what is due', on: false, change: async () => {
           await call('/api/plans/save', { title: t('Morning brief'), prompt, when: time, timeZone: timeZone() })
-          toast('She writes the first one tomorrow morning.')
+          toast('The first briefing arrives tomorrow morning.')
           await reload()
         } })], { note: 'You find it in your chats, and as an alert on your phone.' }),
-        h('section.group', {}, h('div.label', {}, h('h2', {}, 'Try her now')), h('div.starters', {}, asks.map(words => h('button', { type: 'button', onclick: async () => { await finish(); startChat(t(words), { send: true }) } }, words)))),
+        h('section.group', {}, h('div.label', {}, h('h2', {}, 'Try a chat')), h('div.starters', {}, asks.map(words => h('button', { type: 'button', onclick: async () => { await finish(); startChat(t(words), { send: true }) } }, words)))),
       ]
     },
   },
@@ -219,7 +219,7 @@ function overview() {
     const steps = /** @type {Step[]} */ (data.steps)
     const open = STEPS.map(plan => /** @type {Step} */ (steps.find(step => step.id === plan.id))).find(step => !data.passed.includes(step.id) && step.state !== 'works' && step.state !== 'weak')
     const isTriable = (/** @type {Step} */ step) => TRIABLE.includes(step.id) && step.state !== 'missing'
-    view.heading.textContent = t(data.isFinished ? 'What works' : 'Set her up')
+    view.heading.textContent = t(data.isFinished ? 'What works' : 'Setup')
     body.replaceChildren(
       data.isFinished ? '' : h('p.lead', {}, 'Connect a model to chat. Everything else here is optional.'),
       h('section.group', {}, h('div.card', {}, [...STEPS.map(plan => ({ ...plan, href: `/what-works?step=${plan.id}` })), ...(data.isFinished ? PLACES : [])].map((plan) => {

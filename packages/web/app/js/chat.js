@@ -1,11 +1,13 @@
 /** The Chat screen. */
 
 import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
+import { botPanel } from './bot-panel.js'
 import { chatDetails } from './chat-details.js'
-import { helperOf, home, loadHome, manageChat, onHome, placeOf } from './chats.js'
+import { botOf, botSession, botUrl, helperOf, herState, home, isLoaded, loadHome, manageChat, onHome, placeOf } from './chats.js'
 import { computerStrip } from './computers.js'
 import { buzz, h, icon, iconButton, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
+import { primaryInfo } from './home.js'
 import { goalCards } from './goals.js'
 import { currentLang, t } from './i18n.js'
 import { jobLine } from './jobs.js'
@@ -16,17 +18,23 @@ import { sendOutbox } from './outbox.js'
 import { bar, starters } from './parts.js'
 import { plainAnswer } from './plain-answer.js'
 import { questionCard } from './questions.js'
-import { createTurn, ownerBubble, renderMessages } from './turn.js'
+import { createTurn, ownerBubble, renderMessages, showCreatedBots } from './turn.js'
 import { startCall } from './voice-call.js'
 
 const MAX_FILE = 6_000_000
 
 export function chatScreen() {
   const params = new URLSearchParams(location.search)
-  const sessionId = params.get('chat') || `app-${newKey().slice(0, 12)}`
-  // The address names the chat from the start, so that a reload and "back" find it.
-  if (!params.has('chat')) history.replaceState(history.state, '', `/?chat=${sessionId}`)
-  const withHelper = /^app-with-(.+?)--/.exec(sessionId)?.[1] ?? ''
+  const sessionId = params.get('chat') || botSession(params.get('bot') ?? '')
+  const withHelper = botOf(sessionId)
+  const active = sessionId === botSession(withHelper)
+  // Never replay a voice or share shortcut on reload. Explicit old notification links remain valid.
+  if (!params.has('chat') && (params.has('call') || params.has('new') || params.has('shared'))) {
+    history.replaceState(history.state, '', botUrl(withHelper))
+  }
+  const primary = active && !withHelper
+  const info = primary ? primaryInfo() : undefined
+  const archived = params.has('archive') || !active && /^app-(?:with-.+--)?[a-f0-9]{12}$/.test(sessionId)
   /** @type {any[]} */
   let messages = []
   /** What she learned in this chat. @type {any[]} */
@@ -42,7 +50,7 @@ export function chatScreen() {
   /** The id of the message that the next one replaces. */
   let replaces = 0
   let isKeyMissing = false
-  /** The helper that this chat is with, if it isn't her. */
+  /** Name of the selected bot, empty for Nyx. */
   let helper = helperOf(withHelper)?.name ?? ''
   let closed = false
   let loadCount = 0
@@ -52,7 +60,7 @@ export function chatScreen() {
   const title = h('b', { dir: 'auto' }, helper || herName())
   const status = h('small', { role: 'status' }, '')
   let herFace = face(38, helperOf(withHelper)?.look)
-  const who = h('a.who', { href: withHelper === '' ? '/nyx' : `/helpers?id=${encodeURIComponent(withHelper)}`, data: { nav: '1' } }, herFace, h('span.main', {}, title, status))
+  const who = h('a.who', { href: withHelper === '' ? '/nyx' : `/bots?id=${encodeURIComponent(withHelper)}`, data: { nav: '1' } }, herFace, h('span.main', {}, title, status))
   const saved = h('div.thread.saved')
   const now = h('div.thread.now')
   /** What a goal that began here has to ask before a step. */
@@ -78,29 +86,64 @@ export function chatScreen() {
       void addFiles(pasted)
     },
   })
-  const picker = h('input', { type: 'file', multiple: true, hidden: true, accept: 'image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json', onchange: () => { void addFiles([...picker.files]); picker.value = '' } })
+  // Keep the native picker inside the click gesture, including on WebView and Safari.
+  const filePicker = (/** @type {string} */ accept) => {
+    const picker = h('input', { type: 'file', multiple: true, hidden: true, accept, onchange: () => {
+      void addFiles([...picker.files])
+      picker.value = ''
+    } })
+    return picker
+  }
+  const documents = filePicker('*/*')
+  const photos = filePicker('image/*')
+  const attachments = h('dialog.attachments', { 'aria-label': 'Add a file' },
+    h('header', {}, h('h2', {}, 'Add a file'), iconButton('close', 'Close', () => attachments.close())),
+    h('div.card.options', {},
+      h('button.row', { type: 'button', 'aria-label': 'File manager', onclick: () => { attachments.close(); documents.click() } }, icon('file'), h('span.main', {}, 'File manager')),
+      h('button.row', { type: 'button', 'aria-label': 'Photos or camera', onclick: () => { attachments.close(); photos.click() } }, icon('eye'), h('span.main', {}, 'Photos or camera'))))
   const editRow = h('div.editing', { hidden: true }, icon('edit'), h('span', {}, 'Changing your last message'), h('button.icon', { type: 'button', 'aria-label': 'Leave it as it was', onclick: () => { leaveEdit(); input.value = ''; resize() } }, icon('close')))
   const fileRow = h('div.files', { hidden: true })
-  const nameRow = h('div.names', { hidden: true, role: 'group', 'aria-label': 'Your helpers' })
+  const nameRow = h('div.names', { hidden: true, role: 'group', 'aria-label': 'Bots' })
   const mic = iconButton('mic', 'Dictate', () => { void dictate() })
   const sendButton = h('button.icon.send', { type: 'button', 'aria-label': 'Send', title: 'Send', onclick: () => { if (sendButton.classList.contains('stop')) void stop(); else void send() } }, icon('send'))
-  const moreButton = iconButton('more', 'More about this chat', () => { void manageChat(home.chats.find(chat => chat.id === sessionId) ?? { id: sessionId, title: helper || herName() }) })
-  moreButton.hidden = true
+  const moreButton = iconButton('more', active ? 'Conversation options' : 'More about this chat', () => { void manageChat(home.chats.find(chat => chat.id === sessionId) ?? { id: sessionId, title: helper || herName() }) })
+  moreButton.hidden = !active
   const down = iconButton('back', 'To the newest message', () => { stick = true; scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' }) }, '.round.down')
   down.hidden = true
   const details = chatDetails(sessionId)
-  const top = bar({ title: who, back: '/', right: [details.button, iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) }), moreButton] })
-  const box = h('div.box', {}, editRow, fileRow, nameRow, h('div.line', {}, iconButton('plus', 'Add a file', () => picker.click()), input, mic, sendButton))
+  const panel = botPanel(withHelper)
+  offs.push(panel.close)
+  const phone = iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) })
+  const top = bar({ title: who, ...(active && !archived ? {} : { back: botUrl(withHelper) }), right: [panel.open, details.button, phone, moreButton] })
+  const box = h('div.box', {}, editRow, fileRow, nameRow, h('div.line', {}, iconButton('plus', 'Add a file', () => attachments.showModal()), input, mic, sendButton))
   /** In place of the field in a chat where she works alone. */
-  const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This is work of her own. What she needs from you stands under Activity.'))
+  const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This automated task is read-only. Open Activity to review requests.'))
+  const archivedLink = h('a.button.plain', { href: botUrl(withHelper), data: { nav: '1' } }, 'Return to bot')
+  const past = h('div.note.center', {}, h('p', {}, 'Archived messages'), archivedLink)
   const computer = computerStrip(sessionId)
+  if (info) {
+    scroller.prepend(info.el)
+    offs.push(info.close)
+  }
+  const draftId = `nyx.draft.${sessionId}`
+  const prefillId = `nyx.prefill.${sessionId}`
+  let temporaryDraft = !!sessionStorage.getItem(prefillId) && !!sessionStorage.getItem(draftId)
+  const restoreDraft = () => {
+    sessionStorage.removeItem(prefillId)
+    temporaryDraft = false
+    restore.hidden = true
+    input.value = sessionStorage.getItem(draftId) ?? ''
+    resize()
+  }
+  const restore = h('button.small.plain', { type: 'button', hidden: !temporaryDraft, onclick: restoreDraft }, 'Restore my draft')
+  box.prepend(restore)
   const el = h('div.talk', {
     ondragover: (/** @type {DragEvent} */ event) => event.preventDefault(),
-    ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); void addFiles([...event.dataTransfer?.files ?? []]) },
+    ondrop: (/** @type {DragEvent} */ event) => { event.preventDefault(); if (archived) return; void addFiles([...event.dataTransfer?.files ?? []]) },
   },
-  top, scroller, details.panel,
+  top, scroller, details.panel, panel.el,
   computer.el,
-  h('div.composer', {}, down, box, picker))
+  h('div.composer', {}, down, box, documents, photos, attachments))
 
   // ── Following the conversation ───────────────────────────────────────────
   const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
@@ -118,7 +161,9 @@ export function chatScreen() {
     const waiting = scroller.querySelector('.question:not(.answered)') !== null
     const isBusy = running !== undefined
     setMood(herFace, waiting ? 'attention' : !isBusy ? 'idle' : now.querySelector('.step[data-state=running]') === null ? 'thinking' : 'working', withHelper === '' ? undefined : { id: withHelper, name: helper })
-    status.textContent = t(!live.isOnline ? 'Offline' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : home.chats.find(chat => chat.id === sessionId)?.title ?? (withHelper !== '' ? 'Your helper' : 'New chat'))
+    status.textContent = t(!live.isOnline ? 'Offline' : placeOf(sessionId) ? `From ${placeOf(sessionId)}` : archived ? 'History' : active ? (isBusy ? 'Working on it' : '') : home.chats.find(chat => chat.id === sessionId)?.title ?? '')
+    status.hidden = !status.textContent
+    if (primary && !isBusy && !waiting) setMood(herFace, herState())
     const canSend = input.value.trim() !== '' || files.length > 0
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)
@@ -132,7 +177,7 @@ export function chatScreen() {
   function resize() {
     input.style.height = 'auto'
     input.style.height = `${Math.min(input.scrollHeight, innerHeight * 0.38)}px`
-    sessionStorage.setItem(`nyx.draft.${sessionId}`, input.value)
+    if (!closed) sessionStorage.setItem(temporaryDraft ? prefillId : draftId, input.value)
     showState()
   }
 
@@ -149,7 +194,7 @@ export function chatScreen() {
   function showMessages() {
     saved.replaceChildren(
       ...(hasMore ? [h('button.small.older', { type: 'button', onclick: loadOlder }, 'Show earlier messages')] : []),
-      ...renderMessages(messages, isAnswering || placeOf(sessionId) ? { helper: withHelper } : {
+      ...renderMessages(messages, archived || isAnswering || placeOf(sessionId) ? { helper: withHelper } : {
         helper: withHelper,
         onEdit: (message, words) => {
           replaces = message.id
@@ -169,21 +214,23 @@ export function chatScreen() {
     const mine = (await db.outbox()).filter((/** @type {any} */ message) => message.sessionId === sessionId)
     if (closed) return
     for (const old of now.querySelectorAll('.waiting')) old.remove()
-    for (const run of queued) now.append(Object.assign(ownerBubble(run.message, [], h('div.state', {}, 'She reads this next')), { className: 'mine waiting' }))
+    for (const run of queued) now.append(Object.assign(ownerBubble(run.message, [], h('div.state', {}, 'Queued')), { className: 'mine waiting' }))
     for (const message of mine) {
       const label = message.problem ?? (live.isOnline ? 'Sending' : 'Will send when you\'re back online')
       now.append(Object.assign(ownerBubble(message.text, message.attachments.map((/** @type {any} */ file) => file.filename), h('div.state', {}, label,
         message.problem === undefined || message.problem === 'Check the earlier message first.' ? '' : h('button.small', { type: 'button', onclick: () => { void retry(message) } }, 'Try again'),
         h('button.small.plain', { type: 'button', onclick: async () => { await db.dropFromOutbox(message.clientKey); await showWaiting(); void flush() } }, 'Remove'))), { className: 'mine waiting' }))
     }
-    if (messages.length === 0 && now.childElementCount === 0) now.append(welcome())
+    if (!archived && messages.length === 0 && now.childElementCount === 0) now.append(welcome())
     else now.querySelector('.empty')?.remove()
   }
 
   function welcome() {
     const look = helperOf(withHelper)
     const job = jobLine(look?.job ?? '')
-    return h('div.empty.waiting', {}, face(120, look?.look), h('h2', {}, `Hi, I'm ${helper || herName()}`),
+    const portrait = face(120, look?.look)
+    if (primary) setMood(portrait, herState())
+    return h('div.empty.waiting', {}, primary ? h('div.hero', {}, portrait, h('b', { dir: 'auto' }, herName())) : [portrait, h('h2', {}, `Hi, I'm ${helper || herName()}`)],
       isKeyMissing ? h('p', {}, 'Before I can answer, I need a key for an AI model.') : h('p', { dir: 'auto' }, job === '' ? t('Ask me something, or give me something to do.') : job.length > 160 ? `${job.slice(0, 150).replace(/\s+\S*$/, '')}…` : job),
       isKeyMissing ? h('a.button.primary', { href: '/what-works?step=model', data: { nav: '1' } }, 'Connect a model')
         : look !== undefined ? '' : starters(text => { input.value = text; resize(); input.focus() }))
@@ -222,7 +269,7 @@ export function chatScreen() {
         now.replaceChildren()
         showMessages()
         if (first !== undefined) join(first)
-        else if (data.problem) {
+        else if (!archived && data.problem) {
           const turn = createTurn({ onRetry: () => { void send('Please try again.') } })
           turn.fail(describeProblem(data.problem))
           now.append(turn.el)
@@ -261,16 +308,35 @@ export function chatScreen() {
   }
 
   function showName() {
-    title.textContent = helper || herName()
+    showCreatedBots(scroller)
+    const profile = helperOf(withHelper)
+    if (profile) helper = profile.name
+    title.textContent = helper || (withHelper ? t('Archived messages') : herName())
+    if (active && !archived) document.title = withHelper ? `${title.textContent} · ${herName()}` : herName()
     input.placeholder = t(`Message ${helper || herName()}`)
     input.setAttribute('aria-label', input.placeholder)
-    const look = helperOf(withHelper)?.look
+    const look = profile?.look
     if (look !== undefined && herFace.dataset.hers !== undefined) {
       const next = face(38, look)
       herFace.replaceWith(next)
       herFace = next
     }
-    moreButton.hidden = messages.length === 0
+    moreButton.hidden = !active && messages.length === 0
+    const missing = !!withHelper && isLoaded && !profile
+    if (archived || missing) {
+      archivedLink.href = botUrl(missing ? '' : withHelper)
+      phone.hidden = true
+      box.replaceWith(past)
+    } else if (past.isConnected) {
+      phone.hidden = false
+      past.replaceWith(box)
+    }
+    if (primary) {
+      const portrait = now.querySelector('.hero .face')
+      if (portrait) setMood(portrait, herState())
+      const label = now.querySelector('.hero b')
+      if (label) label.textContent = herName()
+    }
     showState()
   }
 
@@ -325,7 +391,7 @@ export function chatScreen() {
     listen('owner-wrote', (event) => {
       queued = queued.filter(other => other.runId !== event.runId)
       for (const old of now.querySelectorAll('.waiting')) old.remove()
-      goOnBelow(ownerBubble(event.message, event.files, h('div.state', {}, 'She has read this')))
+      goOnBelow(ownerBubble(event.message, event.files, h('div.state', {}, 'Received')))
       void showWaiting()
     })
     // An answer stands, though a step still goes on or waits for a yes.
@@ -387,7 +453,7 @@ export function chatScreen() {
   // ── Sending ──────────────────────────────────────────────────────────────
   /** @param {string} [text] */
   async function send(text) {
-    if (saving) return
+    if (saving || archived || closed || (withHelper && isLoaded && !helperOf(withHelper))) return
     saving = true
     try { await enqueue(text) } finally { saving = false }
   }
@@ -413,7 +479,10 @@ export function chatScreen() {
       showMessages()
     }
     if (text === undefined) {
-      if (input.value.trim() === words) input.value = ''
+      if (input.value.trim() === words) {
+        if (temporaryDraft) restoreDraft()
+        else input.value = ''
+      }
       files = files.filter(file => !message.attachments.includes(file))
       showFiles()
     }
@@ -442,7 +511,7 @@ export function chatScreen() {
     const isSeen = place.bottom > view.top + 40 && place.top < view.bottom - 40 && Date.now() - card.shownAt > 1500
     if (open.length > 1 || !isSeen) {
       card.scrollIntoView({ block: 'center' })
-      toast(open.length > 1 ? 'She asks more than one thing. Please press a button for each.' : 'Please look at her question first.')
+      toast(open.length > 1 ? 'Review each request separately.' : 'Review the pending request first.')
       return true
     }
     input.value = ''
@@ -496,10 +565,23 @@ export function chatScreen() {
   // ── Dictation ────────────────────────────────────────────────────────────
   /** @type {(() => void) | undefined} */
   let stopDictation
+  /** @type {AbortController | undefined} */
+  let dictation
+  const cancelDictation = () => {
+    dictation?.abort()
+    stopDictation?.()
+  }
+  const stopWhenHidden = () => { if (document.hidden) cancelDictation() }
+  document.addEventListener('visibilitychange', stopWhenHidden)
+  offs.push(() => document.removeEventListener('visibilitychange', stopWhenHidden))
   async function dictate() {
     if (stopDictation !== undefined) { stopDictation(); return }
+    dictation?.abort()
+    const attempt = dictation = new AbortController()
+    const cancelled = () => closed || document.hidden || attempt.signal.aborted
     const SpeechCtor = browserSpeechCtor()
-    const voiceState = await call('/api/nyx').then(data => data.voice).catch(() => ({ canListen: true }))
+    const voiceState = await call('/api/nyx', undefined, attempt.signal).then(data => data.voice).catch(() => ({ canListen: true }))
+    if (cancelled()) return
     if (!voiceState?.canListen) {
       if (SpeechCtor === undefined) {
         toast('Dictation needs an OpenAI or Gemini key, your own speech server, or a browser with built-in speech recognition.')
@@ -514,16 +596,17 @@ export function chatScreen() {
       mic.classList.add('recording')
       mic.setAttribute('aria-label', t('Stop dictating'))
       const finish = () => {
-        if (stopDictation === undefined) return
+        if (stopDictation !== finish) return
         stopDictation = undefined
-        try { rec.stop() } catch { /* ignore */ }
+        try { if (cancelled()) rec.abort(); else rec.stop() } catch { /* ignore */ }
         mic.classList.remove('recording')
         mic.setAttribute('aria-label', t('Dictate'))
         resize()
-        input.focus()
+        if (!cancelled()) input.focus()
       }
       stopDictation = finish
       rec.onresult = (/** @type {any} */ event) => {
+        if (cancelled() || stopDictation !== finish) return
         let interim = ''
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const item = event.results[i]
@@ -550,16 +633,17 @@ export function chatScreen() {
     /** @type {Float32Array[]} */
     const blocks = []
     let closeMic
-    stopDictation = () => undefined
+    stopDictation = () => { attempt.abort() }
     try {
       closeMic = await openMic((block) => {
+        if (cancelled()) return
         blocks.push(block)
         // Longer recordings are too large to send.
         if (blocks.length * BLOCK_MS > 170_000) stopDictation?.()
-      })
+      }, attempt.signal)
     } catch (error) {
       stopDictation = undefined
-      say(error)
+      if (!cancelled()) say(error)
       return
     }
     mic.classList.add('recording')
@@ -569,19 +653,21 @@ export function chatScreen() {
       closeMic()
       mic.classList.remove('recording')
       mic.setAttribute('aria-label', t('Dictate'))
-      if (closed || blocks.length * BLOCK_MS < 300) return
+      if (cancelled() || blocks.length * BLOCK_MS < 300) return
       mic.disabled = true
       try {
-        const { text } = await call('/api/voice/transcribe', { audio: toWav(blocks), mimeType: 'audio/wav' })
-        input.value = [input.value.trim(), text].filter(Boolean).join(' ')
-        resize()
-        input.focus()
+        const { text } = await call('/api/voice/transcribe', { audio: toWav(blocks), mimeType: 'audio/wav' }, attempt.signal)
+        if (!cancelled()) {
+          input.value = [input.value.trim(), text].filter(Boolean).join(' ')
+          resize()
+          input.focus()
+        }
       } catch (error) {
-        say(error)
+        if (!cancelled()) say(error)
       }
       mic.disabled = false
     }
-    if (closed) stopDictation()
+    if (cancelled()) stopDictation()
   }
 
   // ── Start ────────────────────────────────────────────────────────────────
@@ -609,25 +695,36 @@ export function chatScreen() {
       showState()
     }),
   )
-  input.value = sessionStorage.getItem(`nyx.draft.${sessionId}`) ?? ''
+  input.value = sessionStorage.getItem(prefillId) ?? sessionStorage.getItem(draftId) ?? ''
+  if (!temporaryDraft) sessionStorage.removeItem(prefillId)
+  if (archived) { box.replaceWith(past); phone.hidden = true }
   offs.push(onHome(showName), () => computer.close())
   void refresh()
   requestAnimationFrame(resize)
-  if (sessionStorage.getItem('nyx.send') === sessionId) {
-    // Written on the home screen and sent there.
-    sessionStorage.removeItem('nyx.send')
-    void send()
+  const submitId = `nyx.submit.${sessionId}`
+  const submit = sessionStorage.getItem(submitId)
+  if (submit) {
+    sessionStorage.removeItem(submitId)
+    void send(submit)
   } else if (matchMedia('(pointer: fine)').matches) queueMicrotask(() => input.focus())
   if (params.get('shared')) {
     void db.takeShared().then(async (/** @type {any[]} */ items) => {
-      input.value = items.map(item => item.text).filter(Boolean).join('\n')
+      const shared = items.map(item => item.text).filter(Boolean).join('\n')
+      if (shared) {
+        temporaryDraft = !!sessionStorage.getItem(draftId)
+        restore.hidden = !temporaryDraft
+        input.value = shared
+      }
       await addFiles(items.flatMap(item => item.files))
       resize()
     })
   }
-  if (!params.has('chat') && params.has('call')) {
+  if (!archived && ((!params.has('chat') && params.has('call')) || sessionStorage.getItem('nyx.call') === sessionId)) {
+    sessionStorage.removeItem('nyx.call')
     // "Talk" on the icon of the phone's app. The app ends all listening when a page has loaded, so the call begins after that.
-    const ring = () => { if (!closed) startCall(sessionId).catch(say) }
+    const computerId = sessionStorage.getItem(`nyx.voiceComputer.${sessionId}`) ?? ''
+    sessionStorage.removeItem(`nyx.voiceComputer.${sessionId}`)
+    const ring = () => { if (!closed) startCall(sessionId, computerId).catch(say) }
     if (document.readyState === 'complete') ring()
     else addEventListener('load', ring, { once: true })
   }
@@ -638,7 +735,7 @@ export function chatScreen() {
     close() {
       closed = true
       leaveRun()
-      stopDictation?.()
+      cancelDictation()
       sizes.disconnect()
       for (const off of offs) off()
     },

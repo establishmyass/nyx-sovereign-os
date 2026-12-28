@@ -27,12 +27,12 @@ export const PLUGIN_PICKS: readonly PluginPick[] = [
   {
     id: 'github', name: 'GitHub', about: 'Code, issues and pull requests', address: 'https://api.githubcopilot.com/mcp/', how: 'token',
     page: 'https://github.com/settings/personal-access-tokens/new',
-    steps: ['Choose which of your projects she may see, and what she may do there.', 'Press "Generate token", copy it, and paste it here.'],
+    steps: ['Choose which projects and permissions to grant to Nyx.', 'Press "Generate token", copy it, and paste it here.'],
   },
   {
     id: 'zapier', name: 'Zapier', about: 'Thousands of other apps through one account', address: 'https://mcp.zapier.com/api/v1/connect', how: 'token',
     page: 'https://mcp.zapier.com',
-    steps: ['Press "Add MCP server", choose "Other", and add the apps that she may use.', 'Under "Settings", press "Generate token", copy it, and paste it here.'],
+    steps: ['Press "Add MCP server", choose "Other", and add the apps that Nyx may use.', 'Under "Settings", press "Generate token", copy it, and paste it here.'],
   },
 ]
 

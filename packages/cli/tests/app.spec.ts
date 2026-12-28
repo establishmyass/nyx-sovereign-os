@@ -266,7 +266,7 @@ describe('the app', { timeout: 15_000 }, () => {
     expect((await get('/api/conversation?sessionId=app-1')).isKeyMissing).toBe(true)
     const { runId } = await post('/api/messages', { sessionId: 'app-1', text: 'Hi' })
     await until('the refusal', () => os.agent.getRun(runId)?.status === 'failed')
-    expect(os.agent.getRun(runId)?.error).toContain('She has no key for an AI model yet')
+    expect(os.agent.getRun(runId)?.error).toContain('No model API key is configured')
     await post('/api/nyx/key', { name: 'DEEPSEEK_API_KEY', value: 'a-key' })
     expect((await get('/api/conversation?sessionId=app-1')).isKeyMissing).toBe(false)
   })
@@ -446,10 +446,14 @@ describe('the app', { timeout: 15_000 }, () => {
     const code = os.sentinel.pendingApprovals()[0]?.code ?? ''
     const second = await openLine(first.got[1]?.id)
     expect(second.got.map(item => item.event)).toEqual(['alert', 'ready'])
-    expect(second.got[0]?.data).toMatchObject({ title: 'Nyx needs your answer', tag: `approval-${code}`, approvalCode: code, url: `/activity?question=${code}` })
+    const tag = second.got[0]?.data.tag
+    expect(tag).toMatch(/^approval-[A-Za-z0-9_-]{43}$/)
+    expect(second.got[0]?.data).toEqual({ title: 'Nyx needs your answer', tag, body: 'Open Nyx to review the request.', url: '/activity' })
+    expect(JSON.stringify(second.got)).not.toContain('echo hi')
+    expect(tag).not.toBe(`approval-${code}`)
     await post('/api/approvals/decide', { code, decision: 'approve' })
     await until('the alert is taken back', () => second.got.some(item => item.event === 'gone'))
-    expect(second.got.find(item => item.event === 'gone')?.data).toEqual({ tag: `approval-${code}` })
+    expect(second.got.find(item => item.event === 'gone')?.data).toEqual({ tag })
     await until('her answer', () => second.got.some(item => item.data.title === 'Nyx answered'))
     second.close()
 
@@ -458,7 +462,7 @@ describe('the app', { timeout: 15_000 }, () => {
     expect(third.got.map(item => item.event)).toEqual(['ready'])
     third.close()
     const late = await openLine(first.got[1]?.id)
-    expect(late.got.filter(item => item.event === 'alert' && item.data.tag === `approval-${code}`)).toEqual([])
+    expect(late.got.filter(item => item.event === 'alert' && item.data.tag === tag)).toEqual([])
     late.close()
   })
 

@@ -5,7 +5,7 @@
 
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
+import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, isLocalHost, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
 import { mergeFound, searchWith, type PageReader, type Reach, type SearchMaker, reachBy } from '@nyx-os/slots'
 import { extractDocumentText, isBinaryDocument } from '@nyx-os/workspace'
 import type { SourceBook } from '../sources.ts'
@@ -22,15 +22,12 @@ export async function assertSafeExternalUrl(rawUrl: string): Promise<URL> {
     throw new Error(`SSRF guard blocked protocol "${parsed.protocol}". Only http/https allowed.`)
   }
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) {
-    throw new Error(`SSRF guard blocked internal hostname "${host}".`)
+  // Match the transport policy before DNS or proxy selection, including absolute names with a final dot.
+  const address = isIP(host) !== 0
+  if (isLocalHost(host)) {
+    throw new Error(`SSRF guard blocked ${address ? 'private/loopback IP' : 'internal hostname'} "${host}".`)
   }
-  if (isIP(host) !== 0) {
-    if (isBlockedPrivateIp(host)) {
-      throw new Error(`SSRF guard blocked private/loopback IP "${host}".`)
-    }
-    return parsed
-  }
+  if (address) return parsed
   // There the router looks the name up and checks where it leads, when it connects.
   if (readWayOut() !== undefined) return parsed
   const resolved = await lookup(host, { all: true })

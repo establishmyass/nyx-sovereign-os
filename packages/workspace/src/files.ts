@@ -1,5 +1,5 @@
 /**
- * The files in her workspace: for the owner to look at and take away, for mails, and for backups.
+ * The files in the workspace: for the owner to look at and take away, for mails, and for backups.
  * @module @nyx-os/workspace/files
  */
 
@@ -66,7 +66,7 @@ export function takeWorkspaceFile(root: string, path: string, most: number): { r
   const base = realpathSync(root)
   const wanted = resolve(base, path)
   const real = existsSync(wanted) ? realpathSync(wanted) : wanted
-  if (!real.startsWith(base + sep)) throw new Error('Only files in her workspace can go with this.')
+  if (!real.startsWith(base + sep)) throw new Error('Only files in the workspace can go with this.')
   const about = statSync(real, { throwIfNoEntry: false })
   if (about?.isFile() !== true) throw new Error(`There is no file "${path}".`)
   if (about.size > most) throw new Error(`"${path}" is too large.`)
@@ -90,7 +90,7 @@ export function takeWorkspaceFile(root: string, path: string, most: number): { r
 export function withWorkspaceFolder<T>(root: string, folder: string, use: (place: string) => T): T {
   const base = resolve(root)
   const target = resolve(base, folder)
-  if (target !== base && !target.startsWith(base + sep)) throw new Error('This folder lies outside of her workspace.')
+  if (target !== base && !target.startsWith(base + sep)) throw new Error('This folder lies outside the workspace.')
   mkdirSync(base, { recursive: true, mode: 0o700 })
   const real = realpathSync(base)
   const descriptors: number[] = []
@@ -108,7 +108,7 @@ export function withWorkspaceFolder<T>(root: string, folder: string, use: (place
       if (!lstatSync(child, { throwIfNoEntry: false })) mkdirSync(child, { mode: 0o700 })
       if (!lstatSync(child).isDirectory()) throw new Error('A link or file cannot be a destination folder in the workspace.')
       parent = pin(child)
-      if (!realpathSync(parent).startsWith(real + sep)) throw new Error('This folder lies outside of her workspace.')
+      if (!realpathSync(parent).startsWith(real + sep)) throw new Error('This folder lies outside the workspace.')
     }
     return use(parent)
   } finally {

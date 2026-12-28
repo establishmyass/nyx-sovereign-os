@@ -4,24 +4,25 @@ import { abilitiesPage } from './abilities.js'
 import { call, callPatiently, load } from './api.js'
 import { browserScreen, desktopScreen } from './browser.js'
 import { codingPage } from './coding.js'
+import { computersGroup } from './computers.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
-import { ask, buzz, h, say, toast } from './dom.js'
+import { ask, buzz, h, icon, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
-import { getLangMode, isZh, locale, setLangMode, t } from './i18n.js'
+import { getLangMode, locale, setLangMode, t } from './i18n.js'
 import { keysPage } from './keys.js'
 import { logPage } from './log.js'
 import { loginsPage } from './logins.js'
 import { lookPicker } from './look.js'
-import { browserSpeechCtor } from './mic.js'
 import { modelPage } from './models.js'
 import { group, nothing, page, row, selectRow, switchRow } from './parts.js'
 import { permissionsPage } from './permissions.js'
+import { keepChats, keepsChats } from './privacy.js'
 import { providersPage } from './providers.js'
 import { LIVE_PAGE } from './questions.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
-import { SERVER_VOICE, readAloud } from './speaker.js'
+import { voicePage } from './voice-settings.js'
 import { wayOutPage } from './way-out.js'
 import { whoPage } from './who.js'
 
@@ -49,7 +50,12 @@ export function settingsScreen() {
   const wanted = new URLSearchParams(location.search).get('page') ?? ''
   if (wanted === 'browser') return browserScreen()
   if (wanted === 'desktop') return desktopScreen()
-  const known = PAGES[wanted]
+  if (wanted === 'computers') {
+    const panel = computersGroup()
+    const view = page({ title: 'Computers', back: '/settings' }, panel.el)
+    return { el: view.el, close: panel.close }
+  }
+  const known = Object.hasOwn(PAGES, wanted) ? PAGES[wanted] : undefined
   return known === undefined ? index() : below(known)
 }
 
@@ -60,6 +66,18 @@ function index() {
   const empty = h('p.none', { hidden: true, role: 'status' }, 'Nothing found.')
   const shortcuts = h('nav.settings-nav', { 'aria-label': 'Settings' })
   const view = page({ title: 'Settings', back: '/' }, h('div.settings-layout', {}, h('div.settings-index', {}, filter, shortcuts), h('div', {}, body, empty)))
+  function markSection() {
+    if (!shortcuts.offsetWidth) return
+    const groups = [...body.querySelectorAll('section.group')].filter(group => group.querySelector('h2'))
+    const top = view.el.getBoundingClientRect().top + view.el.querySelector('.bar').offsetHeight + 12
+    const last = view.el.scrollTop > 0 && view.el.scrollHeight - view.el.clientHeight - view.el.scrollTop < 2
+    const index = last ? groups.length - 1 : Math.max(0, groups.findLastIndex(group => group.getBoundingClientRect().top <= top))
+    for (const [i, button] of [...shortcuts.children].entries()) {
+      if (i === index) button.setAttribute('aria-current', 'location')
+      else button.removeAttribute('aria-current')
+    }
+  }
+  view.el.addEventListener('scroll', markSection, { passive: true })
   function narrow() {
     const term = filter.value.trim().toLowerCase()
     let count = 0
@@ -80,6 +98,7 @@ function index() {
     }
     empty.hidden = count > 0
     shortcuts.hidden = term !== ''
+    markSection()
   }
   view.el.classList.add('settings')
   const install = installRow()
@@ -92,7 +111,7 @@ function index() {
     const asks = policy.filter((/** @type {any} */ item) => item.choice === 'ask').length
     const count = accounts.length + connections.filter((/** @type {any} */ item) => item.connected).length
     body.replaceChildren(
-      h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, 'Her name, and how she should be')), h('span.value', {}, 'Edit'))),
+      h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, 'Name, avatar and instructions')), h('span.value', {}, 'Edit'))),
       group('General', [
         alerts.el,
         selectRow({ title: 'Appearance', options: THEMES, value: localStorage.getItem('nyx.theme') ?? '', quiet: true, change: value => dress('theme', value) }),
@@ -108,32 +127,41 @@ function index() {
       group('Models and usage', [
         row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
         row({ title: 'All providers and models', sub: 'Choose a model by task', href: '/settings?page=providers' }),
-        row({ title: 'What works', sub: 'Everything she needs, tried for real', href: '/what-works' }),
+        row({ title: 'What works', sub: 'Check your model and connected services', href: '/what-works' }),
       ]),
-      group('Connections and devices', [
+      group('Apps and tools', [
         row({ title: 'Connections', sub: 'Mail, calendar, chat apps and web search', value: count === 0 ? '' : String(count), href: '/connections' }),
-        row({ title: 'Her browser', sub: 'See what she sees, and help her there', href: LIVE_PAGE }),
-        row({ title: 'Website sign-ins', sub: 'So that she can sign in for you', href: '/settings?page=logins' }),
+        row({ title: 'Email and calendar', lead: 'mail', href: '/connections?part=email' }),
+        row({ title: 'Plugins', lead: 'plugin', href: '/connections?part=plugins' }),
+        row({ title: 'Skills', lead: 'book', href: '/connections?part=skills' }),
+        row({ title: 'Browser', lead: 'globe', href: LIVE_PAGE }),
+        row({ title: 'Website sign-ins', href: '/settings?page=logins' }),
         row({ title: 'Coding agents', sub: 'Claude Code and others, for work on your projects', href: '/settings?page=coding' }),
+      ]),
+      group('Computers and devices', [
+        row({ title: 'Computers', lead: 'devices', sub: 'Pair a computer or start a task', href: '/settings?page=computers' }),
         row({ title: 'Signed-in devices', href: '/settings?page=devices' }),
       ]),
-      group('Memory and skills', [
+      group('Bots and memory', [
+        row({ title: 'Bots', href: '/bots' }),
         row({ title: 'Memory', href: '/memory' }),
         row({ title: 'Import memories', href: '/memory?import=1' }),
-        row({ title: 'Skills', href: '/connections?part=skills' }),
-        row({ title: 'What she can do', href: '/settings?page=can' }),
+        row({ title: 'Capabilities', href: '/settings?page=can' }),
       ]),
       group('Permissions and security', [
+        switchRow({ title: 'Keep chats offline on this device', sub: 'Turn off to remove local reading copies. Unsent messages stay queued until sent or removed.', on: keepsChats(), change: keepChats }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
         row({ title: 'Saved keys', href: '/settings?page=keys' }),
-        row({ title: 'Her way out', sub: 'Send sites through a proxy of yours', href: '/settings?page=way-out' }),
-        row({ title: 'Log', sub: 'What she did, and what you allowed', href: '/settings?page=log' }),
+        row({ title: 'Log', sub: 'Actions and approvals', href: '/settings?page=log' }),
       ]),
-      group('System', [
+      group('Server and network', [
+        row({ title: 'Server', sub: 'Maintenance and approval devices', href: '/settings?page=server' }),
+        row({ title: 'Server address', sub: 'Domain and HTTPS', href: '/settings?page=address' }),
+        row({ title: 'Network and proxies', sub: 'Outbound IP and routing rules', href: '/settings?page=way-out' }),
         row({ title: 'Backups', href: '/settings?page=backups' }),
-        row({ title: 'Her address', sub: 'For reaching her from everywhere', href: '/settings?page=address' }),
-        row({ title: 'Her server', sub: 'Let her look after it, with your yes', href: '/settings?page=server' }),
+      ]),
+      group('Help and about', [
         row({ title: 'Guide', href: `${HOME}/blob/main/docs/guide.md`, out: true }),
         row({ title: 'Report a problem', href: `${HOME}/issues`, out: true }),
         row({ title: 'License', value: 'MIT', href: `${HOME}/blob/main/LICENSE`, out: true }),
@@ -141,16 +169,18 @@ function index() {
       group('', [row({ title: 'Sign out', danger: true, onclick: signOut })]),
       h('footer.sign', {}, face(64), h('b', {}, herName()), version),
     )
-    const aliases = { '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
+    const aliases = { '/settings?page=voice': 'tts stt speech voice audio 语音 朗读 听写', '/settings?page=way-out': 'egress ip proxy socks5 出口 代理', '/settings?page=computers': 'pair desktop pc local 电脑 本地 配对', '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
     for (const [path, words] of Object.entries(aliases)) {
       const item = body.querySelector(`a[href="${path}"]`)
       if (item) item.dataset.search = words
     }
-    shortcuts.replaceChildren(...[...body.querySelectorAll('section.group')].flatMap(section => {
+    const sections = [...body.querySelectorAll('section.group')]
+    const images = /** @type {const} */ (['gear', 'spark', 'plug', 'devices', 'memory', 'shield', 'globe', 'book'])
+    shortcuts.replaceChildren(...sections.flatMap((section, index) => {
       const label = section.querySelector('h2')?.textContent
       if (!label) return []
       section.tabIndex = -1
-      return [h('button', { type: 'button', onclick: () => { section.focus({ preventScroll: true }); section.scrollIntoView({ block: 'start' }) } }, label)]
+      return [h('button', { type: 'button', onclick: () => { section.focus({ preventScroll: true }); section.scrollIntoView({ block: 'start' }) } }, icon(images[index] ?? 'list'), label)]
     }))
     narrow()
   }
@@ -184,8 +214,8 @@ function below({ title, about, back = '/settings', build }) {
 
 /** @type {Record<string, Parameters<typeof below>[0]>} */
 const PAGES = {
-  her: { title: 'Who she is', build: () => data => whoPage(data) },
-  look: { title: 'Her look', build: () => (data) => {
+  her: { title: 'Profile', build: () => data => whoPage(data) },
+  look: { title: 'Avatar', build: () => (data) => {
     const draft = { ...data.avatar }
     const button = h('button.primary.wide', { type: 'button', disabled: true, onclick: async () => {
       button.disabled = true
@@ -199,9 +229,9 @@ const PAGES = {
     const picker = lookPicker(draft, () => { button.disabled = false })
     return [picker.preview, picker.shapes, picker.colors, picker.more, h('div.foot', {}, button)]
   } },
-  model: { title: 'AI model', about: 'She thinks with a model from a provider, using your own key.', build: ({ refresh }) => data => modelPage(data, refresh) },
-  permissions: { title: 'Permissions', about: 'What she does by herself, and what she asks you first.', build: ({ isClosed }) => permissionsPage(isClosed) },
-  can: { title: 'What she can do', build: ({ isClosed }) => abilitiesPage(isClosed) },
+  model: { title: 'AI model', about: 'Choose a provider and connect an API key.', build: ({ refresh }) => data => modelPage(data, refresh) },
+  permissions: { title: 'Permissions', about: 'Choose which actions require your approval.', build: ({ isClosed }) => permissionsPage(isClosed) },
+  can: { title: 'Capabilities', build: ({ isClosed }) => abilitiesPage(isClosed) },
   voice: { title: 'Voice', about: 'For calls, dictation and reading aloud.', build: ({ refresh }) => data => voicePage(data, refresh) },
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
     const hours = /** @type {[string, string][]} */ (Array.from({ length: 24 }, (_hour, hour) => [String(hour), showHour(hour)]))
@@ -215,54 +245,19 @@ const PAGES = {
       selectRow({ title: 'End', label: 'Quiet until', options: hours, value: String(quietHours.endHour), change: value => save({ endHour: Number(value) }) }),
       row({ title: 'Time zone', value: quietHours.timeZone }),
       quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({}).then(refresh, say) }),
-    ], { note: 'She keeps alerts for later, unless something is urgent or waits for your answer.' })]
+    ], { note: 'Defer non-urgent notifications during these hours.' })]
   } },
-  coding: { title: 'Coding agents', about: 'Programs that write code by themselves. She gives them larger tasks in your projects.', build: ({ isClosed }) => codingPage(isClosed) },
+  coding: { title: 'Coding agents', about: 'Connect external coding tools for project work.', build: ({ isClosed }) => codingPage(isClosed) },
   logins: { title: 'Website sign-ins', build: ({ isClosed }) => loginsPage(isClosed) },
   devices: { title: 'Signed-in devices', build: ({ isClosed }) => devicesPage(isClosed) },
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
-  address: { title: 'Her address', about: 'With a domain of your own you reach her from everywhere, and can install the app on Android.', build: ({ isClosed }) => addressPage(isClosed) },
-  server: { title: 'Her server', about: 'She runs locked in, away from the rest of your server. If you want, she can look after it too.', build: ({ isClosed }) => serverPage(isClosed) },
-  'way-out': { title: 'Her way out', about: 'How she, her programs and her browser reach the internet.', build: ({ isClosed }) => wayOutPage(isClosed) },
+  address: { title: 'Server address', about: 'Connect to this server from your phone or computer.', build: ({ isClosed }) => addressPage(isClosed) },
+  server: { title: 'Server', about: 'Check server access and authorize changes from this device.', build: ({ isClosed }) => serverPage(isClosed) },
+  'way-out': { title: 'Network and proxies', about: 'Route model, workspace and browser traffic independently.', build: ({ isClosed }) => wayOutPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
   providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
-  keys: { title: 'Saved keys', about: 'For her AI models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
-  log: { title: 'Log', about: 'Each step that she took, and whether she was allowed to.', build: ({ isClosed }) => logPage(isClosed) },
-}
-
-/** @param {any} data @param {() => unknown} refresh */
-function voicePage({ voice, persona }, refresh) {
-  const hasOwn = browserSpeechCtor() !== undefined
-  const slot = h('div')
-  const fill = () => {
-    const language = isZh() ? 'zh' : navigator.language.slice(0, 2)
-    const found = 'speechSynthesis' in window ? [...speechSynthesis.getVoices()].sort((a, b) => Number(b.lang.startsWith(language)) - Number(a.lang.startsWith(language)) || a.name.localeCompare(b.name)) : []
-    slot.replaceChildren(selectRow({ title: 'Voice', options: [['', 'This device\'s own voice'], ...voice.canSpeak ? [/** @type {[string, string]} */ ([SERVER_VOICE, 'The voice from your server'])] : [], ...found.map(item => /** @type {[string, string]} */ ([item.voiceURI, `${item.name} (${item.lang})`]))], value: localStorage.getItem('nyx.voice') ?? '', change: value => keep('nyx.voice', value) }))
-  }
-  fill()
-  if ('speechSynthesis' in window) speechSynthesis.addEventListener('voiceschanged', fill)
-  addEventListener('nyx:settings-closed', () => { if ('speechSynthesis' in window) speechSynthesis.removeEventListener('voiceschanged', fill) }, { once: true })
-  const edit = async () => {
-    const done = await ask({
-      title: 'Your own speech server',
-      about: 'With programs such as whisper.cpp and Kokoro on a computer of yours that Nyx can reach, no recording goes to a provider. Any server with OpenAI\'s speech addresses works, and with tcp:// any program that speaks Wyoming, such as the ones for Home Assistant. Leave a field empty to use the key you saved.',
-      fields: [
-        h('div', {}, h('label', { for: 'listen-url' }, 'Turns speech into text'), h('input', { id: 'listen-url', type: 'text', name: 'listenUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8080/v1', value: voice.listenUrl })),
-        h('div', {}, h('label', { for: 'speak-url' }, 'Makes her voice'), h('input', { id: 'speak-url', type: 'text', name: 'speakUrl', inputmode: 'url', placeholder: 'http://192.168.1.20:8880/v1', value: voice.speakUrl })),
-      ],
-      action: 'Save',
-      submit: form => call('/api/nyx/voice', { listenUrl: form.get('listenUrl'), speakUrl: form.get('speakUrl') }),
-    })
-    if (done) await refresh()
-  }
-  return [
-    group('How she sounds', [slot,
-      selectRow({ title: 'Speed', options: [['0.85', 'Slow'], ['1', 'Normal'], ['1.2', 'Fast'], ['1.45', 'Very fast']], value: localStorage.getItem('nyx.rate') ?? '1', change: value => keep('nyx.rate', value) }),
-      row({ title: 'Hear it', onclick: () => readAloud(t(`Hi, I'm ${persona.agentName}. This is how I sound.`), toast) }),
-    ], { note: 'The voice and its speed count for this device only.' }),
-    group('How she understands you', [row({ title: voice.listenUrl ? 'Your own speech server' : voice.canListen ? 'Your AI provider' : hasOwn ? 'This browser' : 'Not set up', value: voice.canListen || hasOwn ? h('span.dotted.good') : '' }), row({ title: 'Use a speech server of your own', onclick: edit })],
-      { note: voice.listenUrl ? 'Your recordings stay on your own computers.' : voice.canListen ? 'The provider whose key you saved. Your recordings go there.' : hasOwn ? 'Your browser turns speech into text, and its maker may hear it. An OpenAI or Gemini key, or a speech server of your own, changes that.' : 'Needs an OpenAI or Gemini key, or your own speech server. DeepSeek can\'t do it.' }),
-  ]
+  keys: { title: 'Saved keys', about: 'API keys for models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
+  log: { title: 'Log', about: 'Review actions, permissions and results.', build: ({ isClosed }) => logPage(isClosed) },
 }
 
 /** Where her server answers, for the phone. @param {() => boolean} isClosed */
@@ -276,8 +271,8 @@ function addressPage(isClosed) {
     const result = h('small', { role: 'status' }, 'Tries the way that your phone takes.')
     const change = async () => {
       const done = await ask({
-        title: 'Her address',
-        about: 'The domain needs an A record with your server\'s IP address, and the server needs ports 80 and 443 open. Nyx then gets the certificate by herself. Leave it empty to remove the address.',
+        title: 'Server address',
+        about: 'The domain needs an A record with your server\'s IP address, and the server needs ports 80 and 443 open. HTTPS certificates are issued automatically. Leave it empty to remove the address.',
         fields: [h('input', { type: 'text', name: 'domain', inputmode: 'url', autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false', placeholder: 'nyx.example.com', value: data.domain, 'aria-label': 'Domain' })],
         action: 'Save',
         submit: form => call('/api/address', { domain: form.get('domain') }),
@@ -296,11 +291,11 @@ function addressPage(isClosed) {
       }
       button.disabled = false
     }
-    const about = data.domain !== '' ? 'Your domain' : data.url === '' ? data.canChange ? 'Only the computer that she runs on reaches her' : 'On the computer where she runs, "nyx setup domain" sets one.' : data.canChange ? `You reach her at ${data.url}` : 'Set on the server'
+    const about = data.domain !== '' ? 'Your domain' : data.url === '' ? data.canChange ? 'Local access only' : 'Run "nyx setup domain" on the server.' : data.canChange ? `Server URL: ${data.url}` : 'Set on the server'
     card.replaceChildren(
       row({ title: data.domain === '' && (data.canChange || data.url === '') ? 'No domain yet' : data.url, sub: about, ...data.canChange ? { value: data.domain === '' ? 'Set' : 'Change', onclick: change } : {} }),
       data.domain === '' ? '' : row({ title: 'Test the address', sub: result, onclick: test }))
-    phone.replaceChildren(data.qr === '' ? '' : group('On your phone', h('div.scan', {}, h('img', { alt: 'QR code with her address', src: `data:image/svg+xml,${encodeURIComponent(data.qr)}` }), h('ol.steps', {},
+    phone.replaceChildren(data.qr === '' ? '' : group('On your phone', h('div.scan', {}, h('img', { alt: 'Server QR code', src: `data:image/svg+xml,${encodeURIComponent(data.qr)}` }), h('ol.steps', {},
       h('li', {}, 'Scan this with the camera of your phone.'), h('li', {}, 'Sign in with your password and a code from your authenticator app.'), h('li', {}, 'There, open Settings and choose "Install the app". Then turn on the alerts.')))))
   }
   void show()

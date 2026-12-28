@@ -19,7 +19,7 @@ CMD ["/sbin/init"]
 EOF
 docker network inspect nyx-check >/dev/null 2>&1 || docker network create --ipv6 --subnet 10.77.0.0/24 --subnet fd77::/64 nyx-check
 docker run -d --name nyx-check-server --hostname my-server --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock \
-  -v /var/lib/docker -v /var/lib/containerd --network nyx-check --ip 10.77.0.2 --ip6 fd77::2 \
+  -v /var/lib --network nyx-check --ip 10.77.0.2 --ip6 fd77::2 \
   --add-host nyx.test.example:10.77.0.2 nyx-check-server
 
 docker exec -i -e "NEW_USER=$user" nyx-check-server sh -c '
@@ -37,6 +37,28 @@ for try in $(seq 30); do
   if systemctl list-units >/dev/null 2>&1; then break; fi
   sleep 1
 done
+# Model a pending DNS record through both attempts in setup. Podman can
+# inherit the guest's /etc/hosts when it creates the setup container.
+# Keep --add-host above so the guest still knows its name after a reboot.
+cp /etc/hosts /run/nyx-check-hosts
+awk '$2 != "nyx.test.example"' /run/nyx-check-hosts >/etc/hosts
+if [ "$KIND" != older ]; then
+  # With pasta the rootless network can have the guest's primary IP too.
+  # Give just the ACME fixture a separate route back to the guest's public
+  # sockets. The external SSH and HTTPS tests still use the primary IPs.
+  cat >/etc/systemd/system/test-ca-address.service <<UNIT
+[Unit]
+Description=Test CA callback address
+[Service]
+Type=oneshot
+ExecStart=$(command -v ip) address replace 192.0.2.77/32 dev lo
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable --now -q test-ca-address.service
+fi
 # Programs of the owner that have nothing to do with Nyx.
 listen() {
   printf '[Socket]\nListenStream=%s\nAccept=yes\n[Install]\nWantedBy=sockets.target\n' "$2" >"/etc/systemd/system/$1.socket"

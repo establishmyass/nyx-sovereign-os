@@ -29,7 +29,7 @@ describe('text messages', () => {
     expect(twilio.number.sms_url).toBe('https://shop.example/orders')
     await her.close()
     her = await bootChannels({ fetchFn: twilio.fetchFn, isPublic: false })
-    await expect(her.channels.connectApp('sms', FORM)).rejects.toThrow('she needs a domain with https first')
+    await expect(her.channels.connectApp('sms', FORM)).rejects.toThrow('configure a domain with HTTPS first')
   })
 
   it('from the owner are answered, and nothing that Twilio didn\'t sign is read', async () => {

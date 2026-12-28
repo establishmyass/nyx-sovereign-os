@@ -1,23 +1,41 @@
-/** A voice call: she listens, answers aloud, and stops talking when you do. What she is doing goes on, and she hears what you add. */
+/** Keep capturing speech during playback. An interruption stops the audio, never the underlying task. */
 
-import { OfflineError, call, newKey, timeZone } from './api.js'
+import { call, newKey, timeZone } from './api.js'
+import { botOf, helperOf } from './chats.js'
+import { computerStrip } from './computers.js'
 import { h, iconButton, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { currentLang, t } from './i18n.js'
-import { SpeechDetector, browserSpeechCtor, openMic, toWav } from './mic.js'
+import { BLOCK_MS, SpeechDetector, browserSpeechCtor, openMic, toWav } from './mic.js'
 import { isHandOver, questionCard } from './questions.js'
-import { Speaker } from './speaker.js'
+import { backupVoice, Speaker, stopReading } from './speaker.js'
 
-/** @param {string} sessionId */
-export async function startCall(sessionId) {
-  const { voice } = await call('/api/nyx')
+/** @param {string} sessionId @param {string} [computerId] */
+export async function startCall(sessionId, computerId = '') {
+  const at = location.href
+  const [{ voice }, paired] = await Promise.all([call('/api/nyx'), computerId ? call('/api/computers') : undefined])
+  if (at !== location.href || document.querySelector('dialog.call[open]')) return
+  const target = paired?.computers.find((/** @type {any} */ pc) => pc.id === computerId)
+  if (computerId && (!/^[a-z0-9_-]{1,64}$/.test(computerId) || !paired.isAllowed || !target?.isOnline || target.missing || (target.use && target.use.sessionId !== sessionId))) {
+    toast('The selected computer is offline or unavailable.')
+    return
+  }
+  stopReading()
   const SpeechCtor = browserSpeechCtor()
   if (!voice.canListen && SpeechCtor === undefined) {
     toast('A call needs a way to turn speech into text. Add one in Settings, under Voice.')
     return
   }
 
-  const detector = new SpeechDetector()
+  const lifetime = new AbortController()
+  const detector = new SpeechDetector(640)
+  /** Buffer the next sentence while a slow service transcribes the previous one. */
+  /** @type {Float32Array[]} */
+  let queued = []
+  let transcribing = false
+  let transcript = ''
+  /** @type {((muted: boolean) => void) | undefined} */
+  let muteMic
   const speaker = new Speaker()
   let isMuted = false
   let isOver = false
@@ -29,19 +47,24 @@ export async function startCall(sessionId) {
   /** The last thing that was heard of that run, so that nothing is said twice. */
   let heardUpTo = 0
   let isWorking = false
-  /** The owner began to speak, so she stays silent until it is clear whether it was speech. */
+  /** Hold streamed speech while checking for an interruption. */
   let isSilenced = false
   /** @type {any} */
   let rec
 
-  const herFace = face(170)
+  const bot = helperOf(botOf(sessionId))
+  const name = bot?.name || herName()
+  const avatar = face(170, bot?.look)
   const status = h('p.call-status.visually-hidden', { role: 'status' }, 'Connecting')
   const heard = h('p.call-heard')
   const said = h('p.call-said')
+  const computer = computerStrip(sessionId)
   const questions = h('div')
   const mute = iconButton('mic', 'Mute', () => {
     isMuted = !isMuted
     detector.reset()
+    muteMic?.(isMuted)
+    if (isMuted) resumeAfterNoise()
     if (rec !== undefined) {
       if (isMuted) try { rec.abort() } catch { /* ignore */ }
       else if (!isOver) try { rec.start() } catch { /* ignore */ }
@@ -50,31 +73,43 @@ export async function startCall(sessionId) {
     mute.setAttribute('aria-label', t(isMuted ? 'Unmute' : 'Mute'))
     show()
   })
-  const dialog = h('dialog.call', { 'aria-label': `Call with ${herName()}`, onclose: () => { hangUp() } },
-    herFace, h('h2', {}, herName()), status, h('div.call-words', { 'aria-live': 'polite' }, heard, said), questions,
+  const setup = h('button.plain', { type: 'button', onclick: () => {
+    hangUp()
+    dispatchEvent(new CustomEvent('nyx:go', { detail: '/settings?page=voice' }))
+  } }, 'Set up speech output')
+  setup.hidden = voice.canSpeak || backupVoice() !== ''
+  const problem = h('p.note', { hidden: true, role: 'alert' })
+  const dialog = h('dialog.call', { 'aria-label': `Call with ${name}`, onclose: () => { hangUp() } },
+    avatar, h('h2', {}, name), status,
+    h('div.call-words', { 'aria-live': 'polite' }, target ? h('p.note', { dir: 'auto' }, target.name + ' · ' + computerId) : '', setup, problem, heard, said),
+    h('div.call-controls', {}, computer.el, questions),
     h('div.call-buttons', {}, mute, h('button.hang-up', { type: 'button', onclick: () => { hangUp() } }, 'Hang up')))
 
   function show() {
     const waits = questions.querySelector('.question:not(.answered)') !== null
-    setMood(herFace, waits ? 'attention' : speaker.isSpeaking ? 'speaking' : isWorking ? 'thinking' : 'idle')
-    herFace.classList.toggle('talking', speaker.isSpeaking)
-    status.textContent = t(waits ? 'She needs your answer on the screen'
-      : speaker.isSpeaking ? 'Speaking'
+    setMood(avatar, waits ? 'attention' : speaker.isPlaying ? 'speaking' : isWorking ? 'thinking' : 'idle', bot)
+    avatar.classList.toggle('talking', speaker.isPlaying)
+    status.textContent = t(waits ? 'Please review the request on screen.'
+      : speaker.isPlaying ? 'Speaking'
         : detector.isSpeech ? 'Listening'
           : isWorking ? 'Thinking'
             : isMuted ? 'Muted' : 'Listening')
   }
   speaker.onIdle = show
-  speaker.onProblem = (message) => { toast(message) }
+  speaker.onPlaying = show
+  speaker.onProblem = (message) => { problem.hidden = false; problem.textContent = t(message) }
+  const say = (/** @type {string} */ words) => {
+    if (!isSilenced && setup.hidden) speaker.say(words)
+  }
 
-  /** Stop what she says, because the owner says something new. What she does goes on, and a question on the screen stays there. */
+  /** Stop playback, but keep any ongoing work and pending approval. */
   function interrupt() {
     speaker.stop()
     stream?.close()
     stream = undefined
   }
 
-  /** It was nothing that she could understand, so she goes on where she was. @param {number} mine */
+  /** No usable transcript. Resume following the active run. @param {number} mine */
   function goOn(mine) {
     isWorking = runId !== ''
     if (isWorking) follow(mine)
@@ -84,30 +119,71 @@ export async function startCall(sessionId) {
   /** @param {string} text @param {number} mine */
   async function sendHeardText(text, mine) {
     if (!/[\p{L}\p{N}]/u.test(text)) { goOn(mine); return }
+    problem.hidden = true
     heard.textContent = text
     said.textContent = ''
-    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone() })
-    // Something newer was said already. She reads both, and the newer one is followed.
+    const run = await call('/api/messages', { text, sessionId, clientKey: newKey(), spoken: true, timeZone: timeZone(), ...(computerId ? { computerId } : {}) })
+    // A newer turn may already be in flight.
     if (mine !== turn || isOver) return
     runId = run.runId
     heardUpTo = 0
     follow(mine)
   }
 
-  /** @param {any[]} blocks */
-  async function answer(blocks) {
+  function resumeAfterNoise() {
+    isSilenced = false
+    if (transcript) void drain()
+  }
+
+  /** @param {Float32Array[]} blocks */
+  function answer(blocks) {
     interrupt()
-    const mine = turn += 1
+    turn += 1
     isSilenced = false
     isWorking = true
     show()
+    // Bound the unsent audio even when the network stalls. Never send a truncated command.
+    if ((queued.length + blocks.length) * BLOCK_MS > 150_000) {
+      hangUp()
+      toast('Transcription fell behind. Please start a new call.')
+      return
+    }
+    queued.push(...blocks)
+    void drain()
+  }
+
+  async function drain() {
+    if (transcribing || isOver) return
+    transcribing = true
     try {
-      const { text } = await call('/api/voice/transcribe', { audio: toWav(blocks), mimeType: 'audio/wav' })
-      if (mine !== turn || isOver) return
+      while (queued.length) {
+        const audio = toWav(queued)
+        queued = []
+        const { text } = await call('/api/voice/transcribe', { audio, mimeType: 'audio/wav' }, lifetime.signal)
+        if (isOver) return
+        transcript = (transcript + ' ' + text).trim()
+        heard.textContent = transcript
+      }
+    } catch (error) {
+      if (isOver) return
+      queued = []
+      transcript = ''
+      speaker.onProblem(error instanceof Error ? error.message : String(error))
+      goOn(turn)
+      return
+    } finally {
+      transcribing = false
+    }
+    // A correction may already be in progress when the first transcript comes back.
+    if (detector.isSpeech && transcript) return
+    const text = transcript
+    transcript = ''
+    const mine = turn
+    try {
       await sendHeardText(text, mine)
     } catch (error) {
       if (mine !== turn) return
-      toast(error instanceof OfflineError ? 'Nyx can\'t be reached right now.' : error instanceof Error ? error.message : String(error))
+      speaker.onProblem(error instanceof Error ? error.message : String(error))
       goOn(mine)
     }
   }
@@ -116,7 +192,7 @@ export async function startCall(sessionId) {
   function follow(mine) {
     let unsaid = ''
     const sayUpTo = (/** @type {number} */ end) => {
-      if (!isSilenced) speaker.say(unsaid.slice(0, end))
+      say(unsaid.slice(0, end))
       unsaid = unsaid.slice(end)
     }
     const events = stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(runId)}&after=${heardUpTo}`)
@@ -126,12 +202,15 @@ export async function startCall(sessionId) {
     on('text-delta', ({ delta }) => {
       said.textContent += delta
       unsaid += delta
-      // Speak as soon as a sentence is complete, instead of waiting for the whole answer.
-      const end = /^[\s\S]{12,}?[.!?](?=\s)|^[\s\S]{4,}?[。！？\n]/.exec(unsaid)?.[0].length
-      if (end !== undefined) sayUpTo(end)
+      // Start at the first complete sentence, even if several arrive in the same delta.
+      for (;;) {
+        const end = /^[\s\S]*?(?:[.!?]+(?=\s)|[。！？\n]+)/.exec(unsaid)?.[0].length
+        if (!end) break
+        sayUpTo(end)
+      }
     })
     on('tool-start', () => { sayUpTo(unsaid.length); isWorking = true })
-    // She was at work already and took this up there, so the answer comes from that run.
+    // A running task picked up this message.
     on('taken-up', (event) => {
       events.close()
       runId = event.runId
@@ -142,10 +221,15 @@ export async function startCall(sessionId) {
     on('approval', ({ approval }) => {
       sayUpTo(unsaid.length)
       questions.replaceChildren(questionCard(approval))
-      speaker.say(t(isHandOver(approval) ? `I need you in my browser. ${approval.reason} Please open the page on the screen.` : `${approval.reason} Is that okay? Please answer on the screen.`))
+      // Keep approval details on screen. Commands and payment information stay out of speech services.
+      say(t(isHandOver(approval) ? 'Please open the browser on screen.' : 'Please review the request on screen.'))
     })
     on('approval-resolved', () => { questions.replaceChildren() })
-    on('failed', ({ status: why }) => { if (why !== 'stopped') speaker.say(t('Sorry, that didn\'t work. You can see why in the chat.')) })
+    on('failed', ({ status: why }) => {
+      if (why === 'stopped') return
+      speaker.onProblem('Check the chat for details.')
+      say(t('Check the chat for details.'))
+    })
     on('end', () => {
       sayUpTo(unsaid.length)
       events.close()
@@ -162,6 +246,10 @@ export async function startCall(sessionId) {
     if (isOver) return
     isOver = true
     turn += 1
+    lifetime.abort()
+    computer.close()
+    queued = []
+    transcript = ''
     speaker.stop()
     stream?.close()
     closeMic?.()
@@ -170,20 +258,24 @@ export async function startCall(sessionId) {
     dialog.remove()
   }
 
+  for (const event of ['pagehide', 'popstate', 'nyx:go', 'nyx:signed-out']) addEventListener(event, hangUp, { signal: lifetime.signal })
   document.body.append(dialog)
   dialog.showModal()
   try {
     if (voice.canListen) {
-      closeMic = await openMic((block, loudness) => {
+      const mic = await openMic((block, loudness) => {
         if (isMuted || isOver) return
-        herFace.style.setProperty('--loud', String(Math.min(1, loudness * 8)))
-        const event = detector.add(block, loudness, speaker.isSpeaking)
+        avatar.style.setProperty('--loud', String(Math.min(1, loudness * 8)))
+        const event = detector.add(block, loudness, speaker.isPlaying)
         if (event === undefined) return
         if (event.type === 'start') { isSilenced = true; speaker.stop() }
-        if (event.type === 'end') void answer(event.blocks)
-        if (event.type === 'dropped') isSilenced = false
+        if (event.type === 'end') answer(event.blocks)
+        if (event.type === 'dropped') resumeAfterNoise()
         show()
-      })
+      }, lifetime.signal)
+      closeMic = mic
+      muteMic = mic.mute
+      muteMic(isMuted)
     } else {
       rec = new SpeechCtor()
       rec.continuous = true
@@ -212,7 +304,7 @@ export async function startCall(sessionId) {
           show()
           void sendHeardText(finalText.trim(), mine).catch((error) => {
             if (mine !== turn) return
-            toast(error instanceof OfflineError ? 'Nyx can\'t be reached right now.' : error instanceof Error ? error.message : String(error))
+            speaker.onProblem(error instanceof Error ? error.message : String(error))
             goOn(mine)
           })
         }
@@ -235,11 +327,13 @@ export async function startCall(sessionId) {
         try { instance?.abort() } catch { /* ignore */ }
       }
     }
-    if (isOver) closeMic()
+    if (isOver) { closeMic(); return }
     // Keep the phone's screen on during the call.
     wakeLock = await /** @type {any} */ (navigator).wakeLock?.request('screen').catch(() => undefined)
+    if (isOver) { void wakeLock?.release(); return }
     show()
   } catch (error) {
+    if (isOver) return
     toast(error instanceof Error ? error.message : String(error))
     hangUp()
   }

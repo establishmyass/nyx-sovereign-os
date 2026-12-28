@@ -48,7 +48,7 @@ export function openNet({ ownHosts, inward, isBlocked = ip => isBlockedPrivateIp
     const { host, port } = goal
     if (inward !== undefined && port === INWARD_PORT && ['127.0.0.1', 'localhost'].includes(host)) return connect(inward)
     const isOwn = ownHosts?.().some(own => host === own || host.endsWith(`.${own}`)) === true
-    if (isOwn || host === 'localhost' || host.endsWith('.localhost') || (isIP(host) !== 0 && isBlocked(host))) throw new NotThereError(`From her workspace, ${host} can't be reached: it is Nyx herself, this computer or something in the owner's own network.`)
+    if (isOwn || host === 'localhost' || host.endsWith('.localhost') || (isIP(host) !== 0 && isBlocked(host))) throw new NotThereError(`From the workspace, ${host} can't be reached: it is the Nyx server, this computer or something in the owner's own network.`)
     const wayOut = readWayOut()
     if (wayOut !== undefined) return openLine(wayOut.strict, goal, { timeoutMs: TO_CONNECT_MS })
     return new Promise((resolve, reject) => {
@@ -63,7 +63,7 @@ export function openNet({ ownHosts, inward, isBlocked = ip => isBlockedPrivateIp
 
   const forward = async (ask: IncomingMessage, answer: ServerResponse): Promise<void> => {
     const url = URL.canParse(ask.url ?? '') ? new URL(ask.url ?? '') : undefined
-    if (url?.protocol !== 'http:') throw new NotThereError('This is the way out of her workspace. It opens whole addresses only.')
+    if (url?.protocol !== 'http:') throw new NotThereError('This is the workspace network gateway. It opens whole addresses only.')
     const line = await lineTo(readGoal(url.host, 80))
     const headers = Object.fromEntries(Object.entries(ask.headers).filter(([name]) => !ONLY_HERE.has(name)))
     const far = request({ createConnection: () => line, method: ask.method, path: `${url.pathname}${url.search}`, headers: { ...headers, host: url.host } })

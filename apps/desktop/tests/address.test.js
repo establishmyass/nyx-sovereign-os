@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -27,6 +27,7 @@ test('knows its own server from others', () => {
     assert.ok(!isOnServer(url, server), url)
   }
   assert.ok(!isOnServer('https://nyx.example.com/', ''))
+  assert.ok(!isOnServer('https://user@nyx.example.com/', server))
 })
 
 test('opens only web and mail links outside', () => {
@@ -38,6 +39,11 @@ test('a first sign-in fragment never becomes a server setting or an external lin
   const link = 'https://nyx.example.com/#claim=sample'
   assert.equal(readServerAddress(link), 'https://nyx.example.com')
   assert.equal(mayOpenOutside(link), false)
+  for (const url of ['https://nyx.example.com/#CLAIM=abc', 'https://example.org/%23claim%3Dabc',
+    'mailto:me@example.org?subject=%0d%0aheader', 'https://name:password@example.org', 'https:host',
+    'https:///host', 'https://example.org/\u202eexe', 'https://example.org\\@other.example']) {
+    assert.equal(mayOpenOutside(url), false, url)
+  }
 })
 
 test('takes only shortcuts that leave typing alone', () => {
@@ -52,10 +58,24 @@ test('a failed settings write leaves the previous computer key in memory and on 
   const settings = openSettings(file)
   const old = { id: 'computer-1', key: 'plain:test' }
   settings.set({ computer: old })
-  mkdirSync(`${file}.new`)
+  renameSync(file, `${file}.backup`)
+  mkdirSync(file)
   assert.throws(() => settings.set({ computer: { ...old, key: 'sealed:dGVzdA==' } }))
   assert.deepEqual(settings.get().computer, old)
-  assert.deepEqual(openSettings(file).get().computer, old)
+  assert.deepEqual(openSettings(`${file}.backup`).get().computer, old)
+})
+
+test('a server change discards the pairing in the same write and leaves stale staging files untouched', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'nyx-switch-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  const file = join(folder, 'settings.json')
+  const settings = openSettings(file)
+  settings.set({ server: 'https://nyx.example' })
+  settings.set({ computer: { id: 'pc-1', key: 'sealed:old' } })
+  writeFileSync(`${file}.new`, 'old temp')
+  settings.set({ server: 'https://nyx.example:8443' })
+  assert.deepEqual(openSettings(file).get().computer, DEFAULTS.computer)
+  assert.equal(readFileSync(`${file}.new`, 'utf8'), 'old temp')
 })
 
 test('keeps good settings and forgets broken ones', () => {

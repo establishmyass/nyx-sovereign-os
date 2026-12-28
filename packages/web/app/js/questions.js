@@ -12,20 +12,22 @@ const ENDINGS = {
   started: 'You said yes.',
   finished: 'You said yes, and it is done.',
   denied: 'You said no.',
-  expired: 'The time ran out, so she didn\'t do it.',
+  expired: 'Request expired. No action taken.',
   cancelled: 'Withdrawn, because the turn was stopped.',
 }
 /** The same for a page that she handed over, where the owner does something and not she. @type {Record<string, string>} */
 const HAND_OVER_ENDINGS = {
-  approved: 'You gave the page back, and she goes on.',
-  denied: 'You said no, and she goes on without it.',
-  expired: 'The time ran out, and she goes on without it.',
+  approved: 'Browser control returned to Nyx.',
+  denied: 'Declined. Nyx will continue without this step.',
+  expired: 'Timed out. Nyx will continue without this step.',
 }
 
 /** Whether she wants the owner to do something in her browser. @param {any} question */
 export const isHandOver = question => question.toolName === 'browser:hand_over'
 /** Where the owner does it. */
 export const LIVE_PAGE = '/settings?page=browser'
+/** @param {any} question */
+export const handoffPage = question => question.sessionId ? `${LIVE_PAGE}&handoff=${encodeURIComponent(question.sessionId)}` : LIVE_PAGE
 
 /** @param {any} question @param {string} status */
 export const endingOf = (question, status) => (isHandOver(question) ? HAND_OVER_ENDINGS[status] : undefined) ?? (question.needsDevice && status === 'finished' ? 'You said yes.' : ENDINGS[status] ?? 'Answered.')
@@ -71,15 +73,15 @@ export function questionCard(question) {
   if (isHandOver(question)) {
     const site = siteOf(question.detail ?? '')
     card.append(
-      h('h3', {}, icon('alert'), h('span', {}, 'She needs you in her browser')),
+      h('h3', {}, icon('alert'), h('span', {}, 'Browser needs your attention')),
       h('p', { dir: 'auto' }, t(question.reason)),
       site === '' ? '' : h('p.site', {}, icon('globe'), h('b', { dir: 'auto' }, site)),
       h('div.buttons', {},
         // During a call the card lies over the whole app, so the call ends here.
-        h('a.button.primary.wide', { href: LIVE_PAGE, data: { nav: '1' }, onclick: () => card.closest('dialog')?.close() }, 'Open the page'),
+        h('a.button.primary.wide', { href: handoffPage(question), data: { nav: '1' }, onclick: () => card.closest('dialog')?.close() }, 'Open the page'),
         h('button', { type: 'button', onclick: () => answer('approve') }, 'Done, go on'),
         h('button', { type: 'button', onclick: () => answer('deny') }, 'I won\'t do this')),
-      h('small', {}, `She waits until ${until}. After that she goes on without it.`),
+      h('small', {}, `Approval expires at ${until}. The action will be skipped.`),
     )
   } else {
     // What she wants to do in her browser or on a computer is told in words of the app, with the names and the text as they are.
@@ -91,7 +93,7 @@ export function questionCard(question) {
         h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
         h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
         question.canTrust === false ? '' : h('button.wide', { type: 'button', onclick: () => answer('trust') }, 'Allow for 30 minutes')),
-      h('small', {}, question.canTrust === false ? '' : t('The 30 minutes count for steps like this one, only in this chat.') + ' ', `She waits until ${until}. Without an answer, nothing happens.`),
+      h('small', {}, question.canTrust === false ? '' : t('The 30 minutes count for steps like this one, only in this chat.') + ' ', `Approval expires at ${until}. Without an answer, nothing happens.`),
     )
   }
   return Object.assign(card, { close, answer, shownAt })

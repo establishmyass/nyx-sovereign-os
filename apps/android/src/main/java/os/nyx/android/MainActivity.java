@@ -162,7 +162,9 @@ public final class MainActivity extends Activity {
     private void open(Intent intent) {
         unreachable.setVisibility(View.GONE);
         hasFailed = false;
-        web.loadUrl(server + Address.path(intent == null ? null : intent.getStringExtra(OPEN)));
+        boolean talk = intent != null && intent.getComponent() != null
+            && (getPackageName() + ".TalkShortcut").equals(intent.getComponent().getClassName());
+        web.loadUrl(server + Address.path(intent == null ? null : intent.getStringExtra(OPEN), talk));
     }
 
     // ── What the page asks for ───────────────────────────────────────────────
@@ -282,7 +284,7 @@ public final class MainActivity extends Activity {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            return shared.answer(request.getUrl().toString());
+            return shared.answer(request.getUrl().toString(), !request.isForMainFrame() && "GET".equals(request.getMethod()));
         }
 
         @Override

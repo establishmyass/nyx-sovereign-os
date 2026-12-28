@@ -6,13 +6,29 @@
  * @module @nyx-os/slots/voice
  */
 
-import type { SlotMaker } from '@nyx-os/kernel'
+import { isHostersOwn, isLocalHost, type SlotMaker } from '@nyx-os/kernel'
 
 export const VOICE_SLOT = 'voice'
 
 export interface Recording {
   readonly bytes: Buffer
   readonly mimeType: string
+}
+
+/** A stream is played as soon as the browser has enough data. Buffered providers can still return a Recording. */
+export interface SpeechStream {
+  readonly mimeType: string
+  readonly chunks: AsyncIterable<Uint8Array>
+}
+
+/** No embedded secrets, vendor metadata destinations, query-string tokens, or plaintext Internet speech. */
+export function isSpeechEndpoint(address: string): boolean {
+  if (address.length > 1024 || !/^(?:https?|tcp):\/\/[^/]/i.test(address) || /[\s\\?#]/.test(address) || !URL.canParse(address)) return false
+  const url = new URL(address)
+  if (url.username || url.password || isHostersOwn(url.hostname) || url.port === '0') return false
+  if (url.protocol === 'https:') return true
+  if (!isLocalHost(url.hostname)) return false
+  return url.protocol === 'http:' || (url.protocol === 'tcp:' && url.port !== '' && (url.pathname === '/' || url.pathname === ''))
 }
 
 export interface VoiceWay {
@@ -29,7 +45,7 @@ export interface VoiceMaker extends SlotMaker {
   readonly takes?: (address: string) => boolean
   /** The words in a recording. An empty text means that nobody said anything. */
   readonly hear?: (recording: Recording, about: { readonly language?: string }, way: VoiceWay) => Promise<string>
-  readonly speak?: (words: string, about: { readonly voice?: string }, way: VoiceWay) => Promise<Recording>
+  readonly speak?: (words: string, about: { readonly voice?: string }, way: VoiceWay) => Promise<Recording | SpeechStream>
 }
 
 /** Sound as plain numbers, as it lies in a WAV file: 16 bits for each, the small end first. */

@@ -66,7 +66,7 @@ export interface PolicyCallFacts {
   readonly args?: Readonly<Record<string, unknown>>
   readonly runsCommands?: boolean
   readonly workspaceRoot?: string
-  /** Nothing outside of her workspace can be reached from there. */
+  /** Nothing outside the workspace can be reached from there. */
   readonly isSeparate?: boolean
 }
 
@@ -221,7 +221,7 @@ function onlyLooks(args: Readonly<Record<string, unknown>>, command: string, fac
 }
 
 /**
- * Whether a command names the place where Nyx keeps her memory, her keys and the owner's sign-in, or her own program with
+ * Whether a command names the place where Nyx keeps memory, keys and the owner's sign-in, or her own program with
  * which the owner lets themselves in. A program can hide that, so where no walls stand each command waits for a yes as
  * well. This only keeps a plain one from being asked about.
  */

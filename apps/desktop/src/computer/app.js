@@ -9,9 +9,12 @@ import { openOverlay } from './overlay.js'
 
 const TRY_AGAIN_MS = 15_000
 const LOCKED = 'Your system keeps the key of this computer locked. Unlock the system keyring. Nyx will try again automatically.'
-const UNAVAILABLE = 'Unlock or enable the system keyring before connecting this computer. You can still chat.'
+const UNAVAILABLE = process.platform === 'linux'
+  ? 'Unlock the system keyring (GNOME Keyring with libsecret or KWallet), then restart Nyx.'
+  : 'Unlock or enable the system keyring before connecting this computer. You can still chat.'
 const LEGACY = 'An older key is saved without encryption. Unlock or enable the system keyring so Nyx can protect it before reconnecting.'
 const SAVE_FAILED = 'Nyx could not save the protected key. Check that the app can write its settings.'
+const WRONG_PAIR = 'This key belongs to a different server or computer. Disconnect and pair again.'
 const AFTER_PAIRING = 'Nyx could not keep the new key safely. Remove the new computer on the server, unlock the system keyring and try again with new digits.'
 
 /** Electron can report encryption available even with Linux's basic_text fallback. */
@@ -39,6 +42,12 @@ function unseal(kept) {
   try { return safeStorage.decryptString(Buffer.from(kept.slice(7), 'base64')) || undefined } catch { return undefined }
 }
 
+/** Bind the destination and computer identity inside the system keyring's encrypted record.
+ * @param {string} server @param {string} id @param {string} key */
+function sealPair(server, id, key) {
+  return key ? seal(JSON.stringify({ version: 1, server, id, key })) : undefined
+}
+
 /**
  * @param {object} options
  * @param {ReturnType<typeof import('../settings.js').openSettings>} options.settings
@@ -59,10 +68,12 @@ export async function openComputer({ settings, window, changed, tryAgainMs = TRY
   /** Set while the key is locked. @type {ReturnType<typeof setTimeout> | undefined} */
   let waits
   let missing = ''
+  let revision = 0
 
   async function replace(next = { id: '', key: '' }) {
     // Commit before dropping a previous connection, also when a replacement fails.
     settings.set({ computer: next })
+    revision++
     clearTimeout(waits)
     waits = undefined
     missing = ''
@@ -81,12 +92,21 @@ export async function openComputer({ settings, window, changed, tryAgainMs = TRY
     missing = ''
     if (driver === undefined || overlay === undefined || server === '' || id === '') return
     const sealed = key.startsWith('sealed:')
-    const mine = sealed ? unseal(key) : key.replace(/^plain:/, '')
-    if (!mine) return waitForKey(sealed ? LOCKED : LEGACY)
-    if (!sealed) {
-      // Older versions stored the key as plain text. Never send it until the protected copy is on disk.
-      const protectedKey = seal(mine)
-      if (!protectedKey) return waitForKey(LEGACY)
+    const opened = sealed ? unseal(key) : key.replace(/^plain:/, '')
+    if (!opened) return waitForKey(sealed ? LOCKED : LEGACY)
+    let mine = opened
+    if (sealed && mine.startsWith('{')) {
+      let record
+      try { record = JSON.parse(mine) } catch { /* A broken record cannot be a legacy key. */ }
+      if (record?.version !== 1 || record.server !== server || record.id !== id || typeof record.key !== 'string' || !record.key) {
+        missing = WRONG_PAIR
+        return
+      }
+      mine = record.key
+    } else {
+      // Legacy records did not bind the key to a server. Protect the pairing before allowing any requests.
+      const protectedKey = sealPair(server, id, mine)
+      if (!protectedKey) return waitForKey(sealed ? LOCKED : LEGACY)
       try { settings.set({ computer: { id, key: protectedKey } }) } catch { return waitForKey(SAVE_FAILED) }
     }
     computer = connectComputer({
@@ -117,13 +137,16 @@ export async function openComputer({ settings, window, changed, tryAgainMs = TRY
       if (missing || !hasKeyring()) throw new Error(missing || UNAVAILABLE)
       const { server } = settings.get()
       const on = window()
-      const question = { type: /** @type {const} */ ('question'), buttons: ['Let her use it', 'Cancel'], defaultId: 1, cancelId: 1, message: 'Let Nyx use this computer?', detail: 'She can then see and use the apps that you allow, each time for as long as you say. A frame around the screen shows when she does. Move the mouse to take over, or press Escape twice to stop her.' }
+      const before = revision
+      const question = { type: /** @type {const} */ ('question'), buttons: ['Connect', 'Cancel'], defaultId: 1, cancelId: 1, message: 'Connect this computer to Nyx?', detail: `${server}\n\nApprove the apps and time limit for each session. Move the mouse to take over or press Escape twice to stop.` }
       const { response } = await (on === undefined ? dialog.showMessageBox(question) : dialog.showMessageBox(on, question))
       if (response !== 0) throw new Error('You said no, so nothing changed.')
+      if (before !== revision || settings.get().server !== server) throw new Error('The server changed. Try again.')
       // The six digits are single use. Check both operations after the dialog and before sending them.
       if (!seal(randomBytes(32).toString('hex'))) throw new Error(UNAVAILABLE)
       const { id, key } = await pair(server, code, `computer-${randomBytes(4).toString('hex')}`, (url, options) => net.fetch(url, { ...options, credentials: 'omit' }))
-      const protectedKey = seal(key)
+      if (before !== revision || settings.get().server !== server) throw new Error('The server changed. Try again.')
+      const protectedKey = sealPair(server, id, key)
       if (!protectedKey || !/^[a-z0-9-]{1,64}$/.test(id)) throw new Error(AFTER_PAIRING)
       try { await replace({ id, key: protectedKey }) } catch { throw new Error(AFTER_PAIRING) }
       start()
@@ -135,8 +158,8 @@ export async function openComputer({ settings, window, changed, tryAgainMs = TRY
       if (hands === 'none') return []
       return [
         { label: hands === 'owner' ? 'Mouse and keyboard are yours' : `Nyx is using ${apps}`, enabled: false },
-        ...(hands === 'owner' ? [{ label: 'Give them back to her', click: () => computer?.desk.giveBack() }] : []),
-        { label: 'Stop her', click: () => computer?.desk.stop() },
+        ...(hands === 'owner' ? [{ label: 'Resume control', click: () => computer?.desk.giveBack() }] : []),
+        { label: 'Stop session', click: () => computer?.desk.stop() },
         { type: 'separator' },
       ]
     },

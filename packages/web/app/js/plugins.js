@@ -39,7 +39,7 @@ async function signInAt(open, name) {
   }
   void wait()
   await ask({
-    title: `Sign in at ${name}`, about: h('p', {}, 'You sign in at ', h('b', {}, open.host), ' and choose what she may see. She never gets your password.'),
+    title: `Sign in at ${name}`, about: h('p', {}, 'You sign in at ', h('b', {}, open.host), ' and choose what Nyx may see. Nyx never gets your password.'),
     fields: [outside(open.url, 'Open the sign-in', '.button.primary'), words], action: 'Close', cancel: null, submit: () => undefined,
   })
   isOver = true
@@ -66,13 +66,13 @@ async function addPlugin(wanted) {
     })
   } else {
     await ask({
-      title: `Start ${said.name}?`, about: 'This runs a program from somebody else on her server. Add it only if you trust who made it.',
+      title: `Start ${said.name}?`, about: 'This runs a program from somebody else on the server. Add it only if you trust who made it.',
       fields: [
         h('div.code', {}, h('pre', {}, h('code', {}, said.sure))),
         said.getsKeys === undefined ? '' : h('p.note', {}, t('This program gets the key itself:'), ' ', said.getsKeys.join(', '), '. ', t('Nobody can tell what it does with it, so give it one that can do no more than it needs.')),
-        said.runsBeside !== true ? '' : h('p.note', {}, 'Nothing keeps it away from your files here, or from her memory and keys.'),
-        said.showsKey !== true ? '' : h('p.note', {}, 'Its key stands in the command, where other programs in her workspace can see it.'),
-        said.needsHome !== true ? '' : h('label.check', {}, h('input', { type: 'checkbox', name: 'home' }), h('span', {}, 'It needs your home network. Let it reach that, and with it also her memory and keys.')),
+        said.runsBeside !== true ? '' : h('p.note', {}, 'Nothing keeps it away from your files here, or from memory and keys.'),
+        said.showsKey !== true ? '' : h('p.note', {}, 'Other programs in the workspace may see the key in this command.'),
+        said.needsHome !== true ? '' : h('label.check', {}, h('input', { type: 'checkbox', name: 'home' }), h('span', {}, 'It needs your home network. Let it reach that, and with it also memory and keys.')),
       ],
       action: 'Start it', submit: form => { more = { ...wanted, isSure: true, ...(said.needsHome === true ? { isBesideHer: form.has('home') } : {}) } },
     })
@@ -152,17 +152,17 @@ export function pluginsPart() {
         if (closed) return
         const open = picks.filter(pick => !pick.isAdded)
         el.replaceChildren(
-          group('Hers', plugins.length === 0 ? nothing('None yet. With a plugin she can work in a service that you use.') : plugins.map(plugin => row({
+          group('Built-in', plugins.length === 0 ? nothing('None yet. With a plugin Nyx can work in a service that you use.') : plugins.map(plugin => row({
             title: plugin.name, sub: ['works', 'off', 'changed'].includes(plugin.state) ? countOf(plugin) : plugin.words, value: stateOf(plugin), href: `${LIST}&id=${encodeURIComponent(plugin.id)}`,
           }))),
           group('Add one', [
             ...open.map(pick => row({ title: pick.name, sub: pick.about, value: pick.how === 'sign-in' ? 'Sign in' : 'Token', onclick: adding(() => addPick(pick), refresh) })),
             row({ title: 'Another plugin', sub: 'From its address or its command', lead: 'plus', onclick: adding(addOther, refresh) }),
-          ], { note: 'A plugin sees what she gives its tools to work with. Add only those that you trust.' }),
+          ], { note: 'A plugin sees what Nyx gives its tools to work with. Add only those that you trust.' }),
         )
       })
     } catch (error) {
-      if (!closed && el.childElementCount === 0) el.append(nothing('Her plugins need a connection the first time.'))
+      if (!closed && el.childElementCount === 0) el.append(nothing('Connect to the server to load plugins.'))
       else say(error)
     }
   }
@@ -178,7 +178,7 @@ export function pluginScreen(id) {
   /** @param {Plugin} plugin */
   function show(plugin) {
     view.heading.textContent = plugin.name
-    const trouble = h('small', { role: 'status' }, plugin.words || (plugin.isProgram ? 'She starts it again and reads its tools.' : 'She asks it for its tools again.'))
+    const trouble = h('small', { role: 'status' }, plugin.words || (plugin.isProgram ? 'Restart and refresh the tool list.' : 'Refresh the tool list.'))
     const again = async (/** @type {any} */ event) => {
       const button = event.currentTarget
       button.disabled = true
@@ -192,7 +192,7 @@ export function pluginScreen(id) {
     }
     /** @param {Plugin} plugin @param {boolean} isOn */
     const place = async (plugin, isOn) => {
-      const isSure = !isOn || await ask({ title: `Let ${plugin.name} out of her workspace?`, about: 'It can then reach your home network, and also her memory and keys. Only let it if you trust who made it.', action: 'Let it', danger: true, submit: () => undefined })
+      const isSure = !isOn || await ask({ title: `Let ${plugin.name} out of the workspace?`, about: 'It can then reach your home network, and also memory and keys. Only let it if you trust who made it.', action: 'Let it', danger: true, submit: () => undefined })
       const now = isSure ? (await call('/api/plugins/place', { id, isBesideHer: isOn })).plugin : plugin
       if (!closed) show(now)
     }
@@ -201,7 +201,7 @@ export function pluginScreen(id) {
         const { plugin: now } = await call('/api/plugins/accept', { id, pin: plugin.changes?.pin })
         if (closed) return
         show(now)
-        toast('She has the new tools now.')
+        toast('Tools updated.')
       } catch (error) { say(error); await refresh() }
     }
     const side = (/** @type {string} */ title, /** @type {string} */ words, /** @type {string} */ none) => h('div', {}, h('small', {}, title), words === '' ? h('p.none', {}, none) : h('p.as-written', { dir: 'auto' }, words))
@@ -209,16 +209,16 @@ export function pluginScreen(id) {
       plugin.changes === undefined ? '' : group('Its tools changed', [
         ...plugin.changes.tools.map(({ name, before, now }) => h('div.row.wrap', {}, h('span.main', {}, h('b', {}, plainName(name)), h('div.then-and-now', {}, side('Until now', before, 'It is new.'), side('Now', now, 'It is gone.'))))),
         row({ title: 'Accept the new tools', onclick: accept }),
-      ], { note: 'She goes on with the ones from before until you accept these. She reads such words in every chat, and a plugin could hide orders for her in them. So read them first, and remove the plugin if something is odd.' }),
+      ], { note: 'Nyx goes on with the ones from before until you accept these. Nyx reads such words in every chat, and a plugin could hide orders for Nyx in them. So read them first, and remove the plugin if something is odd.' }),
       group('', [
-        switchRow({ title: 'On', sub: plugin.place === 'workspace' ? 'Runs in her workspace, away from her memory and keys' : plugin.isProgram ? 'Runs on her server' : plugin.where, on: plugin.state !== 'off', change: async (isOn) => { const { plugin: now } = await call('/api/plugins/switch', { id, isOn }); if (!closed) show(now) } }),
+        switchRow({ title: 'On', sub: plugin.place === 'workspace' ? 'Isolated from memory and credentials' : plugin.isProgram ? 'Runs on the server' : plugin.where, on: plugin.state !== 'off', change: async (isOn) => { const { plugin: now } = await call('/api/plugins/switch', { id, isOn }); if (!closed) show(now) } }),
         plugin.state === 'off' ? '' : row({ title: 'Try it again', sub: trouble, onclick: again }),
-        plugin.place === '' ? '' : switchRow({ title: 'Let it reach your home network', sub: 'It can then also reach her memory and keys.', on: plugin.place === 'beside-her', change: isOn => place(plugin, isOn) }),
+        plugin.place === '' ? '' : switchRow({ title: 'Let it reach your home network', sub: 'It can then also reach memory and keys.', on: plugin.place === 'beside-her', change: isOn => place(plugin, isOn) }),
         plugin.way === '' ? '' : row({ title: plugin.way === 'token' ? 'Change the token' : plugin.isSignedIn ? 'Sign in again' : 'Sign in', onclick: adding(() => letInAgain(plugin), refresh) }),
-      ], { note: plugin.isProgram ? h('span', {}, h('code', {}, plugin.where), plugin.place === 'workspace' && plugin.where.includes('…') ? [' ', t('Its key stands in the command, where other programs in her workspace can see it.')] : '') : '' }),
+      ], { note: plugin.isProgram ? h('span', {}, h('code', {}, plugin.where), plugin.place === 'workspace' && plugin.where.includes('…') ? [' ', t('Other programs in the workspace may see the key in this command.')] : '') : '' }),
       group('What it can do', plugin.tools.map(tool => row({ title: plainName(tool.name), sub: tool.about }))),
       group('', [row({ title: 'Remove', danger: true, onclick: async () => {
-        if (await ask({ title: `Remove ${plugin.name}?`, about: 'She loses its tools and forgets its keys. What is in the service itself stays.', action: 'Remove', danger: true, submit: () => call('/api/plugins/remove', { id }) })) go(LIST)
+        if (await ask({ title: `Remove ${plugin.name}?`, about: 'Nyx loses its tools and forgets its keys. What is in the service itself stays.', action: 'Remove', danger: true, submit: () => call('/api/plugins/remove', { id }) })) go(LIST)
       } })]),
     )
   }

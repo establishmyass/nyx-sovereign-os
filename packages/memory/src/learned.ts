@@ -144,7 +144,7 @@ export class LearnedStore implements Shelf<LearnedState> {
   keep(input: LearnInput, by: Change = HERS): LearnResult {
     const now = Date.now()
     const next = { kind: input.kind ?? 'rule', rule: tidy(input.rule, 400), quote: tidy(input.quote ?? '', 300), fits: tidy(input.fits ?? '', 120), sessionId: input.sessionId ?? '', scope: input.scope ?? 'shared' }
-    if (next.rule.length < 3) throw new Error('Write what she should do.')
+    if (next.rule.length < 3) throw new Error('Enter the task for Nyx.')
     this.check('rule', `${next.rule}\n${next.fits}\n${next.quote}`)
     const all = this.list().filter(item => item.kind === next.kind && item.scope === next.scope)
     const refused = THEIR_WORD.has(input.from) ? undefined : all.find(item => !item.isOn && isLike(item, next, 0.6))
@@ -159,7 +159,7 @@ export class LearnedStore implements Shelf<LearnedState> {
   change(id: string, input: LearnInput, by: Change = HERS): LearnedRecord {
     const old = this.need(id)
     const rule = tidy(input.rule, 400)
-    if (rule.length < 3) throw new Error('Write what she should do.')
+    if (rule.length < 3) throw new Error('Enter the task for Nyx.')
     this.check('rule', `${rule}\n${input.fits ?? ''}\n${input.quote ?? ''}`)
     this.write(id, { ...stateOf(old), rule, from: input.from, quote: tidy(input.quote ?? '', 300), fits: tidy(input.fits ?? '', 120), isOn: true }, by)
     return this.need(id)
@@ -187,7 +187,7 @@ export class LearnedStore implements Shelf<LearnedState> {
   forgetVersion(id: string, n: number): string {
     const { rule } = this.versions.need(id, n)
     this.versions.emptySome(id, state => state.rule === rule)
-    leaveNothing(this.db)
+    if (!this.db.isTransaction) leaveNothing(this.db)
     return rule
   }
   /** What she changed last, and what it was before. */

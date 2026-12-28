@@ -72,7 +72,7 @@ describe('the first start of her program', () => {
 
   it('leads somebody who lost everything back in: reset, and then the setup, but not while she runs', async () => {
     await nyx.start()
-    expect(nyx.run('setup', 'password')).toMatchObject({ code: 1, out: expect.stringContaining('Stop her first') })
+    expect(nyx.run('setup', 'password')).toMatchObject({ code: 1, out: expect.stringContaining('Stop Nyx first') })
     expect(nyx.run('auth', 'reset', '--yes').out).toContain('nyx setup')
     expect((await nyx.call('/api/nyx')).status).toBe(401)
     expect((await nyx.call('/api/nyx', { token: 'a-key-from-an-older-setup' })).status).toBe(401)

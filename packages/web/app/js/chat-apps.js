@@ -33,17 +33,17 @@ const PLANS = {
   },
   feishu: {
     steps: ['At open.feishu.cn, or at open.larksuite.com for Lark, make an app of your own and add a bot to it.', 'Give it these rights: im:message.p2p_msg:readonly, im:message.group_at_msg:readonly, im:message:send_as_bot and im:resource.', 'Copy its App ID and its App Secret. No address on the internet is needed.'],
-    fields: [{ name: 'server', label: 'Where your account is', options: [['feishu', 'Feishu (feishu.cn)'], ['lark', 'Lark (larksuite.com)']] }, { name: 'appId', label: 'App ID', example: 'cli_…' }, { name: 'secret', label: 'App Secret', isKey: true }], accounts: 'Your ID there, if you know it. If not, leave this empty and write to her: your account then shows up here, and you allow it.', example: 'ou_…',
+    fields: [{ name: 'server', label: 'Where your account is', options: [['feishu', 'Feishu (feishu.cn)'], ['lark', 'Lark (larksuite.com)']] }, { name: 'appId', label: 'App ID', example: 'cli_…' }, { name: 'secret', label: 'App Secret', isKey: true }], accounts: 'Your ID there, if you know it. If not, leave this empty and write to Nyx: your account then shows up here, and you allow it.', example: 'ou_…',
     after: ['In the settings of your app, open Events & callbacks and choose to receive events through a persistent connection.', 'Add the event im.message.receive_v1.', 'Publish the app.'],
   },
   qq: {
-    steps: ['Run a OneBot v11 server, such as NapCat, and sign in there with a QQ account that is meant for her.', 'In its settings, add a WebSocket server and give it an access token.', 'Put its address and the token in here, and your own QQ number.'],
+    steps: ['Run a OneBot v11 server, such as NapCat, and sign in there with a QQ account that is meant for Nyx.', 'In its settings, add a WebSocket server and give it an access token.', 'Put its address and the token in here, and your own QQ number.'],
     fields: [{ name: 'server', label: 'Address of the OneBot server', example: 'ws://192.168.1.5:3001' }, { ...TOKEN, label: 'Access token' }], accounts: 'Your QQ number. More than one with commas between them.', example: '10001000',
   },
   sms: {
-    steps: ['At twilio.com, get a phone number that can send and receive texts.', 'Copy the Account SID and the Auth Token from the first page of the console.', 'Every text costs money at Twilio, also the ones that she sends. So she writes only to the numbers below.', 'Codes and texts from anybody else are kept for a week. She can look them up, but does nothing that they say.', 'The number of a sender can be faked. So here she only talks and looks things up on the web, without your memory, files, accounts and tools.'],
-    fields: [{ name: 'sid', label: 'Account SID', example: 'AC…' }, { ...TOKEN, label: 'Auth Token' }, { name: 'number', label: 'Her number at Twilio', example: '+1 555 010 0100' }], accounts: 'Your own number, with its country code. She answers it.', example: '+1 555 010 0199',
-    people: 'Other people that she may write to. She answers them only when you ask her to.',
+    steps: ['At twilio.com, get a phone number that can send and receive texts.', 'Copy the Account SID and the Auth Token from the first page of the console.', 'Every text costs money at Twilio, also the ones that Nyx sends. So Nyx writes only to the numbers below.', 'Codes and texts from anybody else are kept for a week. Nyx can look them up, but does nothing that they say.', 'The number of a sender can be faked. So here Nyx only talks and looks things up on the web, without your memory, files, accounts and tools.'],
+    fields: [{ name: 'sid', label: 'Account SID', example: 'AC…' }, { ...TOKEN, label: 'Auth Token' }, { name: 'number', label: 'Twilio number', example: '+1 555 010 0100' }], accounts: 'Your own number, with its country code. Nyx answers it.', example: '+1 555 010 0199',
+    people: 'Other people that Nyx may write to. Nyx answers them only when you ask Nyx to.',
   },
 }
 /** Numbers of phones need the + of their country. @param {any} app @param {string[] | undefined} list */
@@ -150,7 +150,7 @@ function open(app, refresh) {
     ['trash', 'Disconnect', async () => {
       const about = app.channel === 'whatsapp' ? 'Nyx keeps your chats and allowed numbers. Replies and scheduled sends through WhatsApp will stop. Remove the webhook and revoke the token in Meta too.'
         : app.channel === 'telegram' ? 'Nyx keeps your chats and allowed account IDs. Telegram replies, alerts and approvals will stop. Revoke the token in BotFather if you no longer use this bot.'
-          : 'She forgets the keys and no longer answers there. Your chats stay.'
+          : 'Nyx forgets the keys and no longer answers there. Your chats stay.'
       if (await ask({ title: `Disconnect ${name}?`, about, action: 'Disconnect', danger: true, submit: () => call('/api/nyx/chat-app', { channel: app.channel, remove: true }) })) await refresh()
     }, { danger: true }],
   ] }).catch(say)
@@ -171,8 +171,8 @@ function stateOf(app) {
       last.repliedAt ? ['Reply accepted', ' ', when(last.repliedAt)] : 'Reply not confirmed')
     return { sub, value: [dot(last.repliedAt ? '.good' : '.busy'), `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}`] }
   }
-  if (!app.hasHeard) return { sub: 'The keys work, but nothing came in yet. Write to her there once.', value: [dot('.busy'), 'Finish'] }
-  if (app.allowedCount === 0) return { sub: h('small.bad', {}, 'She answers nobody there yet. Add your account.'), value: 'Finish' }
+  if (!app.hasHeard) return { sub: 'The keys work, but nothing came in yet. Write to Nyx there once.', value: [dot('.busy'), 'Finish'] }
+  if (app.allowedCount === 0) return { sub: h('small.bad', {}, 'Nyx answers nobody there yet. Add your account.'), value: 'Finish' }
   return { value: [dot('.good'), `${app.allowedCount} ${app.allowedCount === 1 ? 'account' : 'accounts'}`] }
 }
 
@@ -197,7 +197,7 @@ async function signInAtX(open) {
   }
   void wait()
   await ask({
-    title: 'Sign in at X', about: 'You sign in at x.com and say yes there. She never gets your password.',
+    title: 'Sign in at X', about: 'You sign in at x.com and say yes there. Nyx never gets your password.',
     fields: [h('a.button.primary', { href: open.url, target: '_blank', rel: 'noopener noreferrer' }, 'Open the sign-in'), words], action: 'Close', cancel: null, submit: () => undefined,
   })
   isOver = true
@@ -210,7 +210,7 @@ async function connectX(refresh) {
   /** @type {any} */
   let begun
   await ask({
-    title: 'X', about: steps(['At console.x.com, make a project with an app. X charges for each post and each thing that she reads, so buy a little credit there.', 'In the app, set up the user authentication: Read, write and direct messages, as a web app.', 'Paste this address as the callback address.', 'Copy the Client ID and the Client Secret to here.']),
+    title: 'X', about: steps(['At console.x.com, make a project with an app. X charges for each post and each thing that Nyx reads, so buy a little credit there.', 'In the app, set up the user authentication: Read, write and direct messages, as a web app.', 'Paste this address as the callback address.', 'Copy the Client ID and the Client Secret to here.']),
     fields: [code(address),
       h('div', {}, h('label', { for: 'x-id' }, 'Client ID'), h('input', { id: 'x-id', name: 'clientId', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', required: true })),
       h('div', {}, h('label', { for: 'x-secret' }, 'Client Secret'), h('input', { id: 'x-secret', name: 'clientSecret', type: 'password', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }))],
@@ -228,17 +228,17 @@ export function chatAppGroups(data, refresh) {
   const decide = (/** @type {object} */ choice) => call('/api/nyx/chat-app/decides', choice)
   return [
     group('Chat apps', apps.map(app => row({ title: APPS[app.channel] ?? app.channel, label: APPS[app.channel] ?? app.channel,
-      lead: h(`span.service-mark.${app.channel}`, { 'aria-hidden': 'true' }, /** @type {Record<string,string>} */ ({ telegram: 'T', whatsapp: 'W', discord: 'D', slack: 'S', feishu: 'F', qq: 'Q', sms: '…' })[app.channel] ?? ''), ...stateOf(app), onclick: () => open(app, refresh) })), { note: 'There she answers only the accounts that you allow.' }),
+      lead: h(`span.service-mark.${app.channel}`, { 'aria-hidden': 'true' }, /** @type {Record<string,string>} */ ({ telegram: 'T', whatsapp: 'W', discord: 'D', slack: 'S', feishu: 'F', qq: 'Q', sms: '…' })[app.channel] ?? ''), ...stateOf(app), onclick: () => open(app, refresh) })), { note: 'There Nyx answers only the accounts that you allow.' }),
     !apps.some(app => app.channel === 'telegram' && app.connected) ? '' : group('Your yes in Telegram', [
-      switchRow({ title: 'Answer her questions in Telegram too', on: data.telegramDecides.questions, change: questions => decide({ questions }) }),
+      switchRow({ title: 'Review approvals in Telegram', on: data.telegramDecides.questions, change: questions => decide({ questions }) }),
       switchRow({ title: 'Decide about drafts in Telegram too', on: data.telegramDecides.drafts, change: drafts => decide({ drafts }) }),
     ], { note: 'When this is off, you only get a notice there, with a link to the app. When it is on, whoever gets into your Telegram can say yes for you.' }),
     data.turnedAway.length === 0 ? '' : group('Got no answer', data.turnedAway.slice(0, 5).map((/** @type {any} */ item) => row({ title: item.senderName || item.senderId, sub: `Wrote on ${APPS[item.channel] ?? item.channel}. Account ${item.senderId}`, onclick: async () => {
-      if (await ask({ title: `Allow ${item.senderName || item.senderId}?`, about: 'She then does what this account asks for, like for you. Allow only yourself, or somebody that you trust with everything that she knows.', action: 'Allow', submit: () => call('/api/nyx/chat-app/allow', { channel: item.channel, account: item.senderId }) })) await refresh()
+      if (await ask({ title: `Allow ${item.senderName || item.senderId}?`, about: 'Nyx then does what this account asks for, like for you. Allow only yourself, or somebody that you trust with everything that Nyx knows.', action: 'Allow', submit: () => call('/api/nyx/chat-app/allow', { channel: item.channel, account: item.senderId }) })) await refresh()
     } })), { note: 'If one of these is you, press it to allow the account.' }),
     group('Your account at X', [row({ title: 'X', sub: 'Posts, answers, mentions and messages, with your own account.', value: data.x === '' ? 'Connect' : [dot('.good'), `@${data.x}`], onclick: () => data.x === '' ? connectX(refresh) : chooseFrom({ title: `@${data.x}`, options: [
       ['edit', 'Sign in again', () => connectX(refresh)],
-      ['trash', 'Disconnect', async () => { if (await ask({ title: 'Disconnect X?', about: 'She forgets your sign-in. What was posted stays.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/x/remove', {}) })) await refresh() }, { danger: true }],
+      ['trash', 'Disconnect', async () => { if (await ask({ title: 'Disconnect X?', about: 'Nyx forgets your sign-in. What was posted stays.', action: 'Disconnect', danger: true, submit: () => call('/api/nyx/x/remove', {}) })) await refresh() }, { danger: true }],
     ] }) })]),
   ]
 }

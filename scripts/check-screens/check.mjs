@@ -136,6 +136,22 @@ async function openTab() {
       await until(`The page ${path}`, () => run('document.readyState === "complete" && document.body.innerText.trim() !== ""'))
       await wait(250)
     },
+    /** Isolated legacy links for checks that need distinct message histories on the same test server. */
+    async openArchive(name) {
+      const id = `app-test_${name}_${tab.sizeName}`
+      await tab.open(`/?chat=${id}`)
+      await until(`Opening ${id}`, () => run(`new URLSearchParams(location.search).get('chat') === ${JSON.stringify(id)} && !!document.querySelector('.composer textarea:not(:disabled)')`))
+      return id
+    },
+    /** Reproduce first use in the temporary owner's account, including after offline reads. */
+    async clearTestMain() {
+      await run(`(async () => {
+        if (location.origin !== ${JSON.stringify(HOME)}) throw new Error('Expected the temporary test server.')
+        const response = await fetch('/api/sessions?id=app-main', { method: 'DELETE' })
+        if (!response.ok || !(await response.json()).ok) throw new Error('Could not clear the test conversation.')
+        await window.NyxDb?.dropCache('/api/conversation?sessionId=app-main')
+      })()`)
+    },
     text: () => run('document.body.innerText'),
     /** Wait until these words stand on the screen. */
     sees: (words, seconds) => until(`"${words}" on the screen`, async () => {
@@ -167,7 +183,7 @@ async function openTab() {
       return true
     })()`)),
     async write(message) {
-      await until('The field for a message', () => run('document.querySelector(".composer textarea") !== null'))
+      await until('The field for a message', () => run('document.querySelector(".composer textarea:not(:disabled)") !== null'))
       await run(`(() => { const field = document.querySelector('.composer textarea'); field.value = ${JSON.stringify(message)}; field.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.composer .send').click() })()`)
     },
     /** A picture of the screen. It also checks that nothing is wider than the screen. */

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NyxChannelsService, TelegramBotBridge } from '../src/index.ts'
 import { bootChannels } from './support/service.ts'
 
-const QUESTION = { code: 'AB12CD', sessionId: 's', toolName: 'bash_exec', reason: 'She wants to run a command.', expiresAt: 1, detail: 'rm -r build' }
+const QUESTION = { code: 'AB12CD', sessionId: 's', toolName: 'bash_exec', reason: 'Nyx wants to run a command.', expiresAt: 1, detail: 'rm -r build' }
 const DRAFT = { id: 'drf_1', kind: 'mail:send', title: 'To Ada', target: 'ada@example.com', payloadJson: '{"text":"a private letter"}' }
 
 describe('the owner\'s yes in Telegram', () => {
@@ -32,7 +32,7 @@ describe('the owner\'s yes in Telegram', () => {
     await bridge.sendApprovalRequest(QUESTION)
     await bridge.sendDraftApprovalRequest(DRAFT)
     expect(sent.map(({ text }) => text)).toEqual([
-      'Nyx needs your yes. She wants to run a command.\nDecide it in the app: https://luna.example/activity',
+      'Nyx needs your yes. Nyx wants to run a command.\nDecide it in the app: https://luna.example/activity',
       'Nyx prepared something that waits for your yes.\nDecide it in the app: https://luna.example/activity',
     ])
     expect(JSON.stringify(sent)).not.toMatch(/reply_markup|rm -r build|private letter/)

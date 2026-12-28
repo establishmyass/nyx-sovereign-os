@@ -2,9 +2,13 @@
 
 ## 1. Core Formula
 Nyx is built as three cleanly separated layers:
-- **Main Brain (Nyx's Own Core)**: Nyx is an independent, sovereign project. Her core is small and owns five things: the turn, the conversation, memory, approvals with budgets, and time. It knows no capability by name. MIT-licensed code and patterns from `yetone/alma` may be absorbed where they are better than ours, with their notice.
-- **Super Exoskeleton (Fast-Moving Capabilities)**: Pluggable slots for what changes every few months (web search, reading pages, mail, coding agents, voice, computer use, payments), a browser of her own, plugins over MCP, a Native Egress Router and the Sentinel security gate.
-- **Personalization (Nyx's Soul)**: Transparent, rollbackable personal memory & `SKILL.md` learning loop, a living face, voice calls that the owner can interrupt, helpers (each with a job in words, tools and a daily limit of its own), plans and quiet hours, and chat apps (Telegram, Discord, Slack, WhatsApp, Feishu, QQ, SMS).
+- **Main Brain (Nyx's Own Core)**: Nyx is an independent, sovereign project. The core is small and owns five things: the turn, the conversation, memory, approvals with budgets, and time. It knows no capability by name. MIT-licensed code and patterns from `yetone/alma` may be absorbed where they are better than ours, with their notice.
+- **Super Exoskeleton (Fast-Moving Capabilities)**: Pluggable slots for what changes every few months (web search, reading pages, mail, coding agents, voice, computer use, payments), a dedicated browser, plugins over MCP, a Native Egress Router and the Sentinel security gate.
+- **Personalization (Nyx's Soul)**: Transparent, rollbackable personal memory & `SKILL.md` learning loop, a living face, voice calls that the owner can interrupt, bots (each with instructions, tools and a daily limit), plans and quiet hours, and chat apps (Telegram, Discord, Slack, WhatsApp, Feishu, QQ, SMS).
+
+### One bot, one ongoing conversation
+
+Nyx is the main bot. Opening a bot resumes its conversation across devices. A request to Nyx can create another bot for a different job after the owner reviews its scope. The sidebar lists bots, with no separate chat list or new-chat action. Previous conversations remain available as history and stay outside the active context unless deliberately retrieved.
 
 ## 2. Absorb, Don't Depend (Stay Sovereign)
 `yetone/alma` is a source to learn from, never a runtime dependency and never an upstream to rebase on.

@@ -4,6 +4,7 @@
  */
 self.NyxDb = (() => {
   let opening
+  let locked = false
   const open = () => {
     opening ??= new Promise((resolve, reject) => {
       const request = indexedDB.open('nyx', 1)
@@ -22,7 +23,9 @@ self.NyxDb = (() => {
     return opening
   }
   const run = async (store, mode, work) => {
+    if (locked) throw new Error('This device is signed out.')
     const db = await open()
+    if (locked) throw new Error('This device is signed out.')
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(store, mode)
       const request = work(transaction.objectStore(store))
@@ -37,6 +40,19 @@ self.NyxDb = (() => {
     setCache: (key, value) => run('cache', 'readwrite', store => store.put(value, key)).catch(() => undefined),
     cacheKeys: () => run('cache', 'readonly', store => store.getAllKeys()).catch(() => []),
     dropCache: key => run('cache', 'readwrite', store => store.delete(key)).catch(() => undefined),
+    // Rewrite legacy API responses in one transaction. Do not touch paired device keys.
+    cleanCache: project => run('cache', 'readwrite', store => {
+      const scan = store.openCursor(IDBKeyRange.bound('/api/', '/api/\uffff'))
+      scan.onsuccess = () => {
+        const row = scan.result
+        if (!row) return
+        let value
+        try { value = project(row.key, row.value) } catch { /* Discard unreadable old responses. */ }
+        if (value === undefined) row.delete()
+        else if (value !== row.value) row.update(value)
+        row.continue()
+      }
+    }),
 
     // Both senders use this decision. Old drafts stay on the device until explicitly renewed.
     outbox: async () => {
@@ -62,9 +78,18 @@ self.NyxDb = (() => {
       return items
     },
 
-    /** Forget everything, for example when this device was removed. */
+    // Only this document is locked. A new sign-in and the worker each have their own instance.
+    lock: async () => { locked = true },
+    /** Forget everything together, including replies queued before the sign-out. */
     wipe: async () => {
-      for (const store of ['cache', 'outbox', 'shared']) await run(store, 'readwrite', target => target.clear()).catch(() => undefined)
+      const db = await open()
+      await new Promise((resolve, reject) => {
+        const stores = ['cache', 'outbox', 'shared']
+        const transaction = db.transaction(stores, 'readwrite')
+        transaction.oncomplete = () => resolve(undefined)
+        transaction.onabort = () => reject(transaction.error)
+        for (const store of stores) transaction.objectStore(store).clear()
+      })
     },
   }
 })()

@@ -14,7 +14,7 @@ export interface LibraryToolContext {
   /** The address that others can reach, if there is one. */
   readonly address: () => string | undefined
   readonly showTime: (at: number) => string
-  /** Her workspace, for showing a file from there. */
+  /** The workspace, for showing a file from there. */
   readonly workspace: () => { readonly root: string, open(path: string): Promise<OpenFile | undefined> }
   /** Something changed, so an open screen should look again. */
   readonly changed: (id: string) => void
@@ -151,7 +151,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
     defineTool({
       name: 'library_share',
       description: 'Make a link to a page or tracker that anybody who has it can open, without a sign-in, until it ends. Only when the owner wants to show it to others. The owner opens their own pages without a link.',
-      worksWith: () => ctx.address() ?? 'no address of the server that others can open. The owner sets one in the app under Settings, Her address',
+      worksWith: () => ctx.address() ?? 'no address of the server that others can open. The owner sets one in the app under Settings, Server address',
       parameters: { id: { type: 'string', required: true, description: 'From library_look.' }, hours: { type: 'number', description: 'How long the link works. 72 without it, 720 at most.' } },
       describe: args => `"${titleOf(String(args.id ?? ''))}"\nFor ${typeof args.hours === 'number' ? args.hours : 72} hours.${(library.getPage(String(args.id ?? ''))?.uses ?? []).map(id => `\nIt also shows "${titleOf(id)}".`).join('')}`,
       execute: (args) => {
@@ -164,7 +164,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
           link: `${address ?? ''}${path}`,
           worksUntil: ctx.showTime(until * 1000),
           note: address === undefined
-            ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one in the app under Settings, Her address.'
+            ? 'Give the owner this link as it is. It opens in their app, but not for others, because the server has no address of its own yet. The owner can set one in the app under Settings, Server address.'
             : 'Give the owner the whole link. They can end it early in the Library.',
         }
       },

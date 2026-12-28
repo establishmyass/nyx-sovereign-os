@@ -18,9 +18,9 @@ const TO_VANISH_MS = 80
 const TO_READ_MS = 1400
 /** The words at the top, on Linux. The style sheet has the same numbers. */
 const [WIDE, HIGH, TOP] = [560, 54, 10]
-const TAKE_OVER = 'Move the mouse to take over. Press Escape twice to stop her.'
+const TAKE_OVER = 'Move the mouse to take over. Press Escape twice to stop.'
 const YOURS = 'Mouse and keyboard are yours'
-const GIVE_BACK = 'Give them back in Nyx when you are done, or press Escape twice to stop her.'
+const GIVE_BACK = 'Choose Resume control in Nyx or press Escape twice to stop.'
 
 const time = (/** @type {number} */ until) => new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 /** @param {import('./desk.js').Shown} shown */

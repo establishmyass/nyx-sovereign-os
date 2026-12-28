@@ -77,12 +77,12 @@ export async function importMemories(done) {
         if (!whole) return
       }
       if (!await saveDocument(chosen)) return
-      toast(`She read "${chosen.name}".`)
+      toast(`Imported "${chosen.name}".`)
       await done?.()
       text.closest('dialog').close()
     } catch (error) { say(error) }
   } })
-  const text = h('textarea', { name: 'text', rows: 8, placeholder: 'One thing on each line', 'aria-label': 'What she should remember' })
+  const text = h('textarea', { name: 'text', rows: 8, placeholder: 'One thing on each line', 'aria-label': 'Memory text' })
   /** @type {string[]} */
   let lines = []
   const read = await ask({
@@ -104,7 +104,7 @@ export async function importMemories(done) {
     action: 'Remember',
     submit: async (form) => {
       const { count } = await call('/api/memories/import', { lines: lines.filter((_line, i) => form.get(`line-${i}`) !== null) })
-      toast(count === 1 ? 'She will remember it.' : `She will remember ${count} things.`)
+      toast(count === 1 ? 'Memory saved.' : `Saved memories: ${count} things.`)
     },
   })
   if (saved) await done?.()
@@ -119,7 +119,7 @@ export function memorySide() {
   /** @type {any} */
   let tree = { folders: [], family: [] }
   const list = h('div.stack')
-  const search = h('input', { type: 'search', placeholder: 'Search her memory', 'aria-label': 'Search her memory' })
+  const search = h('input', { type: 'search', placeholder: 'Search memory', 'aria-label': 'Search memory' })
   const field = h('label.search', { hidden: true }, icon('search'), search)
 
   /** @param {any} item @param {string} [small] */
@@ -153,11 +153,11 @@ export function memorySide() {
         if (closed || mine !== count) return
         tree = next
         field.hidden = tree.folders.reduce((/** @type {number} */ sum, /** @type {any} */ folder) => sum + folder.count, 0) <= 8
-        list.replaceChildren(...tree.folders.length === 0 ? [h('div.card', {}, nothing('She doesn\'t know anything about you yet.'))] : tree.folders.map(part))
+        list.replaceChildren(...tree.folders.length === 0 ? [h('div.card', {}, nothing('No saved memories.'))] : tree.folders.map(part))
         files.draw(tree)
       })
     } catch (error) {
-      if (error instanceof OfflineError) { if (list.childElementCount === 0) list.replaceChildren(h('div.card', {}, nothing('Her memory needs a connection the first time.'))) }
+      if (error instanceof OfflineError) { if (list.childElementCount === 0) list.replaceChildren(h('div.card', {}, nothing('Connect to the server to load memory.'))) }
       else say(error)
     }
   }
@@ -175,9 +175,9 @@ export function memorySide() {
     /** @type {(() => Promise<boolean>) | undefined} */
     let next
     const done = await ask({
-      title: memory === undefined ? 'Teach her something' : 'Change this memory',
+      title: memory === undefined ? 'Add memory' : 'Change this memory',
       fields: [
-        h('textarea', { name: 'content', rows: 4, maxlength: 2000, required: true, 'aria-label': 'What she should remember', value: memory?.content ?? '' }),
+        h('textarea', { name: 'content', rows: 4, maxlength: 2000, required: true, 'aria-label': 'Memory text', value: memory?.content ?? '' }),
         h('select', { name: 'category', 'aria-label': 'Kind' }, Object.entries(KINDS).map(([id, label]) => h('option', { value: id, selected: id === (memory?.category ?? 'preference') }, label))),
         whoKnows(memory),
         h('label.check', {}, h('input', { type: 'checkbox', name: 'pinned', checked: memory?.pinned === true }), h('span', {}, 'Always keep it in mind')),
@@ -199,9 +199,9 @@ export function memorySide() {
     if (done) await again()
   }
   const add = () => chooseFrom({
-    title: 'Teach her something',
+    title: 'Add memory',
     options: [
-      ['edit', 'Write it down', () => open(), { sub: 'One thing that she should know' }],
+      ['edit', 'Write it down', () => open(), { sub: 'A fact or preference' }],
       ['save', 'Import memories', () => importMemories(again), { sub: 'From another assistant, or from a document' }],
     ],
   })
@@ -219,8 +219,8 @@ export function memorySide() {
     void (wanted.has('new') ? open() : importMemories(again))
   }
   return {
-    el: h('div.stack', {}, learned.el, h('section.group', {}, h('div.label', {}, h('h2', {}, 'What she remembers'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
-      h('p.note', {}, 'She thinks of what fits before every answer. Press one to change it, or to let her forget it.')), gone.el, othersGone.el, files.el),
+    el: h('div.stack', {}, learned.el, h('section.group', {}, h('div.label', {}, h('h2', {}, 'Saved memories'), h('button.small', { type: 'button', onclick: add }, 'New memory')), field, list,
+      h('p.note', {}, 'Relevant memories help inform replies. Select a memory to edit or delete it.')), gone.el, othersGone.el, files.el),
     close() { closed = true; clearTimeout(timer); learned.close() },
   }
 }

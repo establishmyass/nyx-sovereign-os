@@ -13,7 +13,7 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 /** What these pages need of the service in `@nyx-os/computer`. */
 interface Computers {
   connected(): Promise<readonly ComputerTarget[]>
-  status(target: string): object | undefined
+  status(target: string): { readonly sessionId: string } | undefined
   takeOver(target: string, isTheirs: boolean): Promise<void>
   stopAt(target: string): Promise<boolean>
 }
@@ -24,6 +24,22 @@ interface ServerDesktop {
   input(what: Readonly<Record<string, unknown>>): Promise<void>
 }
 const DESKTOP_ID = 'server-desktop'
+
+/** Recheck a paired computer for every spoken request. The picker can be stale. */
+export async function checkVoiceComputer(kernel: NyxKernel, sessionId: string, id: unknown): Promise<string> {
+  if (sessionId === '' || typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(id) || id === DESKTOP_ID) {
+    throw new RequestError('Select a paired computer first.')
+  }
+  const service = kernel.get<Computers>('computer')
+  const enabled = kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') === true
+  const paired = kernel.get<NyxMeshService>('mesh')?.listNodes().some(node => node.id === id) === true
+  const target = enabled && paired ? (await service?.connected().catch(() => []))?.find(pc => pc.id === id) : undefined
+  const use = service?.status(id)
+  if (target === undefined || target.missing !== undefined || (use !== undefined && use.sessionId !== sessionId)) {
+    throw new RequestError('The selected computer is offline or unavailable.', 409)
+  }
+  return id
+}
 
 export function registerComputerRoutes(kernel: NyxKernel, http: NyxHttpServer): Disposer[] {
   const mesh = (): NyxMeshService => kernel.require<NyxMeshService>('mesh')
@@ -49,8 +65,10 @@ export function registerComputerRoutes(kernel: NyxKernel, http: NyxHttpServer): 
         await sendJson(res, async () => {
           const there = new Map((await kernel.get<Computers>('computer')?.connected() ?? []).map(target => [target.id, target]))
           const own = there.get(DESKTOP_ID)
+          const isAllowed = kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') !== false
           return {
-            desktop: own === undefined ? null : { id: own.id, name: own.name, isAllowed: kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') !== false, missing: own.missing ?? '', use: kernel.get<Computers>('computer')?.status(own.id) ?? null },
+            isAllowed,
+            desktop: own === undefined ? null : { id: own.id, name: own.name, isAllowed, missing: own.missing ?? '', use: kernel.get<Computers>('computer')?.status(own.id) ?? null },
             computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt }) => {
               const now = there.get(id)
               return { id, name, platform, lastSeenAt, isOnline: now !== undefined, missing: now?.missing ?? '', use: kernel.get<Computers>('computer')?.status(id) ?? null }
@@ -71,8 +89,13 @@ export function registerComputerRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     }),
     post('/api/computers/hand', async (body) => { await trying(400, () => desktop().input(body)); return {} }),
     post('/api/computers/allow', () => { wants(kernel, 'computer-use'); return {} }),
-    // Whoever connects a computer wants her to use it.
-    post('/api/computers/pair', () => { wants(kernel, 'computer-use'); return { code: mesh().createPairingCode().code } }),
+    // Opening or cancelling a pairing dialog must not change the owner's permission settings.
+    kernel.on('mesh:paired', () => wants(kernel, 'computer-use')),
+    post('/api/computers/pair', () => {
+      const { code, receipt } = mesh().createPairingCode()
+      return { code, receipt }
+    }),
+    post('/api/computers/pairing', body => mesh().pairingStatus(text(body.receipt), body.cancel === true)),
     post('/api/computers/remove', body => ({ removed: mesh().removeNode(text(body.id)) })),
     post('/api/computers/hands', async (body) => {
       if (body.to !== 'owner' && body.to !== 'her') throw new RequestError('Say who gets mouse and keyboard.')

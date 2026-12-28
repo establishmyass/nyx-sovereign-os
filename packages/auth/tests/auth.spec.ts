@@ -266,7 +266,17 @@ describe('@nyx-os/auth', () => {
     const { cookie } = await setUp()
     clock += 89 * 86_400_000
     expect((await get('/api/private', { cookie })).status).toBe(200)
+    const [current] = auth.listDevices()
+    expect(auth.isCurrent(current!)).toBe(true)
+    const visit = await get('/sign-in', { cookie })
+    expect(visit.headers.get('location')).toBe('/')
+    expect(visit.headers.get('cache-control')).toBe('no-store')
+    expect(visit.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(visit.headers.get('x-content-type-options')).toBe('nosniff')
     clock += 91 * 86_400_000
+    // Even without a subsequent request, a long-lived stream and push must see the expiry.
+    expect(auth.isCurrent(current!)).toBe(false)
+    expect(auth.listDevices()).toEqual([])
     expect((await get('/api/private', { cookie })).status).toBe(401)
   })
 
@@ -326,6 +336,7 @@ describe('@nyx-os/auth', () => {
     const secure = await post('sign-in', { password: PASSWORD, code: newCode() }, { 'x-forwarded-proto': 'https' })
     expect(secure.headers.get('set-cookie')).toContain('Secure')
     const out = await post('sign-out', {}, { cookie: secure.cookie, 'x-forwarded-proto': 'https' })
+    expect(out.headers.get('clear-site-data')).toBe('"cache"')
     expect(out.headers.get('set-cookie')).toContain('Max-Age=0; Secure')
     const plainOut = await post('sign-out', {}, { cookie: plain.cookie })
     expect(plainOut.headers.get('set-cookie')).toMatch(/Max-Age=0$/)

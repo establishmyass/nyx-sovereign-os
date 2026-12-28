@@ -10,7 +10,7 @@ import { BY, GONE_BY, twice } from './versions.js'
 /** @typedef {{ commit: string, at: number, by: string, count: number, items: Item[] }} Step */
 
 /** @type {Record<string, string>} */
-const NEW_BY = { owner: 'You wrote it down', nyx: 'She wrote it down', tidying: 'She tidied up', found: 'Written into the folder by hand' }
+const NEW_BY = { owner: 'You wrote it down', nyx: 'Saved', tidying: 'Organized', found: 'Written into the folder by hand' }
 /** @type {Record<string, string>} */
 const CHANGED_BY = { ...BY, found: 'Changed in the folder by hand' }
 
@@ -44,7 +44,7 @@ async function showHistory(done) {
     if (hasMore) list.append(h('button.row.more', { type: 'button', onclick: (/** @type {any} */ event) => { event.target.remove(); more(skip + steps.length).catch(say) } }, 'Show more'))
   }
   try { await more(0) } catch (error) { say(error); return }
-  await ask({ title: 'What changed in her memory', about: 'Each step can be taken back, and that is a step too. So nothing gets lost here.', cancel: null, action: 'Close', submit: () => undefined, fields: [list] })
+  await ask({ title: 'Memory history', about: 'Each step can be taken back, and that is a step too. So nothing gets lost here.', cancel: null, action: 'Close', submit: () => undefined, fields: [list] })
   if (isBack) await done()
 }
 
@@ -71,20 +71,20 @@ export function memoryFiles(refresh) {
     draw({ files, meaning }) {
       if (files === undefined) return
       el.replaceChildren(
-        group('Her memory as files', [
+        group('Memory files', [
           files.hasHistory ? row({ title: 'What changed', sub: 'Every step, and the way back', onclick: () => showHistory(refresh) }) : '',
           h('div.row.wrap', {}, h('span.main', {}, h('b', {}, 'The folder'), h('small', { dir: 'auto' }, files.folder)), h('button.small', { type: 'button', onclick: async () => {
-            try { const { count } = await call('/api/memory/read-again', {}); toast(`She read ${count} files.`); await refresh() } catch (error) { say(error) }
+            try { const { count } = await call('/api/memory/read-again', {}); toast(`Nyx read ${count} files.`); await refresh() } catch (error) { say(error) }
           } }, 'Read it again')),
-          ...files.problems.map((/** @type {any} */ { path, line, why }) => row({ title: h('span', { dir: 'auto' }, path ?? line ?? 'Her memory'), sub: why, lead: 'alert' })),
+          ...files.problems.map((/** @type {any} */ { path, line, why }) => row({ title: h('span', { dir: 'auto' }, path ?? line ?? 'Memory'), sub: why, lead: 'alert' })),
         ], { note: files.hasHistory
-          ? 'You can read and change these files with any editor. She notices it by herself, and Git keeps what they said before, on this server alone.'
-          : `You can read and change these files with any editor. She notices it by herself. There is no history of the whole folder: ${files.why}` }),
+          ? 'You can read and change these files with any editor. Nyx notices it automatically, and Git keeps what they said before, on this server alone.'
+          : `You can read and change these files with any editor. Nyx notices it automatically. There is no history of the whole folder: ${files.why}` }),
         group('', [selectRow({
-          title: 'Search by meaning', sub: 'So that she also finds what says the same in other words.', value: meaning.service,
+          title: 'Search by meaning', sub: 'So that Nyx also finds what says the same in other words.', value: meaning.service,
           options: [['', t('Off')], ['openai', 'OpenAI'], ['own', t('A server of your own')]],
           change: service => choose(meaning, service),
-        })], { note: meaning.service === '' ? 'While it is off, she compares words, and nothing of her memory leaves this server for a search.' : meaning.service === 'openai' ? 'OpenAI gets the text of every memory and of every search.' : 'Your server gets the text of every memory and of every search.' }),
+        })], { note: meaning.service === '' ? 'While it is off, Nyx compares words, and nothing of memory leaves this server for a search.' : meaning.service === 'openai' ? 'OpenAI gets the text of every memory and of every search.' : 'Your server gets the text of every memory and of every search.' }),
       )
     },
   }

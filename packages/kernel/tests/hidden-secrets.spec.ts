@@ -164,6 +164,16 @@ describe('a hidden key that she works with', () => {
   beforeEach(() => { hidden = new HiddenSecrets() })
   const signIn = (text: string): string => /\{\{hidden:[0-9a-f]{10}\}\}/.exec(text)?.[0] ?? 'none'
 
+  it('removes bearer credentials in tool URLs before context assembly without mixing bot references', () => {
+    const raw = 'https://files.example/path?pageToken=cursor&%61ccess_token=onePersonalValue&X-Amz-Signature=secondValue#id_token=thirdValue&refresh_token=fourthValue'
+    const visible = hidden.hide('alpha', raw)
+    expect(visible).toContain('pageToken=cursor')
+    expect(visible).not.toMatch(/onePersonalValue|secondValue|thirdValue|fourthValue/)
+    expect(hidden.giveBack('alpha', { url: visible })).toEqual({ url: raw })
+    expect(() => hidden.giveBack('beta', { url: visible })).toThrow(/can't be put back/)
+    expect(hideSecrets('https://example.org/file?X-Goog-Signature=' + 'a'.repeat(500))).not.toContain('a'.repeat(32))
+  })
+
   it('comes back in a command, by its sign and by the whole line', () => {
     const line = hidden.hide('s1', `AWS_SECRET_ACCESS_KEY=${CLASSIC}`)
     expect(hidden.giveBack('s1', { command: `sed -i "s|${signIn(line)}|gone|g" .env` })).toEqual({ command: `sed -i "s|${CLASSIC}|gone|g" .env` })
@@ -222,7 +232,7 @@ describe('a hidden key that she works with', () => {
     }
   })
 
-  it('reaches only the tool that works in her workspace, and comes back hidden', async () => {
+  it('reaches only the tool that works in the workspace, and comes back hidden', async () => {
     const kernel = new NyxKernel()
     const tools = new ToolRegistry(kernel)
     const got: string[] = []

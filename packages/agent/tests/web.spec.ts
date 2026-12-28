@@ -117,7 +117,10 @@ describe('the web', () => {
   })
 
   it('never opens an address at home, however it is written', async () => {
-    for (const url of ['http://[::ffff:127.0.0.1]/', 'http://2130706433/', 'http://localhost./', 'file:///etc/passwd']) await expect(assertSafeExternalUrl(url)).rejects.toThrow()
+    for (const url of ['http://[::ffff:127.0.0.1]/', 'http://2130706433/', 'file:///etc/passwd']) await expect(assertSafeExternalUrl(url)).rejects.toThrow()
+    for (const host of ['localhost.', 'a.Localhost.', 'files.internal.', 'office.lan', 'printer.local', 'nas', 'nas.home.arpa.']) {
+      await expect(assertSafeExternalUrl(`https://${host}/`)).rejects.toThrow('blocked internal hostname')
+    }
   })
 
   it('lets a service read a page for her only when anybody may know the address', async () => {

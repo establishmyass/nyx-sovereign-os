@@ -81,4 +81,10 @@ addEventListener('pagehide', () => {
   clearTimeout(again)
   source?.close()
 })
+addEventListener('nyx:signed-out', () => {
+  clearTimeout(again)
+  clearTimeout(unseen)
+  source?.close()
+  listeners.clear()
+})
 addEventListener('pageshow', (event) => { if (event.persisted) connect() })

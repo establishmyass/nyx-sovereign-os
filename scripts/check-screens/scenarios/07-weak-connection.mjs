@@ -1,6 +1,6 @@
 export const title = 'A part of the app that doesn\'t arrive leaves no empty page'
 
-export default async function ({ page, wait }) {
+export default async function ({ page, wait, until }) {
   await page.size('phone')
   // Without the copy that the phone keeps, as on the very first visit.
   await page.send('Network.setBypassServiceWorker', { bypass: true })
@@ -9,8 +9,9 @@ export default async function ({ page, wait }) {
   try {
     await page.open('/')
     await wait(300)
-    if ((await page.text()).includes('Search')) throw new Error('The app came up without one of its parts.')
+    if (await page.run('!!document.querySelector(".composer")')) throw new Error('The app came up without one of its parts.')
     await page.send('Network.setBlockedURLs', { urls: [] })
+    await until('The conversation comes back', () => page.run('!!document.querySelector(".composer textarea:not(:disabled)")'))
     await page.sees('Nyx')
     await page.shot('07-after-all')
   } finally {

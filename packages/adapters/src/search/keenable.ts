@@ -3,7 +3,7 @@
 import { Refusal } from '@nyx-os/kernel'
 import { readAnswer, type PageReader, type Recent, type SearchMaker } from '@nyx-os/slots'
 
-const needs = { name: 'KEENABLE_API_KEY', label: 'Keenable', isFree: true, isOptional: true, page: 'https://app.keenable.ai', about: 'Works without a key. With a free one she gets 100,000 searches a month.' }
+const needs = { name: 'KEENABLE_API_KEY', label: 'Keenable', isFree: true, isOptional: true, page: 'https://app.keenable.ai', about: 'Works without a key. A free key allows 100,000 searches a month.' }
 
 /** Without a key it wants to know what kind of program asks. This says nothing about the owner or the server. */
 const TITLE = 'Personal assistant'

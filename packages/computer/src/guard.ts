@@ -150,7 +150,7 @@ export class ComputerGuard {
     const say = async (who: 'her' | 'owner'): Promise<void> => answered(this.session.give(who), AbortSignal.timeout(TO_CLOSE_MS))
     if (to === 'owner') {
       const [given, film] = await Promise.allSettled([say('owner'), answered(this.session.film?.(false) ?? Promise.resolve(), AbortSignal.timeout(TO_CLOSE_MS))])
-      for (const answer of [given, film]) if (answer.status === 'rejected') throw new Error(`She stopped. But the computer didn't confirm it: ${answer.reason instanceof Error ? answer.reason.message : 'It failed.'}`)
+      for (const answer of [given, film]) if (answer.status === 'rejected') throw new Error(`The computer did not confirm that control stopped: ${answer.reason instanceof Error ? answer.reason.message : 'It failed.'}`)
       return
     }
     await say('her')

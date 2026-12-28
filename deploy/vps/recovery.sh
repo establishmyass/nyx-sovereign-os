@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The Docker data and this host's recovery key must never share a volume or build context.
-RECOVERY_IMAGE=debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+RECOVERY_IMAGE=docker.io/library/debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 recovery_directory() {
   umask 077
@@ -71,21 +71,26 @@ server_backup() (
   partial="$(mktemp "$BACKUP_DIR/.backup-XXXXXX")"
   out="$BACKUP_DIR/sovereign-backup-$(date -u +%Y%m%dT%H%M%SZ)-${partial##*-}.tar.gz.age"
   trap 'rm -f -- "$partial"' EXIT
-  if docker volume inspect sovereign_workspace >/dev/null 2>&1; then volume=(-v sovereign_workspace:/files/sovereign/workspace:ro) part=(-C /files sovereign/workspace); fi
+  local volumes
+  volumes="$(engine volume ls --format '{{.Name}}')" || { echo 'Cannot verify data volumes. No backup made.' >&2; return 1; }
+  if ! grep -qx sovereign_sovereign_data <<<"$volumes"; then
+    echo 'Application data volume missing. No backup made.' >&2
+    return 1
+  fi
+  if grep -qx sovereign_workspace <<<"$volumes"; then
+    volume=(-v sovereign_workspace:/files/sovereign/workspace:ro)
+    part=(-C /files sovereign/workspace)
+  fi
   # Do not pause a running service while its recovery image downloads.
-  docker image inspect "$RECOVERY_IMAGE" >/dev/null 2>&1 || docker pull "$RECOVERY_IMAGE" >/dev/null
+  engine image inspect "$RECOVERY_IMAGE" >/dev/null 2>&1 || engine pull "$RECOVERY_IMAGE" >/dev/null
   # Resume the services before the verification pass, even on a failed copy.
   (
-    running="$(compose ps --status running --services sovereign workspace)"
-    paused=()
-    for service in sovereign workspace; do
-      if grep -qx "$service" <<<"$running"; then paused+=("$service"); fi
-    done
-    if (( ${#paused[@]} )); then
-      trap 'compose unpause "${paused[@]}" >/dev/null || echo "Could not resume all services. Check nyx status." >&2' EXIT
-      compose pause "${paused[@]}" >/dev/null
+    active_writers
+    if (( ${#writers[@]} )); then
+      trap 'compose --profile desktop unpause "${writers[@]}" >/dev/null || echo "Could not resume all services. Check nyx status." >&2' EXIT
+      compose --profile desktop pause "${writers[@]}" >/dev/null
     fi
-    docker run --rm --network none --read-only \
+    engine run --rm --network none --read-only \
       -v sovereign_sovereign_data:/data/sovereign:ro \
       "${volume[@]}" "$RECOVERY_IMAGE" tar -czf - -C /data sovereign "${part[@]}" \
       | age -r "$recipient" >"$partial"
@@ -121,10 +126,10 @@ server_restore() (
     echo "This is not a complete Nyx server backup. No data was changed." >&2
     return 1
   fi
-  compose stop sovereign workspace
+  stop_writers
   # The key, filename and neighbouring files never enter Docker. Extract to a fresh directory
   # on the same volume first. A bad archive or a full disk leaves the current installation intact.
-  read_archive | docker run --rm -i --network none --read-only \
+  read_archive | engine run --rm -i --network none --read-only \
     -v sovereign_sovereign_data:/data/sovereign "$RECOVERY_IMAGE" bash -eu -c '
       cd /data/sovereign
       stage=$(mktemp -d .restore-XXXXXX)
@@ -145,5 +150,5 @@ server_restore() (
       chmod --reference="$stage/sovereign" .
       rm -rf -- "$stage"'
   compose run --rm --no-deps -T sovereign node "$NYX_BIN" auth close-first-install </dev/null
-  echo "Restored backup from $archive. Start her with: $ME start"
+  echo "Restored backup from $archive. Start Nyx with: $ME start"
 )

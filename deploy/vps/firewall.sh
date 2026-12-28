@@ -5,7 +5,7 @@
 #
 # - ufw guards the programs on the server itself, such as SSH.
 # - Docker opens the ports of its containers past ufw. So a rule in ufw can't close them, and Nyx opens hers only
-#   while she has a domain. Before that, her web server listens on the server itself and nowhere else.
+#   while a domain is configured. Before that, her web server listens on the server itself and nowhere else.
 #
 # SSH always gets its rule before anything is switched on, for every port that SSH really uses. Rules that are already
 # there stay.
@@ -13,6 +13,21 @@
 WEB_COMMENT='Nyx web address'
 SSH_COMMENT='SSH, kept open by Nyx'
 DATA_VOLUME=sovereign_sovereign_data
+
+engine() {
+  if [ "${RUNTIME:-docker}" = podman ]; then nyx_rootless podman "$@"; else docker "$@"; fi
+}
+
+# Never interpolate a path supplied by the rootless user into a root service.
+data_mount() {
+  if [ "${RUNTIME:-docker}" = podman ]; then
+    local path=/var/lib/nyx-podman/.local/share/containers/storage/volumes/sovereign_sovereign_data/_data
+    [ -d "$path" ] && [ "$(realpath -e "$path")" = "$path" ] || return 1
+    printf '%s' "$path"
+  else
+    docker volume inspect -f '{{.Mountpoint}}' "$DATA_VOLUME"
+  fi
+}
 
 has_terminal() { (: </dev/tty) 2>/dev/null; }
 
@@ -63,7 +78,7 @@ read_env() {
 # The domain that the owner set in the app or the setup, or the one from .env. Empty without one.
 her_domain() {
   local folder domain=''
-  folder="$(docker volume inspect -f '{{.Mountpoint}}' "$DATA_VOLUME" 2>/dev/null || true)"
+  folder="$(data_mount 2>/dev/null || true)"
   if [ -n "$folder" ] && [ -f "$folder/settings.json" ] && [ ! -L "$folder/settings.json" ] && [ -r "$folder/settings.json" ]; then
     # Only a plain name counts, because Nyx herself writes this file. It could also be endless or never answer.
     domain="$(timeout 5 dd if="$folder/settings.json" iflag=nofollow,nonblock bs=1000000 count=1 status=none 2>/dev/null | tr -d '\0' | sed -n 's/^  "domain": "\([a-z0-9.-]\{1,253\}\)",\{0,1\}$/\1/p' | sed -n 1p || true)"
@@ -107,11 +122,11 @@ unit_argument() {
 watch_domain() {
   local folder units=/etc/systemd/system
   [ "$(id -u)" -eq 0 ] && [ -d /run/systemd/system ] || return 0
-  folder="$(docker volume inspect -f '{{.Mountpoint}}' "$DATA_VOLUME" 2>/dev/null)" || return 0
+  folder="$(data_mount 2>/dev/null)" || return 0
   cat >"$units/nyx-web-ports.service.new" <<EOF
 [Unit]
-Description=Open or close the web ports of Nyx, as her domain says
-After=docker.service
+Description=Apply Nyx domain access rules
+After=network.target
 StartLimitIntervalSec=60
 StartLimitBurst=30
 
@@ -121,7 +136,7 @@ ExecStart=/bin/bash "$(unit_argument "$SCRIPT_DIR/sovereignctl")" web-ports
 EOF
   cat >"$units/nyx-web-ports.path.new" <<EOF
 [Unit]
-Description=Notice when Nyx gets or loses her domain
+Description=Watch for changes to the Nyx domain
 
 [Path]
 PathChanged=$folder/settings.json
@@ -230,6 +245,8 @@ list_ports() {
 
 # Only an existing Docker network identifies the clients of a local service.
 allow_local_services() {
+  # Rootless traffic has no privileged Docker bridge subnet to allow through ufw.
+  [ "${RUNTIME:-docker}" != podman ] || return 0
   [ -f "$ENV_FILE" ] || return 0
   local ports subnet local_port
   ports="$(grep -v '^[[:space:]]*#' "$ENV_FILE" | grep -oE 'host\.docker\.internal:[0-9]+' | sed 's/.*://' | sort -nu || true)"
@@ -262,7 +279,7 @@ guard_server() {
 
   reason="$(other_firewall)"
   if [ -n "$reason" ]; then
-    printf '\nFirewall: %s I left it as it is. Let in only SSH, and ports 80 and 443 once she has a domain.\n' "$reason"
+    printf '\nFirewall: %s I left it as it is. Let in only SSH, and ports 80 and 443 once a domain is configured.\n' "$reason"
     return 0
   fi
   if [ -z "$ssh" ]; then
@@ -291,9 +308,9 @@ guard_server() {
   fi
   if [ -n "$ssh" ]; then echo "  - SSH, $(list_ports <<<"$ssh")"; fi
   if [ -n "$(her_domain)" ]; then
-    echo "  - her web address, ports 80 and 443"
+    echo "  - web access, ports 80 and 443"
   else
-    echo "  - nothing of Nyx. Ports 80 and 443 open by themselves once she has a domain."
+    echo "  - no public Nyx services. Ports 80 and 443 open by themselves once a domain is configured."
   fi
   if has_ufw && LC_ALL=C ufw show added 2>/dev/null | grep -E '^ufw (allow|limit) ' >/dev/null; then echo "  - what your own rules in ufw allow. They all stay."; fi
   containers="$(open_containers | sed -E 's/^([^ ]+) (.*)/\2 (port \1)/' | paste -sd ',' - | sed 's/,/, /g')"
@@ -401,14 +418,19 @@ show_open() {
     else line="closed by ufw"; fi
     printf '  %-14s %s, port %s\n' SSH "$line" "$port"
   done
-  line="$(docker port sovereign-caddy 2>/dev/null | grep -E '^(80|443)/tcp' | grep -v '127\.0\.0\.1' || true)"
+  if [ "${RUNTIME:-docker}" = podman ]; then
+    line=''
+    if systemctl is-active -q nyx-web.socket && grep -qs '^ListenStream=443$' /etc/systemd/system/nyx-web.socket; then line=open; fi
+  else
+    line="$(docker port sovereign-caddy 2>/dev/null | grep -E '^(80|443)/tcp' | grep -v '127\.0\.0\.1' || true)"
+  fi
   if [ -n "$line" ]; then
     echo "  Nyx            open, ports 80 and 443$([ -z "$domain" ] || echo ", at https://$domain")"
-    if [ -z "$domain" ]; then echo "                 She has no domain, so these can be closed. That happens with: $ME start"; fi
+    if [ -z "$domain" ]; then echo "                 No domain is configured, so these can be closed. That happens with: $ME start"; fi
   elif [ -n "$domain" ]; then
-    echo "  Nyx            closed, although her domain is $domain. Open it with: $ME start"
+    echo "  Nyx            closed, although the domain is $domain. Open it with: $ME start"
   else
-    echo "  Nyx            closed, until she has a domain. Set one with: $ME setup domain"
+    echo "  Nyx            closed, until a domain is configured. Set one with: $ME setup domain"
   fi
   open_containers | while read -r port name; do printf '  %-14s open, the container "%s". Docker opens it past ufw, so ufw can'\''t close it.\n' "Port $port" "$name"; done
   if ufw_is_on; then

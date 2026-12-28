@@ -1,5 +1,5 @@
 /** Public, read-only and self-contained. Only names from the project's release workflow can become download links. */
-import { readFileSync, statSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
 import { renderPage, type AuthPage } from './pages.ts'
 
 const REPO = 'https://github.com/establishmyass/nyx-sovereign-os/releases'
@@ -19,20 +19,28 @@ function platform(agent: string): Platform {
 function listing(file?: string): string[] {
   if (!file) return []
   try {
-    const info = statSync(file)
+    const info = lstatSync(file)
     if (!info.isFile() || info.size > 8192) return []
     return readFileSync(file, 'utf8').split(/\r?\n/)
   } catch { return [] }
 }
 
-export function downloadPage(agent: string, file?: string): AuthPage {
+export function downloadPage(agent: string, file?: string, expectedVersion?: string): AuthPage {
   const here = platform(agent)
   const [version = '', ...lines] = listing(file)
   const groups = new Map<Platform, string[]>()
-  if (VERSION.test(version)) for (const line of lines) {
+  const seen = new Set<string>()
+  if (VERSION.test(version) && (expectedVersion === undefined || version === `v${expectedVersion}`)) for (const line of lines) {
     const match = FILE.exec(line)
     if (!match) continue
     const [, sha, name = '', suffix = ''] = match
+    if (suffix !== '' && !name.startsWith(`nyx-desktop-${version.slice(1)}-`)) continue
+    // Ambiguous checksum lists must never present a download as verified.
+    if (seen.has(name)) {
+      groups.clear()
+      break
+    }
+    seen.add(name)
     const target = suffix === '' ? 'Android' : suffix.startsWith('windows') ? 'Windows' : suffix.startsWith('linux') ? 'Linux' : 'macOS'
     const link = `<a rel="noreferrer noopener" href="${REPO}/download/${version}/${name}">${name}</a><code>SHA-256 ${sha}</code>`
     groups.set(target, [...groups.get(target) ?? [], link])

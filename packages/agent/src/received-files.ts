@@ -1,6 +1,6 @@
 /**
  * Files that the owner attached in a chat, as they were. The model reads their text, and with `attached_file` she takes
- * one into her workspace when she wants to work on it. Until then no program of hers can reach it.
+ * one into the workspace when she wants to work on it. Until then no program of hers can reach it.
  * @module @nyx-os/agent/received-files
  */
 

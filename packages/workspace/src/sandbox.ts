@@ -64,7 +64,7 @@ function resolveRealPath(targetPath: string, depth = 0): string {
 export interface PathLimits {
   /** Nothing outside of the workspace, also through a link. */
   readonly isConfined?: boolean
-  /** Folders that hold her memory, her keys and the owner's sign-in. Her workspace may lie in one of them. */
+  /** Folders that hold her memory, her keys and the owner's sign-in. The workspace may lie in one of them. */
   readonly hidden?: readonly string[]
 }
 
@@ -85,7 +85,7 @@ export function assertSafeFilePath(resolvedPath: string, workspaceRoot: string, 
   }
   for (const folder of hidden.map(item => resolveRealPath(item))) {
     const isHers = !isOutsideRoot(folder, root) && !isOutsideRoot(root, realTarget)
-    if (!isOutsideRoot(folder, realTarget) && !isHers) throw new Error(`"${normalized}" lies where Nyx keeps her memory, her keys and the owner's sign-in. No tool opens that, and only your memory tools change what you remember.`)
+    if (!isOutsideRoot(folder, realTarget) && !isHers) throw new Error(`"${normalized}" lies where Nyx keeps memory, keys and the owner's sign-in. No tool opens that, and only your memory tools change what you remember.`)
   }
   return realTarget
 }

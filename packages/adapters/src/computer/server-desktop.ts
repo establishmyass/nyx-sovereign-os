@@ -13,13 +13,13 @@ import type { ConnectedComputers } from './connected.ts'
 import { LIMITS, PROTOCOL } from './messages.ts'
 
 export const SERVER_DESKTOP = 'server-desktop'
-const NAME = 'her server\'s desktop'
+const NAME = 'the server desktop'
 /** The container may start after her, and starts again by itself. */
 const LOOK_AGAIN_MS = 3000
 const TO_ANSWER_MS = 15_000
 /** More than a picture of the largest screen that it can have. */
 const MOST = 40_000_000
-const AWAY = 'Her desktop isn\'t running. Turn it on at the server with: nyx desktop on'
+const AWAY = 'The server desktop isn\'t running. Turn it on at the server with: nyx desktop on'
 
 /** What the owner sees of it. Without a picture, nothing changed since the one with this mark. */
 export interface DesktopFrame { readonly mark: string, readonly png?: Buffer, readonly width?: number, readonly height?: number }
@@ -71,7 +71,7 @@ export class ServerDesktop {
     return new Promise((resolve, reject) => {
       if (!this.isThere) { reject(new Error(AWAY)); return }
       const req = request({ socketPath: this.path, method, path, headers: { host: 'desktop', ...(body === undefined ? {} : { 'content-length': Buffer.byteLength(body) }) }, signal: AbortSignal.timeout(TO_ANSWER_MS) })
-      req.once('error', (error) => { reject(new Error(error.name === 'AbortError' ? 'Her desktop doesn\'t answer right now.' : AWAY)) })
+      req.once('error', (error) => { reject(new Error(error.name === 'AbortError' ? 'The server desktop doesn\'t answer right now.' : AWAY)) })
       req.once('response', (answer) => {
         const parts: Buffer[] = []
         let size = 0
@@ -92,7 +92,7 @@ export class ServerDesktop {
     const { answer, bytes } = await this.ask('GET', `/picture?mark=${encodeURIComponent(mark)}`)
     if (answer.statusCode === 204) return { mark }
     const [width = 0, height = 0] = String(answer.headers['x-size']).split('x').map(Number)
-    if (!(width > 0 && height > 0) || bytes.toString('latin1', 1, 4) !== 'PNG') throw new Error('Her desktop sent no picture.')
+    if (!(width > 0 && height > 0) || bytes.toString('latin1', 1, 4) !== 'PNG') throw new Error('The server desktop sent no picture.')
     return { mark: String(answer.headers['x-mark']), png: bytes, width, height }
   }
 

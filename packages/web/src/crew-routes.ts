@@ -13,7 +13,7 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 const WEB = ['web_search', 'web_fetch']
 const FILES = [...WEB, 'fs_read', 'fs_list', 'fs_search', 'fs_write', 'fs_edit', 'attached_file', 'file_show', 'artifact_publish', 'tracker_make', 'tracker_change', 'library_look', 'memory_recall']
 /** What a helper may use at most. Her rules for each step hold for a helper too. */
-const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB }
+const REACH: Readonly<Record<string, readonly string[]>> = { all: [], files: FILES, web: WEB, browser: ['browser'] }
 
 /** A helper's face. One that nobody chose comes from its id, so that it stays the same and helpers look different. */
 export function lookOf(memory: NyxMemoryService, id: string): BotAvatarProfile {
@@ -91,12 +91,14 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     }),
     post('/api/crew/helper', (body) => {
       const id = text(body.id)
-      const name = text(body.name).replace(/\s+/g, ' ').slice(0, 40)
-      const job = text(body.job).slice(0, 8000)
-      if (name === '' || job === '') throw new RequestError('A helper needs a name and a job.')
+      const name = text(body.name).replace(/\s+/g, ' ')
+      const job = text(body.job)
+      if (name === '' || job === '') throw new RequestError('A bot needs a name and a job.')
+      if (name.length > 40 || job.length > 8000 || /[\p{Cc}\p{Bidi_Control}]/u.test(name) || /[\p{Bidi_Control}]/u.test(job)) throw new RequestError('Use a name up to 40 characters and a job up to 8000 characters, without hidden controls.')
+      if (/^(?:primary|nyx)$/i.test(name) || name.toLowerCase() === memory().getPersona().agentName.toLowerCase()) throw new RequestError('Choose a name distinct from the main bot.')
       const old = agent().listTeammates().find(helper => helper.id === id)
-      if (id !== '' && old === undefined) throw new RequestError('This helper is gone.', 404)
-      if (agent().listTeammates().some(helper => helper.id !== id && helper.name.toLowerCase() === name.toLowerCase())) throw new RequestError(`There is a helper "${name}" already.`)
+      if (id !== '' && old === undefined) throw new RequestError('This bot is no longer available.', 404)
+      if (agent().listTeammates().some(helper => helper.id !== id && helper.name.toLowerCase() === name.toLowerCase())) throw new RequestError('A bot with this name already exists.')
       const budget = Number(body.budget)
       if (!Number.isFinite(budget) || budget < 0) throw new RequestError('Write the limit as a number, or 0 for none.')
       const reach = REACH[text(body.reach)]

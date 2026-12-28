@@ -6,8 +6,8 @@
 
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
-import { HerBrowser, LoginBook } from '@nyx-os/browser'
-import { BaseNyxService, publicAddress, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { HerBrowser, LoginBook, type BrowserAddress } from '@nyx-os/browser'
+import { BaseNyxService, publicAddress, scopeOf, scopedEgressPort, setScopedRoute, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import { dayKey } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { LocalWorkspace, type OpenFile, type Workspace, type WorkspaceFile } from '@nyx-os/workspace'
@@ -48,7 +48,7 @@ export class NyxAgentService extends BaseNyxService {
   private readonly opts: NyxAgentOptions
   private readonly disposers: Disposer[] = []
   private running: Running | undefined
-  private browserInstance: HerBrowser | undefined
+  private readonly browsers = new Map<string, HerBrowser>()
   private generatedShareSecret: string | undefined
 
   constructor(options: NyxAgentOptions = {}) {
@@ -98,7 +98,7 @@ export class NyxAgentService extends BaseNyxService {
       kernel.on<{ code: string, status: string }>('sentinel:approval-resolved', (answer) => { live.noteAnswer(answer) }),
       kernel.on<{ sessionId?: string, costUsd: number }>('router:usage', ({ sessionId, costUsd }) => { helpers.noteSpending(sessionId, costUsd) }),
       ...describeSurroundings(parts, () => this.browser.isThere),
-      () => { this.browserInstance?.close(); this.browserInstance = undefined },
+      () => { for (const browser of this.browsers.values()) browser.close(); this.browsers.clear() },
     )
     const web = createWebSlots(parts)
     for (const ability of ownAbilities(web)) this.disposers.push(parts.abilities.add(ability))
@@ -108,7 +108,11 @@ export class NyxAgentService extends BaseNyxService {
         helpers,
         live,
         browser: this.browser,
+        browserFor: id => this.browserFor(id),
+        bindBrowser: (id, via) => this.bindBrowser(id, via),
+        wasOwnersSite: (host, path) => this.browser.logins.isUsedByOwner(host, path) || this.listTeammates().some(bot => this.browserFor(bot.id).logins.isUsedByOwner(host, path)),
         startPlan: id => plans.start(id),
+        deleteHelper: id => this.deleteTeammate(id),
         saveHelper: input => this.upsertTeammate(input),
         shareSecret: () => this.shareSecret(),
         addressForOthers: () => this.addressForOthers(),
@@ -144,20 +148,44 @@ export class NyxAgentService extends BaseNyxService {
     super.stop()
   }
 
-  /** Her browser, with the owner's website logins. It connects when it is used for the first time. */
-  get browser(): HerBrowser {
-    const kernel = (): NyxKernel => {
-      if (this.kernelRef === undefined) throw new Error('She is not running.')
-      return this.kernelRef
+  /** The original profile belongs to the main Bot alone. Deleted Bot IDs are never reused. */
+  get browser(): HerBrowser { return this.browserFor('') }
+
+  browserFor(id: string): HerBrowser {
+    if (id !== '' && !this.parts.teammates.get(id)) throw new Error('This Bot is no longer available.')
+    const existing = this.browsers.get(id)
+    if (existing) return existing
+    const kernel = this.kernelRef
+    if (!kernel) throw new Error('Nyx is not running.')
+    const settings = (): SettingsStore => kernel.require<SettingsStore>('settings')
+    const vault = (): CredentialsVault => kernel.require<CredentialsVault>('vault')
+    const secret = (name: string): string | undefined => kernel.get<CredentialsVault>('vault')?.resolve(name) ?? process.env[name]
+    const base = this.opts.browser ?? { url: secret('NYX_CDP_URL') ?? secret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' }
+    const profile = id === '' ? '' : scopeOf('browser', id)
+    const address: BrowserAddress = {
+      ...base, ...(profile ? { profile } : {}),
+      ...(base.door ? { egressPort: () => scopedEgressPort('browser', id, settings()) } : {}),
     }
-    const secret = (name: string): string | undefined => { const vault = this.kernelRef?.get<CredentialsVault>('vault'); return vault === undefined ? process.env[name] : vault.resolve(name) }
-    this.browserInstance ??= new HerBrowser({
-      address: this.opts.browser ?? { url: secret('NYX_CDP_URL') ?? secret('SOVEREIGN_BROWSER_CDP_URL') ?? 'http://127.0.0.1:9222' },
-      workspace: (): Workspace => this.parts.workspace,
-      logins: new LoginBook(() => kernel().require<CredentialsVault>('vault'), () => kernel().require<SettingsStore>('settings')),
-      settings: () => kernel().require<SettingsStore>('settings'),
+    const browser = new HerBrowser({
+      address, workspace: (): Workspace => this.parts.workspace,
+      ...(id ? { downloadFolder: `downloads/${id}` } : {}),
+      logins: new LoginBook(vault, settings, profile), settings,
     })
-    return this.browserInstance
+    this.browsers.set(id, browser)
+    return browser
+  }
+
+  /** An owner request refers to the Bot that is currently handing off this session, including delegated turns. */
+  handoffBot(sessionId: string): string | undefined {
+    const matches = [...this.browsers].filter(([, browser]) => browser.handoffs.includes(sessionId))
+    return matches.length === 1 ? matches[0]?.[0] : undefined
+  }
+
+  async bindBrowser(id: string, via: string, proxy?: unknown): Promise<void> {
+    const settings = this.kernelRef?.require<SettingsStore>('settings')
+    if (!settings) throw new Error('Nyx is not running.')
+    const browser = this.browserFor(id)
+    await setScopedRoute('browser', id, via, settings, () => browser.stopForRouteChange(), proxy)
   }
 
   // Turns and their runs.
@@ -201,6 +229,7 @@ export class NyxAgentService extends BaseNyxService {
   // Conversations.
 
   listSessions(limit?: number): SessionRecord[] { return this.parts.store.listSessions(limit) }
+  ownerChats(options?: Parameters<AgentSessionStore['ownerChats']>[0]): ReturnType<AgentSessionStore['ownerChats']> { return this.parts.store.ownerChats(options) }
   correctionTarget(sessionId: string, answerId?: number): ReturnType<AgentSessionStore['correctionTarget']> {
     return this.parts.store.correctionTarget(sessionId, answerId)
   }
@@ -240,7 +269,13 @@ export class NyxAgentService extends BaseNyxService {
     return helper
   }
   listTeammates(): TeammateRecord[] { return this.parts.teammates.list() }
-  deleteTeammate(id: string): boolean { return this.parts.teammates.delete(id) }
+  deleteTeammate(id: string): boolean {
+    if (!this.parts.teammates.delete(id)) return false
+    const browser = this.browsers.get(id)
+    this.browsers.delete(id)
+    if (browser) void browser.stopForRouteChange().catch(() => browser.close())
+    return true
+  }
   handoffToTeammate(input: Handoff): Promise<HandoffResult> { return this.on.helpers.handOver(input) }
 
   // Skills.

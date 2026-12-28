@@ -28,6 +28,7 @@ export { answered } from './answered.ts'
 export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
 export { SettingsStore } from './settings.ts'
+export { openPrivateDatabase, protectSearch } from './database.ts'
 export { MACHINE_CHATS, helperOfChat, isOwnerActor, workOf } from './chats.ts'
 export { AbilityRegistry, HOW_TO_SWITCH, offerAbility, putFirst, readSlotOrder, type Ability } from './abilities.ts'
 export { Refusal, Slot, type FirstAnswer, type OwnersKey, type SlotMaker, type SlotOptions, type Trouble } from './slots.ts'
@@ -74,3 +75,4 @@ export {
   type SseStreamHandle,
 } from './http.ts'
 export { ServerSocket, type SocketEars, type SocketLimits, type SocketLine } from './web-socket.ts'
+export { scopedEgressPort, scopeOf, setScopedRoute, routeNeedsReview, type ScopedDoor, type ScopedRoute } from './scoped-egress.ts'

@@ -1,6 +1,7 @@
 /** The app's settings. New computer keys are always sealed. Older keys are migrated by the computer switch. */
 
-import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { isShortcut, readServerAddress } from './address.js'
 
@@ -32,11 +33,16 @@ export function openSettings(file) {
     /** @param {Record<string, unknown>} patch */
     set(patch) {
       const pending = copy({ ...current, ...clean(patch) })
+      if (pending.server !== current.server) pending.computer = { ...DEFAULTS.computer }
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-      const next = `${file}.new`
-      writeFileSync(next, JSON.stringify(pending, null, 2), { mode: 0o600 })
-      if (process.platform !== 'win32') chmodSync(next, 0o600)
-      renameSync(next, file)
+      const next = `${file}.${randomUUID()}.new`
+      writeFileSync(next, JSON.stringify(pending, null, 2), { mode: 0o600, flag: 'wx', flush: true })
+      try {
+        renameSync(next, file)
+      } catch (error) {
+        try { unlinkSync(next) } catch { /* The target directory is unavailable. */ }
+        throw error
+      }
       current = pending
       return copy(current)
     },

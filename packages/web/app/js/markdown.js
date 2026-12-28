@@ -149,21 +149,24 @@ function inline(text, depth = 0, allowLinks = true) {
 const SAFE_SHARE_TARGET = /^\/share\/[a-zA-Z0-9_-]+(?:\?exp=\d+&sig=[a-zA-Z0-9_-]+)?$/
 const SAFE_LIBRARY_TARGET = /^\/library\?open=\w+$/
 const SAFE_MAILTO_TARGET = /^mailto:[^\s<>()]+$/i
+const CONTROL = /[\p{Cc}\p{Cf}]/u
 
 /** The small number behind a claim, which leads to the page that says it. @param {string} id @param {string} address */
 function sourceLink(id, address) {
   const url = URL.parse(address)
-  if (url === null || !/^https?:$/.test(url.protocol)) return `[${id}]`
+  if (url === null || !/^https?:\/\//i.test(address) || url.username || url.password || CONTROL.test(address)) return `[${id}]`
   const site = url.hostname.replace(/^www\./, '')
   return h('a.source', { href: url.href, target: '_blank', rel: 'noopener noreferrer', title: site, 'aria-label': `Source: ${site}` }, id.slice(1))
 }
 
 /** Only verified web, mail, share, and library addresses become links. @param {string} target @param {(Node | string)[]} label */
 function link(target, label) {
-  if (SAFE_LIBRARY_TARGET.test(target)) return h('a', { href: target, data: { nav: '1' } }, label)
+  if (SAFE_LIBRARY_TARGET.test(target) || /^\/settings\?page=way-out&bot=[a-z0-9_-]{0,64}$/.test(target)) return h('a', { href: target, data: { nav: '1' } }, label)
   const isShare = SAFE_SHARE_TARGET.test(target)
-  const isMailto = SAFE_MAILTO_TARGET.test(target)
+  if (CONTROL.test(target)) return h('span', {}, label)
+  const isMailto = SAFE_MAILTO_TARGET.test(target) && !/%0[ad]/i.test(target)
   const parsedHttp = /^https?:\/\//i.test(target) ? URL.parse(target) : null
+  if (parsedHttp?.username || parsedHttp?.password) return h('span', {}, parsedHttp.hostname)
   const isHttp = parsedHttp !== null && (parsedHttp.protocol === 'http:' || parsedHttp.protocol === 'https:') && parsedHttp.hostname !== ''
   if (!isShare && !isMailto && !isHttp) return h('span', {}, label, ` (${target})`)
   const words = label.map(part => typeof part === 'string' ? part : part.textContent ?? '').join('')

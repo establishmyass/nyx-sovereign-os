@@ -10,7 +10,7 @@ export async function editKey(key, refresh) {
   const isAddress = key.name.endsWith('_URL')
   const done = await ask({
     title: isAddress ? key.label : `${key.label} key`,
-    about: isAddress ? 'Its address, for example http://192.168.1.20:8888. Its settings must allow the format "json". Leave it empty to stop using it.' : 'She tries it first. It is stored encrypted on your server and never shown again. Leave it empty to remove the key.',
+    about: isAddress ? 'Its address, for example http://192.168.1.20:8888. Its settings must allow the format "json". Leave it empty to stop using it.' : 'Nyx tries it first. It is stored encrypted on your server and never shown again. Leave it empty to remove the key.',
     fields: [h('input', { type: isAddress ? 'text' : 'password', name: 'value', autocomplete: 'off', 'aria-label': isAddress ? 'Address' : 'Key' })],
     action: 'Save',
     submit: async (form) => {
@@ -27,7 +27,7 @@ export async function editKey(key, refresh) {
 async function editLimit(current, refresh) {
   const done = await ask({
     title: 'Daily limit',
-    about: 'In US dollars, by the prices of the providers. When it is used up, she waits until midnight where you are. 0 means no limit.',
+    about: 'In US dollars, by the prices of the providers. When it is used up, Nyx waits until midnight where you are. 0 means no limit.',
     fields: [h('input', { type: 'text', name: 'usd', inputmode: 'decimal', required: true, value: String(current), 'aria-label': 'Dollars per day' })],
     action: 'Save',
     submit: form => call('/api/nyx/daily-limit', { usd: String(form.get('usd')).trim().replace(',', '.') }),
@@ -58,19 +58,19 @@ export function modelPage({ models }, refresh) {
   const pinned = models.pinned
   return [
     group('', [
-      pinned ? row({ title: 'How she thinks', href: '/settings?page=providers', value: pinned.effort === 'custom' ? 'My own mix' : pinned.effort === 'max' ? 'Max' : pinned.effort,
+      pinned ? row({ title: 'Reasoning', href: '/settings?page=providers', value: pinned.effort === 'custom' ? 'My own mix' : pinned.effort === 'max' ? 'Max' : pinned.effort,
         sub: h('small', {}, h('span', { dir: 'auto' }, pinned.route), h('br'), 'All roles use this model. No fallback.') }) : '',
       row({ title: 'Connect a model', href: '/what-works?step=model', sub: 'Choose a single model for all work' }),
       providers.length > 1 && !pinned ? selectRow({ title: 'Provider', options: providers.map(item => [item.id, item.label]), value: active, change: async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() } }) : '',
       // Without a key nothing is chosen yet.
-      models.thinksWith === '' || pinned ? '' : selectRow({ title: 'How she thinks', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
+      models.thinksWith === '' || pinned ? '' : selectRow({ title: 'Reasoning', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
       row({ title: 'Daily limit', sub: 'Nyx reserves the maximum estimated cost before a call. A low limit may block even a short request.', value: models.dailyLimitUsd > 0 ? `$${models.dailyLimitUsd.toFixed(2)}` : 'None', onclick: () => editLimit(models.dailyLimitUsd, refresh) }),
     ], { note: models.thinksWith === '' || pinned ? '' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.' }),
     group('Keys', [
       ...saved.map((/** @type {any} */ key) => row({ title: key.label, value: 'Saved', onclick: () => editKey(key, refresh) })),
       others.length === 0 ? '' : row({ title: 'Add a key', onclick: addKey }),
       saved.length === 0 ? '' : row({ title: 'Test the connection', sub: result, onclick: test }),
-    ], { note: 'What you write goes to the provider whose model she uses. A Claude or ChatGPT plan is no key: it works only in programs of these companies.' }),
+    ], { note: 'What you write goes to the provider whose model Nyx uses. A Claude or ChatGPT plan is no key: it works only in programs of these companies.' }),
     group('', [row({ title: 'All providers and models', sub: 'Other providers, and a model for each kind of work', href: '/settings?page=providers' })]),
   ]
 }

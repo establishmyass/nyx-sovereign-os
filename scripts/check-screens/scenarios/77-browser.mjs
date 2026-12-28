@@ -12,17 +12,26 @@ export default async function ({ page, api, answer, until, wait, folder }) {
     { toolCalls: [{ name: 'browser', arguments: { op: 'hand_over', reason: REASON } }] }, { content: 'Thanks. They have blue teapots.' })
   await page.size('phone')
   await page.open('/settings?page=browser')
-  await page.sees('Her browser isn\'t running.')
+  await page.sees('Browser unavailable.')
   await page.shot('77-none')
 
   const browser = await startBrowserStandin(join(folder, 'browser'))
   const near = (found, part, whole) => Math.abs(found - part * whole) < 4
   try {
+    await page.press('Try again')
+    await page.sees('Open a website')
+    await page.press('Open a website')
+    await page.fill('Address', 'https://name:password@shop.example/')
+    await page.press('Open')
+    await page.sees('Enter a valid web address without credentials.')
+    await page.fill('Address', 'shop.example')
+    await page.press('Open')
+    await page.sees('shop.example')
     for (const size of ['phone', 'desktop']) {
       await page.size(size)
-      await page.open('/?new=1')
+      await page.openArchive('browser')
       await page.write('Look what the shop has')
-      await page.sees('She needs you in her browser')
+      await page.sees('Browser needs your attention')
       const card = await page.run('document.querySelector(".question").innerText')
       if (!card.includes(REASON) || !card.includes('shop.example') || /from=1|30 minutes|Approve/.test(card)) throw new Error(`The card says:\n${card}`)
       await page.shot('77-card')
@@ -77,7 +86,7 @@ export default async function ({ page, api, answer, until, wait, folder }) {
       await page.shot('77-typed')
 
       await page.press('Done, go on')
-      await page.sees('You gave the page back, and she goes on.')
+      await page.sees('Browser control returned to Nyx.')
       await until('Her page has its usual size', () => browser.size().width === 1280)
       await page.shot('77-done')
       await page.press('To the chat')
@@ -116,7 +125,7 @@ export default async function ({ page, api, answer, until, wait, folder }) {
 
       await page.press('shop.example', 'main')
       await page.press('Remove')
-      await page.sees('She can\'t sign in there any more.')
+      await page.sees('Nyx can\'t sign in there any more.')
       await page.shot('77-remove')
       await page.press('Remove')
       await page.sees('None yet.')

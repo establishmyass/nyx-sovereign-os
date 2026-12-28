@@ -9,7 +9,7 @@ import { NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
 import { NyxAuthService, type SignInEvent } from '@nyx-os/auth'
 import { NyxChannelsService, needsNoWord, sessionIn, wordsAsFile, type ChannelAccessStatus, type ChatMedia } from '@nyx-os/channels'
 import { NyxForgeService, type ActionDraftRecord } from '@nyx-os/forge'
-import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice } from '@nyx-os/adapters'
+import { CODING_AGENTS, COMPUTER_LIMITS, COMPUTER_PATH, COMPUTER_PROTOCOL, ConnectedComputers, ServerDesktop, MAIL_WAYS, PAGE_READERS, PAYMENT_WAYS, SEARCH_MAKERS, VOICE_MAKERS, geminiVoice, legacyGemini } from '@nyx-os/adapters'
 import { NyxCodingService } from '@nyx-os/coding'
 import { NyxComputerService } from '@nyx-os/computer'
 import {
@@ -116,7 +116,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const host = options.host ?? env.NYX_HOST ?? '127.0.0.1'
   const port = options.port ?? Number(env.NYX_PORT ?? env.SOVEREIGN_PORT ?? '3080')
 
-  // Her workspace is where she may change files without asking, so it should never hold her own program.
+  // The workspace is where she may change files without asking, so it should never hold her own program.
   const workspaceRoot = resolvePath(options.workspaceRoot ?? env.NYX_WORKSPACE ?? process.cwd())
   // On a server with Docker it is a container of its own. Then nothing of hers ever runs in here, also when that one is away.
   const door = env.NYX_WORKSPACE_DOOR?.trim()
@@ -152,7 +152,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     dbPath: join(dbDir, 'auth.sqlite'),
     publicOrigin: outside,
     ...(env.NYX_CLAIM_DIR ? { claimDirectory: env.NYX_CLAIM_DIR } : {}),
-    ...(env.NYX_RELEASE_FILE ? { releaseFile: env.NYX_RELEASE_FILE } : {}),
+    ...(env.NYX_RELEASE_FILE ? { releaseFile: env.NYX_RELEASE_FILE, releaseVersion: NYX_OS_VERSION } : {}),
     ...(options.scryptCost === undefined ? {} : { scryptCost: options.scryptCost }),
   }))
 
@@ -250,6 +250,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   fill(READER_SLOT, PAGE_READERS)
   fill(MAIL_SLOT, MAIL_WAYS)
   fill(CODING_SLOT, CODING_AGENTS)
+  if (vault.resolve(legacyGemini.key.name)?.trim()) fill(CODING_SLOT, [legacyGemini])
   for (const way of PAYMENT_WAYS) payments.connect(way)
   // The owner's computers open a line to here, each with its own key.
   const computers = new ConnectedComputers((target) => { mesh.saw(target); kernel.emit('computer:changed', { target }) })
@@ -271,7 +272,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   })).text
   for (const maker of [...VOICE_MAKERS, geminiVoice(writeDown)]) voice.connect(maker)
   abilities.keepWhatWasUsed(names => sentinel.hasRun(names))
-  if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and What she can do under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
+  if (settings.wasBroken) void pulse.notify({ title: 'Your settings were damaged', body: 'The file with them could not be read, so all of them are back at the start. Look at Permissions and Capabilities under Settings. The old file is still there, as settings.json.broken.', urgency: 'high', source: 'settings' }).catch(() => undefined)
 
   // What she noted after mistakes in earlier versions stands with everything else that she learned now.
   if (settings.get('lessonsMoved') !== true) {
@@ -464,9 +465,10 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     agent,
     web,
     listen: async () => {
-      // Nobody may put a backup in place under her feet. Where a disk knows no locks, she goes on without.
-      try { release = holdHome(homeDir) } catch { release = () => undefined }
-      if (release === undefined) throw new Error(`She is running already with ${homeDir}, or a backup is being brought back there.`)
+      // A home with an unreadable or unsafe lock cannot safely serve during restore.
+      const unlock = holdHome(homeDir)
+      if (unlock === undefined) throw new Error(`Nyx is already running with ${homeDir}, or a backup is being brought back there.`)
+      release = unlock
       try {
         await http.listen()
       } catch (error) {

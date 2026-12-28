@@ -63,7 +63,7 @@ export const showTime = (at: number | undefined): string | undefined => isTime(a
 export function readTime(value: string | undefined): number | undefined {
   if (value === undefined || value === '') return undefined
   const at = Date.parse(value)
-  if (!Number.isFinite(at)) throw new Error(`"${value.slice(0, 40)}" is no time that she can read. Write it like 2026-12-31 or 2026-12-31T18:00:00Z.`)
+  if (!Number.isFinite(at)) throw new Error(`"${value.slice(0, 40)}" is no time that Nyx can read. Write it like 2026-12-31 or 2026-12-31T18:00:00Z.`)
   return at
 }
 

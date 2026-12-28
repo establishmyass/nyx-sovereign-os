@@ -3,9 +3,8 @@
  * @module @nyx-os/mesh/store
  */
 
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openPrivateDatabase } from '@nyx-os/kernel'
 import { detectEmbeddedSecret } from '@nyx-os/memory'
 import { MeshError, parseSshEndpoint } from './dispatch.ts'
 import type {
@@ -72,10 +71,7 @@ export class MeshStore {
   private readonly db: DatabaseSync
 
   constructor(dbPath: string) {
-    if (dbPath !== ':memory:') {
-      mkdirSync(dirname(dbPath), { recursive: true })
-    }
-    this.db = new DatabaseSync(dbPath)
+    this.db = openPrivateDatabase(dbPath)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS mesh_nodes (
         id TEXT PRIMARY KEY,

@@ -66,6 +66,7 @@ export interface NyxAuthOptions {
   readonly claimDirectory?: string
   readonly publicOrigin?: () => string | undefined
   readonly releaseFile?: string
+  readonly releaseVersion?: string
   readonly scryptCost?: number
   /** Sign a device out after this many days without use. */
   readonly idleDays?: number
@@ -209,7 +210,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     if (device === undefined) return undefined
     const now = this.now()
     if (now - device.lastSeenAt > (this.opts.idleDays ?? 90) * DAY) {
-      this.store.removeDevice(device.id)
+      this.removeDevice(device.id)
       return undefined
     }
     if (now - device.lastSeenAt > 5 * MINUTE) this.store.touchDevice(device.id, now, this.http?.clientIp(req) ?? '')
@@ -217,7 +218,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   }
 
   isCurrent(principal: HttpPrincipal): boolean {
-    return this.isSetUp ? this.store.hasDevice(principal.id) : principal.id === 'setup'
+    return this.isSetUp ? this.store.hasDevice(principal.id, this.now() - (this.opts.idleDays ?? 90) * DAY) : principal.id === 'setup'
   }
 
   onSignedOutVisit(_req: IncomingMessage, res: ServerResponse, url: URL): boolean {
@@ -404,18 +405,24 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
   }
 
   listDevices(): DeviceRecord[] {
-    return this.store.listDevices()
+    const since = this.now() - (this.opts.idleDays ?? 90) * DAY
+    return this.store.listDevices().filter(device => device.lastSeenAt >= since)
   }
 
   /** Remove a device. Its open streams end at once, and its key stops working. */
   removeDevice(id: string): boolean {
     const removed = this.store.removeDevice(id)
-    this.http?.disconnect(id)
+    if (removed) this.revoke(id)
     return removed
   }
 
+  private revoke(id: string): void {
+    this.http?.disconnect(id)
+    this.kernelRef?.emit('auth:device-removed', { id })
+  }
+
   removeOtherDevices(keepId: string | undefined): number {
-    return this.listDevices().filter(device => device.id !== keepId && this.removeDevice(device.id)).length
+    return this.store.listDevices().filter(device => device.id !== keepId && this.removeDevice(device.id)).length
   }
 
   recoveryCodesLeft(): number {
@@ -424,9 +431,9 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
 
   /** Forget the owner and every device, so that Nyx can be set up again. Her memory and files stay. */
   reset(): void {
-    const ids = this.listDevices().map(device => device.id)
+    const ids = this.store.listDevices().map(device => device.id)
     this.store.reset()
-    for (const id of ids) this.http?.disconnect(id)
+    for (const id of ids) this.revoke(id)
   }
 
   // ── Routes ─────────────────────────────────────────────────────────────────
@@ -452,7 +459,7 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     this.disposers.push(http.register({
       kind: 'exact', method: 'GET', path: '/download', auth: 'anonymous',
       handler: (req, res) => {
-        const { html, csp } = downloadPage(req.headers['user-agent'] ?? '', this.opts.releaseFile)
+        const { html, csp } = downloadPage(req.headers['user-agent'] ?? '', this.opts.releaseFile, this.opts.releaseVersion)
         writeText(res, 200, 'text/html; charset=utf-8', html, { 'content-security-policy': csp, 'x-frame-options': 'DENY' })
       },
     }))
@@ -462,6 +469,11 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       path: '/sign-in',
       auth: 'anonymous',
       handler: (req, res) => {
+        if (this.isSetUp && http.authenticate(req) !== undefined) {
+          res.writeHead(302, { location: '/' })
+          res.end()
+          return
+        }
         if (this.opts.claimDirectory && !this.isSetUp) res.setHeader('x-nyx-setup-site', this.site)
         const canClaim = this.opts.claimDirectory && this.store.firstInstall !== undefined && http.isHttps(req)
           && this.opts.publicOrigin?.() === `https://${req.headers.host}`
@@ -531,8 +543,15 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
     action('sign-out', 'required', (_body, req, res) => {
       const id = http.principalOf(req)?.id
       this.sessionCookie(req, res, '')
-      // Answer first, because removing the device cuts its open answers.
-      res.once('finish', () => { if (id !== undefined) this.removeDevice(id) })
+      if (http.isHttps(req)) res.setHeader('clear-site-data', '"cache"')
+      // close also fires when the client leaves before the response finishes.
+      const revoke = (): void => {
+        res.off('close', revoke)
+        res.off('finish', revoke)
+        if (id !== undefined) this.removeDevice(id)
+      }
+      res.once('finish', revoke)
+      res.once('close', revoke)
       return {}
     })
     action('devices/remove', 'required', (body, req) => {

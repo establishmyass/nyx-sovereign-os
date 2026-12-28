@@ -46,10 +46,21 @@ async function until(what, attempt, seconds = 60) {
 }
 
 /** A program for Node in her container. */
-const runInside = code => run(`echo ${Buffer.from(code).toString('base64')} | base64 -d | docker exec -i sovereign-agent node --input-type=module -`)
+const runInside = code => run(`echo ${Buffer.from(code).toString('base64')} | base64 -d | engine exec -i sovereign-agent node --input-type=module -`)
+
+/** Operate on the same engine as the installer inside the disposable guest. */
+const engine = kind === 'older' ? 'engine() { docker "$@"; }' : `engine() {
+  uid="$(id -u nyx-podman)" || return 1
+  (cd /var/lib/nyx-podman && runuser -u nyx-podman -- env -i HOME=/var/lib/nyx-podman PATH=/usr/bin:/bin USER=nyx-podman LOGNAME=nyx-podman XDG_RUNTIME_DIR=/run/user/"$uid" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/"$uid"/bus /usr/bin/podman "$@")
+}`
+const config = kind === 'older' ? 'Caddyfile' : 'Caddyfile.podman'
+const dataVolume = kind === 'older' ? '/var/lib/docker/volumes' : '/var/lib/nyx-podman/.local/share/containers/storage/volumes'
 
 /** A command as root, without a terminal. */
-const run = command => execFileSync('ssh', [...SSH, `${user}@${server}`, user === 'root' ? command : `sudo sh -c '${command.replaceAll('\'', '\'\\\'\'')}'`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+const run = words => {
+  const command = `${engine}\n${words}`
+  return execFileSync('ssh', [...SSH, `${user}@${server}`, user === 'root' ? command : `sudo sh -c '${command.replaceAll('\'', '\'\\\'\'')}'`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+}
 
 /**
  * A command in a real terminal of the usual size. Each step waits for words on the screen, and then types an answer.
@@ -57,7 +68,7 @@ const run = command => execFileSync('ssh', [...SSH, `${user}@${server}`, user ==
  * @param {[string, string | { key: string } | ((screen: string) => unknown)][]} steps What to type, a single key, or what else the owner does. What that gives back is typed.
  */
 async function talk(command, steps, seconds = 60) {
-  const terminal = spawn('ssh', ['-tt', ...SSH, `${user}@${server}`, `stty cols 80 rows 24; ${command}`])
+  const terminal = spawn('ssh', ['-tt', ...SSH, `${user}@${server}`, `stty cols 80 rows 24; export TERM=xterm-256color; ${kind === 'new' ? 'umask 077; ' : ''}${command}`])
   let written = ''
   /** Without colors, and without the steps back that draw a list again. */
   const screenNow = () => stripVTControlCharacters(written)
@@ -70,12 +81,18 @@ async function talk(command, steps, seconds = 60) {
   }
   terminal.on('close', (code) => { ended = code })
   for (const [words, answer] of steps) {
-    await until(`"${words}"`, () => {
+    // Only retry while the installer is alive. A closed SSH session cannot produce a later prompt.
+    const found = await until(`"${words}"`, () => {
       const at = screenNow().indexOf(words, read)
-      if (at < 0 && ended !== undefined) throw new Error(`It ended with ${ended}.`)
-      if (at >= 0) read = at + words.length
-      return at >= 0
+      return at >= 0 || ended !== undefined ? { at } : undefined
     }, seconds)
+    if (found.at < 0) {
+      // Do not echo even a partial transcript. It may contain first-owner credentials.
+      const stages = ['SERVER SETUP', 'Installing git', 'Build containers', 'Connect your domain', 'Launch', 'Connect']
+      const reached = stages.filter(stage => screenNow().includes(stage))
+      throw new Error(`Installer exited with ${ended} before "${words}". Observed stages: ${reached.join(', ') || 'none'}.`)
+    }
+    read = found.at + words.length
     // People don't type before they have read the question.
     await wait(300)
     const typed = typeof answer === 'function' ? await answer(screenNow()) : answer
@@ -155,15 +172,20 @@ const remembers = async () => (await call('/api/conversation?sessionId=check')).
  * care leaves a server alone whose files were changed by hand.
  */
 async function prepareDomain() {
-  const caddyImage = 'caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0'
-  run(`cd /opt/nyx/scripts/check-one-line && docker run -d --restart unless-stopped --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${server} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
-  root = await until('The test certificates', () => run('docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
-  run(`docker exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
-    docker volume create --label com.docker.compose.project=sovereign --label com.docker.compose.volume=caddy_data sovereign_caddy_data
-    for volume in sovereign_caddy_data sovereign_sovereign_data; do docker run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro ${caddyImage} cp /root.crt /to/test-root.crt; done
+  const caddyImage = 'docker.io/library/caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0'
+  if (kind !== 'older') {
+    check(run('engine info --format "{{.Host.Security.Rootless}}"').trim() === 'true', 'Podman runs as an unprivileged account')
+    check(run('command -v docker || echo absent').trim() === 'absent', 'the new VPS has no Docker engine')
+  }
+  const callback = kind === 'older' ? server : '192.0.2.77' // test-ca-address.service in the disposable guest
+  run(`cd /opt/nyx/scripts/check-one-line && engine run -d --restart always --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${callback} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
+  root = await until('The test certificates', () => run('engine exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
+  run(`engine exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
+    engine volume create --label com.docker.compose.project=sovereign --label com.docker.compose.volume=caddy_data sovereign_caddy_data
+    for volume in sovereign_caddy_data sovereign_sovereign_data; do engine run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro ${caddyImage} cp /root.crt /to/test-root.crt; done
     echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
-    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile
-    git -C /opt/nyx update-index --skip-worktree deploy/vps/Caddyfile
+    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/${config}
+    git -C /opt/nyx update-index --skip-worktree deploy/vps/${config}
     cp /tmp/root.crt /usr/local/share/ca-certificates/nyx-check.crt && update-ca-certificates`)
 }
 
@@ -201,21 +223,26 @@ try {
   let secret = ''
   let usedStep = 0
   const domainOnly = [
-    ['Your domain', ''], ['She needs a domain here', () => undefined],
+    ['Your domain', ''], ['A domain is required', () => undefined],
     ['Your domain', 'my server'], ['type only the hostname', async () => { await prepareDomain() }],
-    ['Your domain', DOMAIN], ['leads nowhere yet', () => undefined], ['Look again?', { key: 'n' }],
+    ['Your domain', DOMAIN], ['leads nowhere yet', () => undefined], ['Look again?', { key: 'y' }],
+    ['leads nowhere yet', () => undefined], ['Look again?', () => {
+      const addresses = run(`cat /run/nyx-check-hosts >/etc/hosts && getent ahostsv4 ${DOMAIN}`)
+      check(addresses.split(/\s+/)[0] === server, 'the test domain reaches the guest after the DNS retry')
+      return { key: 'n' }
+    }],
   ]
   const setup = [
     ['[01/07]', () => undefined], ...domainOnly,
-    ['Choose a password', ''], ['She needs a password', () => undefined],
+    ['Choose a password', ''], ['A password is required', () => undefined],
     ['Choose a password', PASSWORD], ['The same password again', PASSWORD],
     ['The six digits', (screen) => {
       secret = /Secret : ([A-Z2-7]+)/.exec(screen)?.[1] ?? ''
       usedStep = totpStep()
       return totpCode(secret, usedStep)
     }],
-    ['Press Enter when you have saved them', ''], ['What should she call you?', 'Sam'],
-    ['Choose an AI provider', ESC], ['Add a search service?', ESC], ['What may she do without asking you?', ESC],
+    ['Press Enter when you have saved them', ''], ['What should Nyx call you?', 'Sam'],
+    ['Choose an AI provider', ESC], ['Add a search service?', ESC], ['What can Nyx do without approval?', ESC],
     ['Connect your mail or calendar?', ESC], ['Connect a plugin?', ESC], ['Change something, or finish', ESC],
   ]
   let shownAtTheEnd = await talk(line, [
@@ -226,10 +253,22 @@ try {
     ...(kind === 'other-ssh-port' ? [['[close/keep]', 'keep']] : []),
   ], 1200)
 
+  if (kind !== 'older') {
+    check(shownAtTheEnd.includes('SERVER SETUP') && shownAtTheEnd.includes('Rootless Podman') &&
+      ['Review', 'Runtime', 'Domain', 'Launch', 'Connect'].every(label => shownAtTheEnd.includes(label)), 'the SSH terminal shows the guided install')
+    const mapped = run(`pid="$(engine inspect -f '{{.State.Pid}}' sovereign-agent)"
+      awk '/^Uid:/ { print $2 }' "/proc/$pid/status"
+      awk -F: '$1 == "nyx-podman" { print $2 + 10000 }' /etc/subuid
+      stat -c '%u:%a' /opt/nyx/deploy/vps/.env
+      runuser -u nyx-podman -- test ! -r /opt/nyx/deploy/vps/.env && echo private`).trim().split('\n')
+    check(Number(mapped[0]) > 65535 && mapped[0] === mapped[1] && mapped[2] === '0:600' && mapped[3] === 'private',
+      'container UID 10001 maps to the dedicated subordinate range and .env stays private')
+  }
+
   // ── The firewall ──
   if (kind === 'older') {
     check((await openPorts()).startsWith('22 80 443 9000'), 'the version from before leaves the web ports and other programs open')
-    run('docker exec sovereign-agent sh -c "mkdir -p /data/sovereign/workspace/trip && echo Lisbon > /data/sovereign/workspace/trip/plan.md"')
+    run('engine exec sovereign-agent sh -c "mkdir -p /data/sovereign/workspace/trip && echo Lisbon > /data/sovereign/workspace/trip/plan.md"')
     // A sign-in in the browser of that version, which had another container and listened at a port.
     await until('The browser from before', () => runInside(`
       import { lookup } from 'node:dns/promises'
@@ -243,8 +282,8 @@ try {
     // That version knew no owner in the terminal yet, so the update asks for what is missing.
     shownAtTheEnd = await talk('nyx update', [['Go on? [Y/n]', ''], ...setup, ['Go on with the firewall? [Y/n]', ''], ['[close/keep]', 'close']], 1200)
     check(shownAtTheEnd.includes('SSH, port 22') && shownAtTheEnd.includes('The firewall is on.'), 'an update turns the firewall on, and says so first')
-    check(run('docker exec -u 10003 sovereign-workspace sh -c "cat /data/sovereign/workspace/trip/plan.md; test -O /workspace/trip/plan.md && echo hers"').trim() === 'Lisbon\nhers'
-      && run('docker exec sovereign-agent sh -c "test -e /data/sovereign/workspace || echo gone"').trim() === 'gone', 'and her files move into her workspace')
+    check(run('engine exec -u 10003 sovereign-workspace sh -c "cat /data/sovereign/workspace/trip/plan.md; test -O /workspace/trip/plan.md && echo hers"').trim() === 'Lisbon\nhers'
+      && run('engine exec sovereign-agent sh -c "test -e /data/sovereign/workspace || echo gone"').trim() === 'gone', 'and her files move into her workspace')
   }
   check(shownAtTheEnd.includes('Open your Nyx') && shownAtTheEnd.includes(`${HOME}/`) && shownAtTheEnd.includes('Scan to download the app'), 'it ends with her address and a public download QR')
   const token = /\/#claim=([\w-]{43})/.exec(shownAtTheEnd)?.[1] ?? ''
@@ -280,7 +319,7 @@ try {
     check(offer.status === 200, 'the private link still works after a public visit')
     signedIn = await call('/api/auth/claim/finish', { token, draftId: offer.data.draftId, password: PASSWORD, code: totpCode(offer.data.secret, totpStep()) })
     check(signedIn.data.recoveryCodes?.length === 10 && (await call('/api/auth/claim/start', { token })).status === 403, 'the owner gets ten recovery codes and the link no longer works')
-    check(!run('docker logs sovereign-agent 2>&1; docker logs sovereign-caddy 2>&1').includes(token), 'the private link stays out of server logs')
+    check(!run('engine logs sovereign-agent 2>&1; engine logs sovereign-caddy 2>&1').includes(token), 'the private link stays out of server logs')
   }
   cookie = /nyx_session=[^;]+/.exec(String(signedIn.headers['set-cookie'] ?? ''))?.[0] ?? ''
   check(cookie !== '', 'the password and authenticator sign the owner in')
@@ -315,7 +354,7 @@ try {
   check(waited.status === 200 && String(waited.data.owner?.id) === '4242' && !waited.data.step, 'the app asks which Telegram account to trust')
   const confirmed = await call('/api/setup/telegram/confirm', { id: paired.data.id, account: waited.data.owner.id })
   check(confirmed.data.step?.state === 'works', 'only after confirmation the app pairs Telegram and greets the owner')
-  check(run(`docker logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy /var/lib/docker/volumes/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
+  check(run(`engine logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy ${dataVolume}/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   const { data: nyx } = await call('/api/nyx')
   check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.policy.find(({ id }) => id === 'messages').choice === 'ask', 'the app shows the answers', nyx)
   check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'computers').isOn === false, 'optional abilities stay off by default')
@@ -325,10 +364,10 @@ try {
   console.log('ok  she answers in Telegram')
   await say('Hi')
   check(await remembers(), 'she answers')
-  await until('The walls around her workspace', () => run('docker logs sovereign-workspace 2>&1').includes('Apart from the rest of the server.'), 90)
-    .catch((error) => { throw new Error(`${error.message}\n${run('docker logs sovereign-workspace 2>&1')}`) })
+  await until('The walls around her workspace', () => run('engine logs sovereign-workspace 2>&1').includes('Apart from the rest of the server.'), 90)
+    .catch((error) => { throw new Error(`${error.message}\n${run('engine logs sovereign-workspace 2>&1')}`) })
   console.log('ok  her workspace is apart from the rest of the server')
-  await until('Her browser', () => run('docker inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
+  await until('Her browser', () => run('engine inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy', 90)
   console.log('ok  her browser runs')
   if (kind === 'older') {
     const cookies = runInside(`
@@ -365,7 +404,7 @@ try {
   check(await remembers() && kept.persona.agentName === 'Stella' && kept.models.dailyLimitUsd === 6 && (await say('Still there?')).problem === '', 'her memory, and what the app changed, stay', kept)
 
   await checkServerCare({
-    run, talk, call, until, check,
+    run, talk, call, until, check, appImage: kind === 'older' ? 'sovereign-sovereign' : 'localhost/nyx-runtime',
     // Building her takes minutes, so one Ubuntu and one Debian do it.
     isLong: kind === 'new' || kind === 'own-rules',
     restartServer: async () => {
@@ -382,11 +421,11 @@ try {
   check((await setDomain('')).data.domain === '', 'the app lets the domain go')
   await untilPorts('The closing of the web ports')
   await checkPorts('without a domain')
-  check(run('nyx link').includes('Missing: a domain') && run('nyx firewall').includes('closed, until she has a domain'), 'and the server says that she needs one')
+  check(run('nyx link').includes('Missing: a domain') && run('nyx firewall').includes('closed, until a domain is configured'), 'and the server says that she needs one')
   check(run(`nyx setup domain ${DOMAIN}`).includes('Open your Nyx'), 'one command gives it back')
   await untilPorts('The opening of the web ports', 80, 443)
   // The app tries her address from inside of her container, so it has to know the name too.
-  run(`echo "${server} ${DOMAIN}" >> "$(docker inspect -f "{{.HostsPath}}" sovereign-agent)"`)
+  run(`echo "${server} ${DOMAIN}" >> "$(engine inspect -f "{{.HostsPath}}" sovereign-agent)"`)
   // The server opens her ports now, and the connection breaks off for a moment. The app tries again then, too.
   const tested = await until('The test in the app', async () => {
     const answer = await call('/api/address/test', {})
@@ -396,6 +435,28 @@ try {
   check(await visit(DOMAIN, root) === 200, 'a phone gets her sign-in at the domain, with a certificate it can trust')
   check(await visit('other.test.example').then(() => false, () => true), 'any other name still gets no answer')
   await checkPorts('with the domain again', 80, 443)
+
+  if (kind === 'new') {
+    // This probe is deliberately local. It never contacts a public IP check site.
+    run('nyx browser off && echo NYX_EGRESS_TRY=http://127.0.0.1:1/trace >> /opt/nyx/deploy/vps/.env && nyx egress on')
+    check(run('nyx browser on').includes('Browser ready'), 'the browser can be enabled with routing already active')
+    for (const client of ['sovereign-agent', 'sovereign-workspace', 'sovereign-browser-vault']) {
+      const networks = JSON.parse(run(`engine inspect -f '{{json .NetworkSettings.Networks}}' ${client}`))
+      check(Object.keys(networks).length > 0 && Object.keys(networks).every(network => network.startsWith('sovereign_egress_') &&
+        run(`engine network inspect -f '{{.Internal}}' ${network}`).trim() === 'true'), `${client} has only internal bridges`)
+    }
+    const direct = () => runInside(`import {connect} from 'node:net'
+      const socket = connect(4010, '${new URL(here).hostname}')
+      socket.on('connect', () => { console.log('open'); socket.destroy() })
+      socket.on('error', () => console.log('closed'))
+      socket.setTimeout(2000, () => { console.log('closed'); socket.destroy() })`).trim()
+    check(direct() === 'closed', 'the app cannot reach the test model directly')
+    run('engine stop sovereign-egress')
+    check(direct() === 'closed', 'stopping the router does not restore direct access')
+    run('nyx egress off')
+    check(direct() === 'open', 'direct access returns after the owner disables routing')
+    await checkPorts('after browser and routing changes', 80, 443)
+  }
 
   console.log('\nThe one line setup works.')
 } finally {

@@ -58,7 +58,7 @@ func (d *theDoor) line(ctx context.Context, host string, port int, name string) 
 	if err != nil {
 		return nil, err
 	}
-	open := &tunnel{door: d.from.name, names: []string{host}, route: way, close: func() { conn.Close() }}
+	open := &tunnel{from: d.from, names: []string{host}, route: way, close: func() { conn.Close() }}
 	if far, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil && way.proxy == nil {
 		open.at = far.Addr()
 	}

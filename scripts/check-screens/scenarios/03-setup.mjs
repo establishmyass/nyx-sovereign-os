@@ -14,9 +14,9 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     answer(READY, { content: 'Hi! I am here and ready when you are.' })
     await page.size('phone')
     await page.open('/')
-    await page.sees('Finish setting her up')
+    await page.sees('Finish setup')
     await page.shot('03-home')
-    await page.press('Finish setting her up')
+    await page.press('Finish setup')
     await page.sees('Everything else here is optional.')
     await page.shot('03-overview')
 
@@ -36,11 +36,11 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.shot('03-ready')
     await page.open('/what-works?step=you')
     await page.sees('First, about you')
-    await page.fill('What she calls you', 'Sam')
+    await page.fill('Your name', 'Sam')
     await page.shot('03-you')
     await page.press('Continue')
 
-    await page.sees('Let her search the web')
+    await page.sees('Set up web search')
     await lost('Trying it…')
     await page.press('Your own SearXNG server', '[role=radiogroup]')
     await page.fill('Address', `http://127.0.0.1:${search.address().port}`)
@@ -53,14 +53,14 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.shot('03-accounts')
     await page.press('Go on without it')
 
-    await page.sees('Give her something to do')
+    await page.sees('Start a task')
     await page.sees('A brief every morning at 7:30')
     await page.run('document.querySelector(".setup .switch input").click()')
-    await page.sees('She does something by herself already')
+    await page.sees('A scheduled task is active')
     await page.shot('03-first')
     await page.press('Finish')
-    await until('The first screen', () => page.run('document.querySelector(".home .hero .face") !== null'))
-    await lost('Finish setting her up')
+    await until('The main conversation', () => page.run('location.pathname + location.search === "/" && !!document.querySelector(".talk .composer textarea:not(:disabled)")'))
+    await lost('Finish setup')
 
     // Telegram has its page under Connections, and her address one in the settings.
     await page.open('/connections')
@@ -108,7 +108,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await api('/api/setup/check', { id: 'model' })
     await page.size('phone')
     await page.open('/')
-    await page.sees('Her AI model doesn\'t work')
+    await page.sees('Model unavailable')
     await page.sees('no money left')
     await page.shot('04-home-broken')
   } finally {

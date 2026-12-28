@@ -3,8 +3,9 @@
  * @module @nyx-os/web
  */
 
+import { createHmac, randomBytes } from 'node:crypto'
 import { NYX_VERSION } from '@nyx-os/slots'
-import type { FinishedAnswer, NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
+import type { FinishedAnswer, NyxAgentService } from '@nyx-os/agent'
 import {
   BaseNyxService,
   openSseStream,
@@ -74,14 +75,6 @@ const EVENTS = [
 
 const LINK_IS_OVER = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>This link is over</title><style>:root{color-scheme:dark light}body{display:grid;place-content:center;min-height:90vh;margin:0;padding:20px;font:16px/1.6 system-ui,sans-serif;text-align:center;background:#0B0E14;color:#E2E8F0}h1{font-size:28px;letter-spacing:-.02em;margin:0 0 4px;color:#22D3EE}p{margin:0;color:#94A3B8}</style><h1>This link is over</h1><p>Ask the person who sent it for a new one.</p></html>'
 
-/** An alert about something that she wrote leads to the chat where it stands. */
-const chatOf = (tags: readonly string[] | undefined): string | undefined => {
-  const job = tags?.find(tag => /^coding:job_[a-f0-9]{8}$/.test(tag))
-  if (job !== undefined) return `/settings?page=coding&job=${encodeURIComponent(job.slice(7))}`
-  const chat = tags?.find(tag => tag.startsWith('chat:'))
-  return chat === undefined ? undefined : `/?chat=${encodeURIComponent(chat.slice(5))}`
-}
-
 export class NyxWebService extends BaseNyxService {
   private readonly opts: NyxWebOptions
   private readonly disposers: Disposer[] = []
@@ -97,43 +90,40 @@ export class NyxWebService extends BaseNyxService {
     const http = kernel.get<NyxHttpServer>('http')
     if (http === undefined) return
 
+    // Only the signed-in app should see the answer, question, URL or decision code.
+    // Use an opaque replacement tag so late dismissals still match the original notification.
+    const tagKey = randomBytes(32)
+    const tag = (kind: string, id: string): string => `${kind}-${createHmac('sha256', tagKey).update(kind).update(':').update(id).digest('base64url')}`
     const push = (message: PushMessage): void => {
-      const vault = kernel.get<CredentialsVault>('vault')
-      const auth = kernel.get<{ listDevices(): readonly { readonly id: string }[] }>('auth')
-      if (auth !== undefined) {
-        const signedIn = new Set(auth.listDevices().map(device => device.id))
-        this.pushHub.keepDevices(id => signedIn.has(id), vault)
-      }
-      void this.pushHub.broadcast(message, vault).catch(() => undefined)
+      void this.pushHub.broadcast(message, kernel.get<CredentialsVault>('vault')).catch(() => undefined)
     }
     this.disposers.push(
-      kernel.on<{ title?: string; body?: string; urgency?: string; tags?: readonly string[] }>('pulse:notify', (msg) => {
-        push({ title: msg.title ?? 'Nyx', body: String(msg.body ?? '').slice(0, 240), tag: `pulse-${Date.now()}`, url: chatOf(msg.tags) ?? '/activity' })
+      kernel.on<{ source?: string, title?: string }>('pulse:notify', ({ source, title }) => {
+        // Distinguish an outage from recovery without disclosing the route name or destination.
+        const network = source === 'way-out' && title?.startsWith('Your proxy "')
+        const body = network && title?.endsWith('" is down') ? 'A connection is down.'
+          : network && title?.endsWith('" is back') ? 'A connection is back.' : 'Open Nyx to view an update.'
+        push({ title: 'Nyx', body, tag: `pulse-${Date.now()}`, url: '/activity' })
       }),
-      kernel.on<{ id: string, title: string }>('forge:draft-staged', (draft) => {
-        push({ title: 'Nyx prepared something for you', body: draft.title.slice(0, 200), tag: `draft-${draft.id}`, url: '/activity' })
+      kernel.on<{ id: string }>('forge:draft-staged', (draft) => {
+        push({ title: 'Nyx', body: 'Open Nyx to review a draft.', tag: tag('draft', draft.id), url: '/activity' })
       }),
       kernel.on<PendingImApproval>('sentinel:approval-requested', (question) => {
-        const step = `${question.reason}\n${question.detail}`
         const isHandOver = question.toolName === 'browser:hand_over'
-        // A goal asks in the chat where it began.
-        const chat = kernel.get<NyxGoalsService>('goals')?.get(/^goal:([^:]+):/.exec(question.sessionId)?.[1] ?? '')?.chat ?? ''
-        const fits = !isHandOver && question.detail !== '' && step.length <= 220 && question.needsDevice !== true
         push({
-          title: isHandOver ? 'Nyx needs you in her browser' : 'Nyx needs your answer',
-          body: isHandOver ? question.reason.slice(0, 220) : fits ? step : `${question.reason}\nOpen Nyx to read all of it.`,
-          tag: `approval-${question.code}`,
-          url: isHandOver ? '/settings?page=browser' : chat === '' ? `/activity?question=${question.code}` : `/?chat=${encodeURIComponent(chat)}`,
-          ...(fits ? { approvalCode: question.code } : {}),
+          title: isHandOver ? 'Browser needs your attention' : 'Nyx needs your answer',
+          body: 'Open Nyx to review the request.',
+          tag: tag('approval', question.code),
+          url: isHandOver ? '/settings?page=browser' : '/activity',
           ttlSec: Math.max(60, Math.round((question.expiresAt - Date.now()) / 1000)),
           urgent: true,
         })
       }),
-      kernel.on<{ code: string }>('sentinel:approval-resolved', ({ code }) => { this.pushHub.withdraw(`approval-${code}`) }),
-      kernel.on<{ id: string }>('forge:draft-decided', ({ id }) => { this.pushHub.withdraw(`draft-${id}`) }),
+      kernel.on<{ code: string }>('sentinel:approval-resolved', ({ code }) => { this.pushHub.withdraw(tag('approval', code)) }),
+      kernel.on<{ id: string }>('forge:draft-decided', ({ id }) => { this.pushHub.withdraw(tag('draft', id)) }),
       kernel.on<FinishedAnswer>('agent:answer', (answer) => {
         if (answer.watched || !answer.actor.startsWith('web-app') || answer.text.trim() === '') return
-        push({ title: 'Nyx answered', body: answer.text.slice(0, 200), tag: `chat-${answer.sessionId}`, url: `/?chat=${encodeURIComponent(answer.sessionId)}` })
+        push({ title: 'Nyx answered', body: 'Open Nyx to read the reply.', tag: tag('chat', answer.sessionId), url: '/' })
       }),
     )
 
@@ -210,7 +200,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerBrowserRoutes(kernel, http, maxBodyBytes),
       ...registerPushRoutes(kernel, http, this.pushHub),
       ...registerServerCareRoutes(kernel, http),
-      ...registerWayOutRoutes(http),
+      ...registerWayOutRoutes(kernel, http),
       ...registerWorkspaceRoutes(kernel, http),
       http.register({
         kind: 'exact',

@@ -137,7 +137,7 @@ export function writeJson(
 export function openSseStream(res: ServerResponse): SseStreamHandle {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
-    'cache-control': 'no-cache, no-transform',
+    'cache-control': 'no-store, no-transform',
     connection: 'keep-alive',
     'x-accel-buffering': 'no',
   })
@@ -448,6 +448,10 @@ export class NyxHttpServer {
   }
 
   private async handleIncoming(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // Private by default, including downloads, redirects and errors. Static assets set their own policy.
+    res.setHeader('cache-control', 'no-store')
+    res.setHeader('referrer-policy', 'no-referrer')
+    res.setHeader('x-content-type-options', 'nosniff')
     const rawUrl = req.url ?? '/'
     let url: URL
     try {
@@ -499,9 +503,10 @@ export class NyxHttpServer {
     }
     try {
       await matched.handler(req, res, url)
-    } catch (error) {
+    } catch {
       if (!res.headersSent) {
-        writeJson(res, 500, { ok: false, error: error instanceof Error ? error.message : String(error) })
+        // Unexpected exceptions can include credentials, file names and upstream response bodies.
+        writeJson(res, 500, { ok: false, error: 'internal_error' })
       } else if (!res.writableEnded) {
         res.end()
       }

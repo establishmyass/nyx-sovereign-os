@@ -1,16 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name" translatable="false">Nyx</string>
-    <string name="new_chat">New chat</string>
     <string name="talk">Talk</string>
     <string name="settings_title">App settings</string>
-    <string name="connect_title">Where does Nyx live?</string>
+    <string name="connect_title">Connect to Nyx</string>
     <string name="connect_about">Enter the public server address from the download page. You can use a private first sign-in link after checking the domain.</string>
     <string name="connect_private">Only the public address was kept. Check the domain before using your private link on the next screen.</string>
     <string name="connect_example" translatable="false">nyx.example.com</string>
     <string name="connect_button">Connect</string>
-    <string name="connect_checking">Looking for her…</string>
-    <string name="connect_no_domain">No domain yet? Set one in her app on your computer first. Your phone reaches her only over an encrypted address.</string>
+    <string name="connect_checking">Checking connection…</string>
+    <string name="connect_no_domain">Set up a domain on the server first. Mobile access requires HTTPS.</string>
     <string name="wrong_empty">Type the address of your server.</string>
     <string name="wrong_address">That doesn\'t look like an address. It is what you open in your browser, such as nyx.example.com.</string>
     <string name="wrong_login">Leave the name and password out of the address.</string>
@@ -25,7 +24,7 @@
     <string name="try_again">Try again</string>
     <string name="another_address">Use another address</string>
     <string name="alerts_ask">Should Nyx reach you when the app is closed?</string>
-    <string name="alerts_ask_about">She then asks you on the lock screen when something needs your yes, and says when an answer is ready.\n\nYour phone keeps a quiet line to your server for that, and nobody else sees the alerts. Android asks two things next: whether Nyx may show notifications, and whether she may run in the background. She needs both.</string>
+    <string name="alerts_ask_about">Get notifications for approval requests and replies.\n\nThe app needs notification and background access to stay connected to your server.</string>
     <string name="turn_on">Turn on</string>
     <string name="not_now">Not now</string>
     <string name="channel_line">Connection to your server</string>
@@ -38,14 +37,9 @@
     <string name="line_waiting">Waiting for a connection</string>
     <string name="line_signed_out">Signed out. Open Nyx and sign in to get alerts.</string>
     <string name="line_old_server">Your server is too old for alerts in this app. Run \"nyx update\" on it.</string>
-    <string name="approve">Approve</string>
-    <string name="deny">Deny</string>
+    <string name="test_received">Alerts are on</string>
     <string name="question_hidden">Nyx needs your answer</string>
     <string name="message_hidden">Nyx has something for you</string>
-    <string name="not_answered">Nyx did not get your answer</string>
-    <string name="not_answered_about">Open the app and answer there.</string>
-    <string name="answered_already">This question was answered already, or its time ran out.</string>
-    <string name="unlock_first">Unlock your phone, then approve it again.</string>
     <string name="alerts">Alerts</string>
     <string name="alerts_off">Off. Nyx reaches you only while the app is open.</string>
     <string name="alerts_no_permission">Android doesn\'t let Nyx show notifications. Tap to allow it.</string>

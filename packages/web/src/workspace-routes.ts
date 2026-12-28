@@ -23,7 +23,7 @@ export function registerWorkspaceRoutes(kernel: NyxKernel, http: NyxHttpServer):
   })
   const change = async (folders: readonly AllowedFolder[]): Promise<object> => {
     const workspace = kernel.get<Workspace>('workspace')
-    if (!(workspace instanceof WalledWorkspace)) throw new RequestError('This counts only where walls keep her programs apart on this computer.', 409)
+    if (!(workspace instanceof WalledWorkspace)) throw new RequestError('This requires workspace isolation.', 409)
     const before = readFolders(settings())
     keepFolders(settings(), folders)
     try {
@@ -43,7 +43,7 @@ export function registerWorkspaceRoutes(kernel: NyxKernel, http: NyxHttpServer):
       if (why !== undefined) throw new RequestError(why)
       const path = realpathSync(asked)
       const others = readFolders(settings()).filter(folder => folder.path !== path)
-      if (others.length >= MOST) throw new RequestError('These are enough folders. Take one away that she doesn\'t need.')
+      if (others.length >= MOST) throw new RequestError('Folder limit reached. Remove an unused folder.')
       return change([...others, { path, mayChange }])
     }),
     post('/api/workspace/folder/remove', async body => change(readFolders(settings()).filter(({ path }) => path !== text(body.path)))),

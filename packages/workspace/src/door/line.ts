@@ -65,7 +65,7 @@ export async function* readParts(line: AsyncIterable<Buffer>): AsyncGenerator<{ 
     waiting = waiting.length === 0 ? chunk : Buffer.concat([waiting, chunk])
     while (waiting.length >= 5) {
       const [kind, size] = [waiting.readUInt8(), waiting.readUInt32BE(1)]
-      if (kind > ERR || size > MAX_PART) throw new Error('Her workspace sent something that no program said.')
+      if (kind > ERR || size > MAX_PART) throw new Error('The workspace sent something that no program said.')
       if (waiting.length < 5 + size) break
       yield { kind, bytes: waiting.subarray(5, 5 + size) }
       waiting = waiting.subarray(5 + size)

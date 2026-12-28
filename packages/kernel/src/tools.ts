@@ -31,6 +31,8 @@ export interface NyxToolCallContext {
   readonly durable?: boolean
   /** When set, only these tools may run in this call, whatever the model asks for. */
   readonly allowedTools?: ReadonlySet<string>
+  /** An owner-selected resource restricts this call. It never grants permission. */
+  readonly toolTarget?: { readonly tool: string, readonly id: string }
   /** The lasting helper that works here, itself or through one that it sent. The program says so, and no model. */
   readonly helperId?: string
   /** An answer that goes on after a restart waits for this step, so a question may stay open as long as one of its own. */
@@ -78,15 +80,15 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   /** It works in her own workspace. So it may get a key back that was hidden from her. See `hidden-secrets.ts`. */
   readonly usesHidden?: boolean
   /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
-  readonly describe?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
+  readonly describe?: (args: Readonly<Record<string, unknown>>, about?: Pick<NyxToolCallContext, 'sessionId' | 'helperId'>) => string | undefined
   /** The group under Settings, Permissions that this very step belongs to, when the tool's name alone doesn't say it. `isOnce` for a step that no yes to another one covers. */
-  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly group: string, readonly site: string, readonly isOnce?: boolean } | undefined
+  readonly groupOf?: (args: Readonly<Record<string, unknown>>, about: Pick<NyxToolCallContext, 'sessionId' | 'helperId'>) => { readonly group: string, readonly site: string, readonly isOnce?: boolean } | undefined
   /** The steps of one conversation run one after the other, also when she asks for several at once. */
   readonly isOneByOne?: boolean
   /** The site that this step hands words or files to, for a step that types or uploads there. Without a text it is something that can't be read before. */
-  readonly handsTo?: (args: Readonly<Record<string, unknown>>, about: { readonly sessionId: string }) => { readonly site: string, readonly text: string | undefined } | undefined
+  readonly handsTo?: (args: Readonly<Record<string, unknown>>, about: Pick<NyxToolCallContext, 'sessionId' | 'helperId'>) => { readonly site: string, readonly text: string | undefined } | undefined
   /** The site whose page she reads now, when that is one where the owner is signed in, so that it may show what is meant for them alone. `mayTake` when they chose this site for her, so that what stands there may be written there. */
-  readonly readsPrivate?: (about: { readonly sessionId: string }) => { readonly site: string, readonly mayTake: boolean } | undefined
+  readonly readsPrivate?: (about: Pick<NyxToolCallContext, 'sessionId' | 'helperId'>) => { readonly site: string, readonly mayTake: boolean } | undefined
   /** The same for an earlier answer of this tool, after a restart: the site that it showed, when that is one of the owner's. */
   readonly wasPrivate?: (output: string) => string | undefined
   /** The addresses that this step opens, written out in full, so that the shield judges what is really opened. */
@@ -94,11 +96,11 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   /** Who else will see what this step changes, such as people with a share link. Undefined when nobody does. */
   readonly seenByOthers?: (args: Readonly<Record<string, unknown>>) => string | undefined
   /** Why the owner has to say yes to this very step, whatever they allowed in general. Undefined when they don't. */
-  readonly needsYes?: (args: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined
+  readonly needsYes?: (args: Readonly<Record<string, unknown>>, about?: Pick<NyxToolCallContext, 'sessionId' | 'helperId'>) => string | undefined
   /** Why this step can't work now, and how that changes, such as a mailbox that nobody connected. Without a step, why none can. Then the owner isn't asked about it either. */
-  readonly missing?: (args?: Readonly<Record<string, unknown>>, about?: { readonly sessionId: string }) => string | undefined | Promise<string | undefined>
+  readonly missing?: (args?: Readonly<Record<string, unknown>>, about?: Pick<NyxToolCallContext, 'sessionId' | 'toolTarget' | 'actor' | 'helperId'>) => string | undefined | Promise<string | undefined>
   /** What it works with now, in a few words, such as the connected mailboxes. She reads it when she looks what she can do. */
-  readonly worksWith?: () => string | undefined
+  readonly worksWith?: (about?: Pick<NyxToolCallContext, 'sessionId' | 'helperId'>) => string | undefined
   readonly execute: (args: TArgs, ctx: NyxToolCallContext) => Promise<TResult> | TResult
 }
 
@@ -258,7 +260,12 @@ export class ToolRegistry {
     }
     const callCtx: NyxToolCallContext = { ...ctx, kernel: this.kernel }
     // Before anybody is asked, because a yes to a step that can't work would be for nothing.
-    const missing = this.offReason(name) ?? await tool.missing?.(rawArgs, { sessionId: ctx.sessionId })
+    const missing = this.offReason(name) ?? await tool.missing?.(rawArgs, {
+      sessionId: ctx.sessionId,
+      actor: ctx.actor,
+      ...(ctx.helperId === undefined ? {} : { helperId: ctx.helperId }),
+      ...(ctx.toolTarget === undefined ? {} : { toolTarget: ctx.toolTarget }),
+    })
     if (missing !== undefined) {
       this.kernel.emit('tools:missing', callCtx)
       return { ok: false, output: missing }

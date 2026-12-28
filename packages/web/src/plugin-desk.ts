@@ -178,7 +178,7 @@ export function readPasted(pasted: string): PastedPlugin {
     const { command, args, env, url, serverUrl, headers } = (one ?? {}) as Record<string, unknown>
     const place = typeof url === 'string' ? url : serverUrl
     if (typeof place === 'string') return online(name, place, texts(headers))
-    if (typeof command !== 'string') throw new RequestError('She finds no address and no command in this block.')
+    if (typeof command !== 'string') throw new RequestError('No address or command found.')
     return program(name, [command, ...(Array.isArray(args) ? args.map(String) : [])], texts(env))
   }
   if (/^https?:\/\/\S+$/i.test(said)) return online('', said, {})
@@ -207,12 +207,12 @@ export function wordsForTrouble(error: unknown, label: string): string {
   if (status === 404 || status === 405) return `Nothing at this address answers as a plugin. Look at the address in the guide of ${label} again.`
   if (status === 429) return `${label} says that it was asked too often. Try it again in a few minutes.`
   if (status >= 500) return `${label} has trouble itself right now. Try it again later.`
-  if (said.startsWith('Her workspace doesn\'t answer')) return 'Her workspace isn\'t running yet, and this plugin needs it. Try it again a little later in the app.'
+  if (said.startsWith('The workspace doesn\'t answer')) return 'The workspace isn\'t running yet, and this plugin needs it. Try it again a little later in the app.'
   if (/ENOTFOUND|EAI_AGAIN/.test(code + said)) return 'There is no such address, or the server has no internet right now.'
   if (/ECONNREFUSED|ECONNRESET|EHOSTUNREACH/.test(code + said)) return `Nobody answers at the address of ${label}.`
   if (error instanceof Error && error.name === 'TimeoutError') return `${label} gave no answer in time.`
   if (error instanceof SyntaxError) return `Nothing at this address answers as a plugin. Look at the address in the guide of ${label} again.`
-  if (/spawn (\S+) ENOENT/.test(said)) return `There is no program "${/spawn (\S+) ENOENT/.exec(said)?.[1] ?? ''}" on her server.`
+  if (/spawn (\S+) ENOENT/.test(said)) return `There is no program "${/spawn (\S+) ENOENT/.exec(said)?.[1] ?? ''}" on the server.`
   return said
 }
 
@@ -279,7 +279,7 @@ export class PluginDesk {
     return {
       id: plugin.name, name: labelOf(plugin),
       state: !enabled ? 'off' : lastError === '' ? waiting === undefined ? 'works' : 'changed' : isSignedOut ? 'signed-out' : 'broken',
-      words: lastError === '' ? '' : isSignedOut ? config.isSignedIn === true ? 'Your sign-in there ran out.' : 'It wants you to sign in there.' : this.forge().staysOutside(plugin, lastError) ? 'It needs something in your home network, and can\'t reach that from her workspace.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
+      words: lastError === '' ? '' : isSignedOut ? config.isSignedIn === true ? 'Your sign-in there ran out.' : 'It wants you to sign in there.' : this.forge().staysOutside(plugin, lastError) ? 'It needs something in your home network, and can\'t reach that from the workspace.' : wordsForTrouble(errorFrom(lastError), labelOf(plugin)),
       where: transport === 'http' ? address?.host ?? '' : lineOf(plugin),
       isProgram: transport === 'stdio', place: transport !== 'stdio' || !this.forge().keepsProgramsApart ? '' : config.isBesideHer === true ? 'beside-her' : 'workspace', isSignedIn: config.isSignedIn === true, way, pick: PLUGIN_PICKS.find(item => item.address === config.url)?.id ?? '',
       tools: tools.map(tool => ({ name: tool.name, about: firstWords(tool.description) })),
@@ -329,7 +329,7 @@ export class PluginDesk {
     if (body.pick !== undefined && pick === undefined) throw new RequestError('There is no such plugin.')
     const given = texts(body.values)
     // A guide must not get at a key that she has for something else.
-    if ([text(body.pasted), ...Object.values(given)].some(words => words.includes('{{'))) throw new RequestError('This asks for a key of hers by its name, so she didn\'t take it.')
+    if ([text(body.pasted), ...Object.values(given)].some(words => words.includes('{{'))) throw new RequestError('This requests a stored key by name. Paste the plugin configuration without key references.')
     const pasted = pick === undefined ? readPasted(text(body.pasted).slice(0, 20_000)) : undefined
     const label = pick?.name ?? (text(body.name).replace(/\s+/g, ' ').slice(0, 40) || tidy(pasted?.name ?? 'Plugin').slice(0, 40))
     const token = tokenIn(body)
@@ -411,7 +411,7 @@ export class PluginDesk {
 
   private async signIn(name: string, address: URL, config: McpServerConfig, secrets: Readonly<Record<string, string>>, challenge: string | undefined, wayBack: (() => string) | undefined): Promise<AddAnswer> {
     const label = config.label ?? name
-    if (wayBack === undefined) throw new RequestError(`You sign in at ${label} in your browser. Add it in her app, under Connections, Plugins.`)
+    if (wayBack === undefined) throw new RequestError(`You sign in at ${label} in your browser. Add it in the Nyx app, under Connections, Plugins.`)
     const back = wayBack()
     const { url, state } = await this.forge().beginPluginSignIn({
       name, address, returnTo: `${back}${WAY_BACK}`, ...(challenge === undefined ? {} : { challenge }),
@@ -464,9 +464,9 @@ export class PluginDesk {
     return plugin
   }
 
-  /** Let the program of a plugin run beside her, or in her workspace again. */
+  /** Let the program of a plugin run beside her, or in the workspace again. */
   async place(id: string, isBesideHer: boolean): Promise<PluginView> {
-    if (!this.forge().keepsProgramsApart) throw new RequestError('Here every program runs beside her.')
+    if (!this.forge().keepsProgramsApart) throw new RequestError('Workspace isolation is unavailable on this server.')
     return this.show(await this.forge().placeMcpServer(this.known(id).name, isBesideHer))
   }
 

@@ -126,6 +126,8 @@ export interface GuardedRequest {
   readonly body?: string | Uint8Array<ArrayBuffer>
   readonly signal: AbortSignal
   readonly redirect?: 'manual'
+  /** Internal dedicated listener on the existing strict router, never a provider or proxy URL. */
+  readonly routerPort?: number
 }
 
 /** Like `fetch`, but a redirect comes back as it is, because whoever asks has to check where it leads. */
@@ -136,9 +138,11 @@ export async function guardedFetch(url: URL, init: GuardedRequest, isBlocked: (i
   if (isIP(host) !== 0 && isBlocked(host)) throw new Error(`"${host}" leads into a private network, so it wasn't opened.`)
   // Behind the router nobody here can look a name up. The door that is asked checks where it leads, right when it connects.
   const wayOut = readWayOut()
+  const port = init.routerPort
+  if (port !== undefined && (!wayOut || !Number.isInteger(port) || port < 18100 || port > 18999)) throw new Error('The assigned network route is unavailable.')
   const isSafe = url.protocol === 'https:'
   const line = wayOut === undefined ? undefined
-    : await openLine(isBlocked('192.168.0.1') ? wayOut.strict : wayOut.owner, { host, port: Number(url.port) || (isSafe ? 443 : 80) }, { signal: init.signal })
+    : await openLine(port === undefined ? (isBlocked('192.168.0.1') ? wayOut.strict : wayOut.owner) : { host: wayOut.strict.host, port }, { host, port: Number(url.port) || (isSafe ? 443 : 80) }, { signal: init.signal })
   const answer = await new Promise<IncomingMessage>((resolve, reject) => {
     const request = (isSafe ? requestTls : requestPlain)(url, {
       method: init.method ?? 'GET',

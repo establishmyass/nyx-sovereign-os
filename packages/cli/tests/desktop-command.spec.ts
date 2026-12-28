@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 const VPS = resolve(import.meta.dirname, '../../../deploy/vps')
 
 /** `nyx desktop on` and `off`, with a stand-in for Docker. */
-describe.skipIf(process.platform !== 'linux')('turning the desktop on her server on and off', () => {
+describe.skipIf(process.platform !== 'linux')('turning the desktop on the server on and off', () => {
   let folder: string
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-desktop-')) })
   afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
@@ -19,7 +19,9 @@ describe.skipIf(process.platform !== 'linux')('turning the desktop on her server
       unset COMPOSE_PROFILES; ENV_FILE="$2/.env"; ME=nyx
       set_env() { sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"; }
       read_env() { sed -n "s|^$1=||p" "$ENV_FILE" | tail -n 1; }
-      docker() { :; }
+      engine() { :; }
+      egress_is_on() { return 1; }
+      egress_is_closed() { return 1; }
       compose() { ${compose}; }
       . "$1"
       ${command}`, 'bash', join(VPS, 'desktop.sh'), folder], { encoding: 'utf8' })
@@ -40,6 +42,30 @@ describe.skipIf(process.platform !== 'linux')('turning the desktop on her server
   it('leaves everything as it was when it doesn\'t start', () => {
     const { code, out, after } = run('desktop on', 'browser', 'return 1')
     expect([code, after], out).toEqual([1, 'browser'])
+  })
+
+  it('keeps the desktop profile enabled when removal fails', () => {
+    const result = run('desktop off', 'desktop,browser', 'return 1')
+    expect([result.code, result.after]).toEqual([1, 'desktop,browser'])
+    expect(result.out).not.toContain('Server desktop is off')
+  })
+
+  it('starts the browser only after a health check and preserves the desktop and tailnet', () => {
+    const { code, out, after } = run('browser on', 'desktop,tailnet')
+    expect([code, after], out).toEqual([0, 'desktop,tailnet,browser'])
+    expect(out).toContain('compose up -d --wait --wait-timeout 90 browser-vault')
+    expect(run('browser off', after).after).toEqual('desktop,tailnet')
+  })
+
+  it('reports failed browser starts and preserves the previous profiles', () => {
+    const failed = run('browser on', 'desktop', 'echo "compose $*"; [ "$1" != up ]')
+    expect([failed.code, failed.after]).toEqual([1, 'desktop'])
+    expect(failed.out).toContain('compose --profile browser rm -fs browser-vault')
+    const blocked = run('egress_is_on() { return 0; }; browser on', 'browser,desktop')
+    expect([blocked.code, blocked.after]).toEqual([1, 'browser,desktop'])
+    expect(blocked.out).toContain('compose --profile browser rm -fs browser-vault')
+    const stays = run('browser off', 'browser', 'return 1')
+    expect([stays.code, stays.after]).toEqual([1, 'browser'])
   })
 
   it('has no network, no rights and no way to write outside of its folders', () => {

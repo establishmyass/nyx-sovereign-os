@@ -147,7 +147,7 @@ describe('the desk through which money leaves', () => {
     expect([asked, way.orders]).toEqual([[], []])
     expect(await pay(made.id)).toMatchObject({ id: made.id, state: 'paid', paid: '13.00 USD', note: 'Receipt 77' })
     expect(asked).toHaveLength(1)
-    expect(asked[0]).toMatchObject({ reason: 'She wants to pay 13.00 USD to shop.example.com.' })
+    expect(asked[0]).toMatchObject({ reason: 'Nyx wants to pay 13.00 USD to shop.example.com.' })
     expect(asked[0]?.detail).toBe('Pay: 13.00 USD, for a price of 12.50 USD\nTo: shop.example.com, which calls itself "Shop"\nFor: A blue mug\nWith: Standin Pay')
     expect(way.orders).toHaveLength(1)
     expect(way.orders[0]).toMatchObject({ once: made.id, site: 'shop.example.com', total: { minor: 1300, currency: 'USD' }, ref: 'offer-1' })

@@ -27,7 +27,7 @@ const MOST_ENDS = 5
 
 export interface WallOptions extends NetOptions {
   readonly root: string
-  /** Where Nyx keeps her memory, her keys and the owner's sign-in. What her programs install lies beside them, in a folder of its own. */
+  /** Where Nyx keeps memory, keys and the owner's sign-in. What her programs install lies beside them, in a folder of its own. */
   readonly homeDir: string
   /** The folders of the owner that they may see. Asked at each start. */
   readonly folders?: () => readonly AllowedFolder[]
@@ -65,11 +65,11 @@ export class WalledWorkspace extends DoorWorkspace {
 
   /** Build them, and try to get through. It fails with the reason when they don't hold. */
   static async open(options: WallOptions): Promise<WalledWorkspace> {
-    if (process.platform !== 'linux') throw new NoWallsError('Walls for her programs need Linux.')
+    if (process.platform !== 'linux') throw new NoWallsError('Workspace isolation requires Linux.')
     const bwrap = options.bwrap ?? ['/usr/bin/bwrap', '/bin/bwrap', '/usr/local/bin/bwrap'].find(path => existsSync(path))
     if (bwrap === undefined) throw new NoWallsError('Bubblewrap isn\'t installed here. It is the package "bubblewrap" of your system.')
     const why = whyNotFolder(resolve(options.root), options.homeDir, { isWorkspace: true })
-    if (why !== undefined) throw new NoWallsError(`${why} Give her a folder of her own with NYX_WORKSPACE.`)
+    if (why !== undefined) throw new NoWallsError(`${why} Set a dedicated folder with NYX_WORKSPACE.`)
     clearLeftovers()
     const sockets = mkdtempSync(join(tmpdir(), `nyx-walls-${process.pid}-`))
     const workspace = new WalledWorkspace({ ...options, root: realpathSync(options.root) }, bwrap, sockets)
@@ -94,7 +94,7 @@ export class WalledWorkspace extends DoorWorkspace {
   private trouble(): string {
     if (this.problem !== '') return this.problem
     try { if (statSync(this.root).ino === this.rootId) return '' } catch { /* It is gone, or its disk is. */ }
-    return 'Her folder isn\'t where it was. Put it back, and start Nyx again.'
+    return 'The workspace folder isn\'t where it was. Put it back, and start Nyx again.'
   }
 
   /** A folder of hers beside her memory: what her programs or one plugin installed and keep. */
@@ -172,7 +172,7 @@ export class WalledWorkspace extends DoorWorkspace {
 
   /** The program of a plugin gets a folder of its own, and sees neither her files nor another plugin. */
   private forPlugin(name: string): { readonly folder: string, readonly env: Record<string, string>, readonly wrap: (program: Wrapped) => ReturnType<typeof wallsAround> } {
-    if (!this.isSeparate()) throw new Error('Her workspace isn\'t apart from the rest of this computer right now, so no other program starts there.')
+    if (!this.isSeparate()) throw new Error('The workspace isn\'t apart from the rest of this computer right now, so no other program starts there.')
     const folder = this.placeFor('plugins', name)
     return { folder, env: envFor(folder), wrap: program => wallsAround(this.bwrap, { folder, own: [folder], run: this.sockets }, program) }
   }
@@ -187,7 +187,7 @@ export class WalledWorkspace extends DoorWorkspace {
       await new Promise<void>((done, failed) => { listener.once('error', failed).listen(0, '127.0.0.1', done) })
       const words = [fileOf('./try-out'), String((listener.address() as AddressInfo).port), canary, join(homeDir, 'settings.json'), join(homeDir, '.master.key'), join(this.sockets, 'door')]
       const said = await this.runOnce({ command: process.execPath, args: words, env: envFor(this.placeFor('hers')) })
-      if (said !== 'closed') throw new NoWallsError(`The walls around her programs don't hold here: they could reach ${said.slice(0, 200)}.`)
+      if (said !== 'closed') throw new NoWallsError(`Workspace restrictions don't hold here: they could reach ${said.slice(0, 200)}.`)
     } finally {
       listener.close()
       rmSync(canary, { force: true })
@@ -228,12 +228,12 @@ export class WalledWorkspace extends DoorWorkspace {
       if (this.worker !== child || this.isOver) return
       this.worker = undefined
       this.ends += 1
-      if (this.ends >= MOST_ENDS) { this.problem = `Her workspace ends again and again: ${said.trim().split('\n').at(-1) ?? ''}`; return }
+      if (this.ends >= MOST_ENDS) { this.problem = `The workspace ends again and again: ${said.trim().split('\n').at(-1) ?? ''}`; return }
       setTimeout(() => { if (!this.isOver && this.worker === undefined) void this.startWorker().catch((error: unknown) => { this.problem = error instanceof Error ? error.message : String(error) }) }, 1000).unref()
     })
     const isThere = (): boolean => lstatSync(socket, { throwIfNoEntry: false })?.isSocket() === true
     for (let i = 0; i < 400 && !isThere() && this.worker === child; i += 1) await new Promise((again) => { setTimeout(again, 25) })
-    if (!isThere()) throw new NoWallsError(`Her workspace doesn't start behind its walls. ${said.trim().split('\n').at(-1) ?? ''}`.trim())
+    if (!isThere()) throw new NoWallsError(`The workspace doesn't start behind its walls. ${said.trim().split('\n').at(-1) ?? ''}`.trim())
     this.problem = ''
     setTimeout(() => { if (this.worker === child) this.ends = 0 }, 60_000).unref()
   }
