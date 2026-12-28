@@ -6,6 +6,7 @@
 import type { AgentAtWork, AgentPlace, CodingAgent } from '@nyx-os/slots'
 import { openAcp, type AcpOptions } from './acp.ts'
 import { agy } from './antigravity.ts'
+import { freehandAcp } from './freehand.ts'
 
 /** Fetch a program from npm and run it. The number is the one in the protocol's own list of agents. */
 const fetched = (name: string, ...args: string[]): { readonly command: string, readonly args: readonly string[] } => ({ command: 'npx', args: ['-y', name, ...args] })
@@ -21,15 +22,17 @@ const CLAUDE = '@agentclientprotocol/claude-agent-acp@0.119.2'
 const CODEX = '@agentclientprotocol/codex-acp@2.18.0'
 const GEMINI = '@google/gemini-cli@0.74.1'
 
+const anthropic: NonNullable<CodingAgent['provider']> = {
+  origin: 'https://api.anthropic.com', header: 'x-api-key',
+  allows: (method, path) => method === 'GET' ? path === '/v1/models'
+    : method === 'POST' && ['/v1/messages', '/v1/messages/count_tokens'].includes(path),
+}
+
 export const claudeCode: CodingAgent = {
   id: 'claude', name: 'Claude Code', company: 'Anthropic',
   key: { name: 'CODING_CLAUDE_KEY', label: 'Claude Code (key of the Anthropic API)', about: 'Standard text requests to listed Claude models only. Each request must fit the remaining $5 job budget.', page: 'https://platform.claude.com/settings/keys' },
   signIn: { plan: 'Claude plan', sites: ['claude.ai', 'claude.com', 'anthropic.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched(CLAUDE, '--cli', 'auth', 'login')) },
-  provider: {
-    origin: 'https://api.anthropic.com', header: 'x-api-key',
-    allows: (method, path) => method === 'GET' ? path === '/v1/models'
-      : method === 'POST' && ['/v1/messages', '/v1/messages/count_tokens'].includes(path),
-  },
+  provider: anthropic,
   open: place => start({
     ...fetched(CLAUDE), env: place.key === '' ? {} : { ANTHROPIC_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { ANTHROPIC_BASE_URL: place.keyAddress }) }, mode: 'default',
     // Keep the CLI's own limit in addition to the independent reservation in Nyx.
@@ -72,6 +75,18 @@ export const antigravity: CodingAgent = {
   }, place),
 }
 
+/** Microsoft FreeHand ACP harness (MIT), sandboxed by Nyx's isolated workspace UID, parcel review, and metered proxy. */
+export const freehand: CodingAgent = {
+  id: 'freehand', name: 'FreeHand', company: 'Anthropic',
+  key: { name: 'CODING_FREEHAND_KEY', label: 'FreeHand (key of the Anthropic API)', about: 'Microsoft FreeHand ACP harness using standard Anthropic Claude requests within the $5 job budget.', page: 'https://platform.claude.com/settings/keys' },
+  provider: anthropic,
+  open: place => start({
+    ...freehandAcp(),
+    // FreeHand ACP v1 exposes no permission mode selector; Nyx enforces workspace UID isolation and parcel review externally.
+    env: { FREEHAND_NO_UPDATE_CHECK: '1', ...(place.key === '' ? {} : { ANTHROPIC_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { ANTHROPIC_BASE_URL: place.keyAddress }) }) },
+  }, place),
+}
+
 /** Retain old credentials, project approvals and jobs on their original adapter. */
 export const legacyGemini: CodingAgent = {
   id: 'gemini', name: 'Gemini CLI', company: 'Google',
@@ -80,4 +95,4 @@ export const legacyGemini: CodingAgent = {
   open: place => start({ ...fetched(GEMINI, '--acp'), env: { GEMINI_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { GOOGLE_GEMINI_BASE_URL: place.keyAddress }) }, keyMethod: 'gemini-api-key', mode: 'default' }, place),
 }
 
-export const CODING_AGENTS: readonly CodingAgent[] = [claudeCode, codex, antigravity]
+export const CODING_AGENTS: readonly CodingAgent[] = [claudeCode, codex, antigravity, freehand]

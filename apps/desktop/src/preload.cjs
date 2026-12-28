@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('nyxDesktop', {
+  supportsScreenShare: true,
   /** @returns {Promise<{ version: string, server: string, shortcut: string, shortcutWorks: boolean, openAtLogin: boolean }>} */
   settings: () => ipcRenderer.invoke('nyx:settings'),
   openInBrowser: () => ipcRenderer.invoke('nyx:voice-browser'),

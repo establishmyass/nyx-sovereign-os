@@ -26,6 +26,7 @@ final class Alerts {
     /** The standing notice of the line. Every other alert has a tag and the number after it. */
     static final int LINE_ID = 1;
     private static final int ALERT_ID = 2;
+    static final int SCREEN_ID = 3;
 
     private Alerts() {}
 

@@ -31,7 +31,7 @@ The first start asks for the public address from the download page. It has to st
 - **Wayland:** the desktop may ask whether Nyx may use the shortcut. Where it can't, set a shortcut in the system settings that runs `nyx-desktop --toggle`.
 - **No tray icon in GNOME:** it needs the AppIndicator extension. Without it, the shortcut or starting Nyx again opens the window.
 - **Reading aloud** uses the configured voice service. On Linux, `speech-dispatcher` provides a fallback.
-- **[Direct voice calls](../../docs/realtime.md)** use microphone audio while the app is visible. Hiding or minimizing the window ends the call. To share a screen image, choose **Open in browser** and confirm the server address in the native window. The browser uses its own session.
+- **[Direct voice calls](../../docs/realtime.md)** use microphone audio while the app is visible, and support native screen sharing after choosing a window or display in the confirmation dialog (video only, no system audio). Hiding or minimizing the window ends the call and stops capture. **Open in browser** remains available if you prefer a separate browser session.
 - **Updates:** the screens come from your server, so they are always current. The app itself updates only when you install a newer file.
 
 ## Pair a computer

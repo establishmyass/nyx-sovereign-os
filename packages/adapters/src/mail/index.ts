@@ -22,6 +22,6 @@ export const imapWay: MailWay = {
   open: async ({ imap }, who) => Imap.open(need(imap, 'This account has no mail.'), who),
   tryToSend: async (place, who) => testSmtp(sends(place), who),
   send: async (place, who, mail) => sendMail(sends(place), who, mail),
-  sentOriginal: async ({ imap }, who, messageId, signal, mayLook) =>
-    Imap.sentOriginal(need(imap, 'This account has no mail.'), who, messageId, { signal, mayLook }),
+  sentOriginal: async (place, who, messageId, signal, mayLook) =>
+    Imap.sentOriginal(need(place.imap, 'This account has no mail.'), who, messageId, { signal, mayLook }, place.provider),
 }

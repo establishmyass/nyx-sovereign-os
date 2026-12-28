@@ -8,11 +8,12 @@
 import type { LlmStreamRequest, ModelProfile } from '@nyx-os/llm'
 import { MAIN_BOT, type MemoryReference, type TrialClaim } from '@nyx-os/memory'
 import { MemoryView, sourcesOf } from './remembered.ts'
-import type { ContextNote } from '../context-notes.ts'
+import type { ContextNote, PrunedMessage } from '../context-notes.ts'
 import { KEPT_SHARE, cap, chooseCaps, chooseOldNotes, chooseParts, chooseShort, endsOf, notesPrompt, renderForNotes, renderOldNotes, roomFor, roughNotes, shorten, showPart, sourceKindsOf, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../context.ts'
 import { ownerTime } from '../owner-time.ts'
 import type { AgentParts } from '../parts.ts'
-import type { Turn } from './turn.ts'
+import type { StoredMessageRecord } from '../session-store.ts'
+import { formatTurnMeter, type Turn } from './turn.ts'
 
 /** Notes may take this share of the room. Then the oldest are folded together. */
 const NOTES_SHARE = 0.25
@@ -50,12 +51,26 @@ interface Reader {
   readonly room: number
 }
 
+function applyPruned(row: StoredMessageRecord, entry: PrunedMessage | undefined, view: MemoryView, opener: string | undefined): StoredMessageRecord {
+  if (entry === undefined || row.role !== 'tool') return row
+  if (entry.contextRefs === undefined || entry.sourceKinds === undefined || !view.valid(entry.contextRefs)) return row
+  const sourceKinds = sourceKindsOf([row], [{ from: row.id, upTo: row.id, parts: [[row.id, row.id]], text: entry.summary, sourceKinds: entry.sourceKinds }])
+  const { attachments: _dropped, ...plain } = row
+  return {
+    ...plain,
+    content: `[Pruned tool output #${row.id}: ${entry.summary}${opener === undefined ? '' : ` — open #${row.id} with ${opener} for full output.`}]`,
+    contextRefs: sourcesOf([row, { contextRefs: entry.contextRefs }]),
+    sourceKinds,
+  }
+}
+
 /** The conversation with its notes, and with what is too old to stand there in full in short. */
 export function readStanding({ store, memory }: AgentParts, sessionId: string, opener: string | undefined, { rough, capped, trial } = new Reading(), bot: string = MAIN_BOT): ContextRow[] {
   const canOpen = opener !== undefined
   const view = new MemoryView(memory, bot, trial)
   const saved = store.notes.list(sessionId)
   const notes = saved.filter(note => view.note(note))
+  const pruned = store.notes.pruned(sessionId)
   // A stale note no longer stands for anything. Read the original messages it covered.
   const visible = saved.length === notes.length ? store.listStanding(sessionId)
     : store.listMessagesAfter(sessionId, 0).filter(({ id }) => !notes.some(note => note.from <= id && id <= note.upTo))
@@ -63,7 +78,8 @@ export function readStanding({ store, memory }: AgentParts, sessionId: string, o
   // A note of her own takes the place of a rough one.
   const others = rough.filter(note => view.note(note)).filter(({ from, upTo }) => !notes.some(note => note.from <= upTo && from <= note.upTo))
   const rows = visible.filter(({ id }) => !others.some(({ from, upTo }) => from <= id && id <= upTo))
-    .filter(row => view.mayRead(row)).map(row => view.question(row, row.id === last))
+    .filter(row => view.mayRead(row))
+    .map(row => applyPruned(view.question(row, row.id === last), pruned.get(row.id), view, opener))
   const woven = weave(rows, [...notes, ...others], opener).map(row => cap(row, capped.get(row.id), canOpen))
   // Each text is cut once, from the whole, so that it stays the same from one turn to the next.
   return trimOldTurns(shorten(woven, store.notes.shortUpTo(sessionId), canOpen), canOpen)
@@ -81,6 +97,10 @@ export async function readConversation(parts: AgentParts, turn: Turn, around: nu
   const reader = { parts, turn, profile, room }
   let rows = look(reader)
   if (sumTokens(rows, profile) > room) rows = await makeRoom(reader)
+  if (turn.meter !== undefined) {
+    turn.meter.lastContextTokens = sumTokens(rows, profile)
+    turn.meter.lastContextRoom = room
+  }
   tellHowFull(reader, rows)
   return rows
 }
@@ -150,11 +170,13 @@ async function ask({ parts: { llm }, turn: { session, signal, route: { route } }
 }
 
 /** One line at the very end of what she reads, and only when it helps: there is little room left, and a large part that could go. */
-function tellHowFull({ parts: { store: { notes } }, turn, profile, room }: Reader, rows: readonly ContextRow[]): void {
+function tellHowFull({ parts, turn, profile, room }: Reader, rows: readonly ContextRow[]): void {
+  const { store: { notes } } = parts
   const full = Math.round(sumTokens(rows, profile) / room * 100)
   const last = rows.at(-1)
   if (!turn.canFold || turn.lastStepNote !== undefined || last === undefined || full < TELL_FROM || full < notes.told(turn.session.id).percent + TELL_AGAIN) return
   const [part] = chooseParts(rows, room * TOLD_GOAL, profile).filter(item => sumTokens(item, profile) >= room * LEAST_TOLD)
   if (part === undefined) return
-  notes.tell(turn.session.id, last.id, full, `[Your context is ${full}% full, and ${Math.round(sumTokens(part, profile) / room * 100)}% is ${showPart(endsOf(part))}. If you are done with that, put it aside with context_fold and a note of your own.]`)
+  const meterLine = turn.meter === undefined ? '' : `${formatTurnMeter(parts, turn)}\n`
+  notes.tell(turn.session.id, last.id, full, `${meterLine}[Your context is ${full}% full, and ${Math.round(sumTokens(part, profile) / room * 100)}% is ${showPart(endsOf(part))}. If you are done with that, put it aside with context_fold and a note of your own.]`)
 }

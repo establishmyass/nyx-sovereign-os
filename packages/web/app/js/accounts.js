@@ -153,7 +153,9 @@ const accountRow = (account, sub, about, refresh) => {
   const name = account.address || account.label
   const receipt = account.sentCheck === 'gmail'
     ? 'When allowed, Nyx can check Gmail for a matching sent copy after an interruption. Large messages and Bcc may need review. A copy cannot confirm receipt by the recipient.'
-    : 'If sending is interrupted, check the Sent folder before trying again. Nyx cannot automatically verify sent copies for this connection.'
+    : account.sentCheck && account.sentCheck !== 'none'
+      ? 'When allowed, Nyx can check this provider\'s Sent folder for a matching sent copy after an interruption. Large messages and Bcc may need review. A copy cannot confirm receipt by the recipient.'
+      : 'If sending is interrupted, check the Sent folder before trying again. Nyx cannot automatically verify sent copies for this connection.'
   const remove = async () => {
     if (await ask({ title: `Disconnect ${name}?`, about, action: 'Disconnect', danger: true, submit: () => call('/api/nyx/account/remove', { id: account.id }) })) await refresh()
   }

@@ -39,6 +39,11 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
         calls.push(event.call)
       } else if (event.type === 'provider-parts') {
         providerParts = event.parts
+      } else if (event.type === 'usage') {
+        turn.meter.inputTokens += event.usage.inputTokens
+        turn.meter.outputTokens += event.usage.outputTokens
+        turn.meter.cacheReadTokens += event.usage.cacheReadTokens
+        turn.meter.lastCacheTokens = event.usage.cacheReadTokens + (event.usage.cacheWriteTokens ?? 0)
       } else if (event.type === 'done') {
         turn.routeUsed = event.routeUsed
         stopReason = event.stopReason

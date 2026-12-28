@@ -5,7 +5,7 @@
 
 import type { NyxAgentService } from '@nyx-os/agent'
 import { helperOfChat, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
-import { privateTo, type LearnedRecord, type NyxMemoryService, type PersonaProfilePatch } from '@nyx-os/memory'
+import { isCleanStyleLesson, privateTo, type LearnedRecord, type NyxMemoryService, type PersonaProfilePatch } from '@nyx-os/memory'
 import type { NyxRouterService } from '@nyx-os/router'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { namesOf } from './memory-routes.ts'
@@ -32,7 +32,10 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
   const show = ({ sessionId, scope, trialChat: _chat, trialMessageId: _message, ...item }: LearnedRecord): object => {
     const revision = memory().learned.revision(item.id)
     const hasAnswer = item.trial === 'review' && memory().learned.trialAnswer(item.id, revision) !== undefined
+    const suggestedExamples = item.trial && item.trial !== 'declined' ? memory().learned.suggestExamples(item.id) : undefined
     return { ...item, revision, onlyFor: namesOf(kernel, scope), ...(hasAnswer ? { hasAnswer } : {}),
+      ...(suggestedExamples ? { suggestedExamples } : {}),
+      ...(item.trial && item.trial !== 'declined' ? { cleanStyleEligible: isCleanStyleLesson(item.rule, item.fits) } : {}),
       chat: sessionId !== '' && agent().listMessages(sessionId, 1).length > 0 ? sessionId : '' }
   }
   const written = (body: JsonBody): string => {
@@ -53,6 +56,7 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
             offers: all.filter(item => memory().learned.active(item) && item.kind === 'offer').map(show),
             takenBack: all.filter(item => !item.isOn && !item.trial).slice(0, 50).map(show),
             looksBack: settings().get('looksBack') !== false,
+            autoPromoteCleanLessons: settings().get('autoPromoteCleanLessons') === true,
             // A skill that she would like to keep. The owner reads it where the skills are.
             skills: agent().listPendingSkillDiffs().filter(diff => diff.reason !== '').map(({ id, name, reason }) => ({ id, name, reason })),
           }
@@ -112,6 +116,10 @@ export function registerLearnedRoutes(kernel: NyxKernel, http: NyxHttpServer): D
     post('/api/learned/look-back', (body) => {
       settings().set('looksBack', body.on === true)
       return { looksBack: body.on === true }
+    }),
+    post('/api/learned/auto-promote', (body) => {
+      settings().set('autoPromoteCleanLessons', body.on === true)
+      return { autoPromoteCleanLessons: body.on === true }
     }),
     post('/api/nyx/her', (body) => {
       const now = memory().getPersona()

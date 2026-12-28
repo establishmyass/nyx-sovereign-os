@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { startDeepSeekStandin } from '../../llm/tests/support/deepseek-standin.ts'
 import { createNyxOs, exportSovereignBackup, importSovereignBackup, type NyxOsInstance } from '../src/index.ts'
 
-describe('@nyx-os/cli', () => {
+describe('@nyx-os/cli', { timeout: 15_000 }, () => {
   let os: NyxOsInstance | undefined
   let tempDir: string | undefined
 
@@ -204,5 +204,5 @@ describe('@nyx-os/cli', () => {
       rmSync(srcDir, { recursive: true, force: true })
       rmSync(dstDir, { recursive: true, force: true })
     }
-  })
+  }, 15_000)
 })

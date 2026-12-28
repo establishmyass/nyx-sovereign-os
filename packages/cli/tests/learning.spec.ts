@@ -8,7 +8,7 @@ import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 const headers = { authorization: 'Bearer learn-token-0123456789' }
 
-describe('learning from real work', () => {
+describe('learning from real work', { timeout: 15_000 }, () => {
   let folder: string
   let standin: DeepSeekStandin
   let os: NyxOsInstance

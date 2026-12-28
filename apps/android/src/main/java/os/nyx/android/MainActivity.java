@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -52,6 +53,7 @@ public final class MainActivity extends Activity {
     static final int SAVE_FILE = 2;
     private static final int ASK_MICROPHONE = 3;
     static final int ASK_ALERTS = 4;
+    private static final int ASK_SCREEN = 5;
 
     /** With her on the screen, a question or an answer needs no alert. */
     static volatile boolean isInFront;
@@ -69,9 +71,26 @@ public final class MainActivity extends Activity {
     private JavaScriptReplyProxy page;
     private boolean hasFailed;
     private boolean visible;
+    private int pendingScreenId;
     private PermissionRequest pendingCapture;
     /** Runs after the owner decided about the microphone. */
     private java.util.function.Consumer<Boolean> afterMicrophone;
+    private final ScreenShareService.Listener screenListener = new ScreenShareService.Listener() {
+        @Override
+        public void onStarted(int sessionId) {
+            tellScreen(sessionId, "start", null);
+        }
+
+        @Override
+        public void onFrame(int sessionId, String dataUrl) {
+            tellScreen(sessionId, "frame", dataUrl);
+        }
+
+        @Override
+        public void onStopped(int sessionId, boolean failed) {
+            tellScreen(sessionId, failed ? "error" : "stop", null);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -189,6 +208,8 @@ public final class MainActivity extends Activity {
             case "listened" -> ears.stop(message.optInt("id"), message.optBoolean("drop"));
             case "save" -> files.saveFromPage(message);
             case "settings" -> startActivity(new Intent(this, SettingsActivity.class));
+            case "screenStart" -> startScreenShare(message.optInt("id"));
+            case "screenStop" -> stopScreenShare();
             case "voiceBrowser" -> {
                 // Never forward a session URL or a value supplied by a page to another app.
                 if (!visible || !isInFront || isFinishing()) return;
@@ -209,10 +230,49 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> { if (page != null && !isDestroyed()) page.postMessage(message.toString()); });
     }
 
+    private void tellScreen(int sessionId, String step, String url) {
+        try {
+            JSONObject message = new JSONObject()
+                .put("about", "screen")
+                .put("id", sessionId)
+                .put("step", step);
+            if (url != null) message.put("url", url);
+            tell(message);
+        } catch (JSONException ignored) {
+            // Static keys and values cannot fail.
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void startScreenShare(int id) {
+        if (id <= 0 || !visible || !isInFront || isFinishing() || pendingScreenId != 0 || !Address.isOnServer(web.getUrl(), server)) {
+            tellScreen(id, "error", null);
+            return;
+        }
+        MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
+        if (manager == null) {
+            tellScreen(id, "error", null);
+            return;
+        }
+        pendingScreenId = id;
+        try {
+            startActivityForResult(manager.createScreenCaptureIntent(), ASK_SCREEN);
+        } catch (ActivityNotFoundException problem) {
+            pendingScreenId = 0;
+            tellScreen(id, "error", null);
+        }
+    }
+
+    private void stopScreenShare() {
+        pendingScreenId = 0;
+        ScreenShareService.stop(this);
+    }
+
     /** A page of hers stands on the screen. */
     private void onReady(String url) {
         voice.stop();
         ears.stopAll();
+        stopScreenShare();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (Address.isBeforeSignIn(url, server) || Server.signIn(server) == null) return;
         // Write the sign-in down at once. Android may end the app at any moment.
@@ -273,6 +333,16 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == PICK_FILES) files.onPicked(result, data);
         if (request == SAVE_FILE) files.onPlaceChosen(result, data);
+        if (request == ASK_SCREEN) {
+            int id = pendingScreenId;
+            pendingScreenId = 0;
+            if (id <= 0) return;
+            if (result != RESULT_OK || data == null || isFinishing() || isDestroyed() || !Address.isOnServer(web.getUrl(), server)) {
+                tellScreen(id, "error", null);
+                return;
+            }
+            ScreenShareService.start(this, id, result, data, screenListener);
+        }
     }
 
     void openOutside(String url) {
@@ -421,8 +491,11 @@ public final class MainActivity extends Activity {
             }
             ears.stopAll();
             voice.stop();
-            if (Address.isOnServer(web.getUrl(), server)) {
-                web.evaluateJavascript("window.dispatchEvent(new Event('nyx:hidden'))", null);
+            if (pendingScreenId == 0) {
+                ScreenShareService.stop(this);
+                if (Address.isOnServer(web.getUrl(), server)) {
+                    web.evaluateJavascript("window.dispatchEvent(new Event('nyx:hidden'))", null);
+                }
             }
             CookieManager.getInstance().flush();
             web.onPause();
@@ -432,6 +505,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopScreenShare();
         if (web != null) {
             files.close();
             voice.close();

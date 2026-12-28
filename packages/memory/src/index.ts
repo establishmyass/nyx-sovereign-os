@@ -79,7 +79,7 @@ export {
   detectEmbeddedSecret,
   detectMemoryPoisoning,
 } from './secret-guard.ts'
-export { LEARNED_FROM, LearnedStore, type TrialClaim, type LearnInput, type LearnResult, type LearnedFrom, type LearnedRecord } from './learned.ts'
+export { LEARNED_FROM, LearnedStore, isCleanStyleLesson, type TrialClaim, type LearnInput, type LearnResult, type LearnedFrom, type LearnedRecord } from './learned.ts'
 export { keywords, pickWhatMatters } from './what-matters.ts'
 export { MemoryValidationError } from './errors.ts'
 export type { FileProblem } from './files.ts'

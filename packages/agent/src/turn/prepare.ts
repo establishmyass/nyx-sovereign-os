@@ -121,6 +121,17 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     routeUsed: route.route,
     hasRemembered: false,
     hasLearned: false,
+    meter: {
+      startedAt: Date.now(),
+      startedCostUsd: parts.router?.dailySummary().totalCostUsd ?? 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      lastCacheTokens: 0,
+      lastContextTokens: 0,
+      lastContextRoom: 0,
+      lastRequest: undefined,
+    },
   }
 }
 

@@ -15,7 +15,7 @@ const MAX_LOOKED_AT = 20_000
 /** Files beyond these are left out of a backup: they can be made or fetched again. */
 const MAX_KEPT_FILE = 50_000_000
 const MAX_KEPT = 1_000_000_000
-const NOT_KEPT = new Set(['node_modules', '.venv', '__pycache__', '.cache'])
+const NOT_KEPT = new Set(['node_modules', '.venv', '__pycache__', '.cache', '.nyx-jobs'])
 
 const slashes = (root: string, path: string): string => relative(root, path).split(sep).join('/')
 
