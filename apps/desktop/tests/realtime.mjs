@@ -68,7 +68,12 @@ async function device() {
     other.addTrack(output.getAudioTracks()[0])
     other.ondatachannel = ({ channel }) => {
       window.remote = channel
-      channel.onmessage = ({ data }) => { window.image = JSON.parse(data).item?.content[0]?.image_url }
+      window.image = undefined
+      window.framesReceived = 0
+      channel.onmessage = ({ data }) => {
+        window.image = JSON.parse(data).item?.content[0]?.image_url
+        if (window.image?.startsWith('data:image/jpeg;base64,')) window.framesReceived++
+      }
       channel.onopen = () => {
         channel.send(JSON.stringify({ type: 'response.created', response: { id: 'hello' } }))
         channel.send(JSON.stringify({ type: 'response.output_audio_transcript.delta', response_id: 'hello', delta: 'Connected locally' }))
@@ -134,9 +139,7 @@ app.whenReady().then(async () => {
   try {
     await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
     const address = `http://127.0.0.1:${provider.address().port}/v1`
-    kernel.provide('vault', new CredentialsVault({ homeDir: folder, env: {
-      NYX_REALTIME_URL: address, NYX_REALTIME_MODEL: 'test', NYX_REALTIME_VOICE: 'tone',
-    } }))
+    kernel.provide('vault', new CredentialsVault({ homeDir: folder, env: {} }))
     const service = await kernel.mount(new NyxVoiceService())
     service.connect(openaiVoice)
     registerVoiceRoutes(kernel, http)
@@ -154,10 +157,20 @@ app.whenReady().then(async () => {
     await browser.session.cookies.set({ url: http.baseUrl, name: 'nyx_session', value: http.authToken, httpOnly: true, sameSite: 'strict' })
     await win.loadURL(http.baseUrl)
     await run(`(${device.toString()})()`)
-    const start = `window.start(${JSON.stringify(voiceStatus(kernel).realtime)})`
+    // Use a second authenticated client for settings so the live call gets no local navigation event.
+    const saveService = async address => {
+      const response = await fetch(http.baseUrl + '/api/nyx/realtime', {
+        method: 'POST', headers: { authorization: 'Bearer ' + http.authToken, 'content-type': 'application/json' },
+        body: JSON.stringify({ address, model: 'test', voice: 'tone' }),
+      })
+      assert.equal(response.status, 200)
+      assert.equal((await response.json()).ok, true)
+    }
+    await saveService(address)
+    const start = () => run(`window.start(${JSON.stringify(voiceStatus(kernel).realtime)})`)
     const ready = `window.remote?.readyState === 'open' && document.body.innerText.includes('Connected locally')`
-    const stopped = `!input.active && !screenStream.active && !document.querySelector('dialog.call')`
-    await run(start)
+    const stopped = `!input.active && !screenStream.active && caller.connectionState === 'closed' && !document.querySelector('dialog.call')`
+    await start()
     await until('native RTC captions arrive through the Nyx call UI', ready)
     await until('both peers exchange audio over loopback', 'window.hears()')
     await run(`document.querySelector('.rt-preview').parentElement.querySelector('button').click()`)
@@ -166,7 +179,7 @@ app.whenReady().then(async () => {
     await until('one JPEG arrives on the real data channel', `window.image?.startsWith('data:image/jpeg;base64,') && !screenStream.active`)
     await run('other.close(); output.getTracks()[0].stop(); sink.pause(); sink.srcObject = null')
     await until('peer loss closes media', stopped)
-    await run(start)
+    await start()
     await until('a new call needs a new connection', ready)
     await run(`document.querySelector('.rt-preview').parentElement.querySelector('button').click()`)
     await until('local preview is ready', `!document.querySelector('.rt-actions button').hidden && screenStream.active`)
@@ -182,12 +195,27 @@ app.whenReady().then(async () => {
     await until('restoring the network leaves capture off', `navigator.onLine && ${stopped}`)
     browser.debugger.detach()
     await run('other.close(); output.getTracks()[0].stop(); sink.pause(); sink.srcObject = null')
-    await run(start)
+    await start()
     await until('a fresh call connects after recovery', ready)
+    await run(`document.querySelector('.rt-preview').parentElement.querySelector('button').click()`)
+    await until('a fresh preview is ready for sharing', `!document.querySelector('.rt-actions button').hidden && screenStream.active`)
+    await run(`document.querySelectorAll('.rt-actions button')[1].click()`)
+    // The second frame follows the first watch renewal. Stop well before the next image or watch is due.
+    await until('audio and repeated image sharing survive access renewal', `framesReceived >= 2 && input.active && screenStream.active && (${ready})`)
+    const before = performance.now()
+    await saveService('')
+    await until('withdrawing the service stops microphone, sharing and peer', stopped, 16)
+    console.log('Service withdrawal observed after', Math.round(performance.now() - before), 'ms')
+    await saveService(address)
+    await until('restoring the same service leaves both captures off', stopped)
+    assert.equal(negotiations, 3)
+    await run('other.close(); output.getTracks()[0].stop(); sink.pause(); sink.srcObject = null')
+    await start()
+    await until('an explicit fresh call works with the restored service', ready)
     // Loss of the authenticated Nyx server must also end a live call with a working media path.
     await http.close()
     await until('server outage ends the call on its next access check', stopped, 220)
-    assert.equal(negotiations, 3)
+    assert.equal(negotiations, 4)
     status = 0
   } catch (error) {
     console.error(error.message)

@@ -9,20 +9,37 @@ import { FOR_A_WHOLE_MAIL, Wire, plainSignIn, xoauth2 } from './wire.ts'
 /** A piece of an answer: text, bytes, nothing, or a list of these. */
 type Item = string | Buffer | null | Item[]
 
+interface ReadProbe {
+  readonly signal: AbortSignal
+  readonly mayLook: () => boolean
+}
+
+const check = (probe?: ReadProbe): void => {
+  if (probe === undefined) return
+  probe.signal.throwIfAborted()
+  if (!probe.mayLook()) throw new Error('Read access was withdrawn.')
+}
+
 /** Read a line with its byte strings into pieces. */
-export function readItems(parts: readonly (string | Buffer)[]): Item[] {
+export function readItems(parts: readonly (string | Buffer)[], strict = false): Item[] {
   const stack: Item[][] = [[]]
   const add = (item: Item): void => { stack.at(-1)?.push(item) }
   for (const part of parts) {
     if (typeof part !== 'string') { add(part); continue }
     // An atom may hold a part in square brackets, as in BODY[HEADER.FIELDS (FROM)]<0>.
-    for (const [token, , quoted] of part.matchAll(/(\(|\))|"((?:[^"\\]|\\.)*)"|(?:[^\s()"[\]]|\[[^\]]*\])+/g)) {
+    let position = 0
+    for (const match of part.matchAll(/(\(|\))|"((?:[^"\\]|\\.)*)"|(?:[^\s()"[\]]|\[[^\]]*\])+/g)) {
+      const [token, , quoted] = match
+      if (strict && (/\S/.test(part.slice(position, match.index)) || (token === ')' && stack.length === 1))) throw new Error('Malformed IMAP data.')
+      position = match.index + token.length
       if (token === '(') { const list: Item[] = []; add(list); stack.push(list) }
       else if (token === ')') { if (stack.length > 1) stack.pop() }
       else if (quoted !== undefined) add(quoted.replace(/\\(.)/g, '$1'))
       else add(token.toUpperCase() === 'NIL' ? null : token)
     }
+    if (strict && /\S/.test(part.slice(position))) throw new Error('Malformed IMAP data.')
   }
+  if (strict && stack.length !== 1) throw new Error('Incomplete IMAP data.')
   return stack[0] ?? []
 }
 
@@ -50,13 +67,18 @@ export class Imap implements MailSession {
   uidNext = 0
   uidValidity = 0
 
-  private constructor(wire: Wire) { this.wire = wire }
+  private readonly probe: ReadProbe | undefined
+  private remaining = 1024 * 1024
+  private constructor(wire: Wire, probe?: ReadProbe) { this.wire = wire; this.probe = probe }
 
-  static async open(address: ServerAddress, who: MailSignIn): Promise<Imap> {
-    const wire = await Wire.open(address)
-    const imap = new Imap(wire)
+  static async open(address: ServerAddress, who: MailSignIn, probe?: ReadProbe): Promise<Imap> {
+    check(probe)
+    const wire = await Wire.open(address, undefined, probe?.signal)
+    const imap = new Imap(wire, probe)
     try {
-      await wire.readLine()
+      check(probe)
+      const greeting = await wire.readLine()
+      if (probe && !/^\* OK /i.test(greeting.toString('utf8'))) throw new Error('Unexpected IMAP greeting.')
       if (address.security === 'starttls') {
         await imap.readAbilities()
         // A program on this computer may go without. Everything else is encrypted, or nothing is sent.
@@ -83,6 +105,7 @@ export class Imap implements MailSession {
   }
 
   private async readAbilities(): Promise<void> {
+    this.abilities.clear()
     for (const line of await this.run(['CAPABILITY'])) {
       if (text(line[0]).toUpperCase() === 'CAPABILITY') this.abilities = new Set(line.slice(1).map(item => text(item).toUpperCase()))
     }
@@ -92,16 +115,23 @@ export class Imap implements MailSession {
   private async readAnswer(): Promise<{ readonly parts: (string | Buffer)[], readonly first: string }> {
     const parts: (string | Buffer)[] = []
     for (;;) {
+      check(this.probe)
       const line = (await this.wire.readLine()).toString('utf8')
       const literal = /\{(\d+)\+?\}$/.exec(line)
+      if (this.probe !== undefined) {
+        this.remaining -= Buffer.byteLength(line) + 2 + Number(literal?.[1] ?? 0)
+        if (this.remaining < 0) throw new Error('Too much data for a Sent lookup.')
+      }
       parts.push(literal === null ? line : line.slice(0, literal.index))
       if (literal === null) return { parts, first: String(parts[0]) }
+      check(this.probe)
       parts.push(await this.wire.readBytes(Number(literal[1])))
     }
   }
 
   /** Send a command and return what the server said to it. `bytes` go as a counted string, so nothing in them can be a command. */
-  private async run(command: readonly (string | { readonly bytes: string | Buffer })[]): Promise<Item[][]> {
+  private async run(command: readonly (string | { readonly bytes: string | Buffer })[], requireReadOnly = false): Promise<Item[][]> {
+    check(this.probe)
     this.count += 1
     const tag = `N${this.count}`
     const answers: Item[][] = []
@@ -111,11 +141,14 @@ export class Imap implements MailSession {
         const { parts, first } = await this.readAnswer()
         if (first.startsWith('+')) return 'go'
         if (first.startsWith('* ')) {
-          answers.push(readItems([first.slice(2), ...parts.slice(1)]))
+          if (this.probe && /^\* (?:BYE|BAD|NO)\b/i.test(first)) throw new Error('The mailbox lookup failed.')
+          const strict = !!this.probe && /^\* (?:LIST|SEARCH|\d+ FETCH)\b/i.test(first)
+          answers.push(readItems([first.slice(2), ...parts.slice(1)], strict))
           continue
         }
         if (!first.startsWith(`${tag} `)) continue
         const words = first.slice(tag.length + 1)
+        if (requireReadOnly && !/^OK \[READ-ONLY\](?: |$)/i.test(words)) throw new Error('Expected a read-only mailbox.')
         if (/^OK\b/i.test(words)) return 'done'
         throw new Error(words.replace(/^(?:NO|BAD)\s*(?:\[[^\]]*\]\s*)?/i, '').slice(0, 300) || 'The mail server said no.')
       }
@@ -125,11 +158,51 @@ export class Imap implements MailSession {
       const bytes = typeof part.bytes === 'string' ? Buffer.from(part.bytes) : part.bytes
       this.wire.write(`{${bytes.length}}\r\n`)
       if (await next() === 'done') throw new Error('The mail server answered out of turn.')
+      check(this.probe)
       this.wire.write(bytes)
     }
     this.wire.write('\r\n')
-    while (await next() !== 'done') this.wire.write('\r\n')
+    while (await next() !== 'done') { check(this.probe); this.wire.write('\r\n') }
     return answers
+  }
+
+  /** AccountBook pins Gmail's TLS endpoints and verifies the complete message. An ordinary folder
+   * named Sent, or a message merely mentioning the ID, is never evidence. No APPEND, flag changes
+   * or second SMTP connection. Drop the short-lived connection even if permission just expired. */
+  static async sentOriginal(address: ServerAddress, who: MailSignIn, messageId: string, probe: ReadProbe): Promise<Buffer | undefined> {
+    if (!/^<[0-9a-f-]{36}@(gmail|googlemail)\.com>$/i.test(messageId)) return
+    const imap = await Imap.open(address, who, probe)
+    try {
+      if (!imap.abilities.has('X-GM-EXT-1')) return
+      const sent = (await imap.run(['LIST "" "*"'])).filter(line => text(line[0]).toUpperCase() === 'LIST' &&
+        Array.isArray(line[1]) && line[1].some(item => text(item).toLowerCase() === '\\sent'))
+      const flags = sent[0]?.[1]
+      const folder = text(sent[0]?.[3])
+      if (sent.length !== 1 || !folder || !Array.isArray(flags) || flags.some(item => /^\\(?:noselect|nonexistent|trash|junk|drafts|all)$/i.test(text(item)))) return
+      await imap.run(['EXAMINE ', { bytes: folder }], true)
+      const results = (await imap.run(['UID SEARCH HEADER Message-ID ', { bytes: messageId }])).filter(line => text(line[0]).toUpperCase() === 'SEARCH')
+      const uid = text(results[0]?.[1])
+      if (results.length !== 1 || results[0]?.length !== 2 || !/^[1-9]\d{0,9}$/.test(uid) || Number(uid) > 0xffffffff) return
+      const found = (await imap.run([`UID FETCH ${uid} (UID FLAGS X-GM-MSGID X-GM-LABELS RFC822.SIZE BODY.PEEK[]<0.524288>)`]))
+        .filter(line => text(line[1]).toUpperCase() === 'FETCH')
+      check(probe)
+      const values = found[0]?.[2]
+      if (found.length !== 1 || found[0]?.length !== 3 || !/^[1-9]\d*$/.test(text(found[0][0])) || !Array.isArray(values) || values.length % 2 !== 0) return
+      const fields = new Map<string, Item>()
+      for (let i = 0; i < values.length; i += 2) {
+        const key = text(values[i]).toUpperCase().replace(/^BODY\[\]<0>$/, 'BODY[]')
+        if (fields.has(key)) return
+        fields.set(key, values[i + 1] ?? null)
+      }
+      const gmailId = text(fields.get('X-GM-MSGID'))
+      const labels = fields.get('X-GM-LABELS')
+      const state = fields.get('FLAGS')
+      const raw = fields.get('BODY[]')
+      if (text(fields.get('UID')) !== uid || !/^[1-9]\d{0,19}$/.test(gmailId) || BigInt(gmailId) > 0xffffffffffffffffn) return
+      if (!Array.isArray(labels) || new Set(labels).size !== labels.length || !labels.includes('\\Sent') || !labels.every(label => ['\\Sent', '\\Important', '\\Starred'].includes(text(label)))) return
+      if (!Array.isArray(state) || state.some(item => typeof item !== 'string' || /^\\(?:Deleted|Draft)$/i.test(item))) return
+      if (Buffer.isBuffer(raw) && raw.length <= 524288 && String(raw.length) === text(fields.get('RFC822.SIZE'))) return raw
+    } finally { imap.wire.close() }
   }
 
   async folders(): Promise<MailboxFolder[]> {

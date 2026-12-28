@@ -3,19 +3,19 @@
  * Default uses a loopback model. Add --live for a single DeepSeek Flash Max request.
  * node --use-env-proxy scripts/acceptance/first-answer.mjs --live --out=NEW.json
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { allowed, configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
 
-const { values } = parseArgs({ options: { live: { type: 'boolean' }, out: { type: 'string' } } })
+const { values } = parseArgs({ options: { clients: { type: 'string' }, live: { type: 'boolean' }, out: { type: 'string' } } })
 const config = configs(false)[0]
 const key = values.live ? process.env[config.env] : 'standin-key'
 if (!values.out || !key) throw new Error('Select a new output file and provide the Flash credential only for --live.')
@@ -24,7 +24,8 @@ const output = openSync(values.out, 'wx', 0o600)
 const cap = 0.60
 const domain = 'first.example.test'
 const origin = 'https://' + domain
-const prompt = 'A server has 1 GiB of RAM. The OS uses 256 MiB and each of three services uses 128 MiB. How many MiB are left? Use no tools. Answer with the number only.'
+let expected = '384'
+let prompt = 'A server has 1 GiB of RAM. The OS uses 256 MiB and each of three services uses 128 MiB. How many MiB are left? Use no tools. Answer with the number only.'
 const startedAt = new Date().toISOString()
 const start = performance.now()
 const elapsed = () => Math.round(performance.now() - start)
@@ -43,6 +44,29 @@ const check = ok => { if (!ok) throw new Error('Check failed') }
 const requestOptions = { agent: false, signal: AbortSignal.timeout(240_000) }
 try {
   mkdirSync(claim)
+  const packages = []
+  if (values.clients) {
+    // Temporary local snapshot only. Never upload test-signed files or send them to a provider.
+    stage = 'client-files'
+    const {version} = JSON.parse(readFileSync(new URL('../../package.json',import.meta.url),'utf8'))
+    check(/^\d+\.\d+\.\d+$/.test(version))
+    for (const platform of ['Android','Linux']) {
+      const name = platform==='Android' ? 'nyx-android.apk' : 'nyx-desktop-'+version+'-linux-amd64.AppImage'
+      const local = platform==='Android' ? 'nyx-android-'+version+'-test-key.apk' : name
+      const path = resolve(values.clients,local)
+      const info = lstatSync(path)
+      check(info.isFile() && info.size>0 && info.size<512*1024*1024)
+      const sha256 = createHash('sha256').update(readFileSync(path)).digest('hex')
+      packages.push({platform,name,bytes:info.size,sha256})
+    }
+    env.NYX_RELEASE_FILE = join(scratch,'test-release')
+    writeFileSync(env.NYX_RELEASE_FILE,['v'+version,...packages.map(p=>p.sha256+'  '+p.name),''].join('\n'),{flag:'wx'})
+    result.clients = packages
+    result.localTestPackagesOnly = true
+    expected = String(packages[0].bytes+packages[1].bytes)
+    prompt = 'The Android installer is '+packages[0].bytes+' bytes and the Linux AppImage is '+packages[1].bytes+' bytes. What is the total download size of both files in bytes? Use no tools. Answer with the number only.'
+    stage = 'setup'
+  }
   const setup = spawnSync(process.execPath, [
     fileURLToPath(new URL('../../packages/cli/dist/bin.js', import.meta.url)), 'setup', 'domain', domain, '--first-install', '--no-hint',
   ], { env, cwd: scratch, timeout: 20_000, input: '' })
@@ -62,7 +86,7 @@ try {
   const fetchModel = globalThis.fetch
   if (!values.live) {
     const { startDeepSeekStandin } = await import('../../packages/llm/tests/support/deepseek-standin.ts')
-    local = await startDeepSeekStandin({ replies: [{ content: '384' }] })
+    local = await startDeepSeekStandin({ replies: [{ content: expected }] })
   }
   // A single serialized request, no retries, redirect, alternate model, image or tool output.
   // Even 1,048,576 uncached input tokens plus 32,000 output tokens cost < $0.36 at catalog rates.
@@ -93,9 +117,9 @@ try {
   await once(proxy, 'listening')
   const port = proxy.address().port
   let cookie = ''
-  const call = (path, body) => new Promise((resolve, reject) => {
+  const call = (path, body, agent='Nyx trial') => new Promise((resolve, reject) => {
     const req = https.request({ ...requestOptions, hostname: '127.0.0.1', servername: domain, ca: cert, port, path,
-      method: body ? 'POST' : 'GET', headers: { host: domain, origin, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) } }, res => {
+      method: body ? 'POST' : 'GET', headers: { host: domain, origin, 'user-agent':agent, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) } }, res => {
       let text = ''
       res.setEncoding('utf8')
       res.on('data', chunk => { text += chunk })
@@ -113,6 +137,17 @@ try {
   const link = os.auth.firstLink()
   check(link?.startsWith(origin + '/#claim='))
   const token = link.split('#claim=')[1]
+  if (packages.length) {
+    stage = 'public-download'
+    for (const {platform,name,sha256} of packages) {
+      const page = await call('/download',undefined,platform)
+      check(page.status===200 && !page.session && !page.text.includes(token) && !page.text.includes('#claim='))
+      const first = page.text.split('<details>')[0]
+      check(first.includes('/releases/download/v'+NYX_OS_VERSION+'/'+name+'"') && first.includes('SHA-256 '+sha256))
+    }
+    result.publicDownloadMs = elapsed()
+    stage = 'claim-start'
+  }
   const offer = await call('/api/auth/claim/start', { token })
   check(offer.status === 200)
   const { draftId, secret } = JSON.parse(offer.text)
@@ -123,7 +158,7 @@ try {
   cookie = signedIn.session.split(';')[0]
   const { recoveryCodes } = JSON.parse(signedIn.text)
   check(recoveryCodes.length === 10 && os.auth.firstLink() === undefined)
-  secretFields.push(token, secret, password, cookie.split('=')[1], ...recoveryCodes)
+  secretFields.push(...packages.map(p=>p.sha256),token, secret, password, cookie.split('=')[1], ...recoveryCodes)
   check((await call('/api/library')).status === 200)
   result.claimedMs = elapsed()
   stage = 'provider'
@@ -151,7 +186,10 @@ try {
   result.denied = provider.denied
   check(events.at(-1)?.data.status === 'done' && !events.some(e => e.type === 'tool-start'))
   check(result.submitted === 1 && provider.wire.length === 1 && provider.denied === 0 && balance.totalCalls === 1)
-  check(balance.heldUsd === 0 && balance.totalCostUsd <= cap && answer === '384')
+  check(balance.heldUsd === 0 && balance.totalCostUsd <= cap && answer === expected)
+  check(provider.statusCodes.length===1 && provider.statusCodes[0]===200)
+  if (values.live) check(provider.versions.length===1 && provider.versions[0]===config.model)
+  result.statusCodes = provider.statusCodes
   result.question = prompt
   result.answer = answer
   result.passed = result.completeAnswerMs <= 600_000

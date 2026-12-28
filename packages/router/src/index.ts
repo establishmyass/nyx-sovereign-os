@@ -515,6 +515,7 @@ export class NyxRouterService extends BaseNyxService {
       let cacheWriteTokens = 0
       let hasUsage = false
       let began = false
+      let unsent = false
       let refusedKey = false
       let finished = false
       let received = 0
@@ -539,7 +540,8 @@ export class NyxRouterService extends BaseNyxService {
       } catch (error) {
         // A missing key or an explicit pre-stream authentication rejection cannot buy any
         // inference. Timeouts, ambiguous failures, and even a 401 after output keep the hold.
-        refusedKey = !began && (error instanceof InferenceBlocked || (error instanceof LlmAnswerError && error.kind === 'no-key')
+        unsent = !began && error instanceof InferenceBlocked && error.beforeTransport
+        refusedKey = !began && ((error instanceof LlmAnswerError && error.kind === 'no-key')
           || (error instanceof LlmHttpError && error.status === 401))
         if (!isTrial && isQuotaOrRateError(error)) {
           markCooldown('rate-limit-429')
@@ -555,7 +557,11 @@ export class NyxRouterService extends BaseNyxService {
         // Several drivers synthesize zeroes when the usage block is absent. That isn't a receipt.
         const valid = finished && hasUsage && inputTokens + cacheReadTokens + cacheWriteTokens > 0
           && [inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens].every(n => Number.isSafeInteger(n) && n >= 0)
-        if (hold === undefined || valid || refusedKey) count(answeredBy, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
+        // A local denial belongs in the privacy log only. Never count a provider
+        // call or release an ambiguous hold after an earlier transport attempt.
+        if (unsent) {
+          if (hold !== undefined) ledger.cancelUnsent(hold)
+        } else if (hold === undefined || valid || refusedKey) count(answeredBy, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
       }
     }
 

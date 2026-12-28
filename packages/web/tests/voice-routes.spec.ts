@@ -168,6 +168,35 @@ describe('voice service settings and playback', () => {
   ].join('\r\n')
   const offer = (body: object = {}) => submit('/api/voice/realtime', { direct: true, ...config(), offer: sdp, ...body })
 
+  it('invalidates the active grant on a vault-only key rotation or removal at the same destination', async () => {
+    expect((await configure()).status).toBe(200)
+    const old = config()
+    expect(await (await offer({ check: true })).json()).toEqual({ ok: true, revision: (old as { revision: string }).revision })
+    vault.setSecret('NYX_REALTIME_API_KEY', 'rotated-test-secret')
+    expect((await offer({ ...old, check: true })).status).toBe(409)
+    const rotated = config()
+    expect(rotated).not.toEqual(old)
+    expect(JSON.stringify(rotated)).not.toContain('rotated-test-secret')
+    vault.deleteSecret('NYX_REALTIME_API_KEY')
+    expect((await offer(rotated)).status).toBe(409)
+    expect(requests).toHaveLength(0)
+  })
+
+  it('wakes an active watch and cancels slow provider signaling immediately on withdrawal', async () => {
+    expect((await configure()).status).toBe(200)
+    let disconnected = false
+    handle = res => { res.once('close', () => { disconnected = true }) }
+    const watch = offer({ check: true, watch: true })
+    const pending = offer()
+    await vi.waitFor(() => { expect(requests).toHaveLength(1) })
+    expect((await configure('', '')).status).toBe(200)
+    expect((await watch).status).toBe(409)
+    expect((await pending).status).toBe(422)
+    await vi.waitFor(() => { expect(disconnected).toBe(true) })
+    expect(requests).toHaveLength(1)
+    expect(config()).toBeUndefined()
+  }, 2500)
+
   it('binds a direct call to an explicit service and model, without history, credentials or tools in the client', async () => {
     vault.setSecret('OPENAI_API_KEY', 'private-openai-key')
     vault.setSecret('NYX_TTS_API_KEY', 'other-speech-key')

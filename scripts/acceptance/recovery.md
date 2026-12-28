@@ -6,12 +6,17 @@ Run `pnpm run build` first. The following commands create local fixtures. Only `
 
 ```sh
 node scripts/try-day/recovery.mjs --rounds=100
+node scripts/try-day/recovery.mjs --sent=10
 pnpm exec vitest run packages/forge/tests/delivery.spec.ts packages/agent/tests/goals.spec.ts packages/cli/tests/goals.spec.ts
 ```
 
 Each round creates an isolated Nyx home. A child exits abruptly. Its parent keeps a loopback SMTP sink alive and opens the same SQLite databases in a fresh Nyx instance. A scripted model attempts the same submission again. The expected result for `--rounds=100` is 50 recoveries after the final SMTP acknowledgment but before QUIT and 50 after the draft commits but before the model receives the tool result. Another 10 trials deliberately lose the final acknowledgment. Nyx should pause all 10 without calling a model. Check all 110 for duplicate DATA submissions.
 
 SMTP acceptance establishes only that the outgoing transport took the message. It cannot establish delivery to a recipient. The connector tests simulate lost Google responses and check authenticated, read-only provider metadata. A Gmail lookup requires a unique SENT entry and the exact random Message-ID. Calendar requires the original event ID and confirmed status. The original direct access token, current access policy and connector must still match. An expired or rotated credential, a refresh-only connection, a restricted bot or ambiguous evidence can require owner review. No refresh or resend is part of a lookup.
+
+The separate `--sent=10` trial models ten missing SMTP acknowledgments with a matching Gmail-style Sent copy and five with missing, altered, duplicated or unauthorized evidence. Both mail endpoints are local, transport security is replaced in the fixture, non-loopback sockets are rejected, and the test never contacts Gmail. Preserve both denominators. Never pool these recoveries with the ten generic acknowledgments that were lost.
+
+For built-in password-based Gmail, a pending submission without Bcc can retain an encrypted comparison record tied to its original action, login and credential. Verification requires the original permissions and paired TLS endpoints, an unambiguous server-designated Sent mailbox, Gmail metadata, a single matching random Message-ID and a matching digest of the generated MIME. It uses a read-only lookup with a deadline. Oversized, rewritten or ambiguous evidence stays unresolved. The check confirms a matching stored copy only. A real Gmail server can rewrite messages, and the mock cannot establish its behavior. Do not automatically retry SMTP when no proof exists.
 
 The SQLite guard compares matching submissions within one goal and connector. It cannot deduplicate a different goal, a rewritten message, another provider or a deliberate manual resend. The process trials measure local recovery, without assessing open-ended model quality or a live provider's behavior.
 
@@ -31,6 +36,26 @@ node --use-env-proxy scripts/acceptance/first-answer.mjs --live --out=first-live
 ```
 
 The timer includes CLI domain setup, local TLS proxy startup, HTTP owner enrollment, TOTP, credentialed session verification, provider selection and reading the completed response stream. The live run requires `DEEPSEEK_API_KEY`. It permits one public arithmetic question on Flash Max and applies a $0.60 daily budget in a fresh home. The model key stays in the transport process. The cost field uses the local price catalog. Public VPS acceptance still requires a clean machine, actual image downloads, DNS, public TLS, owner interaction and a real app.
+
+## First answer from source and client links
+
+```sh
+node scripts/acceptance/source-first.mjs --clients=/path/to/test-builds --out=from-source.json
+node scripts/acceptance/source-first.mjs --live --clients=/path/to/test-builds --out=from-source-live.json
+```
+
+Use a trusted, clean commit, Node 24, the repository's pnpm version, its offline package store, tar, git and OpenSSL. The source drill exports HEAD to a new temporary directory. It runs a frozen offline install with lifecycle scripts disabled, compiles from scratch, then runs the first-answer drill. Only the last command receives the model key in live mode. This measures local preparation and the complete answer, with a ten-minute limit. It excludes network provisioning, public deployment, client builds and human interaction.
+
+Optional `--clients` expects `nyx-android-5.0.0-test-key.apk` and `nyx-desktop-5.0.0-linux-amd64.AppImage` for 5.0.0. It hashes the files locally and stages a synthetic release manifest. Two unauthenticated user agents open the download landing page via loopback HTTPS. Check the platform ordering and checksums. The model gets the file sizes for an arithmetic check. The trial neither follows GitHub links nor installs packages, verifies signing keys or publishes files.
+
+## Revoking attachment access
+
+```sh
+node scripts/acceptance/learning.mjs --privacy-only --out=privacy-local.json
+node --use-env-proxy scripts/acceptance/learning.mjs --privacy-only --live --limit-usd=0.60 --out=privacy-live.json
+```
+
+One authorized conversation reads a fictional shipment code. The harness invokes the context tool with a plain summary, changes the owner's policy and reopens the same databases. It attempts to use both that note and a cross-session excerpt of the assistant's answer. It replays the actual recall output in a synthetic tool transcript. Neither probe may reach the provider adapter, increment usage, consume a hold or ask for approval. An independent guard also rejects forbidden payloads. A clean text conversation must still succeed. The live drill permits at most two Flash Max submissions. Revocation governs future transmissions and cannot retract the initial authorized upload. Earlier unlabelled replies after a file in the same session may be conservatively marked on migration.
 
 ## Thirty-day observation
 

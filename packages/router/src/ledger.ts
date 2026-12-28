@@ -301,11 +301,19 @@ export class ModelUsageLedger {
     })
   }
 
-  /** A hold is released exactly once and only together with a final bill on its original day. */
+  /** Cancel only when the privacy gate confirms nothing reached the transport. */
+  cancelUnsent(hold: SpendHold): void { this.consume(hold) }
+
+  private consume(hold: SpendHold): void {
+    this.ensureOpen()
+    const deleted = this.db.prepare('DELETE FROM spend_holds WHERE id = ? AND day = ? AND goal_id = ? AND usd = ?').run(hold.id, hold.day, hold.goalId, hold.usd)
+    if (deleted.changes !== 1) throw new Error('Unknown model reservation.')
+  }
+
+  /** A submitted reservation is released exactly once with a final bill on its original day. */
   settle(hold: SpendHold, usage: Parameters<ModelUsageLedger['recordUsage']>[0]): void {
     atOnce(this.db, () => {
-      const deleted = this.db.prepare('DELETE FROM spend_holds WHERE id = ? AND day = ? AND goal_id = ? AND usd = ?').run(hold.id, hold.day, hold.goalId, hold.usd)
-      if (deleted.changes !== 1) throw new Error('Unknown model reservation.')
+      this.consume(hold)
       this.recordUsage({ ...usage, day: hold.day })
       if (hold.goalId !== '') this.db.prepare('UPDATE goal_charges SET usd = usd + ? WHERE id = ?').run(usage.costUsd, hold.goalId)
     })

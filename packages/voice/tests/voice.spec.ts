@@ -67,6 +67,12 @@ describe('speech services', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('cancels a revoked call before reading settings or dispatching to an adapter', async () => {
+    const revoked = new Error('The call was cancelled.')
+    await expect(voice.negotiate('discarded', AbortSignal.abort(revoked))).rejects.toBe(revoked)
+    expect(asked).toHaveLength(0)
+  })
+
   it('hears with a program of the owner over the Wyoming protocol', async () => {
     vault.setSecret('SOVEREIGN_PC_STT_URL', own())
     expect([voice.canHear(), voice.canSpeak()]).toEqual([true, false])

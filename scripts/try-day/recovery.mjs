@@ -7,14 +7,39 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { Socket } from 'node:net'
+import { imapWay } from '../../packages/adapters/dist/index.js'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createNyxOs } from '../../packages/cli/dist/index.js'
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 import { startImapStandin } from '../../packages/forge/tests/support/imap-standin.ts'
 import { startSmtpStandin } from '../../packages/forge/tests/support/smtp-standin.ts'
 
+// Both processes use only local test sockets. A provider setting in the test account
+// must never be enough for the fixture to connect to that provider.
+const connect = Socket.prototype.connect
+let outside = false
+Socket.prototype.connect = function (...args) {
+  const options = Array.isArray(args[0]) ? args[0][0] : args[0]
+  const host = typeof options === 'object' ? options.host : args[1]
+  if (host !== '127.0.0.1') {
+    outside = true
+    throw new Error('Unexpected connection in loopback recovery trial')
+  }
+  return connect.apply(this,args)
+}
+const original = { ...imapWay }
+function localMail(imapPort,smtpPort) {
+  const address = port => ({host:'127.0.0.1',port:Number(port),security:'none'})
+  for (const name of ['open','tryToSend','send','sentOriginal']) {
+    assert.equal(typeof original[name],'function','Rebuild the workspace before the trial.')
+    imapWay[name] = (place,...args) => original[name]({...place,imap:address(imapPort),smtp:address(smtpPort)},...args)
+  }
+}
+const isProbe = mode => mode.startsWith('sent-')
+const lost = mode => mode==='lost-ack' || isProbe(mode)
 const text = 'An itinerary for the morning.'
 const to = 'test@example.invalid'
 const call = (name, args) => ({ toolCalls: [{ name, arguments: args }] })
@@ -28,21 +53,24 @@ const open = (dir, model) => createNyxOs({
 // a repeat is visible across both processes even if one lost every local record of the operation.
 async function interrupt(dir, imapPort, smtpPort, mode) {
   const model = await startDeepSeekStandin({ replies: [call('mail_draft', { to, text }), { content: 'Stopped' }] })
+  if (isProbe(mode)) localMail(imapPort,smtpPort)
   const os = await open(dir, model)
   await os.listen()
-  await os.forge.accounts.add({ provider: 'other', address: 'owner@example.invalid', password: 'app-pass',
+  if (isProbe(mode)) await os.forge.accounts.add({provider:'gmail',address:'nyxtrial@gmail.com',password:'app-pass'})
+  else await os.forge.accounts.add({ provider: 'other', address: 'owner@example.invalid', password: 'app-pass',
     imapHost: `127.0.0.1:${imapPort}`, smtpHost: `127.0.0.1:${smtpPort}` })
   os.kernel.require('settings').set('policy', { messages: 'allow' })
-  const { id } = os.goals.begin({ title: 'Local delivery trial', wish: `Send one itinerary to ${to}` })
+  const { id } = os.goals.begin({ title: 'Local delivery trial', wish: `Send one itinerary to ${to}`,
+    ...(mode==='sent-restricted' ? {tools:new Set(['mail_draft'])} : {}) })
   if (mode === 'before-logout') {
     const send = os.forge.accounts.send.bind(os.forge.accounts)
     os.forge.accounts.send = (payload, record) => send(payload, () => {
       record()
-      process.exit(73)
+      process.exit(outside ? 74 : 73)
     })
   } else {
     os.kernel.on('forge:draft-decided', ({ status }) => {
-      if (status === (mode === 'lost-ack' ? 'failed' : 'executed')) process.exit(73)
+      if (status === (lost(mode) ? 'failed' : 'executed')) process.exit(outside ? 74 : 73)
     })
   }
   const { outcome } = await os.goals.workOnce(id)
@@ -52,8 +80,8 @@ async function interrupt(dir, imapPort, smtpPort, mode) {
 
 async function trial(mode) {
   const dir = mkdtempSync(join(tmpdir(), 'nyx-delivery-'))
-  const smtp = await startSmtpStandin(mode === 'lost-ack' ? { acceptance: null } : {})
-  const imap = await startImapStandin()
+  const smtp = await startSmtpStandin(lost(mode) ? { acceptance: null } : {})
+  const imap = await startImapStandin({ gmail:isProbe(mode) })
   const model = await startDeepSeekStandin({ replies: [
     // An intentionally careless model repeats the exact call. The durable guard must intercept it.
     call('mail_draft', { to, text }),
@@ -65,23 +93,47 @@ async function trial(mode) {
   try {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--child', dir, String(imap.port), String(smtp.port), mode], {
       stdio: ['ignore', 'ignore', 'inherit'], timeout: 30_000,
-      env: { PATH: process.env.PATH, HOME: dir, LANG: 'C.UTF-8', NODE_NO_WARNINGS: '1' },
+      env: { PATH: process.env.PATH, HOME: dir, TMPDIR: tmpdir(), NYX_RECOVERY_CHILD: '1', LANG: 'C.UTF-8', NODE_NO_WARNINGS: '1' },
     })
     const [status, signal] = await once(child, 'exit')
     assert.equal(status, 73, `Child did not exit at the intended point (${status ?? signal}).`)
     assert.equal(smtp.mails.length, 1)
+    if (isProbe(mode)) {
+      localMail(imap.port,smtp.port)
+      const copy = smtp.mails[0].raw
+      assert.match(copy,/Message-ID: <[0-9a-f-]{36}@gmail\.com>/i)
+      if (mode!=='sent-missing') imap.put('Sent',mode==='sent-altered' ? copy + 'changed' : copy)
+      if (mode==='sent-duplicate') imap.put('Sent',copy)
+    }
     os = await open(dir, model)
+    if (mode==='sent-revoked') os.kernel.require('settings').set('policy',{messages:'ask'})
     await os.listen()
     const [goal] = os.goals.list()
     assert.equal(goal.turns, 1)
     const interrupted = os.agent.listMessages(`goal:${goal.id}:turn:1`)
     assert.ok(interrupted.some(m => m.toolCalls.some(call => call.name === 'mail_draft')))
     assert.ok(!interrupted.some(m => m.toolName === 'mail_draft'))
+    const start = imap.commands.length
     const { outcome } = await os.goals.workOnce(goal.id)
+    assert.equal(outside,false)
+    if (isProbe(mode)) {
+      const reads = imap.commands.slice(start)
+      assert.equal(reads.some(command=>/^(APPEND|UID (STORE|MOVE)|EXPUNGE|SELECT)/.test(command)),false)
+      if (mode==='sent-restricted' || mode==='sent-revoked') assert.equal(reads.length,0)
+      else assert.ok(reads.some(command=>command.startsWith('UID SEARCH HEADER Message-ID')))
+    }
     assert.equal(smtp.mails.length, 1, 'Second DATA submission')
     const records = os.goals.events(goal.id).filter(e => e.kind === 'delivery')
     assert.equal(records.length, 1)
-    if (mode === 'lost-ack') {
+    if (mode==='sent-match') {
+      assert.equal(outcome,'done')
+      assert.match(records[0].text,/: sent-copy$/)
+      assert.ok(JSON.stringify(model.requests[0].messages).includes('matching provider-side sent copy'))
+      assert.ok(JSON.stringify(model.requests[1].messages).includes('alreadyAccepted'))
+      assert.equal(os.forge.listDrafts()[0].status,'executed')
+      const id = /Message-ID: (<[^>]+>)/i.exec(smtp.mails[0].raw)[1]
+      assert.ok(!JSON.stringify(model.requests).includes(id))
+    } else if (lost(mode)) {
       assert.equal(outcome, 'asks')
       assert.equal(os.goals.need(goal.id).question, 'delivery')
       assert.match(records[0].text, /: unknown$/)
@@ -95,14 +147,33 @@ async function trial(mode) {
     }
   } finally {
     await os?.shutdown()
+    Object.assign(imapWay,original)
     await Promise.all([model.close(), smtp.close(), imap.close()])
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
 if (process.argv[2] === '--child') {
-  await interrupt(...process.argv.slice(3))
+  const [dir, imap, smtp, mode] = process.argv.slice(3)
+  assert.equal(process.env.NYX_RECOVERY_CHILD, '1')
+  assert.equal(process.env.HOME, dir)
+  assert.equal(dirname(resolve(dir)), resolve(tmpdir()))
+  assert.match(basename(dir), /^nyx-delivery-[a-zA-Z0-9]{6}$/)
+  for (const port of [imap, smtp]) assert.ok(/^\d+$/.test(port) && Number(port) >= 1024 && Number(port) < 65536)
+  assert.match(mode, /^(before-logout|before-tool-result|lost-ack|sent-(match|missing|altered|duplicate|revoked|restricted))$/)
+  await interrupt(dir, imap, smtp, mode)
+} else if (process.argv[2]?.startsWith('--sent=')) {
+  const rounds = Number(/^--sent=(\d+)$/.exec(process.argv[2])?.[1])
+  assert.ok(Number.isSafeInteger(rounds) && rounds>0 && rounds<=1000)
+  const cases = {'sent-match':rounds,'sent-missing':1,'sent-altered':1,'sent-duplicate':1,'sent-revoked':1,'sent-restricted':1}
+  for (const [mode,count] of Object.entries(cases)) {
+    for (let i=0;i<count;i++) await trial(mode)
+    console.error(`${mode}: ${count} passed`)
+  }
+  console.log(JSON.stringify({ fixture:'Loopback Gmail-style IMAP and SMTP, no final ACK, scripted model and interrupted child process',
+    cases, confirmedSentCopies:rounds,safelyPaused:5,duplicateSubmissions:0,nonLoopbackConnections:0 }))
 } else {
+  assert.ok(!process.argv[2] || /^--rounds=\d+$/.test(process.argv[2]))
   const rounds = Number(process.argv[2]?.match(/^--rounds=(\d+)$/)?.[1] ?? 100)
   assert.ok(Number.isSafeInteger(rounds) && rounds > 0 && rounds <= 1000)
   const cases = { 'before-logout': Math.ceil(rounds / 2), 'before-tool-result': Math.floor(rounds / 2), 'lost-ack': Math.ceil(rounds / 10) }

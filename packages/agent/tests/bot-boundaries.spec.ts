@@ -2,8 +2,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NyxKernel, SystemPromptRegistry, ToolRegistry, defineTool } from '@nyx-os/kernel'
-import { NyxLlmService, type LlmStreamRequest } from '@nyx-os/llm'
+import { NyxKernel, SettingsStore, SystemPromptRegistry, ToolRegistry, defineTool } from '@nyx-os/kernel'
+import { NyxLlmService, saveInferencePolicy, type LlmStreamRequest } from '@nyx-os/llm'
 import { NyxAgentService } from '../src/service.ts'
 import { RunStore } from '../src/runs.ts'
 import { ONLY_OWN_WORK } from '../src/audience.ts'
@@ -50,6 +50,61 @@ describe('bot conversation boundaries', () => {
   afterEach(async () => {
     await kernel.shutdown()
     rmSync(folder, { recursive: true, force: true })
+  })
+
+  it('protects a description after an old image drops out of the model history without tagging other sessions', async () => {
+    const settings = new SettingsStore()
+    kernel.provide('settings', settings)
+    const chat = (message: string) => agent.chat({ sessionId: main, message, actor })
+    await chat('Unrelated first question.')
+    await agent.chat({ sessionId: main, actor, message: 'Describe the parcel.', attachments: [{ kind: 'image', mimeType: 'image/png', dataBase64: 'AAAA' }] })
+    await chat('Continue.')
+    await chat('Continue again.')
+    await chat('One more question.')
+    const latest = requests.at(-1)!
+    expect(latest.messages.some(row => row.attachments?.length)).toBe(false)
+    expect(latest.sourceKinds).toContain('image')
+    saveInferencePolicy(settings, { restricted: false, origins: [], noAttachments: true, noToolResults: false })
+    const before = requests.length
+    await expect(chat('Repeat the description.')).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+    expect(requests).toHaveLength(before)
+    await agent.chat({ sessionId: 'app-clean', message: 'A separate task.', actor })
+    expect(requests.at(-1)?.sourceKinds).toEqual([])
+    const previous = agent.listMessages(main)
+    expect(previous[1]?.sourceKinds?.length ?? 0).toBe(0)
+    expect(previous[3]?.sourceKinds).toEqual(['image'])
+    expect(previous.filter(row => row.role === 'user').some(row => row.sourceKinds?.length)).toBe(false)
+  })
+
+  it('marks assistant excerpts from a document when searching or opening a message after attachment access is disabled', async () => {
+    const settings = new SettingsStore()
+    kernel.provide('settings', settings)
+    const llm = kernel.require<NyxLlmService>('llm')
+    const fixture = 'Amberparcel'
+    llm.setDriver('deepseek', async function* (_endpoint, request) {
+      requests.push(request)
+      yield { type: 'text-delta', delta: request.sessionId === main ? fixture : 'Fine.' }
+      yield { type: 'done', stopReason: 'end_turn', routeUsed: request.route }
+    })
+    await agent.chat({ sessionId: main, actor, message: 'Read the manifest.', attachments: [{
+      kind: 'document', filename: 'manifest.txt', mimeType: 'text/plain', dataBase64: Buffer.from('Fictional shipping record').toString('base64'),
+    }] })
+    const id = agent.listMessages(main).find(row => row.role === 'assistant')!.id
+    const sessionId = 'app-second'
+    await agent.chat({ sessionId, message: 'Open another task.', actor })
+    saveInferencePolicy(settings, { restricted: false, origins: [], noAttachments: true, noToolResults: false })
+    const before = requests.length
+    for (const args of [{ query: fixture }, { number: id }, { number: id, to: id + 1 }]) {
+      const hit = await tools.invoke('session_recall', args, { sessionId, actor })
+      expect(hit.ok).toBe(true)
+      expect(hit.output).toContain(fixture)
+      await expect(llm.complete({ route: 'deepseek/deepseek-flash', messages: [{ role: 'tool', content: hit.output }] }))
+        .rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+    }
+    expect(requests).toHaveLength(before)
+    const unrelated = await tools.invoke('session_recall', { number: agent.listMessages(sessionId)[1]!.id }, { sessionId, actor })
+    expect(unrelated.output).toContain('Fine.')
+    expect(unrelated.output).not.toContain('Attached Document')
   })
 
   it('filters text search, message numbers and ranges before exposing another bot or the main transcript', async () => {

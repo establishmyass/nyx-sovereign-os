@@ -109,16 +109,19 @@ export class NyxVoiceService extends BaseNyxService {
   }
 
   async negotiate(offer: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted()
     const config = this.realtime()
     if (!config) throw new Error('Realtime voice is not configured.')
     const { address, model, voice } = config
     const maker = this.slot.makers.find(item => item.negotiate && item.takes?.(address))
     if (!maker?.negotiate) throw new Error('Missing realtime adapter.')
     const key = this.keyFor('realtime', address)
+    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(20_000)])
     // Only pass the dedicated credential. No unrelated settings, history, tools, storage or prompts.
     const answer = await maker.negotiate(audioOffer(offer), { model, voice }, {
-      address, key, setting: () => undefined, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      address, key, setting: () => undefined, signal: lifetime,
     })
+    lifetime.throwIfAborted()
     return audioAnswer(answer, address, key)
   }
 

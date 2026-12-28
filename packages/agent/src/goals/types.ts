@@ -145,7 +145,7 @@ export interface GoalTurn {
 /** Whoever does the work. The goals know nothing about models and conversations. */
 export interface GoalWorker {
   /** Inspect only an already-authorized operation. No execution and no provider-supplied text. */
-  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal): Promise<'accepted' | 'sent' | 'confirmed' | undefined>
+  reconcile?(goal: Goal, sessionId: string, step: GoalStep, signal: AbortSignal): Promise<'accepted' | 'sent' | 'sent-copy' | 'confirmed' | undefined>
   /** Check the actual file through the owner's workspace. */
   inspect?(path: string, goal: Goal): Promise<GoalFile | undefined>
   /** @returns what she said at the end. It throws when the turn broke off. */

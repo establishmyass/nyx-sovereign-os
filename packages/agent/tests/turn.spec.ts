@@ -63,6 +63,19 @@ describe('one turn', () => {
     expect(requests.length).toBeLessThan(8)
   })
 
+  it('keeps a side effect warning after an edit without copying private tool arguments into the new request', async () => {
+    const mark = 'private-freight-code'
+    const { agent, requests, tools } = await boot((_request, index) => index ? say('Done.') : call('register_parcel', { code: mark }))
+    tools.register(defineTool({ name: 'register_parcel', description: '', parameters: { code: { type: 'string' } }, execute: () => 'Registered.' }))
+    await agent.chat({ sessionId: 's', message: 'Register it.' })
+    const [question] = agent.listMessages('s')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain(mark)
+    await agent.chat({ sessionId: 's', message: 'Correction.', replaces: question!.id })
+    expect(lastWords(requests.at(-1)!)).toContain('you already used register_parcel')
+    expect(JSON.stringify(requests.at(-1)?.messages)).not.toContain(mark)
+    expect(JSON.stringify(agent.listMessages('s'))).not.toContain(mark)
+  })
+
   it('thinks equally hard at every step, and writes down what the owner thought of it', async () => {
     const { agent, requests, tools } = await boot((_request, index) => index === 0 ? call('look') : say('Done.'))
     tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => 'a tree' }))

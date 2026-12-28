@@ -536,17 +536,19 @@ export class NyxLlmService extends BaseNyxService {
   }
 
   private protectedEndpoint(resolved: ResolvedEndpoint, asked: LlmStreamRequest): ResolvedEndpoint {
+    let dispatched = false
     const check = (url: string, send: boolean): void => {
       const policy = readInferencePolicy(this.kernelRef?.get<SettingsStore>('settings'))
       const attempt = inferenceAttempt(policy, url, asked)
       if (attempt.blocked || send) this.kernelRef?.emit('llm:attempt', attempt)
-      if (attempt.blocked) throw new InferenceBlocked()
+      if (attempt.blocked) throw new InferenceBlocked(!dispatched)
       if (send && asked.sessionId && attempt.origin) this.kernelRef?.emit('llm:destination', { sessionId: asked.sessionId, origin: attempt.origin })
     }
     // Check before dispatch to a driver, then re-evaluate at the actual URL for every retry.
     check(resolved.baseUrl, false)
     return { ...resolved, fetchFn: (input, init) => {
       check(input instanceof Request ? input.url : String(input), true)
+      dispatched = true
       return (resolved.fetchFn ?? fetch)(input, init)
     } }
   }

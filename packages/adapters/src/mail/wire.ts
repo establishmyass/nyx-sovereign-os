@@ -20,32 +20,42 @@ export class Wire {
   private wake: (() => void) | undefined
   private socket: Socket
   private readonly host: string
+  private readonly signal: AbortSignal | undefined
+  private readonly abort = (): void => {
+    this.fail(new Error('Mail request cancelled.'))
+    this.socket.destroy()
+  }
   /** How long to wait for the next piece of an answer. */
   timeoutMs: number
   isSafe: boolean
 
-  private constructor(socket: Socket, address: ServerAddress, timeoutMs: number) {
+  private constructor(socket: Socket, address: ServerAddress, timeoutMs: number, signal?: AbortSignal) {
     this.socket = socket
     this.host = address.host
     this.timeoutMs = timeoutMs
     this.isSafe = address.security === 'tls' || isThisComputer(address.host)
     this.listen()
+    this.signal = signal
+    signal?.addEventListener('abort', this.abort, { once: true })
+    if (signal?.aborted) this.abort()
   }
 
-  static async open(address: ServerAddress, timeoutMs: number = 20_000): Promise<Wire> {
+  static async open(address: ServerAddress, timeoutMs: number = 20_000, signal?: AbortSignal): Promise<Wire> {
+    signal?.throwIfAborted()
     if (address.security === 'none' && !isThisComputer(address.host)) throw new Error('A connection without encryption works only on this computer.')
     const { host, port } = address
     const isTls = address.security === 'tls'
     const wayOut = isThisComputer(host) ? undefined : readWayOut()
     if (wayOut !== undefined) {
-      const line = await openLine(wayOut.owner, { host, port }, { timeoutMs })
+      const line = await openLine(wayOut.owner, { host, port }, { timeoutMs, ...(signal === undefined ? {} : { signal }) })
+      if (signal?.aborted) { line.destroy(); signal.throwIfAborted() }
       const socket = isTls ? connectTls({ socket: line, ...nameOf(host) }) : line
-      if (isTls) await ready(socket, 'secureConnect', host, timeoutMs)
-      return new Wire(socket, address, timeoutMs)
+      if (isTls) await ready(socket, 'secureConnect', host, timeoutMs, signal)
+      return new Wire(socket, address, timeoutMs, signal)
     }
     const socket = isTls ? connectTls({ host, port, ...nameOf(host) }) : connectPlain({ host, port })
-    await ready(socket, isTls ? 'secureConnect' : 'connect', host, timeoutMs)
-    return new Wire(socket, address, timeoutMs)
+    await ready(socket, isTls ? 'secureConnect' : 'connect', host, timeoutMs, signal)
+    return new Wire(socket, address, timeoutMs, signal)
   }
 
   private listen(): void {
@@ -73,7 +83,7 @@ export class Wire {
     this.chunks.length = 0
     this.size = 0
     this.socket = connectTls({ socket: this.socket, ...nameOf(this.host) })
-    await ready(this.socket, 'secureConnect', this.host, this.timeoutMs)
+    await ready(this.socket, 'secureConnect', this.host, this.timeoutMs, this.signal)
     this.isSafe = true
     this.listen()
   }
@@ -121,6 +131,7 @@ export class Wire {
   write(data: string | Buffer): void { this.socket.write(data) }
 
   close(): void {
+    this.signal?.removeEventListener('abort', this.abort)
     this.socket.removeAllListeners()
     this.socket.on('error', () => undefined)
     this.socket.end()
@@ -131,14 +142,18 @@ export class Wire {
 /** Whose certificate it has to be. On this computer, as with a mail bridge, a self-made one is fine. */
 const nameOf = (host: string): { servername?: string, rejectUnauthorized: boolean } => ({ ...(isIP(host) === 0 ? { servername: host } : {}), rejectUnauthorized: !isThisComputer(host) })
 
-async function ready(socket: Socket, event: string, host: string, timeoutMs: number): Promise<void> {
+async function ready(socket: Socket, event: string, host: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { socket.destroy(); reject(new Error(`${host} didn't answer in time.`)) }, timeoutMs)
-    socket.once(event, () => { clearTimeout(timer); socket.removeAllListeners('error'); resolve() })
+    const abort = (): void => { cleanup(); socket.destroy(); reject(new Error('Mail request cancelled.')) }
+    const timer = setTimeout(() => { cleanup(); socket.destroy(); reject(new Error(`${host} didn't answer in time.`)) }, timeoutMs)
+    const cleanup = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', abort) }
+    socket.once(event, () => { cleanup(); socket.removeAllListeners('error'); resolve() })
     socket.once('error', (error: NodeJS.ErrnoException) => {
-      clearTimeout(timer)
+      cleanup()
       reject(new Error(error.code === 'ENOTFOUND' ? `Nobody knows the server ${host}.` : `${host} can't be reached: ${error.message}`))
     })
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
   })
 }
 

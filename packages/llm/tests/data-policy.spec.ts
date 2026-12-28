@@ -43,7 +43,7 @@ describe('model inference controls', () => {
       await expect(llm.complete({
         route: 'xai/grok-4.7', fallbackRoute: 'deepseek/deepseek-flash', maxRetries: path === 'retry' ? 1 : 0,
         messages: [{ role: 'user', content: 'inline text' }], sourceKinds: ['tool'], purpose: 'auxiliary',
-      })).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED' })
+      })).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED', beforeTransport: path === 'fallback' })
       expect(sent).toEqual([primary])
     } finally { await kernel.shutdown() }
   })

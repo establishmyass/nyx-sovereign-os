@@ -66,5 +66,5 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
 function keepWhatWasRead(ctx: TurnContext, turn: Turn, text: string, thinking: string): void {
   if (text.trim() === '' || (ctx.parts.isStopping && turn.run.durable)) return
   ctx.parts.sentinel?.noteHerWords(turn.session.id, text)
-  ctx.keep(turn.run, { role: 'assistant', content: text, contextRefs: turn.reading.sent, ...(thinking === '' ? {} : { thinking }), routeUsed: turn.routeUsed })
+  ctx.keep(turn.run, { role: 'assistant', content: text, contextRefs: turn.reading.sent, sourceKinds: turn.reading.sentKinds, ...(thinking === '' ? {} : { thinking }), routeUsed: turn.routeUsed })
 }

@@ -4,7 +4,7 @@
  */
 
 import { defineTool, type NyxTool } from '@nyx-os/kernel'
-import { choosePart, endsOf, showPart } from '../context.ts'
+import { choosePart, endsOf, showPart, sourceKindsOf } from '../context.ts'
 import type { AgentParts } from '../parts.ts'
 import { sourcesOf } from '../turn/remembered.ts'
 import { readStanding } from '../turn/conversation.ts'
@@ -34,7 +34,7 @@ export function createContextTool(parts: AgentParts): NyxTool {
       const rows = readStanding(parts, sessionId, undefined, undefined, helperId)
       const { part, freed } = choosePart(rows.slice(0, rows.findLastIndex(({ role }) => role === 'assistant')), [range[0], range[1]], text, llm.profile(parts.routeFor(session.role, session.routeOverride).route))
       const ends = endsOf(part)
-      store.notes.put(sessionId, { from: ends[0], upTo: ends[1], parts: [ends], text, contextRefs: sourcesOf(rows) })
+      store.notes.put(sessionId, { from: ends[0], upTo: ends[1], parts: [ends], text, contextRefs: sourcesOf(rows), sourceKinds: sourceKindsOf(rows) })
       return { folded: showPart(ends), freed: `about ${freed} tokens`, note: 'From your next step on, your note stands there.' }
     },
   })

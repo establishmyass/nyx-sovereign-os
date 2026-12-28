@@ -94,6 +94,8 @@ export interface MailWay extends SlotMaker {
    * provider said no. After any other error the owner hears that it may be out, and it isn't sent again by itself.
    */
   send(place: MailPlace, who: MailSignIn, mail: OutgoingMail): Promise<void>
+  /** Only the provider's own uniquely identified Sent copy, for local byte comparison after a lost SMTP reply. */
+  sentOriginal?(place: MailPlace, who: MailSignIn, messageId: string, signal: AbortSignal, mayLook: () => boolean): Promise<Buffer | undefined>
 }
 
 /** The mail surely didn't go out, so it can be tried again. */

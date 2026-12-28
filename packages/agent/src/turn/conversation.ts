@@ -33,6 +33,7 @@ export class Reading {
   /** The sources in the system prompt and in the last request, respectively. */
   fixed: MemoryReference[] = []
   sent: MemoryReference[] = []
+  sentKinds: NonNullable<LlmStreamRequest['sourceKinds']> = []
   /** Notes that were made without the model, because it couldn't be reached. The next message tries again. */
   readonly rough: ContextNote[] = []
   /** Messages that are too long even alone, with how many characters of them she reads. */
@@ -109,21 +110,26 @@ async function takeNotes(reader: Reader, rows: readonly ContextRow[], part: read
   const { parts: { store }, turn: { session, reading, timeZone, opener } } = reader
   const [from, upTo] = endsOf(part)
   const before = rows.findLast(({ id, note }) => note !== undefined && id < from)?.note
+  const sourceKinds = sourceKindsOf(part, before ? [before] : [])
   const about = { from, upTo, parts: [[from, upTo] as const], contextRefs: sourcesOf(before === undefined ? part : [...part, before]) }
-  const text = await ask(reader, notesPrompt(wordsFor(reader), { canOpen: opener !== undefined }), renderForNotes(part, before, at => ownerTime(at, timeZone ?? 'UTC')), sourceKindsOf(part))
-  if (text !== undefined) store.notes.put(session.id, { ...about, text })
-  // Better rough notes than none. They aren't kept.
-  else reading.rough.push({ ...about, text: roughNotes(part) })
+  const text = await ask(reader, notesPrompt(wordsFor(reader), { canOpen: opener !== undefined }), renderForNotes(part, before, at => ownerTime(at, timeZone ?? 'UTC')), sourceKinds)
+  if (text !== undefined) store.notes.put(session.id, { ...about, text, sourceKinds })
+  else {
+    // A blocked request must not fall back to a transcript containing the assistant's copy of the source.
+    const safe = sourceKinds.length ? part.filter(row => row.role === 'user' && !row.note) : part
+    reading.rough.push({ ...about, text: roughNotes(safe), sourceKinds: [] })
+  }
 }
 
 /** One note in the place of several. When that fails, they stay as they are. */
 async function foldNotes(reader: Reader, old: readonly ContextNote[]): Promise<void> {
   const { parts: { store }, turn: { session, reading, opener } } = reader
-  const text = await ask(reader, notesPrompt(wordsFor(reader), { isFromNotes: true, canOpen: opener !== undefined }), renderOldNotes(old))
+  const sourceKinds = sourceKindsOf([], old)
+  const text = await ask(reader, notesPrompt(wordsFor(reader), { isFromNotes: true, canOpen: opener !== undefined }), renderOldNotes(old), sourceKinds)
   const [first] = old
   const last = old.at(-1)
   if (text === undefined || first === undefined || last === undefined) return
-  store.notes.put(session.id, { from: first.from, upTo: last.upTo, contextRefs: sourcesOf(old), parts: old.flatMap(({ parts }) => parts), text })
+  store.notes.put(session.id, { from: first.from, upTo: last.upTo, contextRefs: sourcesOf(old), sourceKinds, parts: old.flatMap(({ parts }) => parts), text })
   for (const note of old) if (reading.rough.includes(note)) reading.rough.splice(reading.rough.indexOf(note), 1)
 }
 

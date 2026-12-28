@@ -56,7 +56,7 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   const saved = ctx.keep(run, {
     role: 'assistant',
     content: shown,
-    contextRefs: turn.reading.sent,
+    contextRefs: turn.reading.sent, sourceKinds: turn.reading.sentKinds,
     ...(thinking === '' ? {} : { thinking }),
     ...(calls.length > 0 ? { toolCalls: calls } : {}),
     ...(answer.providerParts === undefined ? {} : { providerParts: answer.providerParts }),
@@ -88,7 +88,7 @@ function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuc
     // The call itself says to her why it was stopped, so the step counts and is written down.
     if (turn.lostAnswers < RUNAWAYS_MAX) return false
     // The owner has read these words, so they stay.
-    if (text.trim() !== '') ctx.keep(turn.run, { role: 'assistant', content: text, contextRefs: turn.reading.sent, routeUsed: turn.routeUsed })
+    if (text.trim() !== '') ctx.keep(turn.run, { role: 'assistant', content: text, contextRefs: turn.reading.sent, sourceKinds: turn.reading.sentKinds, routeUsed: turn.routeUsed })
     throw new LlmAnswerError('stuck', `The AI model repeated the same piece of text without end, ${RUNAWAYS_MAX} times in a row, so I stopped. Try again, or choose another model in Settings, under AI model.`)
   }
   if (turn.lostAnswers >= LOST_ANSWERS_MAX) {

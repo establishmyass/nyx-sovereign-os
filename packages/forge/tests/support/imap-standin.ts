@@ -11,7 +11,11 @@ export interface ImapStandin {
   close(): Promise<void>
 }
 
-export async function startImapStandin(): Promise<ImapStandin> {
+export async function startImapStandin(options: {
+  readonly gmail?: boolean
+  readonly hang?: string
+  readonly change?: (line: string) => string
+} = {}): Promise<ImapStandin> {
   const folders: ImapStandin['folders'] = new Map([['INBOX', []], ['Sent', []], ['Trash', []]])
   const commands: string[] = []
   const sockets = new Set<Socket>()
@@ -26,14 +30,15 @@ export async function startImapStandin(): Promise<ImapStandin> {
     let command = ''
     let folder = 'INBOX'
     const literals: Buffer[] = []
-    const say = (line: string): void => { socket.write(`${line}\r\n`) }
+    const say = (line: string): void => { socket.write(`${options.change?.(line) ?? line}\r\n`) }
     const run = (line: string): void => {
       const [, tag = '', name = '', about = ''] = /^(\S+) (UID \w+|\w+)\s?(.*)$/s.exec(line) ?? []
       const box = folders.get(folder) ?? []
       const uids = (/^([\d,]+)/.exec(about)?.[1] ?? '').split(',').map(Number)
       const chosen = box.filter(mail => uids.includes(mail.uid))
       commands.push(`${name} ${about}`.replace(/LOGIN.*/, 'LOGIN'))
-      if (name === 'CAPABILITY') say('* CAPABILITY IMAP4rev1 MOVE UIDPLUS')
+      if (name === options.hang) return
+      if (name === 'CAPABILITY') say(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS${options.gmail ? ' X-GM-EXT-1' : ''}`)
       if (name === 'LOGIN' && literals[1]?.toString() !== 'app-pass') { say(`${tag} NO [AUTHENTICATIONFAILED] Wrong user or password`); return }
       if (name === 'LIST') for (const item of folders.keys()) say(`* LIST (\\HasNoChildren${item === 'INBOX' ? '' : ` \\${item}`}) "/" "${item}"`)
       if (name === 'SELECT' || name === 'EXAMINE') { folder = literals[0]?.toString() ?? ''; say(`* OK [UIDVALIDITY 7] OK`); say(`* OK [UIDNEXT ${lastUid + 1}] Next`) }
@@ -46,7 +51,8 @@ export async function startImapStandin(): Promise<ImapStandin> {
         const limit = Number(/<0\.(\d+)>/.exec(about)?.[1] ?? 1e9)
         for (const mail of chosen) {
           const part = mail.raw.subarray(0, limit)
-          socket.write(`* 1 FETCH (UID ${mail.uid} FLAGS (${[...mail.flags].join(' ')}) INTERNALDATE "${mail.receivedAt}" RFC822.SIZE ${mail.raw.length} BODY[] {${part.length}}\r\n`)
+          const extra = options.gmail && about.includes('X-GM-MSGID') ? ` X-GM-MSGID 1784829130478156201 X-GM-LABELS (\\${folder})` : ''
+          say(`* 1 FETCH (UID ${mail.uid} FLAGS (${[...mail.flags].join(' ')})${extra} INTERNALDATE "${mail.receivedAt}" RFC822.SIZE ${mail.raw.length} BODY[]${about.includes('<0.') ? '<0>' : ''} {${part.length}}`)
           socket.write(part)
           say(')')
         }
@@ -57,7 +63,7 @@ export async function startImapStandin(): Promise<ImapStandin> {
         for (const mail of chosen) put(literals[0]?.toString() ?? '', mail.raw)
       }
       if (name === 'APPEND') put(literals[0]?.toString() ?? '', literals[1] ?? '')
-      say(`${tag} OK Done`)
+      say(`${tag} OK ${name === 'EXAMINE' ? '[READ-ONLY] ' : ''}Done`)
       if (name === 'LOGOUT') socket.end()
     }
     socket.on('error', () => undefined)

@@ -21,6 +21,12 @@ describe('what the model reads of a conversation', () => {
     expect(clipped.content).not.toContain('Attached Document')
     expect(clipped.content).toContain('private-tail')
     expect(sourceKindsOf([clipped])).toEqual(['document'])
+    const prior = row(2, 'user', 'Continue', { context: 'x'.repeat(2000) + file })
+    for (const cut of [cap(prior, 200), shorten([prior, row(3, 'user', 'More')], 2)[0]!]) {
+      expect(cut.context).not.toContain('Attached Document')
+      expect(cut.context).toContain('private-tail')
+      expect(sourceKindsOf([cut])).toEqual(['document'])
+    }
     const tool = row(3, 'tool', 'z'.repeat(5000) + file, { attachments: [picture] })
     expect(sourceKindsOf([tool])).toEqual(['tool', 'document', 'image'])
     const old = trimOldTurns([tool, row(4, 'user', 'Continue')])
