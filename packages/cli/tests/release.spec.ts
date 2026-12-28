@@ -24,9 +24,12 @@ while [ $# -gt 0 ]; do [ "$1" != --notes-file ] || cp "$2" '${at('notes')}'; shi
 })
 afterEach(() => { rmSync(folder, { recursive: true, force: true }) })
 
-const release = (): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
+const release = (pqc = 'c'.repeat(64)): { status: number | null, stdout: string } => spawnSync('bash', [SCRIPT, at('files')], {
   encoding: 'utf8',
-  env: { ...process.env, PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.1.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx' },
+  env: {
+    ...process.env, NYX_ANDROID_CERT_SHA256: 'a'.repeat(64), NYX_ANDROID_CLASSICAL_CERT_SHA256: 'b'.repeat(64), NYX_ANDROID_PQC_CERT_SHA256: pqc,
+    PATH: `${at('bin')}:${process.env.PATH}`, TMPDIR: folder, GITHUB_REF_NAME: 'v4.1.0', GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'someone/nyx',
+  },
 })
 
 describe('a release', () => {
@@ -41,6 +44,9 @@ describe('a release', () => {
     expect(readFileSync(at('files/SHA256SUMS.txt'), 'utf8').trimEnd().split('\n')).toHaveLength(DESKTOP.length + 1)
     const notes = readFileSync(at('notes'), 'utf8')
     expect(notes).toContain('`.AppImage`')
+    expect(notes).toContain(`NYX_ANDROID_CERT_SHA256=${'a'.repeat(64)}`)
+    expect(notes).toContain(`NYX_ANDROID_CLASSICAL_CERT_SHA256=${'b'.repeat(64)}`)
+    expect(notes).toContain(`NYX_ANDROID_PQC_CERT_SHA256=${'c'.repeat(64)}`)
     expect(notes).toContain('https://github.com/someone/nyx/blob/v4.1.0/apps/desktop/README.md')
   })
 
@@ -55,6 +61,12 @@ describe('a release', () => {
     expect(readFileSync(at('asked'), 'utf8')).not.toMatch(/notes\.txt|1\.0\.0/)
     rmSync(at('files/nyx-desktop-4.1.0-mac-intel.dmg'))
     expect(release().status).toBe(1)
+  })
+
+  it('stops before publication if a certificate fingerprint is missing', () => {
+    writeFileSync(at('files/nyx-android.apk'), 'apk')
+    expect(release('').status).toBe(1)
+    expect(existsSync(at('asked'))).toBe(false)
   })
 
   it('stops before publication if the signed APK is absent', () => {

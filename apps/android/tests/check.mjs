@@ -21,8 +21,8 @@ import { makeOwner } from '../../../scripts/make-owner.mjs'
 
 const [appFile = '', testFile = '', pictures = mkdtempSync(join(tmpdir(), 'nyx-android-pictures-'))] = process.argv.slice(2)
 const PORT = 3080
-/** The virtual phone finds this computer under the number, and gets the name for it. A web view wants a real name. */
-const NUMBER = '10.0.2.2'
+/** The test server lives on loopback at both ends of adb. A web view wants a real name. */
+const NUMBER = '127.0.0.1'
 const HOST = 'nyx.example.com'
 const PASSWORD = 'quiet moon over water'
 const APP = 'os.nyx.android'
@@ -163,6 +163,8 @@ const front = createServer(keysOf('trusted'), (req, res) => {
 })
 const page = (req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<!doctype html><title>Another site</title><h1>Another site</h1>') }
 const others = [createServer(keysOf('stranger'), page), createServer(keysOf('trusted'), page)]
+const sites = [[front, 8443], [others[0], 8444], [others[1], 8446]]
+const forwarded = []
 
 const TEST = `${APP}.test/androidx.test.runner.AndroidJUnitRunner`
 /** Run a part of the test on the phone, and pass on what it says. @returns {Promise<boolean>} false when it has to begin again */
@@ -219,9 +221,13 @@ try {
   await until('The start of the server', async () => (await api('/api/health')).ok)
   // This check needs a device of its own, to ask her things from elsewhere.
   await api('/api/auth/sign-in', { password: PASSWORD, code: await nextCode(), deviceName: 'The check' })
-  for (const [each, port] of [[front, 8443], [others[0], 8444], [others[1], 8446]]) await new Promise(done => each.listen(port, '0.0.0.0', done))
-
   await trustOnPhone()
+  // adb root restarts the daemon, so set up the forwards afterwards. No LAN permission is needed on Android 17.
+  for (const [each, port] of sites) {
+    await new Promise(done => each.listen(port, NUMBER, done))
+    adb('reverse', '--no-rebind', `tcp:${port}`, `tcp:${port}`)
+    forwarded.push(`tcp:${port}`)
+  }
   shell('settings put secure show_ime_with_hard_keyboard 1; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put system notification_cooldown_enabled 0; settings put global hide_error_dialogs 1')
   // A slow start makes Android say that its own start screen doesn't answer. That message would cover the app.
   await until('A free screen', () => {
@@ -278,6 +284,9 @@ try {
   // Without a folder for it, there is no picture. What went wrong stands above.
   try { shell('screencap -p /data/local/tmp/pictures/99-at-the-end.png') } catch { /* It failed before the first one. */ }
 } finally {
+  for (const port of forwarded) {
+    try { adb('reverse', '--remove', port) } catch { /* The emulator may have exited. */ }
+  }
   try { adb('pull', '/data/local/tmp/pictures/.', pictures) } catch { /* There are none. */ }
   server.kill()
   await model.close()

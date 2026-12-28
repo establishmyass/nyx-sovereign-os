@@ -34,11 +34,21 @@ jobs:
           [ "$(git rev-parse origin/main)" = "$GITHUB_SHA" ] || { echo '::error::Use the current commit on main.'; exit 1; }
           for workflow in ci.yml screens.yml android.yml; do
             state="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | if . then (.conclusion // .status) else "absent" end')"
-            # Android push checks have path filters. Both device jobs always run again below.
+            # Android push checks have path filters. All device jobs always run again below.
             if [ "$workflow" = android.yml ] && [ "$state" = absent ]; then continue; fi
             [ "$state" = success ] || { echo "::error::$workflow on this commit is $state."; exit 1; }
           done
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-signing-tools
+          path: |
+            scripts/AndroidSigningKeys.java
+            scripts/VerifyAndroidSignature.java
+            scripts/sign-android.sh
+          if-no-files-found: error
+          retention-days: 1
 
   desktop:
     needs: check
@@ -52,7 +62,7 @@ jobs:
     needs: check
     uses: ./.github/workflows/android.yml
 
-  # A fresh runner gets only the already tested APK. Never check out or run project code here.
+  # No checkout, Gradle, emulator or write token. Pin the only three files allowed to run.
   sign:
     needs: [check, desktop, mac, android]
     runs-on: ubuntu-24.04
@@ -60,34 +70,55 @@ jobs:
     environment: android-release
     outputs:
       apk_digest: ${{ steps.signing.outputs.apk_digest }}
+      legacy: ${{ steps.signing.outputs.legacy }}
+      classical: ${{ steps.signing.outputs.classical }}
+      pqc: ${{ steps.signing.outputs.pqc }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nyx-android-test
           path: tested
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-signing-tools
+          path: scripts
+      - name: Check the isolated signing tools before loading credentials
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_25_X64/bin/java"
+          test -f "$ANDROID_HOME/build-tools/37.0.0/lib/apksigner.jar"
+          sha256sum --check --strict - <<'CHECKSUMS'
+          61e635759c78910c92605cf33374b0ddb6e3012802cce677f0597053b36b4a17  scripts/AndroidSigningKeys.java
+          3c6861689c377bf7fc8e2b7c54e745aebfe513dc6ad0316bf3ef53781466724e  scripts/VerifyAndroidSignature.java
+          efabb62ad17e48dce28b88d257c6bb420d29c21bdb4c0d9e30984573dec49f67  scripts/sign-android.sh
+          CHECKSUMS
       - name: Sign the tested app
         id: signing
         env:
-          CERT: ${{ vars.NYX_ANDROID_CERT_SHA256 }}
-          KEY: ${{ secrets.NYX_ANDROID_KEY }}
-          PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
+          NYX_ANDROID_CERT_SHA256: ${{ vars.NYX_ANDROID_CERT_SHA256 }}
+          NYX_ANDROID_CLASSICAL_CERT_SHA256: ${{ vars.NYX_ANDROID_CLASSICAL_CERT_SHA256 }}
+          NYX_ANDROID_PQC_CERT_SHA256: ${{ vars.NYX_ANDROID_PQC_CERT_SHA256 }}
+          NYX_ANDROID_KEY: ${{ secrets.NYX_ANDROID_KEY }}
+          NYX_ANDROID_KEY_PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD }}
         run: |
+          set +x
           set -euo pipefail
           umask 077
-          : "${KEY:?Missing NYX_ANDROID_KEY}" "${PASSWORD:?Missing NYX_ANDROID_KEY_PASSWORD}"
-          [[ "$CERT" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Missing publisher certificate fingerprint"; exit 1; }
+          export -n NYX_ANDROID_KEY NYX_ANDROID_KEY_PASSWORD
+          : "${NYX_ANDROID_KEY:?Missing key}" "${NYX_ANDROID_KEY_PASSWORD:?Missing password}"
           store="$(mktemp "$RUNNER_TEMP/nyx-sign.XXXXXXXX")"
           trap 'rm -f -- "$store"' EXIT
-          printf '%s' "$KEY" | base64 --decode > "$store"
-          unset KEY
-          tools="$ANDROID_HOME/build-tools/36.0.0"
-          "$tools/apksigner" sign --ks "$store" --ks-type PKCS12 --ks-key-alias nyx \
-            --ks-pass env:PASSWORD --key-pass env:PASSWORD --v4-signing-enabled false \
-            --out nyx-android.apk tested/nyx-android.apk
-          unset PASSWORD
-          actual="$("$tools/apksigner" verify --print-certs nyx-android.apk | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }')"
-          [ "$actual" = "$CERT" ] || { echo '::error::Publisher certificate mismatch'; exit 1; }
-          echo "apk_digest=$(sha256sum nyx-android.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          printf '%s' "$NYX_ANDROID_KEY" | base64 --decode > "$store"
+          unset NYX_ANDROID_KEY
+          JAVA_HOME=$JAVA_HOME_25_X64 NYX_ANDROID_KEY_PASSWORD="$NYX_ANDROID_KEY_PASSWORD" \
+            bash scripts/sign-android.sh sign "$store" tested/nyx-android.apk nyx-android.apk
+          unset NYX_ANDROID_KEY_PASSWORD
+          {
+            echo "apk_digest=$(sha256sum nyx-android.apk | cut -d' ' -f1)"
+            echo "legacy=$NYX_ANDROID_CERT_SHA256"
+            echo "classical=$NYX_ANDROID_CLASSICAL_CERT_SHA256"
+            echo "pqc=$NYX_ANDROID_PQC_CERT_SHA256"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nyx-android-release
@@ -117,12 +148,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
           APK_DIGEST: ${{ needs.sign.outputs.apk_digest }}
+          NYX_ANDROID_CERT_SHA256: ${{ needs.sign.outputs.legacy }}
+          NYX_ANDROID_CLASSICAL_CERT_SHA256: ${{ needs.sign.outputs.classical }}
+          NYX_ANDROID_PQC_CERT_SHA256: ${{ needs.sign.outputs.pqc }}
         run: |
           set -euo pipefail
           [[ "$APK_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  files/nyx-android.apk\n' "$APK_DIGEST" | sha256sum --check -
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs files/nyx-android.apk | tee "$RUNNER_TEMP/nyx-cert.txt"
-          if grep -Fiq 'CN=Android Debug' "$RUNNER_TEMP/nyx-cert.txt"; then echo '::error::Test certificate refused'; exit 1; fi
+          JAVA_HOME=$JAVA_HOME_25_X64 scripts/sign-android.sh verify files/nyx-android.apk
           [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" ] || { echo '::error::Main changed during the build.'; exit 1; }
           existing="$(git ls-remote origin "refs/tags/$TAG" | cut -f1)"
           if [ -z "$existing" ]; then git push origin "$GITHUB_SHA:refs/tags/$TAG"; else [ "$existing" = "$GITHUB_SHA" ]; fi

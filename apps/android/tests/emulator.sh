@@ -24,4 +24,6 @@ for _ in $(seq 180); do
   sleep 1
 done
 [ "${ready:-}" = 1 ] || { echo 'The virtual phone did not start.'; tail -n 30 /tmp/emulator.log; exit 1; }
+api=$("$ANDROID_HOME/platform-tools/adb" shell getprop ro.build.version.sdk | tr -d '\r')
+[[ "$api" == "${1%%.*}" ]] || { echo "Expected Android SDK $1 but booted SDK $api"; exit 1; }
 "$ANDROID_HOME/platform-tools/adb" shell 'settings put global hide_error_dialogs 1; input keyevent 82; svc power stayon true'
