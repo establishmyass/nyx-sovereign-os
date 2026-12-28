@@ -5,8 +5,13 @@ const PAGES = ['/', '/helpers', '/memory', '/connections', '/settings', '/settin
 export default async function ({ page, until }) {
   const key = async (name, code) => { for (const type of ['rawKeyDown', ...(name === 'Enter' ? ['char'] : []), 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code, ...(name === 'Enter' ? { text: '\r' } : {}) }) }
   await page.size('desktop')
-  for (const path of PAGES) {
+  // The skip link can be focused before the next document has mounted its main content.
+  const openPage = async path => {
     await page.open(path)
+    await until(`The main screen at ${path}`, () => page.run(`location.pathname + location.search === ${JSON.stringify(path)} && !!document.querySelector('main#screen > *')`))
+  }
+  for (const path of PAGES) {
+    await openPage(path)
     await page.run('document.activeElement?.blur()')
     const seen = new Set()
     for (let i = 0; i < 60; i += 1) {
@@ -25,7 +30,7 @@ export default async function ({ page, until }) {
     }
     if (seen.size === 0) throw new Error(`${path}: the keyboard reaches nothing on the page.`)
   }
-  await page.open('/')
+  await openPage('/')
   await page.run('[...document.querySelectorAll(".place")].find(link => link.pathname === "/memory").focus()')
   await key('Enter', 13)
   await until('The Memory page', () => page.run('location.pathname === "/memory"'))
