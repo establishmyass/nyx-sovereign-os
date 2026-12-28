@@ -23,6 +23,15 @@ android {
             signingConfig = signingConfigs.debug
         }
     }
+    // This source set only exists for the isolated UI test runner. The release
+    // build never depends on the temporary CA or the test site's trust settings.
+    if (project.hasProperty('nyxTestSiteResources')) {
+        buildTypes.create('localUi') {
+            initWith buildTypes.release
+            matchingFallbacks = ['release']
+        }
+        sourceSets.localUi.res.srcDir(project.property('nyxTestSiteResources'))
+    }
     // Test the release build. CI replaces only its signing certificate after the phone tests.
     testBuildType = 'release'
 

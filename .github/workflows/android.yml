@@ -24,19 +24,11 @@ jobs:
           persist-credentials: false
       # Build and test without production credentials. Only Release re-signs the tested APK.
       - name: Install the pinned Gradle distribution
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP"
-          curl --fail --location --proto '=https' --proto-redir '=https' --retry 3 --output gradle.zip https://services.gradle.org/distributions/gradle-9.9.4-bin.zip
-          echo 'b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b  gradle.zip' | sha256sum --check -
-          unzip -q gradle.zip
-          echo "$RUNNER_TEMP/gradle-9.9.4/bin" >> "$GITHUB_PATH"
+        run: apps/android/tests/prepare-gradle.sh
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/modules-2
           key: android-${{ hashFiles('apps/android/build.gradle', 'apps/android/gradle/verification-metadata.xml') }}
-      - name: Install Android 17 SDK
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0"'
       - name: Build it
         working-directory: apps/android
         run: |
@@ -120,6 +112,17 @@ jobs:
         with:
           name: nyx-android-upgrade
           path: fixtures
+      - name: Install the UI fixture build tools
+        if: matrix.android == 17
+        run: apps/android/tests/prepare-gradle.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.android == 17
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: android-${{ hashFiles('apps/android/build.gradle', 'apps/android/gradle/verification-metadata.xml') }}
+      - name: Build a separate Android 17 UI fixture with its own local CA
+        if: matrix.android == 17
+        run: apps/android/tests/test-site.sh "$RUNNER_TEMP/test-site"
       - run: apps/android/tests/emulator.sh ${{ matrix.tools }}
       - name: Clean install, update from RSA and update again without losing private data
         run: |
@@ -130,7 +133,12 @@ jobs:
         if: matrix.android >= 13
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
-          node apps/android/tests/check.mjs fixtures/nyx-android.apk fixtures/test.apk pictures
+          if [[ ${{ matrix.android }} == 17 ]]; then
+            export NYX_ANDROID_TEST_SITE="$RUNNER_TEMP/test-site"
+            node apps/android/tests/check.mjs "$NYX_ANDROID_TEST_SITE/app.apk" "$NYX_ANDROID_TEST_SITE/test.apk" pictures
+          else
+            node apps/android/tests/check.mjs fixtures/nyx-android.apk fixtures/test.apk pictures
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

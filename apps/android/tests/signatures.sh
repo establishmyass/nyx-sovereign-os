@@ -6,6 +6,14 @@ if [[ $# != 5 ]]; then
   echo 'Usage: signatures.sh previous.apk candidate.apk next.apk instrumentation.apk OUTPUT_DIR' >&2
   exit 2
 fi
+# The release candidate must have the original HTTPS policy and no UI test trust anchor.
+aapt="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+resources=$("$aapt" dump resources "$2")
+[[ "$resources" != *raw/nyx_test_ca* ]] || { echo 'UI test CA in release candidate'; exit 1; }
+config=$(awk '$1 == "resource" && $3 == "xml/only_https" { getline; print $3 }' <<<"$resources")
+policy=$("$aapt" dump xmltree "$2" --file "$config")
+[[ "$policy" == *'cleartextTrafficPermitted=false'* && "$policy" != *'domain-config'* ]]
+[[ $(awk '/A: src=/ { print $2 }' <<<"$policy") == 'src="system"' ]]
 unset NYX_ANDROID_KEY NYX_ANDROID_OLD_KEY_PASSWORD
 out=$5
 mkdir "$out"
