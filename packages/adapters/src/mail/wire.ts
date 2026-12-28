@@ -10,6 +10,7 @@ import { isThisComputer, type MailSignIn, type ServerAddress } from '@nyx-os/slo
 
 const MAX_BYTES = 40_000_000
 const MAX_LINE = 4_000_000
+class SocketReset extends Error {}
 /** How long a server may take to accept a whole mail (RFC 5321, 4.5.3.2.6). */
 export const FOR_A_WHOLE_MAIL = 600_000
 
@@ -68,13 +69,21 @@ export class Wire {
       if (this.size > MAX_BYTES) this.fail(new Error('The mail server sent too much at once.'))
       this.wake?.()
     })
-    socket.on('error', (error) => { this.fail(new Error(`The connection to ${this.host} broke: ${error.message}`)) })
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      const message = `The connection to ${this.host} broke: ${error.message}`
+      this.fail(error.code === 'ECONNRESET' ? new SocketReset(message) : new Error(message))
+    })
     socket.on('close', () => { this.fail(new Error(`${this.host} closed the connection.`)) })
   }
 
   private fail(error: Error): void {
     this.problem ??= error
     this.wake?.()
+  }
+
+  /** Only the socket can attest a TCP reset. A partial line or literal is already a reply. */
+  resetWithoutData(error: unknown): boolean {
+    return this.problem === error && error instanceof SocketReset && this.size === 0
   }
 
   /** Go on encrypted. Whatever came before that doesn't count any more. */

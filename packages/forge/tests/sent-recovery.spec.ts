@@ -24,12 +24,14 @@ describe('a lost SMTP reply and the provider’s Sent copy', () => {
   let book: AccountBook
   let reopen: () => AccountBook
   let change: (line: string) => string
+  let fault: (command: string) => 'reset' | 'reject' | 'close' | undefined
   let id: string
 
   beforeEach(async () => {
     folder = mkdtempSync(join(tmpdir(), 'nyx-sent-'))
     change = line => line
-    imap = await startImapStandin({ gmail: true, change: line => change(line) })
+    fault = () => undefined
+    imap = await startImapStandin({ gmail: true, change: line => change(line), fault: name => fault(name) })
     smtp = await startSmtpStandin({ acceptance: null })
     // Keep the production address and account checks. Only dial local test listeners.
     const local = (place: MailPlace): MailPlace => ({
@@ -197,6 +199,50 @@ describe('a lost SMTP reply and the provider’s Sent copy', () => {
       expect(imap.commands.some(cmd => cmd.startsWith(last))).toBe(true)
       expect(imap.commands.some(cmd => cmd.startsWith(forbidden))).toBe(false)
     }
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it.each(['UID SEARCH', 'UID FETCH'])('defers a silent TCP reset on %s only until a fresh authorized probe', async command => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    let pending = 0
+    fault = name => name === command ? 'reset' : undefined
+    expect(await book.confirmSent(proof, signal, () => true, () => pending++)).toBe(false)
+    expect(pending).toBe(1)
+    expect(imap.commands.filter(cmd => cmd.startsWith(command))).toHaveLength(1)
+    expect(imap.commands).toContain('EXAMINE ')
+    const before = imap.commands.length
+    fault = () => undefined
+    expect(await reopen().confirmSent(proof, signal, () => false, () => pending++)).toBe(false)
+    expect(imap.commands).toHaveLength(before)
+    expect(await reopen().confirmSent(proof, signal, () => true, () => pending++)).toBe(true)
+    expect(imap.commands.filter(cmd => cmd.startsWith('UID SEARCH'))).toHaveLength(2)
+    expect(pending).toBe(1)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('does not defer an early reset, a protocol refusal posing as a reset, orderly close, revocation or ambiguous evidence', async () => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    let pending = 0
+    const probe = (allowed: () => boolean = () => true) => book.confirmSent(proof, signal, allowed, () => pending++)
+    for (const [command, action] of [['LOGIN', 'reset'], ['EXAMINE', 'reset'], ['UID SEARCH', 'reject'], ['UID FETCH', 'close']] as const) {
+      imap.commands.length = 0
+      fault = name => name === command ? action : undefined
+      expect(await probe()).toBe(false)
+      expect(imap.commands.some(cmd => cmd.startsWith(command))).toBe(true)
+    }
+    let allowed = true
+    fault = name => {
+      if (name === 'UID SEARCH') { allowed = false; return 'reset' }
+      return undefined
+    }
+    expect(await probe(() => allowed)).toBe(false)
+    expect(allowed).toBe(false)
+    fault = () => undefined
+    imap.put('Sent', raw)
+    expect(await probe()).toBe(false)
+    expect(pending).toBe(0)
     expect(smtp.mails).toHaveLength(1)
   })
 

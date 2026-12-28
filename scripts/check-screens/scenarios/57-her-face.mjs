@@ -4,29 +4,32 @@ export default async function ({ page, until, wait }) {
   await page.clearTestMain()
   const read = expression => page.run(`(() => { const face = document.querySelector('.hero .face'); return ${expression} })()`)
   const felt = what => until(`She feels: ${what}`, async () => await read('face.dataset.felt') === what, 3)
-  const mouse = (type, x, y, buttons = 0) => page.send('Input.dispatchMouseEvent', { type, x, y, buttons, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 })
-  const touch = (type, x, y) => page.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
+  const mouse = (type, x, y, buttons = 0, timestamp) => page.send('Input.dispatchMouseEvent', { type, x, y, buttons, timestamp, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 })
+  const touch = (type, x, y, timestamp) => page.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] })
   for (const size of ['phone', 'desktop']) {
     const isPhone = size === 'phone'
     await page.size(size)
     await page.open('/')
     await until('Her face', () => read('face !== null'))
     const { x, y } = await read('(({ left, top, width, height }) => ({ x: left + width / 2, y: top + height / 2 }))(face.getBoundingClientRect())')
-    const down = () => isPhone ? touch('touchStart', x, y) : mouse('mousePressed', x, y, 1)
-    const up = () => isPhone ? touch('touchEnd', x, y) : mouse('mouseReleased', x, y)
-    const poke = async () => { await down(); await up() }
+    const down = at => isPhone ? touch('touchStart', x, y, at) : mouse('mousePressed', x, y, 1, at)
+    const up = at => isPhone ? touch('touchEnd', x, y, at) : mouse('mouseReleased', x, y, 0, at)
+    const poke = async at => { await down(at); await up(at === undefined ? undefined : at + 0.05) }
 
     await poke()
     await felt('poke')
     await wait(1400)
-    await poke()
-    await poke()
+    // A double tap must be <300 ms. Set input timestamps so CDP round trips and
+    // screenshot encoding on a busy host do not become part of the gesture.
+    const first = Date.now() / 1000
+    await poke(first)
+    await poke(first + 0.16)
     await felt('jump')
     await page.shot('57d-jump')
-    await poke()
+    await poke(first + 0.32)
     await felt('blush')
-    await poke()
-    await poke()
+    await poke(first + 0.48)
+    await poke(first + 0.64)
     await felt('dizzy')
     await page.shot('57e-dizzy')
     await wait(1600)
