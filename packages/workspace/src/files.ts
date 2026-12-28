@@ -87,11 +87,13 @@ export function takeWorkspaceFile(root: string, path: string, most: number): { r
 }
 
 // Pin the parent directory while a file is created, even if a concurrent job renames it.
-export function withWorkspaceFolder<T>(root: string, folder: string, use: (place: string) => T): T {
+export function withWorkspaceFolder<T>(root: string, folder: string, use: (place: string) => T): T
+export function withWorkspaceFolder<T>(root: string, folder: string, use: (place: string) => T, create: false): T | undefined
+export function withWorkspaceFolder<T>(root: string, folder: string, use: (place: string) => T, create = true): T | undefined {
   const base = resolve(root)
   const target = resolve(base, folder)
   if (target !== base && !target.startsWith(base + sep)) throw new Error('This folder lies outside the workspace.')
-  mkdirSync(base, { recursive: true, mode: 0o700 })
+  if (create) mkdirSync(base, { recursive: true, mode: 0o700 })
   const real = realpathSync(base)
   const descriptors: number[] = []
   let parent = real
@@ -105,7 +107,10 @@ export function withWorkspaceFolder<T>(root: string, folder: string, use: (place
     parent = pin(parent)
     for (const part of relative(base, target).split(sep).filter(Boolean)) {
       const child = join(parent, part)
-      if (!lstatSync(child, { throwIfNoEntry: false })) mkdirSync(child, { mode: 0o700 })
+      if (!lstatSync(child, { throwIfNoEntry: false })) {
+        if (!create) return undefined
+        mkdirSync(child, { mode: 0o700 })
+      }
       if (!lstatSync(child).isDirectory()) throw new Error('A link or file cannot be a destination folder in the workspace.')
       parent = pin(child)
       if (!realpathSync(parent).startsWith(real + sep)) throw new Error('This folder lies outside the workspace.')

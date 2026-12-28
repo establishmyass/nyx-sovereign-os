@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -38,6 +38,21 @@ describe.skipIf(process.platform !== 'linux')('the one-line setup guide', () => 
     expect(result.out).toContain('○ Domain')
     expect(result.out).toContain('✓\x1b[0m  Build images')
     expect(result.out).not.toContain('noisy-build-output')
+  })
+
+  it.skipIf(!existsSync('/etc/os-release') || !/^ID=(debian|ubuntu)$/m.test(readFileSync('/etc/os-release', 'utf8')))('passes its own timestamp across sudo without trusting an environment value', () => {
+    const forged = '1700000000000:1000'
+    // No real sudo in this PATH, even if the mock cannot be executed.
+    symlinkSync('/bin/bash', join(folder, 'bash'))
+    writeFileSync(join(folder, 'sudo'), '#!/bin/bash\nprintf "%s" "${!#}"\n', { mode: 0o700 })
+    const result = run('uname() { echo Linux; }; id() { echo 1000; }; nyx_has_terminal() { return 1; }; nyx_main', {
+      PATH: folder, NYX_INSTALL_CLOCK: forged, install_clock: forged,
+    })
+    expect(result.status, result.out).toBe(0)
+    expect(result.out).toMatch(/^\d{13}:\d+$/)
+    expect(result.out).not.toBe(forged)
+    expect(Math.abs(Date.now() - Number(result.out.split(':')[0]))).toBeLessThan(5000)
+    expect(readFileSync(join(folder, 'wizard'), 'utf8')).not.toContain(forged)
   })
 
   it('keeps plain text for narrow, unattended and non-interactive runs', () => {

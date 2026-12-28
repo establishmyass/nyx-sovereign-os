@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { WebPushHub } from '@nyx-os/web'
-import type { SettingsStore } from '@nyx-os/kernel'
+import type { SettingsStore, ToolPostExecuteEvent } from '@nyx-os/kernel'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startImapStandin } from '../../forge/tests/support/imap-standin.ts'
 import { startSmtpStandin } from '../../forge/tests/support/smtp-standin.ts'
@@ -325,6 +325,81 @@ describe('goals among everything else that she does', () => {
       expect(os.forge.listDrafts()).toMatchObject([{ status: 'failed' }])
     } finally { await Promise.all([smtp.close(), imap.close()]) }
   })
+
+  it.each(['lost reply', 'review shutdown', 'external replacement', 'no read permission', 'restored original', 'separate receipt'] as const)(
+    'pins private file changes through %s without trusting a second assertion of success', async mode => {
+      const file = join(folder, 'work', 'notes.dat')
+      mkdirSync(join(folder, 'work'), { recursive: true })
+      writeFileSync(file, 'HEADER\n')
+      const tools = mode === 'no read permission' ? new Set(['fs_edit']) : new Set(['fs_edit', 'fs_read'])
+      const { id } = os.goals.begin({ title: 'Table', wish: 'Append one row to the table.', tools })
+      let dropReply = mode !== 'review shutdown' && mode !== 'external replacement'
+      const stop = os.kernel.intercept<ToolPostExecuteEvent, ToolPostExecuteEvent>('tools:post-execute', async (event, next) => {
+        if (!event.ok || !dropReply || event.toolName !== 'fs_edit') return next(event)
+        dropReply = false
+        return next({ ...event, ok: false, output: 'Connection lost before the reply.' })
+      })
+      answer = request => {
+        if (wordsOf(request).includes('[Goal check]')) {
+          if (mode === 'external replacement') writeFileSync(file, 'Someone else edited it.')
+          return { content: 'MET: The table is complete.' }
+        }
+        if (!steps(request)) return use('fs_edit', { path: './notes.dat', oldText: 'HEADER\n', newText: 'HEADER\nrow\n' })
+        return steps(request) === 1 ? use('goal_update', { state: 'done', text: 'Updated the table.' }) : { content: 'Done.' }
+      }
+      const chat = os.agent.chat.bind(os.agent)
+      let interrupted = false
+      const spy = vi.spyOn(os.agent, 'chat').mockImplementation(async request => {
+        if (mode === 'review shutdown' && request.sessionId?.includes(':check:') && !interrupted) {
+          interrupted = true
+          throw new Error('Nyx is shutting down.')
+        }
+        if (mode === 'restored original' && request.sessionId?.endsWith(':turn:2')) writeFileSync(file, 'HEADER\n')
+        return chat(request)
+      })
+      try {
+        const first = await os.goals.workOnce(id)
+        if (mode === 'external replacement') {
+          expect(first.outcome).toBe('asks')
+          expect(os.goals.need(id)).toMatchObject({ question: 'unverified', receipt: { missing: ['notes.dat'], files: [] } })
+          return
+        }
+        expect(readFileSync(file, 'utf8')).toBe('HEADER\nrow\n')
+        expect(first.outcome).toBe(mode === 'review shutdown' ? 'cut-off' : 'went-on')
+        if (!interrupted) expect(model.requests).toHaveLength(1)
+        if (mode === 'no read permission') {
+          expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+          expect(os.goals.need(id)).toMatchObject({ question: 'delivery' })
+          expect(model.requests).toHaveLength(1)
+          return
+        }
+        if (mode === 'separate receipt') {
+          const sessionId = 'goal:' + id + ':turn:1'
+          const history = os.agent.listMessages(sessionId)
+          const extra = vi.spyOn(os.agent, 'listMessages').mockReturnValue([...history, {
+            id: 9000, sessionId, role: 'assistant', content: '', thinking: '', createdAt: Date.now(),
+            toolCalls: [{ id: 'send-1', name: 'channel_send', arguments: {} }],
+          }])
+          try {
+            expect((await os.goals.workOnce(id)).outcome).toBe('asks')
+            const waiting = os.goals.need(id)
+            expect(waiting.why).toContain('channel_send')
+            expect(waiting.why).not.toContain('fs_edit')
+            os.goals.checked(id, waiting.revision, 'I checked the message. Continue without sending it again.')
+          } finally { extra.mockRestore() }
+        }
+        const result = await os.goals.workOnce(id)
+        if (mode === 'restored original') {
+          expect(result.outcome).toBe('asks')
+          expect(readFileSync(file, 'utf8')).toBe('HEADER\n')
+          expect(os.goals.need(id).receipt?.missing).toEqual(['notes.dat'])
+          return
+        }
+        expect(result.outcome).toBe('done')
+        expect(readFileSync(file, 'utf8')).toBe('HEADER\nrow\n')
+        expect(os.goals.need(id).receipt?.files).toMatchObject([{ path: 'notes.dat', size: 11 }])
+      } finally { spy.mockRestore(); stop() }
+    })
 
   it('does not confuse a repeated model call id with an earlier success', async () => {
     const { id } = os.goals.begin({ title: 'Delivery', wish: 'Send one itinerary.' })

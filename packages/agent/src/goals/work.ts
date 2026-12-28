@@ -6,7 +6,9 @@
 
 import { createHash } from 'node:crypto'
 import { NyxError } from '@nyx-os/kernel'
-import { checkFiles } from './evidence.ts'
+import type { FileChange, FileChangeGuard } from '@nyx-os/workspace'
+import type { InterruptedStep } from './changes.ts'
+import { checkFiles, writes } from './evidence.ts'
 import type { GoalStore } from './store.ts'
 import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
 import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, sinceLastTurn, turnMessage, type Verdict } from './words.ts'
@@ -45,6 +47,8 @@ export interface GoalNews {
 interface OpenTurn {
   readonly goalId: string
   readonly sessionId: string
+  readonly pending: Map<string, FileChange>
+  readonly previous: readonly FileChange[]
   readonly controller: AbortController
   /** What she asked the owner in this turn. While that is open, another goal may go on. */
   readonly questions: Set<string>
@@ -70,6 +74,22 @@ export class GoalWork {
   constructor(options: GoalWorkOptions) {
     this.options = options
     this.store = options.store
+  }
+
+  fileGuard(sessionId: string, callId?: string): FileChangeGuard {
+    const turn = this.open.get(goalOf(sessionId) ?? '')
+    if (!turn || turn.sessionId !== sessionId || !callId || !/^\d+:\d+$/.test(callId)) throw new Error('No active goal file operation.')
+    return {
+      previous: turn.previous,
+      prepare: change => {
+        if (this.isStopping || turn.controller.signal.aborted || this.open.get(turn.goalId) !== turn || this.store.need(turn.goalId).status !== 'active') {
+          throw new Error('The goal is no longer active.')
+        }
+        if ([...turn.pending.values()].some(other => other.path === change.path)) throw new Error('Another change to this file is pending.')
+        this.store.changes.prepare(sessionId, callId, change)
+        turn.pending.set(callId, change)
+      },
+    }
   }
 
   isWorkingOn(goalId: string): boolean { return this.open.has(goalId) || this.checking.has(goalId) }
@@ -107,9 +127,11 @@ export class GoalWork {
     const checked = unfinished.findLast(event => event.kind === 'checked')?.n ?? 0
     const cutOff = unfinished.filter(event => event.kind === 'began')
     const recovered: GoalStep[] = []
-    const interrupted = cutOff.flatMap(({ n, text }) => worker.takeUp(goalId, text).map(step => ({ step, sessionId: text, checked: n <= checked })))
+    const proofs = new Map<string, string>()
+    const interrupted: InterruptedStep[] = cutOff.flatMap(({ n, text }) => worker.takeUp(goalId, text).map(step => ({ step, sessionId: text, checked: n <= checked })))
+    const previous = store.changes.attach(goalId, cutOff, checked, interrupted)
     // Hold the worker slot, but neither spend a model turn nor summon a model to interpret uncertain delivery.
-    if (interrupted.some(item => !item.checked && item.step.unknownDelivery)) {
+    if (interrupted.some(item => !item.checked && (item.plan || item.step.unknownDelivery))) {
       const controller = new AbortController()
       this.checking.set(goalId, controller)
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
@@ -119,7 +141,28 @@ export class GoalWork {
       try {
         for (const item of interrupted) {
           const { step, sessionId } = item
-          if (!step.unknownDelivery || item.checked) continue
+          if (item.checked) continue
+          if (item.plan) {
+            let state
+            try {
+              if (!signal.aborted) state = await Promise.race([worker.inspectChange?.(before, step, item.plan, signal), deadline.promise])
+            } catch { /* A missing permission or unreadable path is not a failed write. */ }
+            if (this.isStopping) return 'cut-off'
+            if (controller.signal.aborted || store.need(goalId).revision !== before.revision) return 'let-go'
+            const applied = !signal.aborted && state === 'applied'
+            const untouched = !signal.aborted && state === 'untouched' && !step.ok
+            const output = applied ? 'Workspace verified the exact resulting bytes. Do not repeat this change.'
+              : untouched ? 'The workspace still matches the pre-write state. Check what remains.' : 'The file no longer matches the expected state.'
+            item.step = { ...step, input: JSON.stringify({ path: item.plan.path }), ok: applied, unknownDelivery: !applied && !untouched, output }
+            store.changes.inspected(item.plan, !applied && !untouched, applied)
+            if (applied) {
+              proofs.set(item.plan.path, item.plan.after)
+              recovered.push(item.step)
+            }
+            store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${applied ? 'file-verified' : untouched ? 'file-unchanged' : 'unknown'}`)
+            continue
+          }
+          if (!step.unknownDelivery) continue
           let result
           try {
             if (!signal.aborted) result = await Promise.race([worker.reconcile?.(before, sessionId, step, signal), deadline.promise])
@@ -153,17 +196,27 @@ export class GoalWork {
     }
     const message = turnMessage(known)
     const about = aboutTurn(known)
-    const open: OpenTurn = { goalId, sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
+    // After a verified write, reverting to its preimage is a new external change.
+    const guarded = previous.map(plan => proofs.get(plan.path) === plan.after ? { ...plan, before: plan.after } : plan)
+    const open: OpenTurn = { goalId, previous: guarded, pending: new Map(), sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
+    store.decide(goalId, before.revision, () => {
+      store.changes.start(goalId, open.sessionId)
+      store.note(goalId, 'began', open.sessionId, now)
+      return store.change(goalId, { status: 'active', why: '', waitUntil: 0, turns: before.turns + 1, workedAt: now }, now)
+    })
     this.open.set(goalId, open)
-    store.note(goalId, 'began', open.sessionId, now)
-    store.change(goalId, { status: 'active', why: '', waitUntil: 0, turns: before.turns + 1, workedAt: now }, now)
 
     const steps: GoalStep[] = [...recovered]
     let hasNew = false
     let uncertain = false
     const onStep = (step: GoalStep): void => {
-      steps.push(step)
-      if (step.unknownDelivery) {
+      const plan = step.callId ? open.pending.get(step.callId) : undefined
+      if (plan && step.callId && step.ok && !step.uncertainChange) {
+        open.pending.delete(step.callId)
+        proofs.set(plan.path, plan.after)
+      }
+      steps.push(plan ? { ...step, input: JSON.stringify({ path: plan.path }) } : step)
+      if (step.unknownDelivery || step.uncertainChange || (plan && !step.ok)) {
         // A live transport can also lose its final ACK. Leave the turn open in the journal so the
         // same reconciliation runs on the next tick, before the model can respond to the error.
         uncertain = true
@@ -178,8 +231,8 @@ export class GoalWork {
       let said = await ask(message, TURN_STEPS)
       if (open.report === undefined && !open.controller.signal.aborted) said = await ask(NO_REPORT, 6) || said
       if (this.isStopping) return 'cut-off'
-      if (uncertain) return 'went-on'
-      store.note(goalId, 'ended', '')
+      if (uncertain || open.pending.size) return 'went-on'
+      store.changes.stage(goalId, [...writes(steps), ...(open.report?.files ?? [])], proofs)
       const now2 = Date.now()
       const goal = store.need(goalId)
       // The owner gave it up or put it aside meanwhile, and their word counts.
@@ -187,8 +240,10 @@ export class GoalWork {
       const report: GoalReport = open.report ?? { state: 'working', text: said.slice(0, 600) }
       store.note(goalId, 'turn', report.text === '' ? said.slice(0, 600) : report.text, now2)
       // They added something that this turn didn't get to read, so the next one begins with that, whatever this one says.
-      if (this.hasAnswer(goalId)) return 'went-on'
-      return await this.settle(goal, report, { steps, hasNew }, now2)
+      const outcome = this.hasAnswer(goalId) ? 'went-on' : await this.settle(goal, report, { steps, hasNew }, now2)
+      // A power cut while the read-only reviewer is thinking must keep the mutation journal.
+      if (!this.isStopping && outcome !== 'cut-off' && outcome !== 'broke-off' && outcome !== 'let-go') store.finishTurn(goalId)
+      return outcome
     } catch (error) {
       // It starts again with the next start of Nyx, and hears what was cut off.
       if (this.isStopping || GOES_OFF.test(String(error))) return 'cut-off'
@@ -244,7 +299,7 @@ export class GoalWork {
       return this.brokeOff(open, error instanceof Error ? error : new Error(String(error)), false)
     }
     if (this.isStopping) return 'cut-off'
-    const receipt = verdict?.is === 'met' ? await checkFiles(this.worker, goal, open.report ?? { state: 'done', text: claim }, verdict.why, steps) : undefined
+    const receipt = verdict?.is === 'met' ? await checkFiles(this.worker, goal, open.report ?? { state: 'done', text: claim }, verdict.why, steps, store.changes.outputs(goal.id)) : undefined
     if (this.isStopping) return 'cut-off'
     const now = Date.now()
     const { status, refused } = store.need(goal.id)
@@ -379,6 +434,7 @@ export class GoalWork {
     return this.store.decide(id, revision, goal => {
       if (goal.status !== 'asking' || goal.question !== 'delivery') throw new Error('There is no missing receipt to review.')
       const blocked = isOver(goal)
+      this.store.changes.releaseUnconfirmed(id)
       this.store.note(id, 'checked', 'Owner checked the destination.')
       this.store.note(id, 'answer', words)
       return this.store.change(id, {
@@ -413,6 +469,8 @@ export class GoalWork {
       const now = Date.now()
       if (decision === 'revise') {
         if (!words.trim()) throw new Error('Say what needs to change.')
+        if (this.store.unfinished(id).length) this.store.note(id, 'ended', '')
+        this.store.changes.clear(id)
         this.store.note(id, 'answer', words, now)
         const blocked = isOver(goal)
         return this.store.change(id, {

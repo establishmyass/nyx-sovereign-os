@@ -10,6 +10,7 @@ import { VersionLog, atOnce, helperOfChat, leaveNothing, type Change, type Versi
 import type { MemoryFiles, Shelf, Standing, Times } from './files.ts'
 import { firstWords, isTime, readTime, showTime, type Page } from './page.ts'
 import { MAIN_BOT, canSee, folderOfScope, privateTo, readFolder, toScope, type MemoryScope } from './scopes.ts'
+import type { MemoryReference } from './types.ts'
 import type { Check } from './shelf.ts'
 import { keywords, pickWhatMatters } from './what-matters.ts'
 
@@ -18,10 +19,21 @@ export const LEARNED_FROM = ['said', 'corrected', 'turned_down', 'praised', 'rep
 export type LearnedFrom = typeof LEARNED_FROM[number]
 
 const DAY = 86_400_000
-const STAGES = ['proposal', 'armed', 'review', 'declined'] as const
+const STAGES = ['proposal', 'armed', 'running', 'retry', 'review', 'declined'] as const
 type Trial = typeof STAGES[number]
 
+export interface TrialClaim {
+  readonly reference: MemoryReference
+  /** Revalidated for each request. Only this turn may read this revision. */
+  advice(): string
+  finish(messageId?: number): void
+}
+type HasAnswer = (chat: string, messageId: number, reference: MemoryReference) => boolean
+
 export interface LearnedRecord {
+  /** An answer is evidence for owner review, separate from the chat that produced the proposal. */
+  readonly trialChat?: string
+  readonly trialMessageId?: number
   /** Proposals and one-turn trials are always off in the permanent prompt. */
   readonly trial?: Trial
   readonly validUntil?: number
@@ -73,10 +85,11 @@ const HERS: Change = { by: 'nyx' }
 
 /** With plain words of theirs the owner can bring back a rule that they took back. Her own conclusions can't. */
 const THEIR_WORD = new Set<LearnedFrom>(['said', 'corrected', 'written'])
-const COLUMNS = 'id, kind, rule, learned_from AS "from", quote, fits, session_id AS sessionId, scope, is_on AS isOn, uses, last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt, trial, valid_until AS validUntil'
+const COLUMNS = 'id, kind, rule, learned_from AS "from", quote, fits, session_id AS sessionId, scope, is_on AS isOn, uses, last_used_at AS lastUsedAt, created_at AS createdAt, updated_at AS updatedAt, trial, valid_until AS validUntil, trial_chat AS trialChat, trial_message AS trialMessageId'
 
 type Row = Omit<LearnedRecord, 'isOn' | 'validUntil' | 'trial'> & { isOn: number, validUntil: number, trial: Trial | '' }
-const rowOf = ({ isOn, validUntil, trial, ...row }: Row): LearnedRecord => ({
+const rowOf = ({ isOn, validUntil, trial, trialChat, trialMessageId, ...row }: Row): LearnedRecord => ({
+  ...(trial === 'review' && trialChat && trialMessageId ? { trialChat, trialMessageId } : {}),
   ...row, isOn: isOn === 1, ...(validUntil ? { validUntil } : {}), ...(trial ? { trial } : {}),
 })
 
@@ -94,6 +107,7 @@ export class LearnedStore implements Shelf<LearnedState> {
   private readonly files: MemoryFiles
   private readonly check: Check
   private readonly versions: VersionLog<LearnedState>
+  private hasAnswer: HasAnswer | undefined
 
   constructor(db: DatabaseSync, files: MemoryFiles, check: Check) {
     this.db = db
@@ -127,6 +141,10 @@ export class LearnedStore implements Shelf<LearnedState> {
     const columns = new Set(db.prepare('PRAGMA table_info(learned)').all().map(row => row.name))
     if (!columns.has('trial')) db.exec("ALTER TABLE learned ADD COLUMN trial TEXT NOT NULL DEFAULT ''")
     if (!columns.has('valid_until')) db.exec('ALTER TABLE learned ADD COLUMN valid_until INTEGER NOT NULL DEFAULT 0')
+    if (!columns.has('trial_chat')) db.exec("ALTER TABLE learned ADD COLUMN trial_chat TEXT NOT NULL DEFAULT ''")
+    if (!columns.has('trial_message')) db.exec("ALTER TABLE learned ADD COLUMN trial_message INTEGER NOT NULL DEFAULT 0")
+    if (!columns.has('trial_revision')) db.exec("ALTER TABLE learned ADD COLUMN trial_revision INTEGER NOT NULL DEFAULT 0")
+    if (!columns.has('trial_run')) db.exec("ALTER TABLE learned ADD COLUMN trial_run TEXT NOT NULL DEFAULT ''")
     db.exec("CREATE INDEX IF NOT EXISTS armed_lessons ON learned(scope, valid_until) WHERE trial = 'armed'")
     this.versions = new VersionLog(db, 'rule')
     this.versions.catchUp(() => new Map(this.list(-1).map(record => [record.id, stateOf(record)])))
@@ -217,13 +235,13 @@ export class LearnedStore implements Shelf<LearnedState> {
       const owner = { by: 'owner' as const }
       if (action === 'renew' && !item.trial && item.validUntil !== undefined && item.validUntil <= now) {
         this.write(id, { ...state, isOn: true, validUntil: now + 90 * DAY }, owner)
-      } else if (action === 'try' && item.scope.startsWith('private:') && (item.trial === 'proposal' || item.trial === 'review' || (item.trial === 'armed' && (item.validUntil ?? 0) <= now))) {
+      } else if (action === 'try' && item.scope.startsWith('private:') && (item.trial === 'proposal' || item.trial === 'retry' || item.trial === 'review' || (item.trial === 'armed' && (item.validUntil ?? 0) <= now))) {
         const test = this.evaluate(id, revision, positive, negative)
         if (!test.matchesTask || !test.excludesOther) throw new Error('Check both examples before starting a trial.')
         this.write(id, { ...state, isOn: false, trial: 'armed', validUntil: now + 7 * DAY }, owner)
       } else if (action === 'discard' && item.trial && item.trial !== 'declined') {
         this.write(id, { ...state, isOn: false, trial: 'declined' }, owner)
-      } else if (action === 'keep' && item.trial === 'review' && (item.validUntil ?? 0) > now) {
+      } else if (action === 'keep' && item.trial === 'review' && (item.validUntil ?? 0) > now && this.verified(item)) {
         const { trial: _trial, ...permanent } = state
         this.write(id, { ...permanent, isOn: true, validUntil: now + 90 * DAY }, owner)
       } else throw new Error('Review the latest version in Memory.')
@@ -231,20 +249,75 @@ export class LearnedStore implements Shelf<LearnedState> {
     })
   }
 
-  /** Consume before presenting the lesson. A crash can lose the turn but never grants a second use. */
-  claimTrial(message: string, bot: string, chat: string): (() => string) | undefined {
+  /** Receipts stay out of editable files. Recheck the answer against the original private turn on adoption. */
+  private verified(item: LearnedRecord): boolean {
+    const version = Number(this.db.prepare('SELECT trial_revision FROM learned WHERE id = ?').get(item.id)?.trial_revision)
+    return !!item.trialChat && !!item.trialMessageId && version > 0 && this.hasAnswer?.(item.trialChat, item.trialMessageId,
+      { kind: 'rule', id: item.id, version, scope: item.scope }) === true
+  }
+
+  /** Answer coordinates are for an authenticated, current-version review only. */
+  trialAnswer(id: string, revision: number): { chat: string, message: number } | undefined {
+    const item = this.get(id)
+    if (item?.trial !== 'review' || !item.trialChat || !item.trialMessageId || revision !== this.revision(id) || !this.verified(item)) return undefined
+    return { chat: item.trialChat, message: item.trialMessageId }
+  }
+
+  verifyTrialAnswers(hasAnswer: HasAnswer): () => void {
+    this.hasAnswer = hasAnswer
+    // Only the agent owns runs. Opening memory in a separate CLI must not interrupt live work.
+    this.checkTrials({ restarting: true })
+    return () => { if (this.hasAnswer === hasAnswer) this.hasAnswer = undefined }
+  }
+
+  /** Restart never replays an interrupted trial. Deleting a result invalidates adoption immediately. */
+  checkTrials(options: { restarting?: boolean, deletedChat?: string } = {}): void {
+    this.files.at(() => {
+      const candidates = this.db.prepare("SELECT id FROM learned WHERE trial NOT IN ('', 'declined')").all()
+      for (const { id } of candidates) {
+        if (typeof id !== 'string') continue
+        this.files.notice(id)
+        const item = this.get(id)
+        if (!item?.trial || item.trial === 'declined') continue
+        const gone = options.deletedChat === item.sessionId
+        const interrupted = options.restarting && item.trial === 'running'
+        const missing = item.trial === 'review' && (!item.trialMessageId || !item.trialChat || (this.hasAnswer && !this.verified(item)))
+        if (gone || interrupted || missing) this.write(id, { ...stateOf(item), trial: gone ? 'declined' : 'retry', isOn: false }, { by: 'tidying' })
+      }
+    })
+  }
+
+  /** Claim exactly once in the same transaction as the private scope and eligibility checks. */
+  claimTrial(message: string, bot: string, chat: string, runId: string): TrialClaim | undefined {
+    if (!runId || !chat) return undefined
     const scope = privateTo(bot)
-    const eligible = this.db.prepare(`SELECT ${COLUMNS} FROM learned WHERE scope = ? AND trial = 'armed' AND valid_until > ? ORDER BY updated_at DESC, rowid DESC`).all(scope, Date.now()) as unknown as Row[]
-    const item = eligible.map(rowOf).find(one => matches(one, message))
-    if (!item) return undefined
-    const revision = this.revision(item.id)
     return this.files.at(() => {
-      this.files.notice(item.id)
-      if (this.revision(item.id) !== revision || (item.validUntil ?? 0) <= Date.now()) return undefined
-      this.write(item.id, { ...stateOf(item), isOn: false, trial: 'review' }, { by: 'nyx', chat })
-      this.noteUse([item.id])
-      const consumed = this.revision(item.id)
-      return () => this.revision(item.id) === consumed && (item.validUntil ?? 0) > Date.now() ? item.rule : ''
+      const eligible = this.db.prepare("SELECT id FROM learned WHERE scope = ? AND trial = 'armed' AND valid_until > ? ORDER BY updated_at DESC, rowid DESC").all(scope, Date.now())
+      for (const { id } of eligible) {
+        if (typeof id !== 'string') continue
+        this.files.notice(id)
+        const item = this.get(id)
+        if (!item || item.scope !== scope || item.trial !== 'armed' || (item.validUntil ?? 0) <= Date.now() || !matches(item, message)) continue
+        this.write(id, { ...stateOf(item), isOn: false, trial: 'running' }, { by: 'nyx', chat })
+        const version = this.revision(id)
+        this.db.prepare('UPDATE learned SET trial_run = ? WHERE id = ?').run(runId, id)
+        const reference: MemoryReference = { kind: 'rule', id, version, scope }
+        const current = (): boolean => this.revision(id) === version &&
+          this.db.prepare("SELECT 1 FROM learned WHERE id = ? AND trial = 'running' AND trial_run = ?").get(id, runId) !== undefined
+        const advice = (): string => current() && (item.validUntil ?? 0) > Date.now() ? item.rule : ''
+        return { reference, advice, finish: (messageId?: number) => this.files.at(() => {
+          this.files.notice(id)
+          // A withdrawal, edited file, later run or restart always wins over a late result.
+          if (!current()) return
+          const completed = messageId !== undefined && messageId > 0 && advice() && this.hasAnswer?.(chat, messageId, reference)
+          this.write(id, { ...stateOf(item), trial: completed ? 'review' : 'retry', isOn: false }, { by: 'nyx', chat })
+          if (completed && messageId !== undefined) {
+            this.db.prepare('UPDATE learned SET trial_chat = ?, trial_message = ?, trial_revision = ? WHERE id = ?').run(chat, messageId, version, id)
+            this.noteUse([id])
+          }
+        }) }
+      }
+      return undefined
     })
   }
 
@@ -360,7 +433,8 @@ export class LearnedStore implements Shelf<LearnedState> {
       this.db.prepare(`
         INSERT INTO learned (id, kind, rule, learned_from, quote, fits, session_id, scope, is_on, created_at, updated_at, trial, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET rule = excluded.rule, learned_from = excluded.learned_from, quote = excluded.quote, fits = excluded.fits,
-          session_id = excluded.session_id, scope = excluded.scope, is_on = excluded.is_on, updated_at = excluded.updated_at, trial = excluded.trial, valid_until = excluded.valid_until
+          session_id = excluded.session_id, scope = excluded.scope, is_on = excluded.is_on, updated_at = excluded.updated_at, trial = excluded.trial, valid_until = excluded.valid_until,
+          trial_chat = '', trial_message = 0, trial_revision = 0, trial_run = ''
       `).run(id, state.kind, state.rule, state.from, state.quote, state.fits, state.sessionId, state.scope ?? 'shared', state.isOn ? 1 : 0, times.created, times.updated, state.trial ?? '', state.validUntil ?? 0)
       this.versions.note(id, before === undefined ? undefined : stateOf(before), state, by)
       this.files.touch(id, by)

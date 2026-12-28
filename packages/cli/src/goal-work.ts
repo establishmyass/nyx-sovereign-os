@@ -20,6 +20,16 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
   // A turn that begins while she shuts down would only be cut off.
   isReady: () => !agent.isStopping && !router.isUsedUpFor(ROLE),
 
+  async inspectChange(goal, { tool, input }, plan, signal) {
+    const required = ['fs_read', tool]
+    if (goal.tools && !required.every(name => goal.tools.split(',').includes(name))) return 'unknown'
+    if (goal.helper) {
+      const bot = agent.listTeammates().find(item => item.id === goal.helper)
+      if (!bot || (bot.allowedTools.length && !required.every(name => bot.allowedTools.includes(name)))) return 'unknown'
+    }
+    return agent.inspectChange(tool, input, plan, signal)
+  },
+
   async inspect(path, goal) {
     if (goal.helper) {
       const bot = agent.listTeammates().find(item => item.id === goal.helper)
@@ -47,7 +57,8 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
     const onEvent = (event: AgentChatEvent): void => {
       if (event.type !== 'tool-end') return
       const unknownDelivery = JOURNALED.has(event.call.name) && forge.unresolvedDelivery(sessionId)
-      onStep({ tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok, unknownDelivery })
+      const uncertainChange = event.goesOn === true && ['fs_write', 'fs_edit'].includes(event.call.name)
+      onStep({ ...(event.callId ? { callId: event.callId } : {}), ...(uncertainChange ? { uncertainChange } : {}), tool: event.call.name, input: JSON.stringify(event.call.arguments), output: event.output, ok: event.ok, unknownDelivery })
     }
     // The end of a turn has to be said, whatever else is allowed.
     const limit = tools === undefined ? undefined : new Set([...tools, 'goal_update'])
@@ -109,7 +120,8 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
         // Reads and local bookkeeping can be picked up. Other interrupted tools, including new
         // connectors and shell commands, may already have caused an external side effect.
         const unknownDelivery = uncertain && !ONLY_READ.has(name) && !['fs_write', 'fs_edit', 'goal_update', 'tool_search', 'context_fold'].includes(name)
-        steps.push({ tool: name, callId, input: JSON.stringify(input), output: output ?? 'Cut off while it ran. It may or may not have worked.', ok: !uncertain, unknownDelivery })
+        const uncertainChange = uncertain && ['fs_write', 'fs_edit'].includes(name)
+        steps.push({ tool: name, callId, ...(uncertainChange ? { uncertainChange } : {}), input: JSON.stringify(input), output: output ?? 'Cut off while it ran. It may or may not have worked.', ok: !uncertain && !matches[0]?.toolFailure, unknownDelivery })
       }
     }
     return steps

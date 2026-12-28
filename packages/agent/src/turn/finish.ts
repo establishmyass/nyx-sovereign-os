@@ -62,6 +62,10 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
     ...(answer.providerParts === undefined ? {} : { providerParts: answer.providerParts }),
     routeUsed: turn.routeUsed,
   })
+  if (turn.reading.trial) {
+    turn.reading.trialAnswer = calls.length === 0 && !isLast && !answer.wasStuck && !CUT_SHORT.test(answer.stopReason)
+      && !DECLINED.test(answer.stopReason) && answer.text.trim() ? saved.id : undefined
+  }
   parts.runs.addStep(run.id, calls.length)
   if (calls.length === 0 || parts.tools === undefined) return true
   await runSteps(ctx, turn, calls.map((call, index) => startStep(ctx, turn, call, `${saved.id}:${index}`)))
@@ -102,6 +106,7 @@ function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuc
 }
 
 function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: string, files: readonly LlmAttachment[] = [], failure?: 'blocked' | 'failed'): void {
+  if (failure) turn.reading.trialFailed = true
   const extra = recallSources(ctx.parts, call.name, output)
   const contextRefs = extra.length === 0 ? turn.reading.sent : sourcesOf([{ contextRefs: turn.reading.sent }, { contextRefs: extra }])
   ctx.keep(turn.run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: output, contextRefs, ...(turn.reader ? { helperId: turn.reader } : {}), ...(failure ? { toolFailure: failure } : {}), ...(files.length > 0 ? { attachments: files } : {}) })
@@ -117,7 +122,7 @@ function explainUnseen({ tools, foundTools }: TurnContext['parts'], { session, s
 }
 
 const runSteps = (ctx: TurnContext, turn: Turn, steps: readonly OpenStep[]): Promise<void> => waitForSteps(ctx, turn, steps, (step, words) => {
-  ctx.publish(turn.run, turn.req, { type: 'tool-end', call: step.call, ok: true, goesOn: true, output: words })
+  ctx.publish(turn.run, turn.req, { type: 'tool-end', call: step.call, ...(turn.req.actor === 'goal' ? { callId: step.callId } : {}), ok: true, goesOn: true, output: words })
   keepResult(ctx, turn, step.call, words)
 })
 
@@ -128,7 +133,7 @@ function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: stri
   step.done = runTool(ctx, turn, step).then((outcome) => {
     step.outcome = outcome
     if (outcome === undefined || step.isBeside) return
-    ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
+    ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ...(turn.req.actor === 'goal' ? { callId } : {}), ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
     keepResult(ctx, turn, call, outcome.output, outcome.files, outcome.ok ? undefined : outcome.isBlocked ? 'blocked' : 'failed')
   }).catch((error: unknown) => {
     if (!step.isBeside) throw error

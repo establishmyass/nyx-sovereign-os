@@ -3,6 +3,7 @@
  * @module @nyx-os/agent/goals
  */
 
+import type { FileChangeGuard } from '@nyx-os/workspace'
 import { BaseNyxService, offerAbility, type AbilityRegistry, type Disposer, type NyxKernel, type NyxService, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
@@ -99,7 +100,9 @@ export class NyxGoalsService extends BaseNyxService {
     super.stop()
   }
 
-  /** Who does the work. Without anybody, the goals wait. */
+  /** Bind a write to a currently running goal and its durable local call id. */
+  fileGuard(session: string, call?: string): FileChangeGuard { return this.on.work.fileGuard(session, call) }
+
   setWorker(worker: GoalWorker | undefined): void { this.on.work.worker = worker }
 
   /** One turn for the goal that comes next, or for this one. */

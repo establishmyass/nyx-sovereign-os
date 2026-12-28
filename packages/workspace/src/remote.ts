@@ -11,10 +11,11 @@ import { basename, join } from 'node:path'
 import { PassThrough, Readable, Transform, type Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
+import { approve, changeIntent, changePath, inspect } from './change.ts'
 import { isInsidePath, readFrames, writeFrames } from './door/frames.ts'
 import { END, OUT, readParts, writeWanted, type Wanted } from './door/line.ts'
 import { keepWorkspaceFiles } from './files.ts'
-import type { DoorStatus, InsideAddress, JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile, WorkspaceView } from './types.ts'
+import type { DoorStatus, FileChange, FileChangeGuard, FileChangeState, InsideAddress, JobName, KeptFile, OpenFile, ProgramToStart, RunningProgram, Workspace, WorkspaceAddress, WorkspaceFile, WorkspaceView } from './types.ts'
 
 const MAX_ANSWER = 8_000_000
 /** How long the app believes what the container said about itself. */
@@ -200,7 +201,26 @@ export class DoorWorkspace implements Workspace {
     return said as Record<string, unknown>
   }
 
-  async run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown> {
+  inspectChange(change: FileChange, signal?: AbortSignal): Promise<FileChangeState> {
+    return inspect(this.root, change, async () => (await this.json({ path: '/change/observe', query: { path: change.path }, signal })).current, signal)
+  }
+
+  async run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, guard?: FileChangeGuard): Promise<unknown> {
+    if (guard !== undefined) {
+      signal?.throwIfAborted()
+      const path = changePath(this.root, args.path)
+      changeIntent(job, args, path)
+      const query = { name: job }
+      // These endpoints are deliberately distinct from /job. An older worker must reject a
+      // guarded request, never interpret it as permission for an ordinary write.
+      const preview = await this.json({ method: 'POST', path: '/change/plan', query, body: JSON.stringify(args), signal })
+      const change = approve(this.root, job, args, preview, guard, signal)
+      if (!change) return { ok: true, recovered: true, path }
+      const response = await this.json({ method: 'POST', path: '/change/commit', query, body: JSON.stringify({ args, change }), signal })
+      const result = response.result as { ok?: boolean, path?: string } | undefined
+      if (result?.ok !== true || result.path !== path) throw new WorkspaceAwayError('the file change was not confirmed')
+      return result
+    }
     const limit = job === 'bash_exec' ? Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)) + 20_000 : 120_000
     return (await this.json({ method: 'POST', path: '/job', query: { name: job }, body: JSON.stringify(args), timeoutMs: limit, signal })).result
   }

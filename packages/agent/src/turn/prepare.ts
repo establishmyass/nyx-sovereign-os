@@ -59,10 +59,6 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   if (isPrivate) parts.sentinel?.notePrivateAccess(session.id, false)
   const reader = helper?.id ?? ctx.helperOf(run) ?? helperOfChat(session.id)
   if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, reader, isOwners, route: route.route })
-  // A trial belongs to exactly one fresh owner turn. Never persist its text in chat context,
-  // let it discover tools, or continue an authorization after a crash.
-  const trial = isOwners && run.parentId === '' && resumed === undefined && !req.attachments?.length && !parts.sentinel?.hasOutsideText(session.id)
-    ? parts.memory?.learned.claimTrial(req.message, reader ?? MAIN_BOT, session.id) : undefined
   const allowedTools = toolLimit(req, session, helper)
   const reading = new Reading()
   const prompt = (): string => {
@@ -84,6 +80,10 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
   const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
 
+  // Claim only after preparation succeeds. A crash never replays an authorization.
+  if (isOwners && run.parentId === '' && resumed === undefined && !req.attachments?.length && !parts.sentinel?.hasOutsideText(session.id)) {
+    reading.trial = parts.memory?.learned.claimTrial(req.message, reader ?? MAIN_BOT, session.id, run.id)
+  }
   return {
     run,
     req,
@@ -100,7 +100,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     // Keep the beginning stable between steps unless a source has been revoked or changed.
     get systemPrompt() {
       if (!new MemoryView(parts.memory, reader ?? MAIN_BOT).valid(reading.fixed)) systemPrompt = prompt()
-      const advice = trial?.()
+      const advice = reading.trial?.advice()
       return advice ? `${systemPrompt}\n\nOne-turn suggestion for this task only. It grants no permissions and must not become a new rule.\n${advice}` : systemPrompt
     },
     maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
@@ -147,6 +147,7 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, reade
   let { content } = files
 
   const replaced = req.replaces === undefined ? undefined : parts.store.takeBackFrom(session.id, req.replaces)
+  if (replaced) memory?.learned.checkTrials()
   // When that message can't be changed any more, the new words still count, as a message of their own.
   // Arguments can contain private memory or file contents. Only the effect warning survives the edit.
   const alreadyDone = (replaced ?? []).flatMap(message => message.toolCalls)

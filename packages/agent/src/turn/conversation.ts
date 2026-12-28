@@ -6,7 +6,7 @@
  */
 
 import type { LlmStreamRequest, ModelProfile } from '@nyx-os/llm'
-import { MAIN_BOT, type MemoryReference } from '@nyx-os/memory'
+import { MAIN_BOT, type MemoryReference, type TrialClaim } from '@nyx-os/memory'
 import { MemoryView, sourcesOf } from './remembered.ts'
 import type { ContextNote } from '../context-notes.ts'
 import { KEPT_SHARE, cap, chooseCaps, chooseOldNotes, chooseParts, chooseShort, endsOf, notesPrompt, renderForNotes, renderOldNotes, roomFor, roughNotes, shorten, showPart, sourceKindsOf, splitPart, sumTokens, trimOldTurns, weave, type ContextRow } from '../context.ts'
@@ -31,6 +31,9 @@ const MOST_WORDS = 900
 /** What stays the same from step to step in one turn. */
 export class Reading {
   /** The sources in the system prompt and in the last request, respectively. */
+  trial: TrialClaim | undefined
+  trialAnswer: number | undefined
+  trialFailed = false
   fixed: MemoryReference[] = []
   sent: MemoryReference[] = []
   sentKinds: NonNullable<LlmStreamRequest['sourceKinds']> = []
@@ -48,9 +51,9 @@ interface Reader {
 }
 
 /** The conversation with its notes, and with what is too old to stand there in full in short. */
-export function readStanding({ store, memory }: AgentParts, sessionId: string, opener: string | undefined, { rough, capped } = new Reading(), bot: string = MAIN_BOT): ContextRow[] {
+export function readStanding({ store, memory }: AgentParts, sessionId: string, opener: string | undefined, { rough, capped, trial } = new Reading(), bot: string = MAIN_BOT): ContextRow[] {
   const canOpen = opener !== undefined
-  const view = new MemoryView(memory, bot)
+  const view = new MemoryView(memory, bot, trial)
   const saved = store.notes.list(sessionId)
   const notes = saved.filter(note => view.note(note))
   // A stale note no longer stands for anything. Read the original messages it covered.

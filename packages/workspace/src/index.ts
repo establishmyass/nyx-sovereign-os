@@ -9,6 +9,7 @@ import type { Workspace, WorkspaceAddress } from './types.ts'
 
 export type * from './types.ts'
 export { JOBS } from './types.ts'
+export { changeIntent, changePath } from './change.ts'
 export { LocalWorkspace } from './local.ts'
 export { DoorWorkspace, WorkspaceAwayError } from './remote.ts'
 export { startBesideHer } from './programs.ts'

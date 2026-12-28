@@ -29,6 +29,9 @@ let prompt = 'A server has 1 GiB of RAM. The OS uses 256 MiB and each of three s
 const startedAt = new Date().toISOString()
 const start = performance.now()
 const elapsed = () => Math.round(performance.now() - start)
+// Both fixtures use loopback HTTPS. Keep the timing token out of every model request.
+const timeInstall = process.platform === 'linux'
+const installClock = timeInstall ? String(Date.now()) + ':' + readFileSync('/proc/uptime', 'utf8').split(' ')[0].replace('.', '') + '0' : ''
 const result = { startedAt, scope: 'Prebuilt CLI, loopback TLS proxy, automated owner enrollment, in-process provider adapter, HTTP app conversation',
   publicVpsVerified: false, live: values.live === true, route: routeOf(config), effort: config.effort, capUsd: cap, submitted: 0, passed: false }
 const scratch = mkdtempSync(join(tmpdir(), 'nyx-first-'))
@@ -69,6 +72,7 @@ try {
   }
   const setup = spawnSync(process.execPath, [
     fileURLToPath(new URL('../../packages/cli/dist/bin.js', import.meta.url)), 'setup', 'domain', domain, '--first-install', '--no-hint',
+    ...(timeInstall ? ['--install-clock=' + installClock] : []),
   ], { env, cwd: scratch, timeout: 20_000, input: '' })
   check(setup.status === 0)
   result.setupMs = elapsed()
@@ -83,6 +87,7 @@ try {
   const { totpCode, totpStep } = await import('../../packages/auth/dist/index.js')
   result.version = NYX_OS_VERSION
   const secretFields = [key]
+  if (timeInstall) secretFields.push(installClock, ...installClock.split(':'))
   const fetchModel = globalThis.fetch
   if (!values.live) {
     const { startDeepSeekStandin } = await import('../../packages/llm/tests/support/deepseek-standin.ts')
@@ -185,6 +190,18 @@ try {
   result.wireCalls = provider.wire.length
   result.denied = provider.denied
   check(events.at(-1)?.data.status === 'done' && !events.some(e => e.type === 'tool-start'))
+  if (timeInstall) {
+    const record = JSON.parse(readFileSync(join(home, '.install-timing.json'), 'utf8'))
+    check(Object.keys(record).length === 1 && Number.isSafeInteger(record.firstAppReply) && record.firstAppReply > 0)
+    check(record.firstAppReply >= result.providerMs - 50 && record.firstAppReply <= result.completeAnswerMs + 50)
+    // The server doctor runs this same local command. It must report only the elapsed duration.
+    const status = spawnSync(process.execPath, [
+      fileURLToPath(new URL('../../packages/cli/dist/bin.js', import.meta.url)), 'auth', 'status',
+    ], { env, cwd: scratch, timeout: 20_000, input: '', encoding: 'utf8' })
+    check(status.status === 0 && status.stdout.includes('Installation to first app reply: ' + record.firstAppReply + ' ms'))
+    check(!status.stdout.includes(installClock) && !events.some(item => item.type === 'agent:private-app-reply'))
+    result.localInstallTimerMs = record.firstAppReply
+  }
   check(result.submitted === 1 && provider.wire.length === 1 && provider.denied === 0 && balance.totalCalls === 1)
   check(balance.heldUsd === 0 && balance.totalCostUsd <= cap && answer === expected)
   check(provider.statusCodes.length===1 && provider.statusCodes[0]===200)

@@ -8,9 +8,10 @@ import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { HerBrowser, LoginBook, type BrowserAddress } from '@nyx-os/browser'
 import { BaseNyxService, publicAddress, scopeOf, scopedEgressPort, setScopedRoute, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { privateTo } from '@nyx-os/memory'
 import { dayKey } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
-import { LocalWorkspace, type OpenFile, type Workspace, type WorkspaceFile } from '@nyx-os/workspace'
+import { changeIntent, changePath, type FileChange, type FileChangeState, LocalWorkspace, type OpenFile, type Workspace, type WorkspaceFile } from '@nyx-os/workspace'
 import { Helpers, type Handoff, type HandoffResult } from './helpers.ts'
 import { IdleWork, isKeyMissing } from './idle.ts'
 import { LibraryStore } from './library.ts'
@@ -82,6 +83,12 @@ export class NyxAgentService extends BaseNyxService {
       sources: new SourceBook(dbPath),
       received: this.opts.receivedDir === undefined ? undefined : new ReceivedFiles(this.opts.receivedDir, fileVault),
     })
+    if (parts.memory) this.disposers.push(parts.memory.learned.verifyTrialAnswers((chat, messageId, source) => {
+      const row = parts.store.getMessage(messageId)
+      return row?.sessionId === chat && row.role === 'assistant' && !row.fromWork && row.toolCalls.length === 0 &&
+        row.content.trim() !== '' && privateTo(row.helperId) === source.scope &&
+        row.contextRefs?.some(ref => ref.kind === 'rule' && ref.id === source.id && ref.scope === source.scope && ref.version === source.version) === true
+    }))
     const chat = async (req: AgentChatRequest): Promise<AgentChatResult> => this.chat(req)
     const helpers = new Helpers(parts, chat, runId => live.depthOf(runId))
     const live: LiveRuns = new LiveRuns(parts, (ctx, run, req, resumed) => helpers.countSpending(run.sessionId, req.teammateId, () => noteOutcome(parts, run, () => runTurn(ctx, run, req, resumed))))
@@ -247,7 +254,9 @@ export class NyxAgentService extends BaseNyxService {
     this.on.live.forgetSession(sessionId)
     this.parts.received?.forget(sessionId)
     this.parts.sources.forget(sessionId)
-    return this.parts.store.deleteSession(sessionId)
+    const deleted = this.parts.store.deleteSession(sessionId)
+    if (deleted) this.parts.memory?.learned.checkTrials({ deletedChat: sessionId })
+    return deleted
   }
 
   // Plans.
@@ -307,6 +316,14 @@ export class NyxAgentService extends BaseNyxService {
   }
   noteLibraryChange(id: string): void { this.kernelRef?.emit('agent:library', { id }) }
   listFiles(limit?: number): Promise<WorkspaceFile[]> { return this.parts.workspace.list(limit) }
+  async inspectChange(tool: string, input: string, change: FileChange, signal: AbortSignal): Promise<FileChangeState> {
+    const { workspace } = this.parts
+    const args = JSON.parse(input) as Record<string, unknown>
+    const path = changePath(workspace.root, args.path)
+    if (path !== change.path || changeIntent(tool, args, path) !== change.intent) return 'unknown'
+    return workspace.inspectChange(change, signal)
+  }
+
   openFile(path: string): Promise<OpenFile | undefined> { return this.parts.workspace.open(path) }
 
   /** The address of the server when others can reach it, not one that only works on this computer or in the owner's own tunnel. */

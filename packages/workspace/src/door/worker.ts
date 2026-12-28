@@ -7,8 +7,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { requireSame } from '../change.ts'
 import { LocalWorkspace } from '../local.ts'
-import { JOBS, type JobName, type Workspace } from '../types.ts'
+import { JOBS, type FileChange, type JobName } from '../types.ts'
 import { writeFrames } from './frames.ts'
 
 const MAX_JOB = 20_000_000
@@ -25,7 +26,7 @@ async function readBody(req: IncomingMessage, most: number): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
-export function serveWorkspace(workspace: Workspace, boot: string): ReturnType<typeof createServer> {
+export function serveWorkspace(workspace: LocalWorkspace, boot: string): ReturnType<typeof createServer> {
   const answer = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://workspace')
     const value = (name: string): string => url.searchParams.get(name) ?? ''
@@ -33,6 +34,19 @@ export function serveWorkspace(workspace: Workspace, boot: string): ReturnType<t
     // The app has seen another container than this one, so what it believes about it may be old.
     if (req.headers['x-nyx-boot'] !== boot) { res.writeHead(409); res.end(); return }
     switch (`${req.method ?? ''} ${url.pathname}`) {
+      case 'GET /change/observe': send({ current: workspace.observe(value('path')) }); return
+      case 'POST /change/plan':
+      case 'POST /change/commit': {
+        const name = value('name')
+        if (name !== 'fs_edit' && name !== 'fs_write') throw new Error('That job cannot be prepared.')
+        const request = JSON.parse((await readBody(req, MAX_JOB)).toString('utf8')) as Record<string, unknown>
+        if (url.pathname === '/change/plan') { send(workspace.previewChange(name, request)); return }
+        const { args, change } = request as { args: Record<string, unknown>, change: FileChange }
+        const stop = new AbortController()
+        res.once('close', () => { if (!res.writableFinished) stop.abort() })
+        send({ result: await workspace.run(name, args, stop.signal, { previous: [], prepare: actual => requireSame(change, actual) }) })
+        return
+      }
       case 'POST /job': {
         const name = value('name') as JobName
         if (!JOBS.includes(name)) throw new Error('There is no such job.')

@@ -225,7 +225,12 @@ async function testLearning() {
   const tested = await chat('one authorized trial', 'app-trial', question)
   check('single-use suggestion consumed', tested.sent(mark) && os.memory.learned.get(id).trial === 'review')
   check('authorized trial applied to one job', tested.answer === mark)
-  const absent = await chat('automatic trial rollback', 'app-trial-return', question)
+  const proof = os.memory.learned.trialAnswer(id, revision())
+  const original = proof && os.agent.listMessages(proof.chat, 1, proof.message + 1)[0]
+  check('owner can inspect the exact current trial answer', proof?.chat === 'app-trial' && original?.id === proof.message &&
+    original.role === 'assistant' && original.content.trim() === mark && !os.memory.learned.trialAnswer(id, revision() - 1))
+  await restart()
+  const absent = await chat('automatic trial rollback in original chat', 'app-trial', question)
   check('no reuse without adoption', !absent.sent(mark) && absent.answer === 'UNKNOWN' && os.memory.learned.get(id).uses === 1)
   os.memory.learned.review(id, revision(), 'keep')
   const adopted = await chat('adopt reviewed lesson', 'app-adopt', question)

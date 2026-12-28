@@ -8,7 +8,7 @@ import * as live from './live.js'
 import { nothing, row, switchRow } from './parts.js'
 import { earlierButton } from './versions.js'
 
-/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string, revision: number, trial?: string, validUntil?: number }} Learned */
+/** @typedef {{ id: string, rule: string, from: string, quote: string, fits: string, uses: number, isOn: boolean, onlyFor: string[], chat?: string, revision: number, trial?: string, hasAnswer?: boolean, validUntil?: number }} Learned */
 
 /** @type {Record<string, string>} */
 const FROM = { decision: 'Decision', said: 'You said', corrected: 'Your correction', turned_down: 'You turned down', praised: 'You liked it', repeated: 'You asked for it several times', mistake: 'It went wrong before' }
@@ -53,7 +53,23 @@ const reviewDate = item => item.validUntil ? [t('Review by'), new Date(item.vali
 function reviewCard(item, done) {
   const { id, revision, trial, validUntil } = item
   const expired = validUntil !== undefined && validUntil <= Date.now()
-  const canTest = trial === 'proposal' || (trial && expired)
+  const canTest = trial === 'proposal' || trial === 'retry' || (trial === 'review' && (!item.hasAnswer || expired)) || (trial === 'armed' && expired)
+  const seeAnswer = async () => {
+    try {
+      const reply = await call('/api/learned/answer', { id, revision })
+      const content = h('p', { dir: 'auto' })
+      content.style.whiteSpace = 'pre-wrap'
+      content.style.overflowWrap = 'anywhere'
+      content.textContent = reply.text
+      const ready = !expired && validUntil !== undefined && validUntil > Date.now()
+      const accepted = await ask({ title: 'Trial answer', about: content, fields: [
+        ...(reply.truncated ? [h('p.note', {}, 'Only the first 12,000 characters are shown.')] : []),
+        ...(ready ? [h('p.note', {}, t('Lesson'), ' · ', item.rule)] : []),
+      ], action: ready ? 'Use for 90 days' : 'Close', cancel: ready ? 'Close' : null,
+      submit: async () => { if (ready) await decide('keep') } })
+      if (accepted && ready) await done()
+    } catch (error) { say(error) }
+  }
   /** @param {string} action @param {FormData} [form] */
   const decide = (action, form) => call('/api/learned/review', { action, id, revision, positive: form?.get('positive'), negative: form?.get('negative') })
   const test = async () => {
@@ -75,14 +91,17 @@ function reviewCard(item, done) {
     })
     if (changed) await done()
   }
-  const state = !trial ? 'Expired' : canTest ? 'Suggested lesson' : trial === 'armed' ? 'Waiting for one matching task' : 'Trial used · now off'
+  const state = trial === 'running' ? 'Trying on one task' : !trial || expired ? 'Expired'
+    : trial === 'retry' || (trial === 'review' && !item.hasAnswer) ? 'No verified answer · trial off'
+    : trial === 'proposal' ? 'Suggested lesson' : trial === 'armed' ? 'Waiting for one matching task' : 'Trial used · now off'
   return h('div.question', {}, h('small', {}, [t(state), ...item.onlyFor, reviewDate(item)].filter(Boolean).join(' · ')),
     h('h3', { dir: 'auto' }, item.rule), h('p', { dir: 'auto' }, item.fits),
     h('small', { dir: 'auto' }, reason(item)),
     h('div.buttons', {},
       item.chat ? h('a.button.plain', { href: `/?chat=${encodeURIComponent(item.chat)}`, data: { nav: '1' } }, 'Open the chat') : '',
+      item.hasAnswer ? h(expired ? 'button' : 'button.primary', { type: 'button', onclick: seeAnswer }, 'View trial answer') : '',
       canTest ? h('button.primary', { type: 'button', onclick: test }, 'Test a lesson') : '',
-      !trial || trial === 'review' && !expired ? h('button.primary', { type: 'button', onclick: () => decide(trial ? 'keep' : 'renew').then(done, say) }, 'Use for 90 days') : '',
+      !trial ? h('button.primary', { type: 'button', onclick: () => decide('renew').then(done, say) }, 'Use for 90 days') : '',
       h('button', { type: 'button', onclick: () => (trial ? decide('discard') : switchTo(id, false)).then(done, say) }, 'Dismiss')))
 }
 

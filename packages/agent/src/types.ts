@@ -17,7 +17,7 @@ export type AgentChatEvent =
   | { readonly type: 'thinking-delta'; readonly delta: string }
   | { readonly type: 'text-delta'; readonly delta: string }
   | { readonly type: 'tool-start'; readonly call: LlmToolCall }
-  | { readonly type: 'tool-end'; readonly call: LlmToolCall; readonly ok: boolean; readonly blocked?: boolean; readonly goesOn?: boolean; readonly output: string }
+  | { readonly type: 'tool-end'; readonly callId?: string; readonly call: LlmToolCall; readonly ok: boolean; readonly blocked?: boolean; readonly goesOn?: boolean; readonly output: string }
   /** She read what the owner wrote meanwhile, and goes on with it. `runId` is the run that the message began. */
   | { readonly type: 'owner-wrote'; readonly runId: string; readonly message: string; readonly files: readonly string[] }
   /** The run at work read this message. The answer comes in that one's stream, after `after`. */

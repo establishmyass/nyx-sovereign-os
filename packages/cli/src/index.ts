@@ -39,6 +39,7 @@ import { holdHome, tidyRestores } from './backup.ts'
 import { readDailyLimit } from './daily-limit.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
+import { watchInstallTiming } from './install-timing.ts'
 import { chosenMeaning, memoryPlaces } from './her-memory.ts'
 import { openHerWorkspace } from './her-workspace.ts'
 
@@ -430,6 +431,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
     void pulse.notify({ title: `${label} changed its tools`, body: 'I go on with the ones that you know. Look at the new ones under Connections, Plugins, and accept them there if they are fine.', urgency: 'normal', source: 'plugins' }).catch(() => undefined)
   })
 
+  let offTiming: (() => void) | undefined
   const backups = new BackupKeeper({
     // Behind walls it is mostly a folder of the owner, and those they keep themselves. One beside her memory goes along, and comes through the door like from a container.
     homeDir, workspace: workspace.describe().kind === 'container' || workspace.root === join(homeDir, 'workspace') ? workspace.address : { root: workspace.root }, http, auth, settings, timeZone: () => agent.ownerTimeZone(),
@@ -475,6 +477,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
         release()
         throw error
       }
+      offTiming = watchInstallTiming(kernel, homeDir)
       backups.tidy()
       // Only the program that serves the owner goes on with their turns, not `nyx ask` beside it.
       agent.resumeInterruptedRuns()
@@ -487,6 +490,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       offDraft()
       offPlugin()
       offAuth()
+      offTiming?.()
       offResumed()
       offGivenUp()
       await backups.stop()
