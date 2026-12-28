@@ -86,13 +86,17 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
 
   retryable: step => forge.retryableDelivery(step),
 
-  async reconcile(goal, sessionId, { callId, tool, ok, output }, signal, mode) {
-    if (mode === 'local' && tool === 'schedule_manage' && ok && callId && sessionId.startsWith(`goal:${goal.id}:turn:`)) {
-      // Require both a successful synchronous create and its row in the scheduler.
-      const { id } = JSON.parse(output) as { id?: string }
-      if (id && agent.listScheduledTasks().some(task => task.id === id && (task.helperId ?? '') === goal.helper)) return 'confirmed'
+  async reconcile(goal, sessionId, { callId, tool, input }, signal, mode) {
+    if (!callId || !sessionId.startsWith(`goal:${goal.id}:turn:`) || signal.aborted) return undefined
+    if (tool === 'schedule_manage') {
+      if (goal.tools && !goal.tools.split(',').includes(tool)) return undefined
+      if (goal.helper) {
+        const bot = agent.listTeammates().find(item => item.id === goal.helper)
+        if (!bot || (bot.allowedTools.length && !bot.allowedTools.includes(tool))) return undefined
+      }
+      return agent.confirmsSchedule(sessionId, callId, goal.helper, input) ? 'scheduled' : undefined
     }
-    if (!callId || !sessionId.startsWith(`goal:${goal.id}:turn:`) || !JOURNALED.has(tool)) return undefined
+    if (!JOURNALED.has(tool)) return undefined
     // Searching the original mailbox needs both read permissions, even when sending was allowed.
     const required = tool === 'mail_draft' ? [tool, 'mail_read', 'mail_search'] : [tool]
     const scope = new Set(goal.tools.split(','))

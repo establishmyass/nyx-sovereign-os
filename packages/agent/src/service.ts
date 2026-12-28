@@ -262,6 +262,9 @@ export class NyxAgentService extends BaseNyxService {
   // Plans.
 
   listScheduledTasks(): ScheduledTaskRecord[] { return this.parts.store.listScheduledTasks() }
+  confirmsSchedule(session: string, call: string, helper: string, input: string): boolean {
+    return this.parts.store.confirmsSchedule(session, call, helper, input)
+  }
   deleteScheduledTask(id: string): boolean { return this.parts.store.deleteScheduledTask(id) }
   scheduleTask(input: Parameters<AgentSessionStore['scheduleTask']>[0]): ScheduledTaskRecord { return this.parts.store.scheduleTask(input) }
   updateScheduledTask(id: string, input: Parameters<AgentSessionStore['scheduleTask']>[0]): ScheduledTaskRecord | undefined { return this.parts.store.updateTask(id, input) }

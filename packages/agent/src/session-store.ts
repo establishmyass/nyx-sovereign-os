@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/session-store
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { helperOfChat, leaveNothing, openPrivateDatabase, protectSearch, workOf } from '@nyx-os/kernel'
 import type { LlmAttachment, LlmMessage, LlmStreamRequest, LlmToolCall, ProviderParts } from '@nyx-os/llm'
@@ -296,6 +296,17 @@ export class AgentSessionStore {
         last_status TEXT NOT NULL DEFAULT 'pending',
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS goal_schedule_receipts (
+        session TEXT NOT NULL, call TEXT NOT NULL, task TEXT NOT NULL UNIQUE, digest TEXT NOT NULL,
+        PRIMARY KEY(session,call)
+      ) STRICT;
+      -- Retain the call reservation after an edit, run or deletion. Even reverting an edit cannot
+      -- turn a changed schedule back into authoritative evidence of the original plan.
+      CREATE TRIGGER IF NOT EXISTS goal_schedule_updated AFTER UPDATE ON scheduled_tasks
+      BEGIN UPDATE goal_schedule_receipts SET digest='' WHERE task=OLD.id; END;
+      CREATE TRIGGER IF NOT EXISTS goal_schedule_removed AFTER DELETE ON scheduled_tasks
+      BEGIN UPDATE goal_schedule_receipts SET digest='' WHERE task=OLD.id; END;
     `)
     this.ensureMigrations()
     protectSearch(this.db, 'messages_fts', () => {
@@ -675,6 +686,40 @@ export class AgentSessionStore {
 
   searchMessages(query: string, limit: number = 15, reach: Reach = { chats: true, work: [], owner: true }): ChatHit[] {
     return searchChats(this.db, query, limit, reach)
+  }
+
+  /** Bind the actual assistant row and call offset, never the model's reusable call id. */
+  private scheduleDigest(session: string, call: string, helper: string, args: Record<string, unknown>, task: string): string | undefined {
+    const ids = /^([1-9]\d*):(0|[1-9]\d*)$/.exec(call)
+    if (!ids || !/^goal:[^:]+:turn:[1-9]\d*$/.test(session) || args.op !== 'create') return
+    const message = this.getMessage(Number(ids[1]))
+    if (!message || message.sessionId !== session || message.role !== 'assistant' || (message.helperId ?? '') !== helper) return
+    const original = message.toolCalls[Number(ids[2])]
+    if (original?.name !== 'schedule_manage' || original.argumentsError !== undefined ||
+        JSON.stringify(original.arguments) !== JSON.stringify(args)) return
+    const plan = this.db.prepare('SELECT * FROM scheduled_tasks WHERE id=? AND helper_id=?').get(task, helper)
+    if (!plan) return
+    return createHash('sha256').update(JSON.stringify([session, call, helper, original.name, args, plan])).digest('hex')
+  }
+
+  /** An interrupted CREATE must leave both the plan and its evidence, or neither. */
+  scheduleForGoal(input: Parameters<AgentSessionStore['scheduleTask']>[0], session: string, call: string, args: Record<string, unknown>): ScheduledTaskRecord {
+    return this.inTransaction(() => {
+      const saved = this.scheduleTask(input)
+      const digest = this.scheduleDigest(session, call, input.helperId ?? '', args, saved.id)
+      if (!digest) throw new Error('Cannot bind the plan to its original goal step.')
+      this.db.prepare('INSERT INTO goal_schedule_receipts(session,call,task,digest) VALUES (?,?,?,?)').run(session, call, saved.id, digest)
+      return saved
+    })
+  }
+
+  confirmsSchedule(session: string, call: string, helper: string, input: string): boolean {
+    try {
+      return this.inTransaction(() => {
+        const receipt = this.db.prepare("SELECT task,digest FROM goal_schedule_receipts WHERE session=? AND call=? AND digest<>''").get(session, call)
+        return !!receipt && receipt.digest === this.scheduleDigest(session, call, helper, JSON.parse(input) as Record<string, unknown>, String(receipt.task))
+      })
+    } catch { return false }
   }
 
   scheduleTask(input: {
