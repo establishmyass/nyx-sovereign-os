@@ -301,7 +301,7 @@ export class LiveRuns implements TurnContext {
       this.publish(run, req, { type: 'done', sessionId: run.sessionId, text: done.text, routeUsed: done.routeUsed, steps: done.steps })
       if (isHeardByLater) this.tellHeard(run, result)
       else this.announceAnswer(run, run, done.text)
-      this.setStatus(run, 'done')
+      this.announce(run.id)
       // A content-free signal for local setup timing. An empty reply can contain a synthetic notice.
       if (run.parentId === '' && req.actor?.startsWith('web-app:') && req.audience === 'private' &&
         !MACHINE_CHATS.test(run.sessionId) && !run.controller.signal.aborted && !result.saidNothing &&
@@ -342,6 +342,12 @@ export class LiveRuns implements TurnContext {
     this.parts.kernel.emit<FinishedAnswer>('agent:answer', { runId: asked.id, sessionId: run.sessionId, actor: asked.req.actor ?? 'owner', text: withoutSources(text), watched: this.hub.isWatched(run.id) })
   }
 
+  /** A synchronous subscriber may stop the process as soon as it sees the answer. */
+  private commitAnswered(answered: readonly LiveRun[]): void {
+    this.parts.runs.complete(answered.map(run => run.id))
+    for (const run of answered) run.status = 'done'
+  }
+
   /** The answer goes to the message that the owner wrote last. The ones before it hear that it stands there. */
   private tellHeard(run: LiveRun, result: AgentChatResult): void {
     const { heard } = run
@@ -349,7 +355,7 @@ export class LiveRuns implements TurnContext {
     for (const other of heard) {
       const isLast = other === heard.at(-1)
       if (isLast) this.announceAnswer(run, other, result.text)
-      this.setStatus(other, 'done')
+      this.announce(other.id)
       other.answer.resolve({ ...result, runId: other.id, text: isLast ? result.text : '' })
     }
   }
@@ -392,6 +398,8 @@ export class LiveRuns implements TurnContext {
 
   /** An answer stands, but a step of the run is still open. */
   answered(run: LiveRun, req: AgentChatRequest, result: AgentChatResult): void {
+    // The main run stays open while its background steps are still running.
+    this.commitAnswered(run.heard)
     this.publish(run, req, { type: 'answered' })
     if (run.heard.length > 0) this.tellHeard(run, result)
     else run.untold.push(result.text)
@@ -493,7 +501,9 @@ export class LiveRuns implements TurnContext {
     const own = this.parts.options.maxWorkMs ?? DEFAULT_WORK_MS
     run.workLimitMs = waiting === undefined ? own : Math.max(0, Math.min(own, waiting.workLimitMs - waiting.clock.workedMs))
     this.setStatus(run, 'running')
-    return this.runTurn(this, run, req, resumed)
+    const result = await this.runTurn(this, run, req, resumed)
+    this.commitAnswered([run, ...run.heard])
+    return result
   }
 
   /**
