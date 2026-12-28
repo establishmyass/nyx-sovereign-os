@@ -7,7 +7,7 @@ nyx_rootless() (
   [[ "$uid" =~ ^[1-9][0-9]*$ ]] || exit 1
   cd /var/lib/nyx-podman || exit 1
   exec /usr/sbin/runuser -u nyx-podman -- /usr/bin/env -i HOME=/var/lib/nyx-podman \
-    USER=nyx-podman LOGNAME=nyx-podman PATH=/usr/local/bin:/usr/bin:/bin \
+    USER=nyx-podman LOGNAME=nyx-podman PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" "$@"
 )
 

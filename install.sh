@@ -122,10 +122,10 @@ nyx_check_podman_host() {
 nyx_install_podman() {
   if ! command -v podman >/dev/null || ! command -v newuidmap >/dev/null || ! command -v newgidmap >/dev/null ||
      ! /usr/bin/python3 -I -c 'import yaml' 2>/dev/null || ! command -v slirp4netns >/dev/null ||
-     ! dpkg-query -W -f='${db:Status-Status}\n' netavark aardvark-dns dbus-user-session catatonit 2>/dev/null | grep -c '^installed$' | grep -qx 4; then
+     ! dpkg-query -W -f='${db:Status-Status}\n' netavark aardvark-dns dbus-user-session catatonit iptables iproute2 crun 2>/dev/null | grep -c '^installed$' | grep -qx 7; then
     nyx_apt update
     nyx_apt install --no-remove -y podman uidmap slirp4netns fuse-overlayfs netavark aardvark-dns \
-      dbus-user-session libpam-systemd catatonit python3-yaml crun iproute2
+      dbus-user-session libpam-systemd catatonit python3-yaml crun iproute2 iptables
   fi
   # Podman 5 defaults to pasta. Minimal hosts often skip recommended packages.
   if ! command -v pasta >/dev/null && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' podman)" ge 5; then

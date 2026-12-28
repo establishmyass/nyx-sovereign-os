@@ -12,6 +12,10 @@ public final class NotificationSessionTest {
         }
     }
 
+    @Test public void restartProbeMatchesTheOpaqueAndroidTag() {
+        assertEquals("5SuSH3bp58j8d6_xry72OzQQQumF2bemQmWcBpg4IGc", NotificationSession.id("nyx-test"));
+    }
+
     @Test public void legacyAlertsNeverExposeApprovalCodesOrPrivateLinks() {
         String tag = "approval-private";
         assertEquals("/activity", NotificationSession.path(tag, "/activity?question=private"));

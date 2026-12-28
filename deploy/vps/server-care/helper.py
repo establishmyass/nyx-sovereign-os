@@ -359,7 +359,7 @@ def engine_argv(*args):
         raise Refused('Unknown container engine.')
     runtime = f'/run/user/{uid}'
     return ['/usr/sbin/runuser', '-u', 'nyx-podman', '--', '/usr/bin/env', '-i',
-            'HOME=/var/lib/nyx-podman', 'USER=nyx-podman', 'LOGNAME=nyx-podman', 'PATH=/usr/local/bin:/usr/bin:/bin',
+            'HOME=/var/lib/nyx-podman', 'USER=nyx-podman', 'LOGNAME=nyx-podman', f'PATH={PATH}',
             f'XDG_RUNTIME_DIR={runtime}', f'DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus',
             '/usr/bin/podman', *args]
 
