@@ -1,6 +1,21 @@
 # Recovery and uptime checks
 
-Run `pnpm run build` first. The following commands create local fixtures. Only explicit `--live` runs of first-answer, source-first, learning and restart in this guide contact a model provider. Choose a new output path for each run.
+Run `pnpm run build` first. The following commands create local fixtures. Only explicit `--live` runs of first-answer, source-first, learning, mail-resume and restart in this guide contact a model provider. Choose a new output path for each run.
+
+## Before the SMTP body
+
+```sh
+node scripts/acceptance/mail-before-data.mjs --rounds=100
+node scripts/acceptance/mail-before-data.mjs --controls
+node scripts/acceptance/mail-resume.mjs --out=mail-local.json
+node --use-env-proxy scripts/acceptance/mail-resume.mjs --live --out=mail-live.json
+```
+
+The sink receives the DATA command and withholds 354. It kills the sending child, observes the connection close and checks that no body arrived. A fresh Nyx instance reopens the databases with the same mailbox. Check for one matching accepted body across both attempts and no further work after another reboot. The harness restarts the process and runs a scheduler tick directly. This does not measure service restart time. Keep this series separate from transmissions that lost the final acknowledgment.
+
+The control run changes permissions, identity, instructions or arguments, tries to claim completion without sending, and interrupts a replacement connection. Include changes while waiting for the second 354. Require no body, no successful draft, no further autonomous send after reopening, and no external sockets. The unit suite also races independent database handles and checks the deadline and already-consumed checkpoints.
+
+The first two commands use scripted models. The last two use the same scripted initial interruption and reopen the goal with the Flash Max evaluation transport. Only the final command uses the paid API. The temporary router has a $0.50 daily budget including the scripted setup and any unresolved reservations. Limit the recovery to six inference requests, no fallback, one exact synthetic message to a loopback sink and a status update. Each result needs its own new file. Record denials, early stops and mismatches alongside the totals for successful attempts. No SMTP or IMAP server outside the fixture is involved.
 
 ## Interrupted submissions
 

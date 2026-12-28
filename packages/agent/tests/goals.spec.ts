@@ -364,6 +364,143 @@ describe('goals', () => {
     expect(writes).toBe(1)
   })
 
+  describe('automatic continuation of an unsubmitted SMTP envelope', () => {
+    const args = { to: 'guest@example.invalid', text: 'Menu attached.' }
+    const mail = { ...step('Interrupted', 'mail_draft', false), callId: '7:0', input: JSON.stringify(args), unknownDelivery: true }
+    const cut = async (id: string, began = Date.now()) => {
+      work = () => { throw new Error('Nyx is shutting down.') }
+      expect((await goals.workOnce(id, began)).outcome).toBe('cut-off')
+    }
+
+    it.each(['owner amendment', 'expired', 'clock rollback', 'missing tool', 'second unresolved', 'sibling accepted', 'truncated input'] as const)(
+      'keeps the operation on hold before claiming the envelope after %s', async mode => {
+        const id = begin(mode === 'missing tool' ? { tools: new Set(['mail_read']) } : {})
+        const age = mode === 'expired' ? 300_001 : mode === 'clock rollback' ? -60_000 : 0
+        await cut(id, Date.now() - age)
+        if (mode === 'owner amendment') goals.amend(id, 'Do not send this.')
+        const sibling = { ...mail, callId: '7:1', tool: 'connector_execute' }
+        const retire = vi.fn(() => true)
+        const turn = vi.fn(async () => 'No model turn expected.')
+        goals.setWorker({
+          turn, retireUnsubmittedMail: retire,
+          takeUp: () => mode === 'truncated input' ? [{ ...mail, input: JSON.stringify({ ...args, text: 'x'.repeat(301) }) }] :
+            mode === 'second unresolved' || mode === 'sibling accepted' ? [mail, sibling] : [mail],
+          reconcile: async (_goal, _session, call) => mode === 'sibling accepted' && call.callId === sibling.callId ? 'sent' : undefined,
+        })
+        expect((await goals.workOnce(id)).outcome).toBe('asks')
+        expect(goals.need(id)).toMatchObject({ question: 'delivery', turns: 1 })
+        expect(retire).not.toHaveBeenCalled()
+        expect(turn).not.toHaveBeenCalled()
+      })
+
+    it('respects a prior owner confirmation even if the original envelope later looks eligible', async () => {
+      const id = begin()
+      await cut(id)
+      const execute = vi.fn(() => 'Submitted')
+      tools.register(defineTool({ name: 'mail_draft', description: '', parameters: {}, execute }))
+      const retire = vi.fn(() => false)
+      goals.setWorker({
+        takeUp: () => [mail], retireUnsubmittedMail: retire,
+        turn: async ({ sessionId }) => {
+          await tools.invoke('mail_draft', args, { sessionId, actor: 'goal', callId: '8:0' })
+          goals.report(sessionId, { state: 'working', text: 'Review complete.' })
+          return ''
+        },
+      })
+      expect((await goals.workOnce(id)).outcome).toBe('asks')
+      goals.checked(id, goals.need(id).revision, '', 'applied')
+      retire.mockClear().mockReturnValue(true)
+      expect((await goals.workOnce(id)).outcome).toBe('went-on')
+      expect(retire).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+    })
+
+    it.each(['accepted', 'unknown'])('checks only the replacement after a second crash (%s)', async result => {
+      const id = begin()
+      work = async ({ onStep }, update) => {
+        onStep(step('Read the menu.', 'fs_read'))
+        return update({ state: 'working', text: 'Checked the menu.' })
+      }
+      expect((await goals.workOnce(id)).outcome).toBe('went-on')
+      await cut(id)
+      const original = `goal:${id}:turn:2`
+      const execute = vi.fn(() => 'Submitted')
+      for (const name of ['mail_draft', 'connector_execute']) tools.register(defineTool({ name, description: '', parameters: {}, execute }))
+      const retire = vi.fn(() => true)
+      const worker: GoalWorker = {
+        takeUp: (_id, session) => session === original ? [mail] : [],
+        retireUnsubmittedMail: retire, retryable: () => true,
+        turn: async ({ sessionId, tools: allowed }) => {
+          expect(allowed).toEqual(new Set(['mail_draft']))
+          await tools.invoke('mail_draft', { ...args, bcc: 'extra@example.invalid' }, { sessionId, actor: 'goal', callId: '8:0' })
+          await tools.invoke('connector_execute', args, { sessionId, actor: 'goal', callId: '8:1' })
+          await Promise.all(['9:0', '9:1'].map(callId => tools.invoke('mail_draft', { text: args.text, to: args.to },
+            { sessionId, actor: 'goal', callId })))
+          throw new Error('Nyx is shutting down.')
+        },
+      }
+      goals.setWorker(worker)
+      expect((await goals.workOnce(id)).outcome).toBe('cut-off')
+      const origin = { sessionId: original, callId: mail.callId, tool: mail.tool }
+      expect(retire).toHaveBeenCalledWith(origin)
+      expect(execute).toHaveBeenCalledTimes(1)
+      const resumed = `goal:${id}:turn:3`
+      const claimed = ['9:0', '9:1'].filter(call => goals.retryOrigin(resumed, call, mail.tool))
+      expect(claimed).toHaveLength(1)
+      const callId = claimed[0]!
+      expect(goals.retryOrigin(resumed, callId, mail.tool)).toEqual(origin)
+      expect(goals.canSubmitMail(resumed)).toBe(false)
+      expect(goals.events(id).some(e => e.kind === 'resolution')).toBe(false)
+      await kernel.shutdown()
+      await boot()
+      const checked: string[] = []
+      goals.setWorker({
+        ...worker,
+        takeUp: (_id, session) => session === resumed ? [{ ...mail, callId }] : session === original ? [mail] : [],
+        reconcile: async (_goal, session, call) => {
+          checked.push(session + '/' + call.callId)
+          return result === 'accepted' ? 'accepted' : undefined
+        },
+        turn: async ({ sessionId }) => {
+          goals.report(sessionId, { state: 'working', text: 'Checked the submission.' })
+          return ''
+        },
+      })
+      expect((await goals.workOnce(id)).outcome).toBe(result === 'accepted' ? 'went-on' : 'asks')
+      expect(checked).toEqual([resumed + '/' + callId])
+      expect(goals.need(id).question).toBe(result === 'accepted' ? '' : 'delivery')
+      expect(goals.canRetry(id)).toBe(false)
+      expect(retire).toHaveBeenCalledTimes(1)
+    })
+
+    it.each(['clock rollback', 'expired', 'amended'] as const)('checks the grant again before DATA when %s', async mode => {
+      const id = begin()
+      const began = Date.now()
+      await cut(id, began)
+      const gate: boolean[] = []
+      tools.register(defineTool({ name: 'mail_draft', description: '', parameters: {}, execute: () => 'Envelope ready.' }))
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(began)
+      try {
+        goals.setWorker({
+          takeUp: () => [mail], retireUnsubmittedMail: () => true,
+          turn: async ({ sessionId }) => {
+            await tools.invoke('mail_draft', args, { sessionId, actor: 'goal', callId: '8:0' })
+            gate.push(goals.canSubmitMail(sessionId))
+            if (mode === 'amended') goals.amend(id, 'Hold the message.')
+            else clock.mockReturnValue(began + (mode === 'expired' ? 300_001 : -1))
+            gate.push(goals.canSubmitMail(sessionId))
+            goals.report(sessionId, { state: 'done', text: 'Model claims success.' })
+            return ''
+          },
+        })
+        expect((await goals.workOnce(id)).outcome).toBe('asks')
+        expect(goals.retryOrigin(`goal:${id}:turn:2`, '8:0', mail.tool)?.callId).toBe(mail.callId)
+        expect(gate).toEqual([true, false])
+        expect(goals.need(id).question).toBe('delivery')
+      } finally { clock.mockRestore() }
+    })
+  })
+
   it('bounds empty Sent searches across reboots even when another goal is ready', async () => {
     const id = begin({ wish: '发一封信' })
     work = () => { throw new Error('Nyx is shutting down.') }

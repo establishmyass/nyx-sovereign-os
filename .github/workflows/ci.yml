@@ -37,6 +37,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y age bubblewrap python3-yaml && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Replay the synthetic week and verify the research routes offline
         run: node --test scripts/try-day/week.test.mjs scripts/try-day/orchestrator/test.mjs scripts/acceptance/*.test.mjs scripts/check-one-line/*.test.mjs
+      - name: Interrupt a local SMTP envelope and verify one-time recovery and refusals
+        timeout-minutes: 3
+        run: |
+          node scripts/acceptance/mail-before-data.mjs --rounds=2
+          node scripts/acceptance/mail-before-data.mjs --controls
       - run: /usr/bin/python3 -I scripts/check-one-line/test-podman.py
       - run: /usr/bin/python3 -I scripts/check-one-line/test-uninstall.py
       - run: pnpm test

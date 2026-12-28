@@ -21,6 +21,16 @@ describe('the few tools that are always there, and the way to the others', () =>
   const say = (message: string, more: object = {}): Promise<unknown> => os.agent.chat({ message, sessionId: 's', ...more })
   const seen = (index: number): string[] => (model.requests.at(index)?.tools ?? []).map(tool => tool.function.name)
   const prompt = (): string => String(model.requests.at(-1)?.messages[0]?.content)
+  it('keeps the host workspace path out of ordinary and scoped model requests', async () => {
+    await boot()
+    await say('Hello')
+    await say('Read a report', { sessionId: 'read-only', allowedTools: new Set(['fs_read']), exactTools: true })
+    expect(model.requests).toHaveLength(2)
+    for (const req of model.requests) {
+      expect(JSON.stringify(req)).not.toContain(folder)
+      expect(String(req.messages[0]?.content)).toContain('workspace-relative paths')
+    }
+  })
   const made: string[] = []
   const add = (name: string, more: Partial<NyxTool> = {}): void => { os.tools.register(defineTool({ name, description: `Does ${name}.`, parameters: {}, execute: () => { made.push(name); return 'ran' }, ...more })) }
 

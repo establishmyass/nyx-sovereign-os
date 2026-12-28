@@ -7,7 +7,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { InterruptedStep } from './changes.ts'
 
 export type Resolution = 'hold' | 'applied' | 'retry'
-interface Operation { readonly sessionId: string, readonly callId: string, readonly tool: string }
+export interface Operation { readonly sessionId: string, readonly callId: string, readonly tool: string }
 
 // Mail, connector and draft workflows can reach the same destination via different tools.
 const family = (tool: string): string => {
@@ -51,6 +51,19 @@ export class GoalReviews {
     }
   }
 
+  /** Automatic continuation requires a first, isolated delivery with no prior review. */
+  canResumeMail(goal: string, items: readonly InterruptedStep[]): boolean {
+    return items.filter(item => family(item.step.tool) === 'delivery').length === 1 &&
+      !this.db.prepare("SELECT 1 FROM goal_reviews WHERE goal=? AND (family='delivery' OR state IN ('hold','retry','used'))").get(goal)
+  }
+
+  /** A subsequent crash belongs to the replacement. Its retired predecessor
+   * must not acquire a second permit, or mask the replacement's own receipt. */
+  replaced(goal: string, session: string, call: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM goal_reviews WHERE goal=? AND session=? AND call=? AND tool='mail_draft' AND state IN ('used','verified') AND attempt<>'' AND attempt_call<>''")
+      .get(goal, session, call)
+  }
+
   pending(goal: string): boolean {
     return !!this.db.prepare("SELECT 1 FROM goal_reviews WHERE goal=? AND state IN ('hold','retry','used')").get(goal)
   }
@@ -69,10 +82,16 @@ export class GoalReviews {
   }
 
   /** One durable claim before dispatch. Even if the process dies at the next instruction the permit is spent. */
-  allow(goal: string, session: string, call: string | undefined, tool: string, args: Record<string, unknown>): boolean {
+  allow(goal: string, session: string, call: string | undefined, tool: string, args: Record<string, unknown>, automatic?: Operation): boolean {
     if (tool === 'schedule_manage' && args.op === 'list') return true
     const rows = this.db.prepare('SELECT state FROM goal_reviews WHERE goal=? AND family=?').all(goal, family(tool))
     if (!rows.length) return true
+    if (automatic && tool === 'mail_draft' && call && /^[1-9]\d*:\d+$/.test(call) && rows.length === 1 && rows[0]?.state === 'hold') {
+      // The permission is in memory for one active turn. A crash leaves a hold,
+      // never a transferable automatic grant.
+      return this.db.prepare("UPDATE goal_reviews SET state='used',attempt=?,attempt_call=? WHERE goal=? AND session=? AND call=? AND tool=? AND state='hold' AND intent=? AND session<>?")
+        .run(session, call, goal, automatic.sessionId, automatic.callId, tool, intent(args), session).changes === 1
+    }
     if (rows.length !== 1 || rows[0]?.state !== 'retry' || !call || !/^[1-9]\d*:\d+$/.test(call)) return false
     return this.db.prepare(`UPDATE goal_reviews SET state='used',attempt=?,attempt_call=?
       WHERE goal=? AND tool=? AND state='retry' AND intent=? AND session<>?`)

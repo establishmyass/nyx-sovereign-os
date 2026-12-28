@@ -85,6 +85,7 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
   tell: ({ id, chat, helper }, words) => agent.tellInChat(chat, words, { fromWork: id, helperId: helper, marks: `project:${id}` }),
 
   retryable: step => forge.retryableDelivery(step),
+  retireUnsubmittedMail: step => forge.retireUnsubmittedMail(step),
 
   async reconcile(goal, sessionId, { callId, tool, input }, signal, mode) {
     if (!callId || !sessionId.startsWith(`goal:${goal.id}:turn:`) || signal.aborted) return undefined

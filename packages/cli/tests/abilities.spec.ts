@@ -145,7 +145,8 @@ describe('what she knows about her own tools', () => {
 
     const { systemPrompt, runtimeContext } = os.prompts.assemble()
     expect(systemPrompt).toContain('**A browser** of your own')
-    expect(systemPrompt).toContain(`**A workspace:** the folder ${join(folder, 'work')}`)
+    expect(systemPrompt).toContain('**A workspace:** use workspace-relative paths')
+    expect(systemPrompt).not.toContain(folder)
     expect(runtimeContext).toMatch(/^The owner's mailboxes that you can use: lan@example\.com\. You have a mailbox of your own: nyx@example\.org/)
     // One service without a key is no reason to bring the owner a draft that can't go anywhere.
     expect((await use('connector_execute', { connector: 'linear', op: 'create_issue' })).output).toContain('Linear isn\'t connected')
