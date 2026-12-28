@@ -28,6 +28,9 @@ export interface DeliveryAttempt {
   readonly bind: (token: string) => void
   readonly prepareMail: (evidence: MailEvidence) => void
   readonly checkSender?: (tag: (nonce: string) => string) => void
+  /** Only the native transport calls both, in order, on the far side of RCPT. */
+  readonly onEnvelopeReady?: () => void
+  readonly beforeData?: () => void
   readonly record: (proof: DeliveryProof) => void
 }
 
@@ -124,6 +127,35 @@ export class DeliveryJournal {
     if (!db.prepare('PRAGMA table_info(delivery_steps)').all().some(row => row.name === 'sender')) {
       db.exec("ALTER TABLE delivery_steps ADD COLUMN sender TEXT NOT NULL DEFAULT ''")
     }
+    if (!db.prepare('PRAGMA table_info(delivery_steps)').all().some(row => row.name === 'envelope')) {
+      // No old attempt is known to have stopped before the body.
+      db.exec("ALTER TABLE delivery_steps ADD COLUMN envelope TEXT NOT NULL DEFAULT ''")
+    }
+  }
+
+  /** Race the wire for the original envelope. Losing this race never authorizes a retry.
+   * Only a stuck automatic draft retired by startup is eligible. The real permission to
+   * dispatch is separate, scoped to one active goal turn and the identical arguments. */
+  retireEnvelope(step: DeliveryStep, vault: CredentialsVault, now = Date.now()): boolean {
+    if (step.tool !== 'mail_draft' || !goalOf(step.sessionId)) return false
+    return atOnce(this.db, () => {
+      const row = this.db.prepare(`SELECT d.draft,d.marker,d.intent,d.envelope,d.sender FROM delivery_steps d
+        JOIN action_drafts a ON a.id=d.draft AND a.kind=d.kind
+        WHERE d.session=? AND d.call_id=? AND d.tool=? AND d.kind='mail:send' AND d.proof='' AND d.sender<>''
+          AND d.envelope<>'' AND a.status='failed' AND a.decided_by='nyx' AND a.bot='' AND a.requires_review=0`)
+        .get(step.sessionId, step.callId, step.tool)
+      if (!row || typeof row.marker !== 'string' || typeof row.draft !== 'string' ||
+        typeof row.envelope !== 'string' || typeof row.intent !== 'string' || typeof row.sender !== 'string') return false
+      const purpose = mailPurpose(step, String(row.draft), String(row.marker))
+      const at = Number(vault.unseal(String(row.envelope), 'smtp-ready:v1:' + purpose + row.intent + row.sender))
+      if (!Number.isSafeInteger(at) || at <= 0 || now < at || now - at > 300_000) return false
+      const changed = this.db.prepare("UPDATE delivery_steps SET envelope='',credential='' WHERE marker=? AND envelope=? AND proof=''")
+        .run(row.marker, row.envelope)
+      if (changed.changes !== 1) return false
+      this.db.prepare("UPDATE action_drafts SET result_output=? WHERE id=? AND status='failed'")
+        .run('Interrupted before the SMTP message body. This attempt did not submit a message.', row.draft)
+      return true
+    })
   }
 
   /** Legacy receipts and unbound accounts are never sufficient to authorize another SMTP attempt. */
@@ -138,7 +170,16 @@ export class DeliveryJournal {
     const goal = goalOf(sessionId)
     if (!goal || !SUPPORTED.has(kind)) return undefined
     const digest = intent(kind, payload)
-    if (retry && (goalOf(retry.sessionId) !== goal || !this.retryable(retry))) return 'unknown'
+    if (retry) {
+      if (goalOf(retry.sessionId) !== goal || !this.retryable(retry)) return 'unknown'
+      // Reject a reconnected mailbox before staging a second owner-approvable draft.
+      // The sealed credential binding is checked separately before the connection opens.
+      const sender = (payload.technical as { senderId?: unknown } | undefined)?.senderId
+      const original = this.db.prepare(`SELECT json_extract(COALESCE(NULLIF(a.edited_payload_json, ''), a.payload_json), '$.technical.senderId') AS sender
+        FROM delivery_steps d JOIN action_drafts a ON a.id=d.draft WHERE d.session=? AND d.call_id=? AND d.tool=?`)
+        .get(retry.sessionId, retry.callId, retry.tool)
+      if (!original || original.sender !== (sender ?? null)) return 'unknown'
+    }
     const row = this.db.prepare(`SELECT d.proof FROM delivery_steps d JOIN action_drafts a ON a.id=d.draft
       WHERE d.goal=? AND d.kind=? AND (d.intent=? OR d.proof='') AND a.status NOT IN ('pending','rejected')
       AND (a.status<>'failed' OR d.credential<>'' OR d.kind='mail:send')
@@ -163,8 +204,33 @@ export class DeliveryJournal {
     const marker = randomUUID().replaceAll('-', '')
     this.db.prepare('INSERT INTO delivery_steps(session,call_id,tool,goal,draft,kind,intent,marker) VALUES (?,?,?,?,?,?,?,?)')
       .run(step.sessionId, step.callId, step.tool, goal, draft, kind, intent(kind, payload), marker)
+    let envelope = ''
+    let armed = false
+    let sent = false
     return {
       marker,
+      ...(kind === 'mail:send' && step.tool === 'mail_draft' && vault ? {
+        onEnvelopeReady: () => {
+          if (armed || sent) throw new Error('SMTP envelope already claimed.')
+          armed = true
+          const row = this.db.prepare("SELECT sender,intent FROM delivery_steps WHERE marker=? AND proof=''").get(marker)
+          // No password binding or a retry never creates an automatic recovery opportunity.
+          if (!row?.sender || typeof row.sender !== 'string' || typeof row.intent !== 'string' || retry) return
+          const purpose = mailPurpose(step, draft, marker)
+          envelope = vault.seal(String(Date.now()), 'smtp-ready:v1:' + purpose + row.intent + row.sender)
+          const result = this.db.prepare(`UPDATE delivery_steps SET envelope=? WHERE marker=? AND proof='' AND envelope=''
+            AND EXISTS(SELECT 1 FROM action_drafts WHERE id=? AND status='approved')`).run(envelope, marker, draft)
+          if (result.changes !== 1) throw new Error('SMTP draft is no longer active.')
+        },
+        beforeData: () => {
+          if (!armed || sent) throw new Error('SMTP envelope is not active.')
+          sent = true
+          // Invalidate the proof synchronously before a single byte of the body can leave.
+          const result = this.db.prepare(`UPDATE delivery_steps SET envelope='' WHERE marker=? AND proof='' AND envelope=?
+            AND EXISTS(SELECT 1 FROM action_drafts WHERE id=? AND status='approved')`).run(marker, envelope, draft)
+          if (result.changes !== 1) throw new Error('SMTP draft is no longer active.')
+        },
+      } : {}),
       checkSender: tag => {
         const purpose = 'delivery-sender:v1:'
         const identity = tag(marker)
@@ -201,7 +267,7 @@ export class DeliveryJournal {
     atOnce(this.db, () => {
       // A lookup can race deletion, reassignment or a new receipt in another process.
       // Only the exact record that was examined may be upgraded from unknown.
-      const recorded = this.db.prepare(`UPDATE delivery_steps SET proof=?, observed_at=?, credential='', sender=''
+      const recorded = this.db.prepare(`UPDATE delivery_steps SET proof=?, observed_at=?, credential='', sender='', envelope=''
         WHERE marker=? AND draft=? AND session=? AND call_id=? AND tool=? AND proof='' AND (? IS NULL OR credential=?)`)
         .run(proof, Date.now(), marker, draft, step.sessionId, step.callId, step.tool, reference ?? null, reference ?? null)
       if (recorded.changes !== 1) {
@@ -220,7 +286,7 @@ export class DeliveryJournal {
   async check(step: DeliveryStep, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean, mail?: MailProbe, onEmpty?: () => void): Promise<DeliveryProof | undefined> {
     const row = this.db.prepare(`SELECT d.kind,d.marker,d.draft,d.proof,d.credential FROM delivery_steps d
       JOIN action_drafts a ON a.id=d.draft AND a.kind=d.kind
-      WHERE session=? AND call_id=? AND tool=? AND ((d.proof<>'' AND a.status='executed') OR (d.proof='' AND a.status IN ('failed','approved')))`)
+      WHERE session=? AND call_id=? AND tool=? AND d.envelope='' AND ((d.proof<>'' AND a.status='executed') OR (d.proof='' AND a.status IN ('failed','approved')))`)
       .get(step.sessionId, step.callId, step.tool) as unknown as Attempt | undefined
     if (!row || !SUPPORTED.has(row.kind)) return undefined
     const proof = expected(row.kind)

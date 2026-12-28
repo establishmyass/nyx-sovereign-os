@@ -167,6 +167,7 @@ export class NyxGoalsService extends BaseNyxService {
   drop(id: string): Goal { return this.changed(this.on.work.drop(id)) }
   finish(id: string): Goal { return this.changed(this.on.work.finish(id)) }
   checked(id: string, revision: number, words: string, resolution?: Resolution): Goal { return this.changed(this.on.work.checked(id, revision, words, resolution)) }
+  canSubmitMail(session: string): boolean { return this.on.work.canSubmitMail(session) }
   canRetry(id: string): boolean { return this.on.work.canRetry(id) }
   retryOrigin(session: string, call: string, tool: string): { sessionId: string, callId: string, tool: string } | undefined {
     return this.on.store.reviews.origin(session, call, tool)

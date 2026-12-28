@@ -731,10 +731,11 @@ export class NyxForgeService extends BaseNyxService {
     if (previous === 'same') return { alreadyAccepted: true, say: 'This goal already has a matching acceptance receipt. Nothing was sent again.' }
     if (previous === 'unknown') return waits(this.stageDraft(input, sessionId, bot, true), 'An earlier operation has no receipt. Verify it before approving another attempt.')
     // Asking the mail server takes a moment, so it comes only when the answer matters.
-    if (sentinel?.mayGoAhead(group, sessionId, true) !== true || !sentinel.mayGoAhead(group, sessionId, group === 'mailbox' || await this.areKnown(people, sessionId, input.payload))) return waits(this.stageDraft(input, sessionId, bot, !!origin))
+    const known = group === 'mailbox' || (sentinel?.mayGoAhead(group, sessionId, true) === true && await this.areKnown(people, sessionId, input.payload))
+    if (sentinel?.mayGoAhead(group, sessionId, known) !== true) return waits(this.stageDraft(input, sessionId, bot, !!origin))
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
     const step = callId ? { sessionId, callId, tool: input.kind === 'mail:send' ? 'mail_draft' : 'connector_execute' } : undefined
-    const draft = await this.runDecision({ id: this.store.createDraft(input, bot).id, decision: 'approve', actor: 'nyx' }, step)
+    const draft = await this.runDecision({ id: this.store.createDraft(input, bot).id, decision: 'approve', actor: 'nyx' }, step, known)
     if (draft.status === 'executed') return { done: true, result: draft.resultOutput, say: 'It is done, because the owner lets you do this by yourself. Tell them in a few words what you did.' }
     if (draft.status === 'failed') throw new ForgeValidationError(`${draft.resultOutput} Look what became of it before you try again.`)
     this.kernelRef?.emit('forge:draft-staged', { ...draft, sessionId })
@@ -757,14 +758,14 @@ export class NyxForgeService extends BaseNyxService {
     return this.runDecision(input)
   }
 
-  private async runDecision(input: DraftDecision, step?: DeliveryStep): Promise<ActionDraftRecord> {
-    const draft = await this.carryOut(input, step)
+  private async runDecision(input: DraftDecision, step?: DeliveryStep, known = false): Promise<ActionDraftRecord> {
+    const draft = await this.carryOut(input, step, known)
     // Every screen that still shows it gets the news, without what is in it.
     this.kernelRef?.emit('forge:draft-decided', { id: draft.id, status: draft.status })
     return draft
   }
 
-  private async carryOut(input: DraftDecision, step?: DeliveryStep): Promise<ActionDraftRecord> {
+  private async carryOut(input: DraftDecision, step?: DeliveryStep, known = false): Promise<ActionDraftRecord> {
     const existing = this.store.getDraft(input.id)
     if (existing === undefined) throw new ForgeValidationError(`Draft "${input.id}" not found.`)
     if (existing.requiresReview && input.decision === 'approve' && (!input.reviewed || step)) {
@@ -798,10 +799,22 @@ export class NyxForgeService extends BaseNyxService {
     if (parts.length === 2 && parts[0] && parts[1]) {
       try {
         const params = JSON.parse(effectiveJson) as Record<string, unknown>
-        const attempt = this.store.delivery.start(step, input.id, existing.kind, params, this.kernelRef?.get<CredentialsVault>('vault'), step && this.retryOrigin(step))
+        const retry = step && this.retryOrigin(step)
+        const attempt = this.store.delivery.start(step, input.id, existing.kind, params, this.kernelRef?.get<CredentialsVault>('vault'), retry)
         // Preserve exactly what the owner approved if a transport accepts before the tool returns.
         if (attempt) this.store.updateDraftDecision(input.id, { status: 'approved', editedPayloadJson: effectiveJson, decidedBy: actor })
-        const out = isOwnKind ? await this.runOwn(existing.kind, params, attempt) : await runProductivityConnector(
+        const guarded = attempt?.beforeData && step?.tool === 'mail_draft' ? {
+          ...attempt, beforeData: () => {
+            const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+            const goals = this.kernelRef?.get<NyxService & { canSubmitMail(session: string): boolean }>('goals')
+            if (this.offReasonOf(existing.kind) || sentinel?.mayGoAhead('messages', step.sessionId, known) !== true ||
+              (retry && (!this.retryOrigin(step) || goals?.canSubmitMail?.(step.sessionId) !== true))) {
+              throw new Error('The sending permission changed.')
+            }
+            attempt.beforeData!()
+          },
+        } : attempt
+        const out = isOwnKind ? await this.runOwn(existing.kind, params, guarded) : await runProductivityConnector(
           parts[0] as ProductivityConnectorKind,
           parts[1],
           params,
@@ -818,7 +831,8 @@ export class NyxForgeService extends BaseNyxService {
         return executed
       } catch (error) {
         const accepted = this.store.getDraft(input.id)
-        if (accepted?.status === 'executed') return accepted
+        // A different process may have fenced a stuck SMTP envelope while this wire was open.
+        if (accepted?.status === 'executed' || (step?.tool === 'mail_draft' && accepted?.status === 'failed')) return accepted
         const canTryAgain = isOwnKind && !(error instanceof MaybeSentError)
         const failed = this.store.updateDraftDecision(input.id, {
           // Nothing went out, so the draft waits again, with the reason.
@@ -856,7 +870,7 @@ export class NyxForgeService extends BaseNyxService {
   private runOwn(kind: string, payload: Record<string, unknown>, attempt?: DeliveryAttempt): Promise<unknown> {
     if (kind === 'mail:send') {
       if (!payload.technical) throw new ForgeValidationError('The sending account changed. Create a new draft.')
-      return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail, attempt?.checkSender)
+      return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail, attempt?.checkSender, attempt)
     }
     if (kind === 'calendar:add') return this.accounts.addEvent(payload)
     if (kind === 'calendar:remove') return this.accounts.removeEvent(payload)
@@ -867,6 +881,13 @@ export class NyxForgeService extends BaseNyxService {
 
   unresolvedDelivery(sessionId: string, callId?: string): boolean {
     return this.store.delivery.unresolved(sessionId, callId)
+  }
+
+  retireUnsubmittedMail(step: DeliveryStep): boolean {
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+    return !!vault && !this.offReasonOf('mail:send') && sentinel?.mayGoAhead('messages', step.sessionId, true) === true &&
+      this.store.delivery.retireEnvelope(step, vault)
   }
 
   retryableDelivery(step: DeliveryStep): boolean { return this.store.delivery.retryable(step) }

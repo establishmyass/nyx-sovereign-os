@@ -3,6 +3,7 @@
  * @module @nyx-os/adapters/mail/smtp
  */
 
+import { isPromise } from 'node:util/types'
 import { MaybeSentError, NotSentError, isThisComputer, type MailSignIn, type OutgoingMail, type ServerAddress } from '@nyx-os/slots'
 import { FOR_A_WHOLE_MAIL, Wire, plainSignIn, xoauth2 } from './wire.ts'
 
@@ -29,10 +30,10 @@ async function answer(wire: Wire): Promise<{ readonly code: number, readonly lin
   }
 }
 
-async function ask(wire: Wire, command: string, expected: number): Promise<readonly string[]> {
+async function ask(wire: Wire, command: string, expected: 2 | 3 | 354): Promise<readonly string[]> {
   wire.write(`${command}\r\n`)
   const { code, lines } = await answer(wire)
-  if (Math.floor(code / 100) !== expected) throw new SmtpError(code, lines.join(' ').slice(0, 400))
+  if ((expected === 354 ? code : Math.floor(code / 100)) !== expected) throw new SmtpError(code, lines.join(' ').slice(0, 400))
   return lines
 }
 
@@ -77,6 +78,15 @@ export async function testSmtp(address: ServerAddress, who: MailSignIn): Promise
 /** Until the last sign of a mail is out, no server delivers it. */
 const surely = async <T>(work: Promise<T>): Promise<T> => work.catch((error: unknown) => { throw error instanceof NotSentError ? error : new NotSentError(error instanceof Error ? error.message : String(error)) })
 
+// TypeScript allows async functions where a void callback is expected. Never send on an unfinished decision.
+function checkpoint(hook: (() => void) | undefined): void {
+  const result: unknown = hook?.()
+  if (isPromise(result)) {
+    void result.catch(() => undefined)
+    throw new Error('SMTP checkpoints must be synchronous.')
+  }
+}
+
 export async function sendMail(address: ServerAddress, who: MailSignIn, mail: OutgoingMail): Promise<void> {
   for (const item of [mail.from, ...mail.to]) if (/[\s<>]/.test(item)) throw new NotSentError(`"${item}" is no mail address.`)
   const wire = await surely(signIn(address, who))
@@ -87,12 +97,15 @@ export async function sendMail(address: ServerAddress, who: MailSignIn, mail: Ou
       for (const to of mail.to) {
         await ask(wire, `RCPT TO:<${to}>`, 2).catch((error: unknown) => { throw new Error(`${address.host} doesn't accept ${to}: ${error instanceof Error ? error.message : String(error)}`) })
       }
-      await ask(wire, 'DATA', 3)
+      checkpoint(mail.onEnvelopeReady)
+      await ask(wire, 'DATA', 354)
     })())
-    const body = mail.raw.toString('latin1').replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..').replace(/(?:\r\n)*$/, '')
+    const body = Buffer.from(mail.raw.toString('latin1').replace(/\r?\n/g, '\r\n').replace(/^\./gm, '..').replace(/(?:\r\n)*$/, ''), 'latin1')
     // A wrong "it broke" would make the owner send it twice.
     wire.timeoutMs = FOR_A_WHOLE_MAIL
-    wire.write(Buffer.from(body, 'latin1'))
+    // Another sender may own the claim already. Even a NotSentError here must not authorize a retry.
+    try { checkpoint(mail.beforeData) } catch { throw new MaybeSentError(address.host) }
+    wire.write(body)
     // Only an unambiguous final 250 acknowledges this DATA, never a continuation or malformed status.
     wire.write('\r\n.\r\n')
     const { code, lines } = await answer(wire).catch(() => { throw new MaybeSentError(address.host) })

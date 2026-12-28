@@ -5,6 +5,8 @@
 
 import type { Goal, GoalEvent, GoalStep } from './types.ts'
 
+// Automatic resumption must never ask a model to reconstruct a truncated argument.
+export const STEP_INPUT_LIMIT = 300
 const cut = (text: string, most: number): string => text.length <= most ? text : `${text.slice(0, most)}…`
 const money = (usd: number): string => `$${usd.toFixed(2)}`
 
@@ -12,7 +14,7 @@ const money = (usd: number): string => `$${usd.toFixed(2)}`
 const quote = (text: string): string => `<<<\n${text.replaceAll('<<<', '').replaceAll('>>>', '')}\n>>>`
 
 export const showSteps = (steps: readonly GoalStep[], most: number): string => steps
-  .map(({ tool, input, output, ok, unknownDelivery, uncertainChange }) => `- ${tool} ${cut(input, 300)}\n  ${ok ? '' : unknownDelivery || uncertainChange ? 'UNCONFIRMED. Do not assume failure or retry: ' : 'DID NOT WORK: '}${cut(output.replace(/\s+/g, ' ').trim(), most)}`).join('\n')
+  .map(({ tool, input, output, ok, unknownDelivery, uncertainChange }) => `- ${tool} ${cut(input, STEP_INPUT_LIMIT)}\n  ${ok ? '' : unknownDelivery || uncertainChange ? 'UNCONFIRMED. Do not assume failure or retry: ' : 'DID NOT WORK: '}${cut(output.replace(/\s+/g, ' ').trim(), most)}`).join('\n')
 
 /** What happened since the last turn that came to its end began. One that was cut off may have done nothing about what it heard. */
 export function sinceLastTurn(events: readonly GoalEvent[]): readonly GoalEvent[] {

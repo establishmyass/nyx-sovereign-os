@@ -9,7 +9,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { CredentialsVault, SettingsStore, Slot } from '@nyx-os/kernel'
-import { MaybeSentError, isThisComputer, wasSent, type MailPlace, type MailSearch, type MailSession, type MailSignIn, type MailWay, type ServerAddress } from '@nyx-os/slots'
+import { MaybeSentError, isThisComputer, wasSent, type MailPlace, type MailSearch, type MailSession, type MailSignIn, type MailWay, type OutgoingMail, type ServerAddress } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { CalDav } from './caldav.ts'
 import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
@@ -698,7 +698,8 @@ export class AccountBook {
   }
 
   /** Send what the owner said yes to, or what they let her send by herself. */
-  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void, onPrepared?: (evidence: SentEvidence) => void, checkSender?: (tag: (nonce: string) => string) => void): Promise<Record<string, unknown>> {
+  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void, onPrepared?: (evidence: SentEvidence) => void, checkSender?: (tag: (nonce: string) => string) => void,
+    guards?: Pick<OutgoingMail, 'onEnvelopeReady' | 'beforeData'>): Promise<Record<string, unknown>> {
     const from = parseRecipients(payload.from)
     const sender = (payload.technical as { senderId?: unknown } | undefined)?.senderId
     if (payload.from !== undefined && from.length !== 1) throw new Error(SENDER_CHANGED)
@@ -737,7 +738,16 @@ export class AccountBook {
       try { onAccepted?.(); recorded = true } catch { throw new MaybeSentError(way.name) }
     }
     if (!this.mailboxes.some(current => current.id === account.id && current.address === account.address)) throw new Error(SENDER_CHANGED)
-    await way.send(account, who, { from: account.address, to: people, raw, onAccepted: accepted }).catch((error: unknown) => {
+    const hooks = way.id === 'imap' && who.password && guards?.onEnvelopeReady && guards.beforeData ? {
+      onEnvelopeReady: guards.onEnvelopeReady,
+      beforeData: () => {
+        const current = this.mailboxes.find(item => item.id === account.id)
+        if (!current || current.address !== account.address || this.wayOf(current) !== way ||
+          this.secret(current.id) !== who.password || JSON.stringify(current.smtp) !== JSON.stringify(account.smtp)) throw new Error(SENDER_CHANGED)
+        guards.beforeData!()
+      },
+    } : {}
+    await way.send(account, who, { from: account.address, to: people, raw, onAccepted: accepted, ...hooks }).catch((error: unknown) => {
       if (recorded) return
       throw wasSent(error) === 'no' || error instanceof MaybeSentError ? error : new MaybeSentError(way.name)
     })

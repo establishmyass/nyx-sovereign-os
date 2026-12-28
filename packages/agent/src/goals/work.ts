@@ -8,11 +8,11 @@ import { createHash } from 'node:crypto'
 import { NyxError } from '@nyx-os/kernel'
 import type { FileChange, FileChangeGuard } from '@nyx-os/workspace'
 import type { InterruptedStep } from './changes.ts'
-import type { Resolution } from './reviews.ts'
+import type { Operation, Resolution } from './reviews.ts'
 import { checkFiles, writes } from './evidence.ts'
 import type { GoalStore } from './store.ts'
 import type { Goal, GoalQuestion, GoalReport, GoalStep, GoalVerdict, GoalWorker } from './types.ts'
-import { NO_REPORT, NO_VERDICT, aboutTurn, checkMessage, readVerdict, sinceLastTurn, turnMessage, type Verdict } from './words.ts'
+import { NO_REPORT, NO_VERDICT, STEP_INPUT_LIMIT, aboutTurn, checkMessage, readVerdict, sinceLastTurn, turnMessage, type Verdict } from './words.ts'
 
 /** So many turns in a row may bring nothing new, claims be refused, or tries break off, before the owner is asked. */
 const MOST_IN_A_ROW = 3
@@ -52,7 +52,13 @@ export interface GoalNews {
   readonly is: 'done' | 'asks'
 }
 
+interface MailContinuation extends Operation {
+  readonly wish: string
+  readonly began: number
+}
+
 interface OpenTurn {
+  readonly resumeMail?: MailContinuation
   readonly goalId: string
   readonly sessionId: string
   readonly pending: Map<string, FileChange>
@@ -111,7 +117,22 @@ export class GoalWork {
     if (!id) return true
     const open = this.open.get(id)
     const active = open?.sessionId === session && !open.controller.signal.aborted && this.store.need(id).status === 'active'
-    return this.store.reviews.allow(id, session, active ? call : undefined, tool, args)
+    const automatic = active && open.resumeMail && this.canSubmitMail(session) ? open.resumeMail : undefined
+    return this.store.reviews.allow(id, session, active ? call : undefined, tool, args, automatic)
+  }
+
+  /** Recheck late changes while the retry was waiting for the SMTP server. */
+  canSubmitMail(session: string): boolean {
+    const id = goalOf(session)
+    if (!id) return false
+    const open = this.open.get(id)
+    if (!open || open.sessionId !== session || open.controller.signal.aborted || this.isStopping) return false
+    const goal = this.store.need(id)
+    if (goal.status !== 'active' || goal.turns !== Number(session.split(':').at(-1))) return false
+    const resume = open.resumeMail
+    if (!resume) return true
+    const age = Date.now() - resume.began
+    return goal.wish === resume.wish && age >= 0 && age <= 300_000
   }
 
   /** A successfully staged draft is not a successful delivery. Only consider the exact retry's durable result. */
@@ -215,6 +236,11 @@ export class GoalWork {
             store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${applied ? 'file-verified' : untouched ? 'file-unchanged' : 'unknown'}`)
             continue
           }
+          if (!item.checked && step.unknownDelivery && step.tool === 'mail_draft' && step.callId &&
+            store.reviews.replaced(goalId, sessionId, step.callId)) {
+            item.step = { ...step, ok: false, unknownDelivery: false, output: 'Already superseded by a later attempt. Check only its outcome. Do not repeat.' }
+            continue
+          }
           if (!step.unknownDelivery) {
             await this.checkRetry(before, sessionId, step, signal)
             if (controller.signal.aborted || store.need(goalId).revision !== before.revision) return 'let-go'
@@ -229,7 +255,7 @@ export class GoalWork {
           // An owner response does not invalidate local receipts for other steps in the same turn.
           if (!signal.aborted && !item.checked && result === 'pending') pending.add(item)
           const proof = !signal.aborted && result && result !== 'pending' && Object.hasOwn(VERIFIED, result) ? result : undefined
-          if (!item.checked) store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? (pending.has(item) ? 'pending' : 'unknown')}`)
+          if (!item.checked && (proof || pending.has(item))) store.note(goalId, 'delivery', `${sessionId} ${step.callId ?? '-'} ${toolLabel(step.tool)}: ${proof ?? 'pending'}`)
           if (proof !== undefined) {
             if (proof === 'scheduled') store.reviews.remember(goalId, [item])
             if (step.callId) store.reviews.verified(goalId, sessionId, step.callId, step.tool)
@@ -239,6 +265,31 @@ export class GoalWork {
         }
       } finally {
         this.checking.delete(goalId)
+      }
+    }
+    // The original wire must have lost its permission to write before the new turn
+    // can receive a single-use permit. A negative result never counts as delivery.
+    const candidates = interrupted.filter(item => !item.checked && item.step.unknownDelivery)
+    const lone = candidates.length === 1 ? candidates[0] : undefined
+    const began = cutOff.at(-1)
+    let resumeMail: MailContinuation | undefined
+    if (lone && began && cutOff.length === 1 && before.status === 'active' && !before.helper &&
+      (!before.tools || before.tools.split(',').includes('mail_draft')) && lone.step.tool === 'mail_draft' &&
+      // Only fully visible arguments can be repeated without guessing a truncated value.
+      lone.step.callId && lone.step.input.length <= STEP_INPUT_LIMIT && lone.sessionId === began.text && !pending.size && !checked && !lone.step.uncertainChange &&
+      events.some(e => e.n === began.n) &&
+      !events.some(e => e.n > began.n && ['answer','limits','status','checked','resolution'].includes(e.kind)) &&
+      store.reviews.canResumeMail(goalId, interrupted) && Date.now() >= began.at && Date.now() - began.at <= 300_000) {
+      const operation = { sessionId: lone.sessionId, callId: lone.step.callId, tool: lone.step.tool }
+      if (worker.retireUnsubmittedMail?.(operation)) {
+        store.reviews.remember(goalId, [lone])
+        const saved = store.reviews.retryable(goalId)
+        if (saved && saved.sessionId === operation.sessionId && saved.callId === operation.callId && saved.tool === operation.tool) {
+          resumeMail = { ...operation, wish: before.wish, began: began.at }
+          store.note(goalId, 'delivery', operation.sessionId + ' ' + operation.callId + ' mail_draft: not-submitted')
+          lone.step = { ...lone.step, ok: false, unknownDelivery: false,
+            output: 'SMTP stopped before the body. No message was submitted. If the request still applies, repeat mail_draft once with exactly the JSON above, including the original text. Do not rewrite it, add a greeting, change fields or supply defaults. Wait for the result before reporting completion.' }
+        }
       }
     }
     const known = {
@@ -265,6 +316,9 @@ export class GoalWork {
           return 'waits'
         }
       }
+      for (const item of unresolved) {
+        if (!pending.has(item) && !item.plan) store.note(goalId, 'delivery', item.sessionId + ' ' + (item.step.callId ?? '-') + ' ' + toolLabel(item.step.tool) + ': unknown')
+      }
       const names = unresolved.slice(0, 10).map(item => toolLabel(item.step.tool)).join(', ')
       store.reviews.remember(goalId, unresolved)
       const why = /\p{Script=Han}/u.test(before.wish)
@@ -272,12 +326,12 @@ export class GoalWork {
         : `No confirmed receipt for ${unresolved.length} step(s) after interruption (${names}). Nothing was repeated. Check the destination first and tell me how to continue.`
       return this.ask(goalId, 'delivery', why, now)
     }
-    if (store.reviews.wait(goalId)) return this.askRetry(before, now)
+    if (!resumeMail && store.reviews.wait(goalId)) return this.askRetry(before, now)
     const message = turnMessage(known)
     const about = aboutTurn(known)
     // After a verified write, reverting to its preimage is a new external change.
     const guarded = previous.map(plan => proofs.get(plan.path) === plan.after ? { ...plan, before: plan.after } : plan)
-    const open: OpenTurn = { goalId, previous: guarded, pending: new Map(), sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
+    const open: OpenTurn = { goalId, ...(resumeMail ? { resumeMail } : {}), previous: guarded, pending: new Map(), sessionId: `goal:${goalId}:turn:${before.turns + 1}`, controller: new AbortController(), questions: new Set(), heard: 0, report: undefined }
     store.decide(goalId, before.revision, () => {
       store.changes.start(goalId, open.sessionId)
       store.note(goalId, 'began', open.sessionId, now)
@@ -306,7 +360,10 @@ export class GoalWork {
       if (step.ok && !NO_PROGRESS.test(step.tool) && store.isNew(goalId, fingerprint(step))) hasNew = true
       if (open.report === undefined) this.stopWhenOver(goalId)
     }
-    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, about, maxSteps, onlyReads: false, isRepair, ...(before.helper === '' ? {} : { helper: before.helper }), ...limitOf(before), signal: open.controller.signal, onStep })
+    // A continuation has exactly one outstanding delivery. Restrict the actual
+    // tool set and the generated prompt together, including discovery hints.
+    const scope = resumeMail ? { tools: new Set(['mail_draft']) } : limitOf(before)
+    const ask = (text: string, maxSteps: number): Promise<string> => worker.turn({ goalId, sessionId: open.sessionId, message: text, words: message, about, maxSteps, onlyReads: false, isRepair, ...(before.helper === '' ? {} : { helper: before.helper }), ...scope, signal: open.controller.signal, onStep })
     try {
       let said = await ask(message, TURN_STEPS)
       if (open.report === undefined && !open.controller.signal.aborted) said = await ask(NO_REPORT, 6) || said
