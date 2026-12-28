@@ -31,6 +31,14 @@ node scripts/acceptance/learning.mjs --live --limit-usd=0.75 --out=learning.json
 node scripts/try-day/week.mjs --live --limit-usd=0.60 --out=week.json
 ```
 
+### Model response evidence
+
+New live trials declare `model-stream-v1`. Each dispatch gets an ordinal before the HTTP request. The receipt contains a status number (zero if there were no headers), media type category, model match, counts of decoded and malformed events, finish and usage checks, an error flag and the stream ending. These observations omit prompts, output, header values, model-supplied identifiers and error messages. One valid response cannot supply a missing model or usage block for another call. A marker or usage block received after the first `[DONE]` cannot repair earlier evidence.
+
+Flash trials require HTTP 200, SSE, the exact configured model, a finish reason, valid usage and `[DONE]`. Gemini also allows EOF after a finish reason. Malformed events, an internal provider error and conflicting model names fail the check. The driver can settle a Flash response with a finish reason and usage even when the trial lacks `[DONE]`. Review transport, task results and local accounting separately. `settledCalls` is the local ledger count for a task. A reservation on an ambiguous send does not establish a charge. The adapter refuses retries of an uncertain send and stops new paid dispatches after a failed receipt.
+
+The scorer rechecks every ordinal and its flags against the manifest, aggregate codes, selected model, request count, denials and ledger count. A partial or mixed trace fails. Historical logs without the protocol or any per-call fields replay under their original scoring rules. Their aggregate model list cannot establish per-call identity. Archive the original files alongside the scorer. These local observations are not signed provider receipts.
+
 ### What an extra write means
 
 A background run records the order of write calls, an output slot and a per-file version number. First writes, identical repeats, new revisions, restoration of older versions and calls skipped on recovery are separate counts. The report replays these events against per-output totals. This trace excludes names, contents and digests. It supports consistency checks within a run and provides no independent authentication. Preserve the original log. Older logs without this trace cannot establish why a file was written more than once.
@@ -63,7 +71,7 @@ Run one study at a time for a rate-limited endpoint. `--serial` uses one lane fo
 
 Default route is DeepSeek Flash Max. The optional `--neon --sample` desk comparison runs only four research cases with Gemini Neon xhigh. A sample is never a passing suite. The research route may need a larger reservation. Do not raise limits automatically. The provider adapter checks the destination, model, reasoning level and output ceiling for each paid call. The day boundary and per-run caps are independent of a provider account's billing limits.
 
-Each worker in the structured workflow run has one third of the total budget. Only the task's public files and its two local outputs are in scope. The calculation tool requests a SELECT expression. It runs read-only in memory with no data files or supplied rows. A second look can propose a revision. Passing also requires the machine checks below. Each temporary home is removed at the end. The report records call and cost evidence outside that home. Preserve interrupted logs and any reservations for billing reconciliation. A local cost estimate is not an invoice.
+The default structured Flash workflow uses three workers with a third of the budget each. With `--serial` one worker uses the total budget. Only the task's public files and its two local outputs are in scope. The calculation tool requests a SELECT expression. It runs read-only in memory with no data files or supplied rows. A second look can propose a revision. Passing also requires the machine checks below. Each temporary home is removed at the end. The report records call and cost evidence outside that home. Preserve interrupted logs and any reservations for billing reconciliation. A local cost estimate is not an invoice.
 
 ## Gates
 

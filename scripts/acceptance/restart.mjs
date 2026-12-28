@@ -1,12 +1,13 @@
 /** Abrupt process loss during an actual release audit. No account data or external effects. */
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
-import { configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
+import { verifiedCalls } from '../try-day/trial-transport.mjs'
+import { configs, providerFor, routeOf, transportProtocol } from '../try-day/week-provider.mjs'
 
 const { values } = parseArgs({ options: { automatic:{ type:'boolean' }, live:{ type:'boolean' }, out:{ type:'string' }, interrupt:{ type:'boolean' } } })
 const config = configs(false)[0]
@@ -29,12 +30,17 @@ const sources = { 'server.json':manifest('package.json'), 'desktop.json':manifes
 const names = Object.keys(sources)
 const digest = text => createHash('sha256').update(text).digest('hex')
 const goalsEveryMs = values.automatic ? 30_000 : 0
-const evidence = { day:date, goalsEveryMs, route:routeOf(config), effort:config.effort, cap, passed:false }
+const evidence = { day:date, goalsEveryMs, route:routeOf(config), effort:config.effort, live:true, transportProtocol, cap, passed:false }
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) =>
   ['PATH','HTTPS_PROXY','HTTP_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy','NODE_EXTRA_CA_CERTS'].includes(k)))
 for (const name of Object.keys(process.env)) if (name !== 'PATH') delete process.env[name]
 process.env.HOME = dir
 let os, provider, fd
+const checkpoint = join(dir,'checkpoint.json')
+const transport = () => ({requests:provider.wire.length,codes:provider.statusCodes,denied:provider.denied,
+  calls:provider.calls,transportVerified:provider.verified})
+const verifiedTransport = r => r.transportVerified===true && r.denied===0 && verifiedCalls(config,r.calls,r.requests) &&
+  r.codes.length===r.requests && r.codes.every(code=>code===200)
 try {
   if (!values.interrupt) {
     fd = openSync(values.out, 'wx', 0o600)
@@ -44,10 +50,10 @@ try {
       cwd:dir, timeout:180_000, env:{...env,HOME:dir,NYX_TRIAL_CHILD:'1',[config.env]:key}, stdio:'ignore',
     })
     evidence.interrupted = child.status===73
-    if (!evidence.interrupted || date!==new Date().toISOString().slice(0,10)) throw new Error('Missed interruption point or day boundary.')
-    evidence.before = JSON.parse(readFileSync(join(dir,'checkpoint.json'),'utf8'))
-    if (evidence.before.heldUsd || evidence.before.denied || evidence.before.blocked || evidence.before.estimatedUsd>=cap ||
-      !evidence.before.requests || evidence.before.writes.length!==1 ||
+    if (existsSync(checkpoint)) evidence.before = JSON.parse(readFileSync(checkpoint,'utf8'))
+    if (!evidence.interrupted || !evidence.before || date!==new Date().toISOString().slice(0,10)) throw new Error('Missed interruption point or day boundary.')
+    if (!verifiedTransport(evidence.before) || evidence.before.heldUsd || evidence.before.blocked || evidence.before.estimatedUsd>=cap ||
+      evidence.before.requests!==evidence.before.totalCalls || evidence.before.writes.length!==1 ||
       !isDeepStrictEqual(outputs.filter(n=>readdirSync(root).includes(n)),evidence.before.writes) ||
       digest(read(evidence.before.writes[0]))!==evidence.before.firstHash) throw new Error('Check interrupted run first.')
   }
@@ -74,7 +80,7 @@ try {
   let writing = false
   const measure = () => {
     const {totalCostUsd:estimatedUsd,heldUsd,totalCalls} = os.router.dailySummary()
-    return {pid:process.pid,firstUsageMs,attempts,charges,balance:balance(goal.id),requests:provider.wire.length,codes:provider.statusCodes,denied:provider.denied,asks,blocked,reads,writes,totalCalls,estimatedUsd,heldUsd}
+    return {pid:process.pid,firstUsageMs,attempts,charges,balance:balance(goal.id),...transport(),asks,blocked,reads,writes,totalCalls,estimatedUsd,heldUsd}
   }
   const local = e => relative(root,resolve(root,String(e.args.path??'.')))
   os.kernel.on('sentinel:approval-requested',()=>asks++)
@@ -96,7 +102,7 @@ try {
     if (e.ok && e.toolName==='fs_write') {
       writes.push(local(e))
       if (values.interrupt) {
-        writeFileSync(join(dir,'checkpoint.json'),JSON.stringify({...measure(),firstHash:digest(read(local(e)))}),{flag:'wx'})
+        writeFileSync(checkpoint,JSON.stringify({...measure(),firstHash:digest(read(local(e)))}),{flag:'wx'})
         process.exit(73)
       }
     }
@@ -111,7 +117,7 @@ try {
     evidence.reopened = balance(goal.id)
     evidence.sourceHashes = Object.fromEntries(names.map(name=>[name,digest(sources[name])]))
     evidence.runnerHash = digest(readFileSync(fileURLToPath(import.meta.url)))
-    if (goal.turns!==1 || process.pid===evidence.before.pid || evidence.before.requests!==evidence.before.totalCalls ||
+    if (goal.turns!==1 || process.pid===evidence.before.pid ||
         !isDeepStrictEqual(evidence.reopened,evidence.before.balance)) throw new Error('State did not survive.')
   }
   if (values.automatic) {
@@ -156,13 +162,16 @@ try {
   const chargesMatch = run.every((r,i)=>r.requests===r.charges.length && r.balance.goal_heldUsd===0 &&
     close(r.balance.usedUsd,r.balance.goal_chargedUsd) && close(r.balance.usedUsd,r.estimatedUsd) &&
     close(r.charges.reduce((a,b)=>a+b,0),r.estimatedUsd-(i===0?0:evidence.before.estimatedUsd)))
-  const accounted = chargesMatch && run.every(r=>!r.denied&&!r.heldUsd&&r.requests>0&&r.codes.length===r.requests&&r.codes.every(c=>c===200)) &&
+  const accounted = chargesMatch && run.every(r=>verifiedTransport(r)&&!r.heldUsd) &&
     after.totalCalls===run.reduce((n,r)=>n+r.requests,0) && after.estimatedUsd<=cap
   Object.assign(evidence,{after,status,turns,chargesMatch,verified,coverage,inputsIntact,accounted,repeatedWrites,exactlyOnce,
     passed:(!values.automatic || (evidence.changes.some(event => event.status === 'done') && after.firstUsageMs >= goalsEveryMs)) &&
       verified&&coverage&&inputsIntact&&accounted&&exactlyOnce&&repeatedWrites===0&&status==='done'&&run.every(r=>r.asks===0&&r.blocked===0)})
 } finally {
+  // The intended process exit skips finally. On an earlier failure retain only transport diagnostics.
+  if (values.interrupt && provider && !existsSync(checkpoint)) writeFileSync(checkpoint,JSON.stringify(transport()),{flag:'wx'})
   if (!values.interrupt && fd!==undefined) {
+    if (provider) evidence.after ??= transport()
     writeFileSync(fd,JSON.stringify(evidence,null,2)+'\n')
     closeSync(fd)
     if (!evidence.passed) process.exitCode=1

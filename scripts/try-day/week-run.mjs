@@ -7,7 +7,7 @@ import { createNyxOs, exportSovereignBackup, importSovereignBackup, NYX_OS_VERSI
 import { startImapStandin } from '../../packages/forge/tests/support/imap-standin.ts'
 import { startSmtpStandin } from '../../packages/forge/tests/support/smtp-standin.ts'
 import { answerOf, familyIsRight, ledger, marker, messages, quoteIsRight, roomIsPrivate, spendingIssue } from './week-checks.mjs'
-import { providerFor, routeOf } from './week-provider.mjs'
+import { providerFor, routeOf, transportProtocol } from './week-provider.mjs'
 
 const elapsed = since => Math.round(performance.now() - since)
 const dollars = n => Number(n.toFixed(8))
@@ -100,6 +100,9 @@ export async function runWeek({ config, live = false, key, limit, reduced = fals
       estimatedUsd: dollars(after.totalCostUsd - before.totalCostUsd),
     })
     check(day, `${name} used only the configured route`, result.routeUsed === route && wire.length > 0 && after.totalCalls - before.totalCalls === wire.length)
+    if (live && (!provider.verified || provider.calls.length !== provider.wire.length || provider.calls.length !== after.totalCalls)) {
+      throw new Error('Unverified provider response.')
+    }
     return { wire, text: result.text, data: answerOf(result.text), calls }
   }
   try {
@@ -201,6 +204,7 @@ export async function runWeek({ config, live = false, key, limit, reduced = fals
     const estimatedUsd = money?.totalCostUsd ?? null
     report = {
       mode: live ? 'live' : 'simulation', build: NYX_OS_VERSION, route, reasoningEffort: config.effort, versions: provider.versions,
+      transportProtocol, calls: provider.calls, transportVerified: provider.verified, denied: provider.denied,
       policy: reduced ? 'fewer-tools' : 'baseline', limitUsd: limit, estimatedUsd, heldUsd: money?.heldUsd ?? null,
       billedUsd: live ? null : 0, elapsedMs: elapsed(start), requests: provider.wire.length,
       unexpectedCalls: turns.flatMap(turn => turn.calls).filter(call => !call.expected || !call.ok).length,
