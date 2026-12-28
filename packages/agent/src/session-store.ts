@@ -7,12 +7,12 @@
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { helperOfChat, leaveNothing, openPrivateDatabase, protectSearch, workOf } from '@nyx-os/kernel'
-import type { LlmAttachment, LlmMessage, LlmToolCall, ProviderParts } from '@nyx-os/llm'
+import type { LlmAttachment, LlmMessage, LlmStreamRequest, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { MemoryReference } from '@nyx-os/memory'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { ChatAudience } from './audience.ts'
 import { IN_A_CHAT, searchChats, type ChatHit, type Reach } from './chat-search.ts'
-import { ContextNotes, NOT_IN_A_NOTE } from './context-notes.ts'
+import { ContextNotes, NOT_IN_A_NOTE, sourceKindsFromJson } from './context-notes.ts'
 import { computeNextCronRunMs } from './cron.ts'
 
 type SqlRow = Record<string, SQLOutputValue>
@@ -48,6 +48,8 @@ export interface StoredMessageRecord {
   /** What came to her mind from her memory when the owner wrote this. */
   readonly context?: string
   readonly contextRefs?: readonly MemoryReference[]
+  /** Inputs visible to the model that produced this reply. A transcript excerpt can repeat them. */
+  readonly sourceKinds?: LlmStreamRequest['sourceKinds']
   readonly thinking: string
   readonly toolCalls: readonly LlmToolCall[]
   readonly toolCallId?: string
@@ -187,12 +189,14 @@ export function repairToolTranscript(messages: readonly LlmMessage[]): LlmMessag
 
 function toMessage(row: SqlRow): StoredMessageRecord {
   const attachments = parseAttachments(asStr(row.attachments_json))
+  const sourceKinds = sourceKindsFromJson(asStr(row.source_kinds)) ?? ['document', 'tool'] as const
   return {
     id: asNum(row.id),
     sessionId: asStr(row.session_id),
     role: asStr(row.role) as LlmMessage['role'],
     content: asStr(row.content),
     ...(attachments.length > 0 ? { attachments } : {}),
+    ...(sourceKinds.length ? { sourceKinds } : {}),
     // Before links, recalled words and other annotations were indistinguishable. Leave them on disk only.
     ...(row.context_refs == null ? {} : {
       ...(asStr(row.context) === '' ? {} : { context: asStr(row.context) }),
@@ -310,6 +314,21 @@ export class AgentSessionStore {
     for (const column of ['provider_parts', 'helper_id', 'from_work', 'tool_failure']) {
       if (!msgCols.some(c => c.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
     }
+    if (!msgCols.some(c => c.name === 'source_kinds')) this.inTransaction(() => {
+      // Older replies have no exact provenance. Protect possible descriptions after the first
+      // file in their own history, never earlier replies, owner messages or unrelated sessions.
+      this.db.exec(`
+        ALTER TABLE messages ADD COLUMN source_kinds TEXT NOT NULL DEFAULT '[]';
+        WITH first_file AS (
+          SELECT session_id, MIN(id) AS first_id FROM messages
+          WHERE attachments_json NOT IN ('', '[]') OR instr(content, '[Attached Document: ') > 0 OR instr(context, '[Attached Document: ') > 0
+          GROUP BY session_id
+        )
+        UPDATE messages AS reply SET source_kinds = '["document"]' FROM first_file
+        WHERE reply.role = 'assistant' AND reply.from_work = ''
+          AND reply.session_id = first_file.session_id AND reply.id > first_file.first_id
+      `)
+    })
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]
     if (!sessionCols.some(c => c.name === 'audience')) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN audience TEXT NOT NULL DEFAULT 'private'")
@@ -463,12 +482,12 @@ export class AgentSessionStore {
     if (removed !== undefined) leaveNothing(this.db)
     return removed
   }
-  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'helperId' | 'fromWork' | 'toolFailure'>): StoredMessageRecord {
+  appendMessage(sessionId: string, msg: LlmMessage & Pick<StoredMessageRecord, 'routeUsed' | 'context' | 'contextRefs' | 'sourceKinds' | 'helperId' | 'fromWork' | 'toolFailure'>): StoredMessageRecord {
     const now = Date.now()
     const id = this.inTransaction(() => {
       const info = this.db.prepare(`
-        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, provider_parts, helper_id, from_work, tool_failure, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO messages (session_id, role, content, attachments_json, thinking, tool_calls_json, tool_call_id, tool_name, route_used, context, context_refs, source_kinds, provider_parts, helper_id, from_work, tool_failure, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         sessionId,
         msg.role,
@@ -481,6 +500,7 @@ export class AgentSessionStore {
         msg.routeUsed ?? null,
         msg.context ?? '',
         JSON.stringify(msg.contextRefs ?? []),
+        JSON.stringify(msg.sourceKinds ?? []),
         msg.providerParts === undefined ? '' : JSON.stringify(msg.providerParts),
         msg.helperId ?? '',
         msg.fromWork ?? '',
@@ -508,6 +528,7 @@ export class AgentSessionStore {
       ...(msg.attachments !== undefined && msg.attachments.length > 0 ? { attachments: msg.attachments } : {}),
       ...(msg.context ? { context: msg.context } : {}),
       contextRefs: msg.contextRefs ?? [],
+      ...(msg.sourceKinds?.length ? { sourceKinds: msg.sourceKinds } : {}),
       thinking: msg.thinking ?? '',
       toolCalls: msg.toolCalls ?? [],
       ...(msg.toolCallId === undefined ? {} : { toolCallId: msg.toolCallId }),

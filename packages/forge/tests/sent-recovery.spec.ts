@@ -1,0 +1,235 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { imapWay } from '../../adapters/src/index.ts'
+import { CredentialsVault, SettingsStore, Slot } from '@nyx-os/kernel'
+import type { MailPlace, MailWay } from '@nyx-os/slots'
+import { LocalWorkspace } from '@nyx-os/workspace'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { AccountBook } from '../src/accounts/index.ts'
+import type { SentEvidence } from '../src/accounts/sent.ts'
+import { startImapStandin, type ImapStandin } from './support/imap-standin.ts'
+import { startSmtpStandin, type SmtpStandin } from './support/smtp-standin.ts'
+
+const sender = { address: 'trial@gmail.com', provider: 'gmail', password: 'app-pass' }
+const draft = { to: 'owner@example.org', cc: 'editor@example.org', subject: 'Status', text: 'Private notes.' }
+const signal = new AbortController().signal
+
+describe('a lost SMTP reply and the provider’s Sent copy', () => {
+  let folder: string
+  let smtp: SmtpStandin
+  let imap: ImapStandin
+  let settings: SettingsStore
+  let vault: CredentialsVault
+  let book: AccountBook
+  let reopen: () => AccountBook
+  let change: (line: string) => string
+  let id: string
+
+  beforeEach(async () => {
+    folder = mkdtempSync(join(tmpdir(), 'nyx-sent-'))
+    change = line => line
+    imap = await startImapStandin({ gmail: true, change: line => change(line) })
+    smtp = await startSmtpStandin({ acceptance: null })
+    // Keep the production address and account checks. Only dial local test listeners.
+    const local = (place: MailPlace): MailPlace => ({
+      ...place, imap: { host: '127.0.0.1', port: imap.port, security: 'none' },
+      smtp: { host: '127.0.0.1', port: smtp.port, security: 'none' },
+    })
+    const way: MailWay = {
+      ...imapWay,
+      open: (place, who) => imapWay.open(local(place), who),
+      tryToSend: (place, who) => imapWay.tryToSend(local(place), who),
+      send: (place, who, mail) => imapWay.send(local(place), who, mail),
+      sentOriginal: (place, who, messageId, abort, check) => imapWay.sentOriginal!(local(place), who, messageId, abort, check),
+    }
+    settings = new SettingsStore()
+    vault = new CredentialsVault({ homeDir: folder })
+    reopen = () => new AccountBook({ ways: new Slot({ id: 'mail-ways', secret: () => undefined }, [way]), settings, vault,
+      workspace: new LocalWorkspace({ root: folder }), timeZone: () => 'UTC' })
+    book = reopen()
+    id = (await book.add(sender)).id
+    imap.commands.length = 0
+  })
+  afterEach(async () => {
+    await Promise.all([imap.close(), smtp.close()])
+    rmSync(folder, { recursive: true, force: true })
+  })
+
+  const loseReply = async (payload: Record<string, unknown> = draft): Promise<{ proof: SentEvidence, raw: string }> => {
+    let proof: SentEvidence | undefined
+    const before = smtp.mails.length
+    await expect(book.send(payload, undefined, (data) => {
+      expect(smtp.mails).toHaveLength(before)
+      proof = data
+    })).rejects.toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
+    const raw = smtp.mails[before]?.raw
+    if (!raw || !proof) throw new Error('Missing test message or pre-submit evidence.')
+    return { proof, raw }
+  }
+
+  it('matches only one original after reopening, without touching flags, writing copies or reconnecting SMTP', async () => {
+    const { proof, raw } = await loseReply()
+    expect(JSON.stringify(proof)).not.toMatch(/app-pass|trial@|example\.org|Private notes|Status/)
+    expect(raw).toContain(`Message-ID: ${proof.messageId}`)
+    imap.put('INBOX', raw)
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    imap.put('Sent', `Received: from local by smtp.gmail.com with ESMTPSA id x;\nX-Received: by mail\n${raw.replaceAll('\r\n', '\n')}\n`)
+    expect(await reopen().confirmSent(JSON.parse(JSON.stringify(proof)) as SentEvidence, signal)).toBe(true)
+    expect(imap.commands).toContain('EXAMINE ')
+    expect(imap.commands).toContain('UID SEARCH HEADER Message-ID ')
+    expect(imap.commands.some(cmd => cmd.includes('BODY.PEEK[]'))).toBe(true)
+    expect(imap.commands.some(cmd => /^(SELECT|APPEND|UID (MOVE|COPY|STORE|EXPUNGE))/.test(cmd))).toBe(false)
+    expect(imap.folders.get('Sent')?.[0]?.flags.size).toBe(0)
+    expect(smtp.signIns).toHaveLength(2) // Account check and the only handoff.
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('uses distinct unpredictable IDs even when the drafts match and rejects a duplicate search result', async () => {
+    const first = await loseReply()
+    const second = await loseReply()
+    expect(first.proof.messageId).not.toBe(second.proof.messageId)
+    imap.put('Sent', first.raw)
+    expect(await book.confirmSent(second.proof, signal)).toBe(false)
+    imap.put('Sent', first.raw)
+    expect(await book.confirmSent(first.proof, signal)).toBe(false)
+    expect(imap.commands.some(cmd => cmd.includes('FETCH'))).toBe(false)
+    expect(smtp.mails).toHaveLength(2)
+  })
+
+  it('includes every attachment and folded UTF-8 header in the comparison', async () => {
+    const content = Buffer.from([0, 9, 13, 255, 77, 42])
+    writeFileSync(join(folder, 'report.bin'), content)
+    const { payload } = await book.prepareMail({ ...draft, subject: '附件完整性'.repeat(8), files: ['report.bin'] })
+    const { proof, raw } = await loseReply(payload)
+    expect(raw).toContain(content.toString('base64'))
+    imap.put('Sent', raw.replace(content.toString('base64'), 'aGVsbG8='))
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    imap.folders.set('Sent', [])
+    imap.put('Sent', raw)
+    expect(await book.confirmSent(proof, signal)).toBe(true)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it.each([
+    ['different body', (mail: string) => mail + 'YQ=='],
+    ['different sender', (mail: string) => mail.replace('trial@', 'other@')],
+    ['different recipient', (mail: string) => mail.replace('owner@', 'other@')],
+    ['different Cc', (mail: string) => mail.replace('editor@', 'other@')],
+    ['different subject', (mail: string) => mail.replace('Status', 'Other')],
+    ['different MIME', (mail: string) => mail.replace('text/plain', 'text/html')],
+    ['inbound copy', (mail: string) => `Delivered-To: trial@gmail.com\r\n${mail}`],
+    ['inbound trace', (mail: string) => `Received: from smtp.gmail.com by mx.google.com\r\n${mail}`],
+    ['extra Message-ID', (mail: string) => `message-id: <forged@fake.example>\r\n${mail}`],
+    ['quoted original', (mail: string) => `Subject: Status\r\n\r\n${mail}`],
+    ['truncated fetch', (mail: string) => mail + 'a'.repeat(524288)],
+  ] as const)('leaves the result unknown for %s', async (_, alter) => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', alter(raw))
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it.each([
+    ['no Gmail extensions', 'X-GM-EXT-1', 'OTHER'],
+    ['Sent by name only', ' \\Sent)', ')'],
+    ['wrong access mode', '[READ-ONLY]', '[READ-WRITE]'],
+    ['draft', 'FLAGS ()', 'FLAGS (\\Draft)'],
+    ['deleted', 'FLAGS ()', 'FLAGS (\\Deleted)'],
+    ['a missing Sent label', 'X-GM-LABELS (\\Sent)', 'X-GM-LABELS ()'],
+    ['mixed incoming label', 'X-GM-LABELS (\\Sent)', 'X-GM-LABELS (\\Sent \\Inbox)'],
+    ['no provider ID', 'X-GM-MSGID', 'OTHER-ID'],
+    ['out of range provider ID', '1784829130478156201', '18446744073709551616'],
+    ['wrong UID', 'FETCH (UID 1', 'FETCH (UID 2'],
+    ['duplicate UID', 'FETCH (UID 1', 'FETCH (UID 1 UID 1'],
+    ['unclosed FETCH statement', 'FETCH (UID', 'FETCH ((UID'],
+    ['unbalanced FLAGS', 'FLAGS ()', 'FLAGS ('],
+    ['duplicate Sent labels', 'X-GM-LABELS (\\Sent)', 'X-GM-LABELS (\\Sent \\Sent)'],
+    ['trailing FETCH data', 'FETCH (UID', 'FETCH unexpected (UID'],
+  ] as const)('rejects a matching message with %s', async (_, from, to) => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    change = line => line.replace(from, to)
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('requires the FETCH literal to be followed by a complete, balanced response', async () => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    change = line => line === ')' ? '' : line
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+  })
+
+  it('never queries a different account, changed credential, custom endpoint, or re-added identity', async () => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    const [saved] = settings.get('accounts') as Record<string, unknown>[]
+    for (const mutation of [
+      { provider: 'other' }, { address: 'other@gmail.com', user: 'other@gmail.com' }, { user: 'alias@gmail.com' },
+      { isHers: true }, { imap: { host: 'example.org', port: 993, security: 'tls' } },
+      { smtp: { host: 'smtp.gmail.com', port: 465, security: 'none' } },
+    ]) {
+      settings.set('accounts', [{ ...saved, ...mutation }])
+      expect(await book.confirmSent(proof, signal)).toBe(false)
+    }
+    settings.set('accounts', [saved])
+    vault.setSecret(`ACCOUNT_${id.toUpperCase()}`, 'changed')
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    expect(imap.commands).toHaveLength(0)
+    book.remove(id)
+    await book.add(sender)
+    imap.commands.length = 0
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    expect(imap.commands).toHaveLength(0)
+  })
+
+  it('checks the live grant before login, each query and the final read', async () => {
+    const { proof, raw } = await loseReply()
+    imap.put('Sent', raw)
+    expect(await book.confirmSent(proof, AbortSignal.abort())).toBe(false)
+    expect(await book.confirmSent(proof, signal, () => false)).toBe(false)
+    expect(await book.confirmSent({ ...proof, messageId: proof.messageId + '\r\nAPPEND' }, signal)).toBe(false)
+    expect(imap.commands).toHaveLength(0)
+    for (const [last, forbidden] of [['CAPABILITY', 'LOGIN'], ['LIST', 'EXAMINE'], ['UID SEARCH', 'UID FETCH'], ['UID FETCH', 'APPEND']] as const) {
+      imap.commands.length = 0
+      expect(await book.confirmSent(proof, signal, () => !imap.commands.some(cmd => cmd.startsWith(last)))).toBe(false)
+      expect(imap.commands.some(cmd => cmd.startsWith(last))).toBe(true)
+      expect(imap.commands.some(cmd => cmd.startsWith(forbidden))).toBe(false)
+    }
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('aborts a stalled connection without a second SMTP attempt', async () => {
+    const { proof } = await loseReply()
+    await imap.close()
+    imap = await startImapStandin({ gmail: true, hang: 'UID SEARCH' })
+    const start = Date.now()
+    expect(await book.confirmSent(proof, AbortSignal.timeout(350))).toBe(false)
+    expect(imap.commands.some(cmd => cmd.includes('UID SEARCH'))).toBe(true)
+    expect(Date.now() - start).toBeLessThan(2000)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('enforces its own total deadline even without a caller timeout', { timeout: 12_000 }, async () => {
+    const { proof, raw } = await loseReply()
+    await imap.close()
+    imap = await startImapStandin({ gmail: true, hang: 'UID FETCH' })
+    imap.put('Sent', raw)
+    const start = Date.now()
+    expect(await book.confirmSent(proof, signal)).toBe(false)
+    expect(imap.commands.some(cmd => cmd.includes('UID FETCH'))).toBe(true)
+    expect(Date.now() - start).toBeLessThan(10_000)
+    expect(smtp.mails).toHaveLength(1)
+  })
+
+  it('stops before SMTP on journal failure and never tries to prove a Bcc delivery from the copy', async () => {
+    await expect(book.send(draft, undefined, () => { throw new Error('Journal full') })).rejects.toThrow('Journal full')
+    expect(smtp.mails).toHaveLength(0)
+    let prepared = false
+    await expect(book.send({ ...draft, bcc: 'hidden@example.org' }, undefined, () => { prepared = true })).rejects.toMatchObject({ name: 'MaybeSentError', sent: 'maybe' })
+    expect(prepared).toBe(false)
+    expect(smtp.mails).toHaveLength(1)
+    expect(imap.commands).toHaveLength(0)
+  })
+})

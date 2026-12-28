@@ -33,11 +33,10 @@ export async function startRealtime({ address, model, voice, revision }) {
   let mic
   let muted = false
   let ready = false
-  let checking = false
 
   const mute = iconButton('mic', 'Mute', () => {
     muted = !muted
-    for (const track of mic?.getAudioTracks() ?? []) track.enabled = !muted
+    for (const track of mic?.getAudioTracks() ?? []) track.enabled = ready && !muted
     const label = t(muted ? 'Unmute' : 'Mute')
     mute.setAttribute('aria-pressed', String(muted))
     mute.setAttribute('aria-label', label)
@@ -59,7 +58,7 @@ export async function startRealtime({ address, model, voice, revision }) {
   const dialog = h('dialog.call.rt-call', { 'aria-label': 'Direct call', onclose: hangUp, oncancel: hangUp },
     h('h2', {}, 'Direct call'),
     h('p.note', { dir: 'auto' }, address + ' · ' + model),
-    h('div.call-words', {}, status, play, screenShare(signal, events, peer), captions),
+    h('div.call-words', {}, status, play, screenShare(signal, events, peer, checkImage), captions),
     h('p.note', {}, 'Leaving this tab ends the call. No transcript is saved in Nyx.'),
     h('div.call-buttons', {}, mute, stop, h('button.hang-up', { type: 'button', onclick: hangUp }, 'Hang up')))
 
@@ -79,7 +78,6 @@ export async function startRealtime({ address, model, voice, revision }) {
     lifetime.abort()
     clearTimeout(connecting)
     clearTimeout(limit)
-    clearInterval(heartbeat)
     mic?.getTracks().forEach(track => track.stop())
     audio.pause()
     audio.srcObject = null
@@ -97,16 +95,27 @@ export async function startRealtime({ address, model, voice, revision }) {
 
   const connecting = window.setTimeout(fail, 35_000)
   const limit = window.setTimeout(() => { hangUp(); toast('Direct call ended after 15 minutes.') }, 900_000)
-  // The media peer has no Nyx cookie. Recheck device access and configuration during playback.
-  const heartbeat = window.setInterval(async () => {
-    if (!ready || checking) return
-    checking = true
-    try { await call(PATH, { ...expected, check: true }, AbortSignal.any([signal, AbortSignal.timeout(8000)])) }
-    catch { fail() }
-    finally { checking = false }
-  }, 15_000)
+  // A peer can stay connected after the server session has ended. A login page, empty 200 or
+  // unrelated JSON from a proxy is not a grant. Check while waiting for the microphone and SDP too.
+  async function check(watch = false) {
+    const response = await call(PATH, { ...expected, check: true, watch }, AbortSignal.any([signal, AbortSignal.timeout(watch ? 7000 : 3500)]))
+    if (signal.aborted || response?.ok !== true || !revision || response.revision !== revision) throw new Error('Call access expired.')
+  }
+  async function watchAccess() {
+    try {
+      while (!signal.aborted) await check(true)
+    } catch { fail() }
+  }
+  async function checkImage() {
+    try { await check(); return true }
+    catch { fail(); return false }
+  }
   for (const event of ['pagehide', 'popstate', 'nyx:go', 'nyx:signed-out', 'nyx:hidden', 'offline']) addEventListener(event, hangUp, { signal })
   document.addEventListener('visibilitychange', () => { if (document.hidden) hangUp() }, { signal })
+  document.addEventListener('freeze', hangUp, { signal })
+  peer.addEventListener('iceconnectionstatechange', () => {
+    if (['failed', 'closed', 'disconnected'].includes(peer.iceConnectionState)) fail()
+  }, { signal })
   peer.addEventListener('connectionstatechange', () => {
     if (['failed', 'closed', 'disconnected'].includes(peer.connectionState)) fail()
   }, { signal })
@@ -119,6 +128,7 @@ export async function startRealtime({ address, model, voice, revision }) {
   events.addEventListener('open', () => {
     clearTimeout(connecting)
     ready = true
+    for (const track of mic?.getAudioTracks() ?? []) track.enabled = !muted
     show()
   }, { signal })
   events.addEventListener('message', ({ data }) => {
@@ -129,14 +139,24 @@ export async function startRealtime({ address, model, voice, revision }) {
   document.body.append(dialog)
   dialog.showModal()
   try {
-    await call(PATH, { ...expected, check: true }, signal)
+    await check()
     if (signal.aborted) return
+    void watchAccess()
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false })
     if (signal.aborted) { mic.getTracks().forEach(track => track.stop()); return }
     const track = mic.getAudioTracks()[0]
     if (!track || track.readyState !== 'live') throw new Error('Microphone unavailable.')
-    track.enabled = !muted
+    // Start with silence until the data channel can signal interruptions and call closure.
+    track.enabled = false
     track.addEventListener('ended', hangUp, { signal })
+    track.addEventListener('mute', hangUp, { signal })
+    // Some browsers revoke a one-time grant without immediately ending an existing track.
+    void navigator.permissions?.query({ name: /** @type {PermissionName} */ ('microphone') }).then(permission => {
+      if (signal.aborted) return
+      const changed = () => { if (permission.state !== 'granted') hangUp() }
+      permission.addEventListener('change', changed, { signal })
+      if (permission.state === 'denied') hangUp()
+    }).catch(() => { /* Unsupported on some devices. Track events remain authoritative. */ })
     peer.addTrack(track, mic)
     const offer = await peer.createOffer()
     await peer.setLocalDescription(offer)

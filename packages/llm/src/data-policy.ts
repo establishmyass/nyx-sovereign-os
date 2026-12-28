@@ -58,5 +58,6 @@ export function inferenceAttempt(policy: InferencePolicy, destination: string, r
   return { origin, kinds: [...kinds].sort(), blocked }
 }
 export class InferenceBlocked extends NyxError {
-  constructor() { super('Request blocked by model privacy settings. Review allowed destinations and content in Settings.', 'MODEL_PRIVACY_BLOCKED') }
+  /** A rejected retry can still have a preceding, potentially billable request. */
+  constructor(readonly beforeTransport = false) { super('Request blocked by model privacy settings. Review allowed destinations and content in Settings.', 'MODEL_PRIVACY_BLOCKED') }
 }

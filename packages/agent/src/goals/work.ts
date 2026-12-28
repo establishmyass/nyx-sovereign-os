@@ -27,6 +27,7 @@ const toolLabel = (name: string): string => /^[a-zA-Z0-9_-]{1,80}$/.test(name) ?
 
 const VERIFIED = {
   accepted: 'The outgoing transport accepted this submission. This is not proof of receipt by the recipient. Do not repeat it.',
+  'sent-copy': 'The original mail account has a matching provider-side sent copy. Do not repeat the send. This does not establish delivery to the recipient.',
   sent: 'The provider confirmed this exact send. Do not send again.',
   confirmed: 'The provider confirmed this exact event. Do not create it again.',
 } as const

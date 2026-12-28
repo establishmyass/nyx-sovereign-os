@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { NyxKernel, ToolRegistry } from '@nyx-os/kernel'
-import { LlmHttpError, NyxLlmService } from '@nyx-os/llm'
+import { NyxKernel, SettingsStore, ToolRegistry } from '@nyx-os/kernel'
+import { LlmHttpError, NyxLlmService, saveInferencePolicy } from '../../llm/src/index.ts'
 import {
   DEFAULT_ROLE_ROUTES,
   NyxRouterService,
@@ -16,6 +16,27 @@ describe('@nyx-os/router', () => {
       await kernel.shutdown()
       kernel = undefined
     }
+  })
+
+  it.each([0, 1])('separates a preflight privacy denial from paid usage with a $%s budget', async dailyBudgetUsd => {
+    kernel = new NyxKernel()
+    const settings = new SettingsStore()
+    kernel.provide('settings', settings)
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd }))
+    const send = vi.fn(async () => new Response('Unexpected'))
+    llm.setDynamicEndpointResolver('deepseek', model => ({
+      provider: 'deepseek', model, baseUrl: 'https://example.org', apiKey: 'fixture', fetchFn: send,
+    }))
+    const usage = vi.fn()
+    kernel.on('router:usage', usage)
+    saveInferencePolicy(settings, { restricted: false, origins: [], noToolResults: false, noAttachments: true })
+    await expect(llm.complete({ route: 'deepseek/deepseek-flash', messages: [{ role: 'user', content: 'Hi' }],
+      sourceKinds: ['document'] })).rejects.toMatchObject({ code: 'MODEL_PRIVACY_BLOCKED', beforeTransport: true })
+    expect(send).not.toHaveBeenCalled()
+    expect(usage).not.toHaveBeenCalled()
+    expect(router.dailySummary()).toMatchObject({ heldUsd: 0, totalCalls: 0, totalCostUsd: 0 })
+    expect(router.modelActivity().attempts).toContainEqual(expect.objectContaining({ blocked: true, kinds: ['document', 'text'] }))
   })
 
   it('prices the whole request at the documented threshold, including reads and cache writes', () => {

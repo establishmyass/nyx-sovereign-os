@@ -35,12 +35,13 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   const rows = await readConversation(parts, turn, countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route)))
   const systemPrompt = turn.systemPrompt
   turn.reading.sent = sourcesOf([...rows, { contextRefs: turn.reading.fixed }])
+  turn.reading.sentKinds = sourceKindsOf(rows)
   const seeing = hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route
   const effort = seeing === route ? turn.route.effort : parts.router?.effortOf('picture')
   return {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
     route: seeing,
-    sourceKinds: sourceKindsOf(rows),
+    sourceKinds: turn.reading.sentKinds,
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(effort === undefined ? {} : { reasoningEffort: effort }),
     messages: withLastStepNote(turn, repairToolTranscript(toLlmMessages(rows, turn, whoWrote(parts, turn), parts.store.notes.told(turn.session.id).at))),

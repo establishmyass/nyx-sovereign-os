@@ -760,7 +760,7 @@ export class NyxForgeService extends BaseNyxService {
     if (parts.length === 2 && parts[0] && parts[1]) {
       try {
         const params = JSON.parse(effectiveJson) as Record<string, unknown>
-        const attempt = this.store.delivery.start(step, input.id, existing.kind, params)
+        const attempt = this.store.delivery.start(step, input.id, existing.kind, params, this.kernelRef?.get<CredentialsVault>('vault'))
         // Preserve exactly what the owner approved if a transport accepts before the tool returns.
         if (attempt) this.store.updateDraftDecision(input.id, { status: 'approved', editedPayloadJson: effectiveJson, decidedBy: actor })
         const out = isOwnKind ? await this.runOwn(existing.kind, params, attempt) : await runProductivityConnector(
@@ -816,7 +816,7 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   private runOwn(kind: string, payload: Record<string, unknown>, attempt?: DeliveryAttempt): Promise<unknown> {
-    if (kind === 'mail:send') return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')))
+    if (kind === 'mail:send') return this.accounts.send(payload, attempt && (() => attempt.record('mail-accepted')), attempt?.prepareMail)
     if (kind === 'calendar:add') return this.accounts.addEvent(payload)
     if (kind === 'calendar:remove') return this.accounts.removeEvent(payload)
     throw new ForgeValidationError(`Nobody knows how to do "${kind}".`)
@@ -830,9 +830,18 @@ export class NyxForgeService extends BaseNyxService {
 
   /** Called by recovery, never exposed as a tool. Fresh reads need the same still-enabled connection and permission. */
   async checkDelivery(step: DeliveryStep, signal: AbortSignal, allowProbe: boolean): Promise<DeliveryProof | undefined> {
-    return this.store.delivery.check(step, this.connectorContext(), signal, kind =>
-      allowProbe && step.tool === 'connector_execute' && !this.offReasonOf(kind) &&
-      this.kernelRef?.get<NyxSentinelService>('sentinel')?.mayGoAhead(kind === 'gmail:send_email' ? 'messages' : 'mailbox', step.sessionId, true) === true)
+    const vault = this.kernelRef?.get<CredentialsVault>('vault')
+    return this.store.delivery.check(step, this.connectorContext(), signal, kind => {
+      if (!allowProbe || signal.aborted || this.offReasonOf(kind)) return false
+      const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
+      if (kind === 'mail:send') {
+        return step.tool === 'mail_draft' && sentinel?.mayGoAhead('messages', step.sessionId, true) === true &&
+          this.kernelRef?.get<AbilityRegistry>('abilities')?.offReason('mail_read') === undefined &&
+          this.kernelRef?.get<AbilityRegistry>('abilities')?.offReason('mail_search') === undefined
+      }
+      return step.tool === 'connector_execute' &&
+        sentinel?.mayGoAhead(kind === 'gmail:send_email' ? 'messages' : 'mailbox', step.sessionId, true) === true
+    }, vault && this.book ? { vault, verify: (data, abort, check) => this.accounts.confirmSent(data, abort, check) } : undefined)
   }
 
   async executeConnector(

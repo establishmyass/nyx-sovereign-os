@@ -60,12 +60,18 @@ export class MemoryView {
   }
 
   note(note: ContextNote): boolean {
-    return note.contextRefs !== undefined && this.valid(note.contextRefs)
+    return note.contextRefs !== undefined && note.sourceKinds !== undefined && this.valid(note.contextRefs)
   }
 
   /** Never rewrite the owner's words. A scoped rule or a one-time offer goes with this question only. */
   question(row: StoredMessageRecord, current = true): StoredMessageRecord {
-    if (row.role !== 'user' || !row.contextRefs?.length) return row
+    if (row.role !== 'user') return row
+    // Legacy edit notices copied arguments from the deleted turn without their memory references.
+    if (row.context?.includes('and that stays done: ')) {
+      const context = row.context.replace(/^(- Before the owner changed this message, you already used [^\n]+?, and that stays done): [^\n]*/gm, '$1.')
+      row = { ...row, context }
+    }
+    if (!row.contextRefs?.length) return row
     const lines: string[] = []
     const contextRefs = row.contextRefs.filter(ref => {
       const item = this.read(ref)

@@ -6,7 +6,8 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import { atOnce } from '@nyx-os/kernel'
+import { atOnce, type CredentialsVault } from '@nyx-os/kernel'
+import type { SentEvidence as MailEvidence } from './accounts/sent.ts'
 import type { ConnectorExecContext } from './connectors.ts'
 
 export interface DeliveryStep {
@@ -15,14 +16,24 @@ export interface DeliveryStep {
   readonly tool: string
 }
 
-export type DeliveryProof = 'mail-accepted' | 'gmail-sent' | 'calendar-confirmed'
+interface MailProbe {
+  readonly vault: CredentialsVault
+  readonly verify: (data: MailEvidence, signal: AbortSignal, mayLook: () => boolean) => Promise<boolean>
+}
+
+export type DeliveryProof = 'mail-accepted' | 'mail-sent-copy' | 'gmail-sent' | 'calendar-confirmed'
 export interface DeliveryAttempt {
   /** A fresh, local identifier. Never derived from a goal, owner, draft or model argument. */
   readonly marker: string
   readonly bind: (token: string) => void
+  readonly prepareMail: (evidence: MailEvidence) => void
   readonly record: (proof: DeliveryProof) => void
 }
 
+// Bind the sealed reference to this draft and to the durable tool invocation.
+// A sent copy attests to submission, never to receipt by the addressee.
+const mailPurpose = (step: DeliveryStep, draft: string, marker: string): string =>
+  'delivery-mail:v1:' + JSON.stringify([step.sessionId, step.callId, step.tool, draft, marker])
 const GMAIL = 'gmail:send_email'
 const CALENDAR = 'google_calendar:create_event'
 const SUPPORTED = new Set(['mail:send', GMAIL, CALENDAR])
@@ -124,7 +135,7 @@ export class DeliveryJournal {
   }
 
   /** Called after permission checks and the unique claim, before any outbound write. */
-  start(step: DeliveryStep | undefined, draft: string, kind: string, payload: Record<string, unknown>): DeliveryAttempt | undefined {
+  start(step: DeliveryStep | undefined, draft: string, kind: string, payload: Record<string, unknown>, vault?: CredentialsVault): DeliveryAttempt | undefined {
     const goal = step && goalOf(step.sessionId)
     if (!step || !goal || !SUPPORTED.has(kind) || !/^[1-9]\d*:\d+$/.test(step.callId)) return undefined
     const marker = randomUUID().replaceAll('-', '')
@@ -133,19 +144,34 @@ export class DeliveryJournal {
     return {
       marker,
       bind: token => { this.db.prepare("UPDATE delivery_steps SET credential=? WHERE marker=? AND credential=''").run(boundTo(marker, token), marker) },
+      prepareMail: ({ accountId, messageId, sha256 }) => {
+        if (!vault || kind !== 'mail:send') throw new Error('Missing mail evidence store.')
+        const reference = vault.seal(JSON.stringify({ accountId, messageId, sha256 }), mailPurpose(step, draft, marker))
+        const changed = this.db.prepare("UPDATE delivery_steps SET credential=? WHERE marker=? AND credential='' AND proof=''")
+          .run(reference, marker)
+        if (changed.changes !== 1) throw new Error('Cannot save mail evidence.')
+      },
       record: proof => {
         if (proof !== expected(kind)) throw new Error('Unexpected delivery proof.')
-        this.confirm(marker, draft, proof)
+        this.confirm(step, marker, draft, proof)
       },
     }
   }
 
   /** Commit before QUIT, IMAP bookkeeping or handing a result back to the model. */
-  private confirm(marker: string, draft: string, proof: DeliveryProof): void {
+  private confirm(step: DeliveryStep, marker: string, draft: string, proof: DeliveryProof, reference?: string): void {
     atOnce(this.db, () => {
-      const recorded = this.db.prepare("UPDATE delivery_steps SET proof=?, observed_at=?, credential='' WHERE marker=? AND draft=? AND proof=''")
-        .run(proof, Date.now(), marker, draft)
-      if (recorded.changes === 1) {
+      // A lookup can race deletion, reassignment or a new receipt in another process.
+      // Only the exact record that was examined may be upgraded from unknown.
+      const recorded = this.db.prepare(`UPDATE delivery_steps SET proof=?, observed_at=?, credential=''
+        WHERE marker=? AND draft=? AND session=? AND call_id=? AND tool=? AND proof='' AND (? IS NULL OR credential=?)`)
+        .run(proof, Date.now(), marker, draft, step.sessionId, step.callId, step.tool, reference ?? null, reference ?? null)
+      if (recorded.changes !== 1) {
+        const existing = this.db.prepare(`SELECT 1 FROM delivery_steps d JOIN action_drafts a ON a.id=d.draft AND a.kind=d.kind
+          WHERE d.marker=? AND d.draft=? AND d.session=? AND d.call_id=? AND d.tool=? AND d.proof=? AND a.status='executed'`)
+          .get(marker, draft, step.sessionId, step.callId, step.tool, proof)
+        if (!existing) throw new Error('Stale delivery proof.')
+      } else {
         const updated = this.db.prepare("UPDATE action_drafts SET status='executed', result_output=? WHERE id=? AND status IN ('approved','failed')")
           .run(JSON.stringify({ receipt: proof }), draft)
         if (updated.changes !== 1) throw new Error('Stale draft receipt.')
@@ -153,22 +179,32 @@ export class DeliveryJournal {
     })
   }
 
-  async check(step: DeliveryStep, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean): Promise<DeliveryProof | undefined> {
+  async check(step: DeliveryStep, ctx: ConnectorExecContext, signal: AbortSignal, mayLook: (kind: string) => boolean, mail?: MailProbe): Promise<DeliveryProof | undefined> {
     const row = this.db.prepare(`SELECT d.kind,d.marker,d.draft,d.proof,d.credential FROM delivery_steps d
       JOIN action_drafts a ON a.id=d.draft AND a.kind=d.kind
-      WHERE session=? AND call_id=? AND tool=? AND a.status IN ('executed','failed','approved')`)
+      WHERE session=? AND call_id=? AND tool=? AND ((d.proof<>'' AND a.status='executed') OR (d.proof='' AND a.status IN ('failed','approved')))`)
       .get(step.sessionId, step.callId, step.tool) as unknown as Attempt | undefined
     if (!row || !SUPPORTED.has(row.kind)) return undefined
     const proof = expected(row.kind)
     if (row.proof === proof) return proof
-    if (row.proof || !row.credential || !mayLook(row.kind)) return undefined
+    if (row.kind === 'mail:send' && row.proof === 'mail-sent-copy') return 'mail-sent-copy'
+    if (row.proof || !row.credential || signal.aborted || !mayLook(row.kind)) return undefined
     try {
+      if (row.kind === 'mail:send') {
+        if (!mail || row.credential.length > 4096) return undefined
+        const raw = mail.vault.unseal(row.credential, mailPurpose(step, row.draft, row.marker))
+        if (!raw) return undefined
+        const mayRead = (): boolean => !signal.aborted && mayLook(row.kind)
+        if (!await mail.verify(JSON.parse(raw) as MailEvidence, signal, mayRead) || !mayRead()) return undefined
+        this.confirm(step, row.marker, row.draft, 'mail-sent-copy', row.credential)
+        return 'mail-sent-copy'
+      }
       const draft = this.db.prepare('SELECT edited_payload_json, payload_json FROM action_drafts WHERE id=?').get(row.draft)
       if (!draft) return undefined
       const payload = JSON.parse(String(draft.edited_payload_json || draft.payload_json)) as { calendarId?: unknown }
       if (!await lookup(row, typeof payload.calendarId === 'string' ? payload.calendarId : 'primary', ctx, signal, mayLook)) return undefined
       if (signal.aborted || !mayLook(row.kind)) return undefined
-      this.confirm(row.marker, row.draft, proof)
+      this.confirm(step, row.marker, row.draft, proof, row.credential)
       return proof
     } catch {
       // Invalid data, timeouts, removed permissions and absence all leave the original uncertainty in place.

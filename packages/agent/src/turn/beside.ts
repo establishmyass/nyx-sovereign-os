@@ -62,7 +62,7 @@ function bringResults(ctx: TurnContext, turn: Turn): void {
     const call = { ...step.call, id: laterName(step.callId) }
     const source = ctx.parts.store.getMessage(Number(step.callId.split(':')[0]))
     const contextRefs = sourcesOf([source ?? {}, { contextRefs: recallSources(ctx.parts, call.name, outcome.output) }])
-    ctx.keep(run, { role: 'assistant', content: '', toolCalls: [call], contextRefs, routeUsed: turn.routeUsed })
+    ctx.keep(run, { role: 'assistant', content: '', toolCalls: [call], contextRefs, sourceKinds: source?.sourceKinds, routeUsed: turn.routeUsed })
     ctx.publish(run, req, { type: 'tool-start', call })
     ctx.keep(run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: outcome.output, contextRefs, ...(turn.reader ? { helperId: turn.reader } : {}), ...(outcome.ok ? {} : { toolFailure: outcome.isBlocked ? 'blocked' : 'failed' }), ...(outcome.files.length > 0 ? { attachments: outcome.files } : {}) })
     ctx.publish(run, req, { type: 'tool-end', call, ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })

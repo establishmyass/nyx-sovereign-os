@@ -148,9 +148,10 @@ export function saveMessage(ctx: TurnContext, { run, req, session, helper, reade
 
   const replaced = req.replaces === undefined ? undefined : parts.store.takeBackFrom(session.id, req.replaces)
   // When that message can't be changed any more, the new words still count, as a message of their own.
+  // Arguments can contain private memory or file contents. Only the effect warning survives the edit.
   const alreadyDone = (replaced ?? []).flatMap(message => message.toolCalls)
     .filter(call => !ONLY_LOOKS.test(call.name))
-    .map(call => `- Before the owner changed this message, you already used ${call.name}, and that stays done: ${JSON.stringify(call.arguments).slice(0, 300)}`)
+    .map(call => `- Before the owner changed this message, you already used ${call.name}, and that stays done.`)
   const [before] = replaced ?? []
   if (before !== undefined && files.attachments.length === 0) {
     files.attachments.push(...before.attachments ?? [])

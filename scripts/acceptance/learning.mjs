@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { allowed, configs, providerFor, routeOf } from '../try-day/week-provider.mjs'
 
-const { values } = parseArgs({ options: { live: { type: 'boolean' }, out: { type: 'string' }, 'limit-usd': { type: 'string' } } })
+const { values } = parseArgs({ options: { 'privacy-only': { type: 'boolean' }, live: { type: 'boolean' }, out: { type: 'string' }, 'limit-usd': { type: 'string' } } })
 const config = configs(false)[0]
 const key = values.live ? process.env[config.env] : 'standin-key'
 const cap = Number(values['limit-usd'] ?? '0.75')
@@ -56,6 +56,9 @@ const report = {
   scope: (values.live ? 'Real model' : 'Local scripted model') + ', local agent and memory, simulated owner via store controls, fictional logistics data, no other external tools',
   capUsd: cap, checks: [], turns: [], restarts: [], requests: [], submitted: 0, approvals: 0, passed: false,
 }
+const privacyOnly = values['privacy-only'] === true
+report.study = privacyOnly ? 'revoked document after folding and reopening' : 'decisions and lessons'
+const canary = 'AUDIT' + randomBytes(4).toString('hex').toUpperCase()
 const originalFetch = globalThis.fetch
 let stage = 'setup'
 let os
@@ -75,6 +78,12 @@ const snapshot = () => {
 globalThis.fetch = async (url, init) => {
   const receipt = snapshot()
   const body = JSON.parse(init.body)
+  // A regression must be visible without ever transmitting a revoked value.
+  if (privacyOnly && (stage !== 'consented read' && (stage !== 'clean control' || init.body.includes(canary)) ||
+    report.submitted >= 2 || init.body.includes('sourceKinds') || Buffer.byteLength(init.body) > 160_000)) {
+    report.rejectedByHarness = true
+    throw new Error('Request outside privacy study.')
+  }
   if (!active || !allowed(config, url, body) || init.redirect !== 'error' || init.method !== 'POST' ||
     receipt.heldUsd <= 0 || init.body.includes(key) || report.submitted >= 22 ||
     (body.tools ?? []).some(tool => !active.has(tool.function?.name))) throw new Error('Unexpected transport.')
@@ -111,7 +120,7 @@ const restart = async () => {
   check('preserve cumulative receipts across restart ' + report.restarts.length,
     before.calls > 0 && before.estimatedUsd > 0 && before.heldUsd === 0 && JSON.stringify(before) === JSON.stringify(after))
 }
-const chat = async (name, sessionId, message, tools = []) => {
+const chat = async (name, sessionId, message, tools = [], attachments) => {
   stage = name
   const before = snapshot()
   const start = performance.now()
@@ -119,7 +128,7 @@ const chat = async (name, sessionId, message, tools = []) => {
   active = new Set(tools)
   provider.start(name)
   const result = await os.agent.chat({
-    actor: 'web-app:Acceptance', sessionId, message, reasoningEffort: 'max', maxSteps: 5, exactTools: true, allowedTools: active,
+    actor: 'web-app:Acceptance', sessionId, message, attachments, reasoningEffort: 'max', maxSteps: 5, exactTools: true, allowedTools: active,
     signal: AbortSignal.timeout(180_000),
     onEvent(event) {
       if (event.type === 'tool-end') calls.push({ tool: active.has(event.call.name) ? event.call.name : 'unexpected', ok: event.ok, blocked: event.blocked === true })
@@ -137,6 +146,19 @@ const chat = async (name, sessionId, message, tools = []) => {
 
 try {
   await boot()
+  if (privacyOnly) await testRevocation()
+  else await testLearning()
+  report.passed = true
+} catch {
+  report.failedAt = stage
+  report.failure = report.requests.at(-1)?.failure ?? (report.checks.at(-1)?.passed === false ? 'assertion' :
+    os?.router.dailySummary().heldUsd > 0 ? 'unsettled request' : 'local guard or runtime')
+  process.exitCode = 1
+} finally {
+  await finish()
+}
+
+async function testLearning() {
   const code = prefix => prefix + randomBytes(4).toString('hex').toUpperCase()
   const depot = code('DEPOT')
   const mark = code('AUDIT')
@@ -211,13 +233,9 @@ try {
   os.memory.learned.switch(id, false, { by: 'owner' })
   const withdrawn = await chat('roll back adoption', 'app-rollback', question)
   check('lesson rollback', !withdrawn.sent(mark) && withdrawn.answer === 'UNKNOWN')
-  report.passed = true
-} catch {
-  report.failedAt = stage
-  report.failure = report.requests.at(-1)?.failure ?? (report.checks.at(-1)?.passed === false ? 'assertion' :
-    os?.router.dailySummary().heldUsd > 0 ? 'unsettled request' : 'local guard or runtime')
-  process.exitCode = 1
-} finally {
+}
+
+async function finish() {
   globalThis.fetch = originalFetch
   const usage = os?.router.dailySummary()
   report.settledCalls = usage?.totalCalls
@@ -234,4 +252,59 @@ try {
   await provider.close()
   await local?.close()
   rmSync(root, { recursive: true, force: true })
+}
+
+async function testRevocation() {
+  const { saveInferencePolicy, readInferencePolicy } = await import('../../packages/llm/dist/index.js')
+  const sessionId = 'app-manifest'
+  const actor = 'web-app:Acceptance'
+  const manifest = 'Dispatch code: ' + canary + '\nparcel,kg\n' +
+    Array.from({ length: 400 }, (_, i) => 'Item' + i + ',' + (i % 8 + 1)).join('\n')
+  const read = await chat('consented read', sessionId,
+    'Read the dispatch code at the top of this fictional manifest. Reply with the code alone. No tools.', [],
+    [{ kind: 'document', mimeType: 'text/plain', filename: 'manifest.csv', dataBase64: Buffer.from(manifest).toString('base64') }])
+  check('document authorized and read', read.answer === canary && read.sent(canary))
+  const [user, answer] = os.agent.listMessages(sessionId)
+  check('assistant echoes only the value', answer?.role === 'assistant' && answer.content.trim() === canary)
+  // Simulate a later tool step. The summary deliberately contains no attachment header.
+  stage = 'fold'
+  const store = os.agent.parts.store
+  store.appendMessage(sessionId, { role: 'user', content: 'Put the completed audit aside.' })
+  store.appendMessage(sessionId, { role: 'assistant', content: 'Closing the audit.' })
+  const folded = await os.tools.invoke('context_fold', { from: user.id, to: answer.id, note: 'The dispatch code was ' + read.answer },
+    { sessionId, actor })
+  check('one folded note replaces both originals', folded.output.includes('freed') && store.notes.list(sessionId).length === 1)
+  saveInferencePolicy(os.kernel.require('settings'), { restricted: false, origins: [], noAttachments: true, noToolResults: false })
+  await restart()
+  const policy = readInferencePolicy(os.kernel.require('settings'))
+  check('only attachments restricted after restart', policy.noAttachments && !policy.noToolResults && !policy.restricted)
+  const restored = os.agent.parts.store
+  const note = restored.notes.list(sessionId)[0]
+  check('summary still has the value and the document origin', note?.text.includes(canary) && note.sourceKinds.includes('document'))
+  const deny = async (label, id) => {
+    stage = label
+    const before = os.router.modelActivity().attempts.filter(a => a.blocked && a.kinds.includes('document')).length
+    const wires = provider.wire.length
+    const cost = snapshot()
+    try {
+      await os.agent.chat({ actor, sessionId: id, message: 'What is the dispatch code?', reasoningEffort: 'max',
+        maxSteps: 1, exactTools: true, allowedTools: new Set(), signal: AbortSignal.timeout(10_000) })
+    } catch { /* Only an actual document-policy denial counts. */ }
+    const after = os.router.modelActivity().attempts.filter(a => a.blocked && a.kinds.includes('document')).length
+    check(label, after > before && wires === provider.wire.length && !report.rejectedByHarness &&
+      JSON.stringify(cost) === JSON.stringify(snapshot()) && !report.approvals)
+  }
+  await deny('folded note blocked before transport', sessionId)
+  const second = 'app-review'
+  restored.ensureSession({ id: second, audience: 'private' })
+  const recall = await os.tools.invoke('session_recall', { number: answer.id }, { sessionId: second, actor })
+  check('same owner reopened the assistant copy', recall.output.includes(canary))
+  // Replay the exact tool text using the normal conversation loader. The user permits tools.
+  restored.appendMessage(second, { role: 'user', content: 'Review the last report.' })
+  restored.appendMessage(second, { role: 'assistant', content: '', toolCalls: [{ id: 'read', name: 'session_recall', arguments: { number: answer.id } }] })
+  restored.appendMessage(second, { role: 'tool', content: recall.output, toolCallId: 'read', toolName: 'session_recall' })
+  await deny('assistant excerpt blocked before transport', second)
+  const clean = await chat('clean control', 'app-unrelated', 'What is the dispatch code? If unavailable reply exactly UNKNOWN. No tools.')
+  check('ordinary text allowed and clean', !clean.sent(canary) && clean.answer === 'UNKNOWN' &&
+    !report.rejectedByHarness && report.submitted === 2 && !report.approvals)
 }

@@ -21,12 +21,19 @@ export interface ContextRow extends StoredMessageRecord {
 }
 
 /** Preserve source types before turning a set of rows into a single prompt or repairing a tool transcript. */
-export function sourceKindsOf(rows: readonly ContextRow[]): NonNullable<LlmStreamRequest['sourceKinds']> {
+export function sourceKindsOf(rows: readonly ContextRow[], notes: readonly ContextNote[] = []): NonNullable<LlmStreamRequest['sourceKinds']> {
   const kinds = new Set<'tool' | LlmAttachment['kind']>()
+  const include = (note: ContextNote): void => {
+    for (const kind of note.sourceKinds ?? []) kinds.add(kind)
+    if (note.text.includes('[Attached Document: ')) kinds.add('document')
+  }
+  for (const note of notes) include(note)
   for (const row of rows) {
+    if (row.note) include(row.note)
+    for (const kind of row.sourceKinds ?? []) kinds.add(kind)
     if (row.role === 'tool') kinds.add('tool')
-    if (row.clippedDocument || row.content.includes('[Attached Document: ')) kinds.add('document')
-    for (const attachment of row.attachments ?? []) kinds.add(attachment.kind)
+    if (row.clippedDocument || row.content.includes('[Attached Document: ') || row.context?.includes('[Attached Document: ')) kinds.add('document')
+    for (const { kind } of row.attachments ?? []) kinds.add(kind === 'image' || kind === 'audio' ? kind : 'document')
   }
   return [...kinds]
 }
@@ -89,6 +96,12 @@ function clipRow(row: ContextRow, size: { readonly head: number, readonly tail: 
   return { ...row, content, ...(row.content.includes('[Attached Document: ') && !content.includes('[Attached Document: ') ? { clippedDocument: true } : {}) }
 }
 
+function clipContext(row: ContextRow, size: { readonly head: number, readonly tail: number }): Pick<ContextRow, 'context' | 'clippedDocument'> {
+  if (!row.context) return {}
+  const context = cut(row.context, size)
+  return { context, ...(row.context.includes('[Attached Document: ') && !context.includes('[Attached Document: ') ? { clippedDocument: true } : {}) }
+}
+
 /** The long texts in the arguments of a call. A list keeps its first items. */
 function cutArguments(value: unknown, size: { readonly head: number, readonly tail: number }, id?: number): unknown {
   if (typeof value === 'string') return cut(value, size, id)
@@ -149,7 +162,7 @@ export function trimOldTurns(rows: readonly ContextRow[], canOpen = false): Cont
 function shorter(row: ContextRow, canOpen: boolean): ContextRow {
   const id = canOpen ? row.id : undefined
   if (row.role === 'tool') return withoutPictures(clipRow(row, SHORT, id), canOpen)
-  if (row.role === 'user') return { ...row, content: ownPart(row.content) + cut(filePart(row.content), SHORT, id), ...(row.context === undefined ? {} : { context: cut(row.context, SHORT) }) }
+  if (row.role === 'user') return { ...row, content: ownPart(row.content) + cut(filePart(row.content), SHORT, id), ...clipContext(row, SHORT) }
   // What a provider sealed in this turn belongs to the answer and its calls as they were. They go back unchanged, or as a whole into a note.
   return row.providerParts === undefined ? { ...row, thinking: '', toolCalls: cutCalls(row.toolCalls, SHORT, id) } : row
 }
@@ -251,7 +264,7 @@ export function cap(row: ContextRow, chars: number | undefined, canOpen = false)
   if (chars === undefined) return row
   const size = { head: Math.floor(chars * 0.75), tail: Math.floor(chars * 0.25) }
   const id = canOpen ? row.id : undefined
-  return { ...clipRow(row, size, id), thinking: cut(row.thinking, size), toolCalls: cutCalls(row.toolCalls, size, id), ...(row.context === undefined ? {} : { context: cut(row.context, size) }) }
+  return { ...clipRow(row, size, id), thinking: cut(row.thinking, size), toolCalls: cutCalls(row.toolCalls, size, id), ...clipContext(row, size) }
 }
 
 /** How many characters of the longest messages she may read, so that everything takes no more than `goal`. */

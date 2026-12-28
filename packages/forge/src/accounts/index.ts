@@ -14,6 +14,7 @@ import type { Workspace } from '@nyx-os/workspace'
 import { CalDav } from './caldav.ts'
 import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
 import { buildMail, parseMail, parseRecipients, readableText, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
+import { canCheckSent, senderTag, sentDigest, type SentEvidence } from './sent.ts'
 
 export interface Provider {
   readonly id: string
@@ -603,8 +604,37 @@ export class AccountBook {
     return seen.includes(true)
   }
 
+  /** A positive result attests only to an exact copy under the original provider's Sent label.
+   * A miss, an expired permission or a replacement account is inconclusive. Never retry SMTP. */
+  async confirmSent(evidence: SentEvidence, signal: AbortSignal, mayLook: () => boolean = () => true): Promise<boolean> {
+    try {
+      const { accountId, messageId, sha256 } = evidence
+      if (signal.aborted || !mayLook() || typeof messageId !== 'string' ||
+        ![accountId, sha256].every(value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))) return false
+      const original = (): Account | undefined => {
+        const matches = this.all().filter(item => {
+          if (!canCheckSent(item, messageId)) return false
+          const password = this.secret(item.id)
+          return password !== '' && senderTag(item, password, messageId) === accountId
+        })
+        return matches.length === 1 ? matches[0] : undefined
+      }
+      const account = original()
+      if (!account) return false
+      const way = this.wayOf(account)
+      if (way.id !== 'imap' || !way.sentOriginal) return false
+      const until = AbortSignal.any([signal, AbortSignal.timeout(6000)])
+      const allowed = (): boolean => !until.aborted && mayLook() && original() !== undefined && this.wayOf(account) === way
+      if (!allowed()) return false
+      const who = { user: account.user, password: this.secret(account.id) }
+      const expired = new Promise<undefined>(resolve => until.addEventListener('abort', () => { resolve(undefined) }, { once: true }))
+      const raw = await Promise.race([expired, way.sentOriginal(account, who, messageId, until, allowed)])
+      return raw !== undefined && allowed() && sentDigest(raw, messageId) === sha256
+    } catch { return false }
+  }
+
   /** Send what the owner said yes to, or what they let her send by herself. */
-  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void): Promise<Record<string, unknown>> {
+  async send(payload: Readonly<Record<string, unknown>>, onAccepted?: () => void, onPrepared?: (evidence: SentEvidence) => void): Promise<Record<string, unknown>> {
     const account = this.mailAccount(parseRecipients(payload.from)[0]?.address)
     const [to, cc, bcc] = [payload.to, payload.cc, payload.bcc].map(parseRecipients)
     if (to === undefined || to.length === 0) throw new Error('Nobody is named who gets this mail.')
@@ -625,6 +655,11 @@ export class AccountBook {
     })
     const way = this.wayOf(account)
     const who = await this.signInOf(account)
+    // There is no authoritative Bcc list in the MIME copy. Never infer blind delivery from it.
+    if (onPrepared && !bcc?.length && who.password && way.id === 'imap' && way.sentOriginal && canCheckSent(account, messageId)) {
+      const sha256 = sentDigest(raw, messageId)
+      if (sha256) onPrepared({ messageId, sha256, accountId: senderTag(account, who.password, messageId) })
+    }
     let recorded = false
     const accepted = (): void => {
       if (recorded) return

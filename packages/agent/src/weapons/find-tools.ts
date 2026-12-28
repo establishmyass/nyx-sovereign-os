@@ -23,8 +23,8 @@ const PIECE = 12_000
 const MOST_BEGINNINGS = 40
 
 /** A search snippet or the next page of a file may omit the inline heading. Keep its source with the excerpt. */
-const excerptSource = ({ content }: StoredMessageRecord): object =>
-  content.includes('[Attached Document: ') ? { source: '[Attached Document: conversation excerpt]' } : {}
+const excerptSource = ({ content, sourceKinds }: StoredMessageRecord): object =>
+  content.includes('[Attached Document: ') || sourceKinds?.some(kind => kind !== 'tool') ? { source: '[Attached Document: conversation excerpt]' } : {}
 
 /** The owner typed this message, and it brings no file along. */
 function isOwnersMessage({ store }: AgentParts, { sessionId, role, content }: StoredMessageRecord): boolean {

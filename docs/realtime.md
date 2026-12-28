@@ -21,13 +21,15 @@ In a supported desktop browser, choose **Preview screen**. Select a window or ta
 
 - **Send one image** sends the current frame and stops capture. Ask your question aloud.
 - **Share every 4 seconds** sends up to 15 still images over one minute. Each image includes the entire selected area. A marker highlights a point and does not crop the image.
-- **Stop sharing** releases the capture. Muting the microphone leaves the separate image permission active. Ending the call stops both.
+- **Stop sharing** releases the capture and discards any image still awaiting permission. Muting the microphone leaves the separate image permission active. Ending the call stops both.
 
 Images require a service that accepts `input_image`. The client sends a resized JPEG, up to 1280 pixels on the long edge and within the negotiated message size. No display video or system audio track is added. A stopped or muted screen track ends sharing.
 
 The Android and desktop apps allow microphone access only. Choose **Open in browser** from the call menu and confirm the server address in the native prompt to use a separate browser session. The app opens the public server origin alone. Sign in there and start a new call. Screen capture support varies by browser and operating system.
 
-Leaving the tab, hiding the app, losing the connection or reaching 15 minutes ends the direct call. The client periodically checks its sign-in, destination and budget policy. Revocation takes effect on the next check, normally within 15 seconds plus the request timeout. This check and the time limit run in the client. Use service-side quotas and access controls for enforcement by the provider.
+Leaving the tab, hiding the app, losing the connection, losing microphone access or reaching 15 minutes ends the direct call. The client starts watching access before it asks for a microphone. Saving direct call settings interrupts pending connections and tells clients to close open calls. The server rechecks the destination, key binding and budget every three seconds while the client renews its authenticated connection. Each image also needs a fresh check before transmission. These checks go to the Nyx server without sending it audio or screen contents.
+
+Network delay can slow down revocation. A watch request times out after seven seconds. An invalid response or timeout stops the call and releases both captures. Access checks and the time limit rely on a responsive, cooperating client. Use service-side quotas and access controls for enforcement by the provider.
 
 ## Server configuration
 
@@ -47,7 +49,7 @@ The browser posts its offer to the authenticated Nyx server. Nyx removes device 
 
 ## Verification
 
-Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/voice-routes.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions and event parsing.
+Use `pnpm exec vitest run packages/web/tests/realtime.spec.ts packages/web/tests/realtime-lifecycle.spec.ts packages/web/tests/voice-routes.spec.ts` to check authentication, credential scope, routing, SDP rejection, interruptions, permission withdrawal, late image grants and event parsing.
 
 After building the server, run `node scripts/check-screens/check.mjs chromium /tmp/nyx-voice 33-voice,34-realtime,79-voice-task` for browser coverage. It uses a local speech server, generated sound and screen patterns, native browser SDP and a simulated data channel. This verifies the interface and signaling on systems without working ICE. It does not certify provider connectivity, speech quality or hardware support.
 

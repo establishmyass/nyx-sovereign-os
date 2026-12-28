@@ -7,14 +7,15 @@ import { screenMessage } from './realtime-media.js'
  * @param {AbortSignal} signal
  * @param {RTCDataChannel} events
  * @param {RTCPeerConnection} peer
+ * @param {() => Promise<boolean>} authorized
  */
-export function screenShare(signal, events, peer) {
+export function screenShare(signal, events, peer, authorized) {
   const preview = /** @type {HTMLVideoElement} */ (h('video', { playsinline: true }))
   preview.muted = true
   const marker = h('i', { hidden: true })
   const frame = h('div.rt-frame', {}, preview, marker)
   const note = h('p.note', { role: 'status' })
-  const once = h('button.primary', { type: 'button', onclick: () => { if (send()) stop() } }, 'Send one image')
+  const once = h('button.primary', { type: 'button', onclick: () => { void send() } }, 'Send one image')
   const live = h('button', { type: 'button', onclick: stream }, 'Share every 4 seconds')
   const stopButton = h('button', { type: 'button', onclick: stop }, 'Stop sharing')
   const panel = h('div.rt-preview', { hidden: true }, frame, note, h('div.rt-actions', {}, once, live, stopButton))
@@ -23,6 +24,7 @@ export function screenShare(signal, events, peer) {
   // The desktop shell and Android WebView allow microphone only. Offer a separate browser session before a call.
   const el = h('div', { hidden: !!(window.nyxDesktop || window.nyxAndroid) || !navigator.mediaDevices?.getDisplayMedia }, choose, result, panel)
   let generation = 0
+  let sending = false
   /** @type {number | undefined} */
   let timer
   /** @type {MediaStream | undefined} */
@@ -38,6 +40,7 @@ export function screenShare(signal, events, peer) {
     generation++
     clearInterval(timer)
     timer = undefined
+    sending = false
     display?.getTracks().forEach(track => track.stop())
     display = undefined
     point = undefined
@@ -45,7 +48,7 @@ export function screenShare(signal, events, peer) {
     preview.srcObject = null
     panel.hidden = true
     choose.hidden = false
-    choose.disabled = events.readyState !== 'open'
+    choose.disabled = signal.aborted || events.readyState !== 'open'
   }
   signal.addEventListener('abort', stop, { once: true })
   events.addEventListener('open', () => { choose.disabled = false }, { signal })
@@ -78,6 +81,7 @@ export function screenShare(signal, events, peer) {
       preview.srcObject = source
       await preview.play()
       if (mine !== generation) return
+      if (track.muted || track.readyState !== 'live') { stop(); return }
       once.hidden = live.hidden = false
       note.textContent = t('Local preview only. Hide private data. Tap the image to mark a point before sharing.')
     } catch {
@@ -87,31 +91,41 @@ export function screenShare(signal, events, peer) {
     }
   }
 
-  function send() {
-    if (document.hidden || signal.aborted || !display?.active || events.readyState !== 'open') { stop(); return false }
+  function canSend() {
+    const track = display?.getVideoTracks()[0]
+    return !document.hidden && !signal.aborted && display?.active && track?.readyState === 'live' &&
+      !track.muted && track.enabled && events.readyState === 'open' && events.bufferedAmount === 0
+  }
+  async function send() {
+    if (sending) return
+    if (!canSend()) { stop(); report('Image not sent. Check the call connection.'); return }
+    const mine = generation
+    sending = true
+    once.hidden = live.hidden = true
     try {
-      if (events.bufferedAmount === 0) {
-        const message = screenMessage(preview, point, peer.sctp?.maxMessageSize || 65536)
-        if (message) {
-          events.send(message)
-          if (timer === undefined) report('Image sent. Ask your question aloud.')
-          return true
-        }
+      // Capture exactly the frame the user picked. A late check must not send after Stop sharing,
+      // after a different preview opens, or after the call loses its grant.
+      const message = screenMessage(preview, point, peer.sctp?.maxMessageSize || 65536)
+      if (message && await authorized() && mine === generation && canSend()) {
+        events.send(message)
+        sending = false
+        if (timer === undefined) { stop(); report('Image sent. Ask your question aloud.') }
+        return
       }
     } catch { /* stop on a stalled or closed data channel */ }
+    if (mine !== generation) return
     stop()
     report('Image not sent. Check the call connection.')
-    return false
   }
 
   function stream() {
-    if (timer !== undefined || !display) return
+    if (timer !== undefined || !display || sending) return
     once.hidden = live.hidden = true
     const until = performance.now() + 60_000
     let remaining = 14
     note.textContent = t('Sharing an image every 4 seconds for one minute.')
-    timer = window.setInterval(() => { if (performance.now() >= until || remaining-- <= 0) stop(); else send() }, 4000)
-    send()
+    timer = window.setInterval(() => { if (performance.now() >= until || remaining-- <= 0) stop(); else void send() }, 4000)
+    void send()
   }
   return el
 }
