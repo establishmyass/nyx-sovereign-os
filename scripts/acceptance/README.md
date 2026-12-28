@@ -31,6 +31,19 @@ node scripts/acceptance/learning.mjs --live --limit-usd=0.75 --out=learning.json
 node scripts/try-day/week.mjs --live --limit-usd=0.60 --out=week.json
 ```
 
+### Independent operations tasks
+
+`--operations` selects 40 fictional cases with real model calls. The 20 single-document and 20 multi-document cases cover order fulfillment, receivables, staffing, incident response and capacity planning. The background suite runs the same 20 multi-document tasks with local files and receipts. Keep those results separate. The operations manifest, documents, expected values and types share a digest. The model sees only its assigned documents, request and field types. Holdout status expires after the first attempt. Keep incomplete and failed runs when retesting.
+
+```sh
+node --use-env-proxy scripts/acceptance/live.mjs --live --operations --structured --limit-usd=0.60 --out=operations.jsonl
+node --use-env-proxy scripts/acceptance/live.mjs --live --operations --structured --workflows --serial --limit-usd=0.70 --out=operations-files.jsonl
+node scripts/acceptance/report.mjs operations.jsonl
+node scripts/acceptance/report.mjs operations-files.jsonl
+```
+
+Run one study at a time for a rate-limited endpoint. `--serial` uses one lane for workflows. It does not relax the spend cap, retry incomplete work, change the graded tasks or permit combining runs. An ambiguous transport failure can leave an unsettled reservation. Report those amounts separately from usage estimates.
+
 Default route is DeepSeek Flash Max. The optional `--neon --sample` desk comparison runs only four research cases with Gemini Neon xhigh. A sample is never a passing suite. The research route may need a larger reservation. Do not raise limits automatically. The provider adapter checks the destination, model, reasoning level and output ceiling for each paid call. The day boundary and per-run caps are independent of a provider account's billing limits.
 
 Each worker in the structured workflow run has one third of the total budget. Only the task's public files and its two local outputs are in scope. The calculation tool requests a SELECT expression. It runs read-only in memory with no data files or supplied rows. A second look can propose a revision. Passing also requires the machine checks below. Each temporary home is removed at the end. The report records call and cost evidence outside that home. Preserve interrupted logs and any reservations for billing reconciliation. A local cost estimate is not an invoice.
