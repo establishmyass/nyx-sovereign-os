@@ -230,6 +230,7 @@ nyx_install_podman
         self.assertEqual([line for line in sockets.splitlines() if line.startswith('ListenStream=')],
                          ['ListenStream=80', 'ListenStream=443', 'ListenStream=127.0.0.1:3080'])
         self.assertIn('User=nyx-podman', service)
+        self.assertLess(service.index('systemctl --user is-system-running --wait'), service.index('ExecStart=/usr/bin/podman run'))
         self.assertNotIn('--publish', service)
         self.assertNotIn('--network=host', service)
         self.assertIn('Caddyfile.podman:', service)
