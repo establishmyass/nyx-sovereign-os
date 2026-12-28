@@ -1,6 +1,6 @@
 # Recovery and uptime checks
 
-Run `pnpm run build` first. The following commands create local fixtures. Only `first-answer.mjs --live` and `restart.mjs --live` contact a model provider. Choose a new output path for each run.
+Run `pnpm run build` first. The following commands create local fixtures. Only explicit `--live` runs of first-answer, source-first, learning and restart in this guide contact a model provider. Choose a new output path for each run.
 
 ## Interrupted submissions
 
@@ -24,9 +24,10 @@ The SQLite guard compares matching submissions within one goal and connector. It
 
 ```sh
 node --use-env-proxy scripts/acceptance/restart.mjs --live --out=restart.json
+node --use-env-proxy scripts/acceptance/restart.mjs --automatic --live --out=restart-auto.json
 ```
 
-This trial uses Flash Max with a $0.60 budget in a fresh home. A child reads public version fields from this checkout and prepares two JSON documents. After one successful write, the child exits without closing Nyx. A concurrent second write is held at the tool boundary. The parent reopens the home and advances the same goal through `workOnce`. Verify the persisted day, goal, token counts and estimates before further work. Check both files against the manifests and receipt hashes, distinguish attempted and successful writes, and reconcile usage events. This does not measure automatic timer wakeup, host power loss or provider billing accuracy.
+This trial uses Flash Max with a $0.60 budget in a fresh home. A child reads public version fields from this checkout and prepares two JSON documents. After one successful write, the child exits without closing Nyx. A concurrent second write is held at the tool boundary. The parent reopens the home and advances the same goal through `workOnce`. Verify the persisted day, goal, token counts and estimates before further work. Check both files against the manifests and receipt hashes, distinguish attempted and successful writes, and reconcile usage events. The default run does not measure automatic timer wakeup. With `--automatic`, neither process directly invokes `workOnce`. The child schedules a new goal normally. The harness launches the replacement process and watches for the goal worker to resume it on the standard 30-second timer. It records the first usage time, goal changes and completion. A 180-second observation deadline applies per process. Both modes use an isolated local home, with no host reboot or automatic service restart. Charges are catalog estimates.
 
 ## First answer
 
