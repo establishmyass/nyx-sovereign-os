@@ -314,19 +314,29 @@ export class AgentSessionStore {
     for (const column of ['provider_parts', 'helper_id', 'from_work', 'tool_failure']) {
       if (!msgCols.some(c => c.name === column)) this.db.exec(`ALTER TABLE messages ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
     }
-    if (!msgCols.some(c => c.name === 'source_kinds')) this.inTransaction(() => {
-      // Older replies have no exact provenance. Protect possible descriptions after the first
-      // file in their own history, never earlier replies, owner messages or unrelated sessions.
+    // An older server may write into this database again after a rollback. Its
+    // INSERT omits the provenance column. An explicit [] means known clean input.
+    if (!msgCols.some(c => c.name === 'source_kinds')) this.db.exec('ALTER TABLE messages ADD COLUMN source_kinds TEXT')
+    this.db.exec('CREATE INDEX IF NOT EXISTS unlabelled_messages ON messages(session_id) WHERE source_kinds IS NULL')
+    if (this.db.prepare('SELECT 1 FROM messages WHERE source_kinds IS NULL LIMIT 1').get()) this.inTransaction(() => {
+      // Only recompute legacy rows. Preserve actual provenance recorded by newer
+      // servers even if an unrelated earlier attachment was subsequently deleted.
       this.db.exec(`
-        ALTER TABLE messages ADD COLUMN source_kinds TEXT NOT NULL DEFAULT '[]';
-        WITH first_file AS (
-          SELECT session_id, MIN(id) AS first_id FROM messages
-          WHERE attachments_json NOT IN ('', '[]') OR instr(content, '[Attached Document: ') > 0 OR instr(context, '[Attached Document: ') > 0
-          GROUP BY session_id
+        WITH affected AS (SELECT DISTINCT session_id FROM messages WHERE source_kinds IS NULL),
+        first_input AS (
+          SELECT m.session_id,
+            MIN(CASE WHEN attachments_json NOT IN ('', '[]') OR instr(content, '[Attached Document: ') > 0
+              OR instr(context, '[Attached Document: ') > 0 THEN id END) AS first_file,
+            MIN(CASE WHEN role='tool' THEN id END) AS first_tool
+          FROM affected JOIN messages m ON m.session_id=affected.session_id GROUP BY m.session_id
         )
-        UPDATE messages AS reply SET source_kinds = '["document"]' FROM first_file
-        WHERE reply.role = 'assistant' AND reply.from_work = ''
-          AND reply.session_id = first_file.session_id AND reply.id > first_file.first_id
+        UPDATE messages AS reply SET source_kinds = CASE
+          WHEN reply.role<>'assistant' OR reply.from_work<>'' THEN '[]'
+          WHEN reply.id > first_file AND reply.id > first_tool THEN '["document","tool"]'
+          WHEN reply.id > first_file THEN '["document"]'
+          WHEN reply.id > first_tool THEN '["tool"]'
+          ELSE '[]' END
+        FROM first_input WHERE reply.session_id=first_input.session_id AND reply.source_kinds IS NULL
       `)
     })
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[]

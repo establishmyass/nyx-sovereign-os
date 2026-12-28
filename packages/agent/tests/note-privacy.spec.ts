@@ -121,7 +121,7 @@ describe('privacy of folded history', () => {
       store.appendMessage('other', { role: 'assistant', content: 'Another subject.' })
       store.close()
       const db = new DatabaseSync(file)
-      db.exec('ALTER TABLE messages DROP COLUMN source_kinds')
+      db.exec('DROP INDEX IF EXISTS unlabelled_messages; ALTER TABLE messages DROP COLUMN source_kinds')
       db.close()
       for (let i = 0; i < 2; i++) {
         store = new AgentSessionStore(file)
@@ -129,6 +129,36 @@ describe('privacy of folded history', () => {
         expect(store.listMessages('other').some(row => row.sourceKinds?.length)).toBe(false)
         if (!i) store.close()
       }
+    } finally {
+      store.close()
+      rmSync(folder, { recursive: true, force: true })
+    }
+  })
+
+  it('relabels only the messages inserted by an older writer during a rollback', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'nyx-rollback-provenance-'))
+    const file = join(folder, 'agent.sqlite')
+    let store = new AgentSessionStore(file)
+    try {
+      store.ensureSession(session)
+      store.ensureSession({ id: 'other' })
+      store.appendMessage('s', { role: 'user', content: 'See [Attached Document: notes.txt]' })
+      store.appendMessage('s', { role: 'assistant', content: 'A clean response.', sourceKinds: [] })
+      store.close()
+      const old = new DatabaseSync(file)
+      try {
+        const add = old.prepare('INSERT INTO messages(session_id,role,content,created_at) VALUES (?,?,?,1)')
+        add.run('s', 'assistant', 'A file summary.')
+        add.run('s', 'tool', 'Private.')
+        add.run('s', 'assistant', 'A mixed summary.')
+        add.run('other', 'tool', 'Different result.')
+        add.run('other', 'assistant', 'Just a tool summary.')
+      } finally { old.close() }
+      store = new AgentSessionStore(file)
+      expect(store.listMessages('s').filter(m => m.role === 'assistant').map(m => m.sourceKinds)).toEqual([
+        undefined, ['document'], ['document', 'tool'],
+      ])
+      expect(store.listMessages('other').at(-1)?.sourceKinds).toEqual(['tool'])
     } finally {
       store.close()
       rmSync(folder, { recursive: true, force: true })
