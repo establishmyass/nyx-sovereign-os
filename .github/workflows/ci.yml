@@ -36,7 +36,7 @@ jobs:
       # The walls around her programs have to stand here, or nobody would have tried them.
       - run: sudo apt-get update && sudo apt-get install -y age bubblewrap python3-yaml && sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Replay the synthetic week and verify the research routes offline
-        run: node --test scripts/try-day/week.test.mjs scripts/try-day/orchestrator/test.mjs scripts/acceptance/*.test.mjs
+        run: node --test scripts/try-day/week.test.mjs scripts/try-day/orchestrator/test.mjs scripts/acceptance/*.test.mjs scripts/check-one-line/*.test.mjs
       - run: /usr/bin/python3 -I scripts/check-one-line/test-podman.py
       - run: /usr/bin/python3 -I scripts/check-one-line/test-uninstall.py
       - run: pnpm test
@@ -65,15 +65,41 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - name: Build the other version beside it
+        id: comparison
         run: |
           base="$OTHER"
           if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
             base="origin/main"
           fi
-          git worktree add ../other "$(git rev-parse "$base")"
+          git worktree add --detach ../other "$(git rev-parse --verify "${base}^{commit}")"
+          echo 'added=true' >> "$GITHUB_OUTPUT"
           cd ../other && pnpm install --frozen-lockfile && pnpm run build
+      # Keep testing snapshot-based rollback after both sides of main use 5.x.
+      - name: Upgrade from 4.2.0 and restore its independent snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          release=49ff35bcbf555d87b7ca9146bed93aba9731b255
+          old="$PWD/../other"
+          if [[ "$(git -C "$old" rev-parse HEAD)" != "$release" ]]; then
+            if ! git cat-file -e "${release}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$release"
+            fi
+            old="$(mktemp -d "$RUNNER_TEMP/nyx-4.2.0.XXXXXXXX")"
+            git worktree add --detach "$old" "$release"
+            trap 'git worktree remove --force "$old"' EXIT
+            (cd "$old" && pnpm install --frozen-lockfile --ignore-scripts && pnpm run build)
+          fi
+          test "$(git -C "$old" rev-parse HEAD)" = "$release"
+          git -C "$old" diff --quiet HEAD --
+          bin="$old/packages/cli/dist/bin.js"
+          test "$(node "$bin" version)" = 'Nyx OS v4.2.0'
+          NYX_OLD_BIN="$bin" pnpm exec vitest run packages/cli/tests/outside/upgrade.spec.ts
       - run: NYX_OLD_BIN="$PWD/../other/packages/cli/dist/bin.js" pnpm exec vitest run packages/cli/tests/outside
       - run: NYX_OUTSIDE_BIN="$PWD/../other/packages/cli/dist/bin.js" pnpm exec vitest run packages/cli/tests/outside
+      - name: Remove the comparison worktree
+        if: always() && steps.comparison.outputs.added == 'true'
+        run: git worktree remove --force ../other
 
   # Mail and calendar with real servers, because every one of them reads the rules in its own way.
   mail:
