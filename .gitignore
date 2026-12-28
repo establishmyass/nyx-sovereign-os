@@ -14,3 +14,8 @@ apps/desktop/out/
 **/*.p12
 **/*.jks
 **/*.keystore
+**/*.pfx
+**/*.pkcs12
+**/*.pk8
+**/*.lineage
+**/.nyx-sign.*/

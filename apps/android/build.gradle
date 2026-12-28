@@ -2,9 +2,6 @@ plugins {
     id 'com.android.application' version '9.5.3'
 }
 
-// The owner's own key comes from outside, never from this repository. README.md says how to make one.
-def keyFile = System.getenv('NYX_ANDROID_KEY_FILE')
-
 android {
     namespace = 'os.nyx.android'
     compileSdk = 37
@@ -14,26 +11,16 @@ android {
         applicationId = 'os.nyx.android'
         minSdk = 29
         targetSdk = 37
-        versionCode = 2
+        // Only the neighbouring versions in the emulator upgrade test set this.
+        versionCode = (System.getenv('NYX_TEST_VERSION_CODE') ?: '2').toInteger()
         versionName = '4.1.0'
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }
 
-    signingConfigs {
-        if (keyFile) {
-            owner {
-                storeFile = file(keyFile)
-                storePassword = System.getenv('NYX_ANDROID_KEY_PASSWORD')
-                keyAlias = 'nyx'
-                keyPassword = System.getenv('NYX_ANDROID_KEY_PASSWORD')
-            }
-        }
-    }
-
     buildTypes {
         release {
-            // Without a key of the owner, a throwaway one that the build makes on this computer.
-            signingConfig = keyFile ? signingConfigs.owner : signingConfigs.debug
+            // The production signing keys never enter the Gradle process.
+            signingConfig = signingConfigs.debug
         }
     }
     // Test the release build. CI replaces only its signing certificate after the phone tests.

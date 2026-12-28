@@ -45,47 +45,53 @@ Speech to text goes to your server when you gave her a speech service. If not, t
 
 ## Build it
 
-GitHub does it for every change that touches the app, in `.github/workflows/android.yml`. On your own computer you need JDK 17 or newer, the Android SDK with platform 37.0 and Build Tools 37.0.0, and Gradle 9.9.4 (the CI version):
+GitHub does it for every change that touches the app, in `.github/workflows/android.yml`. On your own computer you need JDK 21 for Gradle, the Android SDK with platform 37.0 and Build Tools 37.0.0, and Gradle 9.9.4 (the CI version):
 
 ```bash
 cd apps/android
 gradle assembleRelease testReleaseUnitTest lintRelease
 ```
 
-`tests/check.mjs` uses the finished app on a virtual phone: first screen, wrong addresses and certificates, sign-in, chat, dark and light, turning, back, alerts with an answer, a lost line, microphone, files, sharing and leaving. It runs on Android 13 and 16. Not tested there: a real phone, how long the battery lasts, the battery rules of single makers, and real speech.
+Gradle uses a development certificate. CI replaces it with disposable keys and installs the same APK on Android 10, 13, 16 and 17. `tests/upgrade.sh` checks a clean install, an in-place update from the legacy key and a second hybrid update. It checks Android's signing history, the UID and a private file excluded from backups. On Android 17 it also checks that a higher version signed with only the old key is rejected. These are adjacent version codes built from the same sources.
 
-## Your own signing key
+On Android 13, 16 and 17, `tests/check.mjs` exercises sign-in, chat, certificates, alerts, voice controls, sharing and more. These emulators do not test real speech, battery life or manufacturer-specific behavior. Each CI run discards the test keys. Use a disposable emulator for CI artifacts. They cannot update an official installation.
 
-Android knows an app by the key that signed it, and lets a newer file replace it only when the key is the same.
+## Publisher keys
 
-**CI artifacts always use a temporary test key.** Each test build makes a new one and throws it away. Publication requires the permanent signing key and stops if it is missing. So a newer test file doesn't install over an older one: uninstall Nyx first, then install and sign in again. Your chats are on the server, so nothing is lost.
+A single APK serves all supported phones. Android 10–16 use the original RSA-4096 certificate (`nyx`) in the v3.0 signing block. Android 17 supports [APK Signature Scheme v3.2](https://source.android.com/docs/security/features/apksigning/v3-2) with both ECDSA P-384 (`nyx-classical`) and ML-DSA-87 (`nyx-pqc`). Each new signer has its own proof of rotation from the original key. This allows the app to retain installed data. The proofs grant no permission to switch back to the original key alone after a hybrid update. Keep **all three** keys for subsequent releases.
 
-With a key of your own, updates install over the old app. Make it once, on your own computer:
-
-```bash
-keytool -genkeypair -keystore nyx-release.p12 -storetype PKCS12 -alias nyx -keyalg RSA -keysize 4096 -validity 10000
-```
-
-- **Keep it safe.** Put the file and its password into your password manager, and a second copy offline. Whoever has both can make an app that your phone takes for yours. If you lose it, you can never update the installed app again, only replace it.
-- **Never put it into this repository**, a chat or an issue. `.gitignore` leaves out such files, but don't rely on that.
-
-Then either build on your own computer:
+From the repository root, use Bash, JDK 25 (`JAVA_HOME`), OpenSSL, jq and the GitHub CLI signed in as the repository owner. Review the signing scripts and `.github/workflows/release.yml` before use.
 
 ```bash
-export NYX_ANDROID_KEY_FILE=/path/to/nyx-release.p12
-read -rs NYX_ANDROID_KEY_PASSWORD && export NYX_ANDROID_KEY_PASSWORD
-gradle assembleRelease        # build/outputs/apk/release/
+umask 077
+mkdir -p "$HOME/.nyx-signing"
+scripts/generate-android-signing.sh "$HOME/.nyx-signing/nyx-release.p12"
 ```
 
-After the isolated workflow reaches main, the repository owner can run `scripts/configure-android-signing.sh /absolute/path/to/nyx-release.p12` locally from the repository root. It needs bash, gh, jq, keytool and openssl. Review the script first. It creates a missing `android-release` environment with the owner as reviewer and main as the only permitted branch. Existing protection rules must already match. Disable administrator bypass. With a single maintainer, allow self-review. Store the certificate fingerprint separately offline. Remove duplicate repository secrets once the environment is configured.
+**If an RSA-only keystore already exists**, instead supply its path as a second argument when generating the new file. Use the original single-key RSA-4096 PKCS12 with alias `nyx` and matching key and store passwords. This preserves its exact certificate. An existing three-key keystore needs no generation step.
 
-The environment variable `NYX_ANDROID_CERT_SHA256` is the lowercase SHA-256 of the public certificate in DER form. Signing must match this identity. The two environment secrets hold the credentials.
+```bash
+scripts/generate-android-signing.sh "$HOME/.nyx-signing/nyx-release.p12" /absolute/path/to/original-rsa.p12
+```
 
-- `NYX_ANDROID_KEY` holds the base64 encoding of the PKCS12 file.
-- `NYX_ANDROID_KEY_PASSWORD` holds its password.
+Use a unique random password of at least 20 visible ASCII characters without spaces. Keep an offline backup of the file, the password and the three public SHA-256 fingerprints. Store the password separately. Anyone who obtains both file and password can sign updates. Never commit the file or send it in chat.
 
-Dispatch Release on the tested tip of main and review the proposed signing job. Only the isolated signing job reads these secrets. It re-signs the APK tested on Android 16 after both phone and desktop checks pass. No repository checkout, Gradle, emulator, or publishing token runs in this job. The publication job verifies the signed APK and its digest independently. It compares every uploaded asset in a draft with the local checksums before publication. If a comparison fails, review the unpublished draft before retrying.
+```bash
+scripts/configure-android-signing.sh "$HOME/.nyx-signing/nyx-release.p12"
+```
+
+The script checks the workflow on main and its pinned helper digests, creates the `android-release` environment if missing and checks the protections. Only main can deploy. Only the owner can approve, with self-review allowed and administrator bypass disabled. If GitHub omits the bypass setting, check it in the environment settings before confirming. Review the displayed fingerprints. A mismatch with any existing pin stops the upload.
+
+The environment stores the base64 PKCS12 and password as `NYX_ANDROID_KEY` and `NYX_ANDROID_KEY_PASSWORD` secrets. Its three variables `NYX_ANDROID_CERT_SHA256`, `NYX_ANDROID_CLASSICAL_CERT_SHA256` and `NYX_ANDROID_PQC_CERT_SHA256` pin the DER certificates. Use the environment only. Remove obsolete duplicate repository secrets after migration.
+
+## Verify a release
+
+The release notes list all three certificate fingerprints. On Linux with JDK 25 and SDK Build Tools 37.0.0, set `JAVA_HOME`, `ANDROID_HOME` and the three fingerprint variables above to trusted values. Run `scripts/sign-android.sh verify nyx-android.apk`. It checks the SDK verifier, the signatures for both Android ranges, the fingerprints and the two rotation proofs. Fingerprints obtained solely from the same download page cannot independently establish the publisher's identity.
 
 ## Make a release
 
 Update the server and client versions together, and increase Android's integer `versionCode` for every update. Run `pnpm run verify:pure`. Once main is green, run **Release** on main from Actions. The manual run creates its tag after the builds pass. Normal pushes to main and branch creation never publish.
+
+Approve the signing job only after checking the commit and workflow. Its fresh runner receives the tested APK and three SHA-256-pinned signing helpers, with no checkout, Gradle, emulator or publishing token. Signing compares every ZIP entry with the tested APK. The publishing job independently checks the digest, signatures and three fingerprints, then checks the draft assets before publication. If a comparison fails, inspect the unpublished draft before retrying.
+
+When changing a signing helper, review its behavior before updating the corresponding SHA-256 line in `release.yml`. Run `scripts/test-android-signing-keys.sh` on Linux for a disposable migration and a simulated upload. It requires JDK 25 and util-linux `script` and never contacts GitHub.

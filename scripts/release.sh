@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Put the finished apps into a draft release on GitHub, with their checksums and a page that says what each file is.
 #   scripts/release.sh <folder with the files>
-# release.yml runs it for a tag. It needs GH_TOKEN, GITHUB_REF_NAME, GITHUB_SERVER_URL and GITHUB_REPOSITORY.
+# release.yml supplies the tag, repository, GitHub token and three verified public certificate pins.
 set -euo pipefail
 cd "$1"
 
 # Exactly the assets for the requested version, even if a previous build left files here.
 [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag.'; exit 1; }
+for pin in "${NYX_ANDROID_CERT_SHA256:-}" "${NYX_ANDROID_CLASSICAL_CERT_SHA256:-}" "${NYX_ANDROID_PQC_CERT_SHA256:-}"; do
+  [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { echo 'Missing or invalid Android certificate fingerprint.' >&2; exit 1; }
+done
 assets=(nyx-android.apk)
 for kind in linux-amd64.deb linux-amd64.AppImage windows-x64-setup.exe windows-x64.zip mac-apple-silicon.dmg mac-intel.dmg; do
   file="nyx-desktop-${GITHUB_REF_NAME#v}-$kind"
@@ -31,6 +34,16 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   echo '| Debian and Ubuntu | `.deb` |'
   echo '| Portable Linux | `.AppImage` |'
   echo "| Android | \`nyx-android.apk\`, see [Nyx for Android]($at/apps/android/README.md) |"
+  echo
+  echo 'Android signing certificate fingerprints (SHA-256)'
+  echo
+  echo '```'
+  echo "NYX_ANDROID_CERT_SHA256=$NYX_ANDROID_CERT_SHA256"
+  echo "NYX_ANDROID_CLASSICAL_CERT_SHA256=$NYX_ANDROID_CLASSICAL_CERT_SHA256"
+  echo "NYX_ANDROID_PQC_CERT_SHA256=$NYX_ANDROID_PQC_CERT_SHA256"
+  echo '```'
+  echo
+  echo "Compare these with your trusted fingerprints before [verifying the APK]($at/apps/android/README.md#verify-a-release)."
   echo
   echo "The desktop apps aren't signed by Apple or Microsoft, so your system warns at the first start. \`SHA256SUMS.txt\` has the checksum of each file: \`sha256sum --check --ignore-missing SHA256SUMS.txt\`."
   echo

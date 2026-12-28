@@ -1,43 +1,27 @@
 name: Android app
 
-# Builds the app and uses it on virtual phones. The finished file is at the bottom of the page of each run.
+# Sign once with temporary keys, then install the same APK on every virtual phone.
 # It also runs when her pages or her sign-in change, because the app shows them, and for a release, from release.yml.
 on:
   workflow_call:
   push:
     branches: [main, 'nyx/**']
-    paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
+    paths: ['apps/android/**', 'scripts/*ndroid*', '.github/workflows/release.yml', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
   pull_request:
-    paths: ['apps/android/**', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
+    paths: ['apps/android/**', 'scripts/*ndroid*', '.github/workflows/release.yml', 'packages/web/**', 'packages/auth/**', '.github/workflows/android.yml']
 
 permissions:
   contents: read
 
 jobs:
-  phone:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { android: 16, tools: 36 }
-          - { android: 13, tools: 33 }
-    name: on Android ${{ matrix.android }}
-    # The Android tools come with this computer.
+  build:
+    name: Build and verify hybrid APKs
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 11.28.5
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
       # Build and test without production credentials. Only Release re-signs the tested APK.
       - name: Install the pinned Gradle distribution
         run: |
@@ -64,13 +48,89 @@ jobs:
             grep -q 'Could not \(resolve\|GET\|download\)' /tmp/build.txt && [ $try -lt 3 ] || exit 1
             sleep 40
           done
-          cp build/outputs/apk/release/*.apk nyx-android.apk
-          "$ANDROID_HOME"/build-tools/37.0.0/apksigner verify --print-certs nyx-android.apk
+          # These two extra builds model the preceding and following version, with real version codes.
+          cp build/outputs/apk/release/*.apk "$RUNNER_TEMP/candidate.apk"
+          cp build/outputs/apk/androidTest/release/*.apk "$RUNNER_TEMP/instrumentation.apk"
+          current=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$RUNNER_TEMP/candidate.apk" |
+            sed -n "s/^package: name='os[.]nyx[.]android' versionCode='\\([0-9]*\\)'.*/\\1/p")
+          (( current > 1 ))
+          NYX_TEST_VERSION_CODE=$((current - 1)) gradle --offline --console=plain assembleRelease
+          cp build/outputs/apk/release/*.apk "$RUNNER_TEMP/previous.apk"
+          NYX_TEST_VERSION_CODE=$((current + 1)) gradle --offline --console=plain assembleRelease
+          cp build/outputs/apk/release/*.apk "$RUNNER_TEMP/next.apk"
+      - name: Check key migration, signing tool pins and owner upload with a local GitHub double
+        run: JAVA_HOME=$JAVA_HOME_25_X64 scripts/test-android-signing-keys.sh
+      - name: Sign, verify and exercise release re-signing with disposable keys
+        run: |
+          JAVA_HOME=$JAVA_HOME_25_X64 apps/android/tests/signatures.sh \
+            "$RUNNER_TEMP/previous.apk" "$RUNNER_TEMP/candidate.apk" "$RUNNER_TEMP/next.apk" \
+            "$RUNNER_TEMP/instrumentation.apk" fixtures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nyx-android-test
+          path: fixtures/nyx-android.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nyx-android-upgrade
+          path: |
+            fixtures/previous.apk
+            fixtures/previous-test.apk
+            fixtures/test.apk
+            fixtures/next.apk
+            fixtures/next-legacy.apk
+            fixtures/pins.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  phone:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { android: 17, tools: '37.0' }
+          - { android: 16, tools: 36 }
+          - { android: 13, tools: 33 }
+          - { android: 10, tools: 29 }
+    name: on Android ${{ matrix.android }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.28.5
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nyx-android-test
+          path: fixtures
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nyx-android-upgrade
+          path: fixtures
       - run: apps/android/tests/emulator.sh ${{ matrix.tools }}
+      - name: Clean install, update from RSA and update again without losing private data
+        run: |
+          mapfile -t pins < fixtures/pins.txt
+          apps/android/tests/upgrade.sh fixtures/previous.apk fixtures/nyx-android.apk fixtures/next.apk \
+            fixtures/previous-test.apk fixtures/test.apk "${pins[@]}" fixtures/next-legacy.apk
       - name: Use it on a virtual phone
+        if: matrix.android >= 13
         run: |
           export PATH=$PATH:$ANDROID_HOME/platform-tools
-          node apps/android/tests/check.mjs apps/android/nyx-android.apk apps/android/build/outputs/apk/androidTest/release/*.apk pictures
+          node apps/android/tests/check.mjs fixtures/nyx-android.apk fixtures/test.apk pictures
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -78,10 +138,3 @@ jobs:
           path: pictures/*
           if-no-files-found: ignore
           retention-days: 14
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.android == 16
-        with:
-          name: nyx-android-test
-          path: apps/android/nyx-android.apk
-          compression-level: 0
-          retention-days: 30
