@@ -65,10 +65,11 @@ async function fixture(port = 0) {
 it('runs separate Chromium processes, persists only the right cookies and switches routes without sharing files', async () => {
   const door = mkdtempSync(join(tmpdir(), 'nyx-profiles-'))
   const executable = (name: string, text: string): void => writeFileSync(join(door, name), text, { mode: 0o700 })
-  // The stand-in writes the X11 readiness record. No display or existing browser profile is touched.
+  // The stand-in writes a display number, independent of Linux PIDs exceeding six
+  // digits. It never binds a real display. No display or existing browser profile is touched.
   const real = process.env.NYX_TEST_CHROMIUM
   const display = real === undefined ? undefined : process.env.NYX_TEST_XVFB
-  if (display === undefined) executable('Xvfb', '#!/bin/sh\nprintf "%s\\n" "$$" >&3\nexec sleep 120\n')
+  if (display === undefined) executable('Xvfb', '#!/bin/sh\nprintf "%s\\n" "$(($$ % 65536))" >&3\nexec sleep 120\n')
   else symlinkSync(display, join(door, 'Xvfb'))
   if (real !== undefined) {
     executable('chromium', `#!/bin/sh\nexec "$NYX_TEST_CHROMIUM" ${display ? '' : '--headless=new'} --disable-background-networking --no-sandbox "$@"\n`)
