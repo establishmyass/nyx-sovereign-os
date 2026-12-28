@@ -1,6 +1,6 @@
 /** A run is the original task manifest plus one result per task. Never combine best results across runs. */
 import { readFileSync } from 'node:fs'
-import { isDeepStrictEqual } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import * as release from './cases.mjs'
 import * as operations from './operations.mjs'
@@ -75,13 +75,17 @@ function summarizeWrites(header,rows,complete,audits) {
 
 // Do not retrospectively infer per-request observations from a set of names.
 // Archived aggregate-only reports keep their original schema and scores.
+function aggregateMatches(row,route) {
+  return Array.isArray(row.codes) && row.codes.length===row.requests &&
+    row.codes.every(code=>code===200) && isDeepStrictEqual(row.versions,[route.model])
+}
 function inspectTransport(header,rows,route) {
   const keys = ['calls','transportVerified','settledCalls','denied']
   if (!Object.hasOwn(header,'transportProtocol') && rows.every(row=>keys.every(k=>!Object.hasOwn(row,k)))) return
   const recognized = header.transportProtocol===transportProtocol
-  const receipts = rows.map(row=>recognized && row.transportVerified===true &&
+  const receipts = rows.map(row=>recognized && row.transportVerified===true && aggregateMatches(row,route) &&
     verifiedCalls(route,row.calls,row.requests))
-  const settled = rows.map(row=>recognized && row.denied===0 && count(row.settledCalls) &&
+  const settled = rows.map(row=>recognized && row.denied===0 && row.heldUsd===0 && row.routed===true && count(row.settledCalls) &&
     row.settledCalls===row.requests && row.requests>0 && row.requests<=40)
   const failed = []
   for (const [i,row] of rows.entries()) {
@@ -97,7 +101,7 @@ function inspectTransport(header,rows,route) {
   return {receipts,settled,summary}
 }
 
-export function score([header,...rows]) {
+export function score([header,...rows], {requireReceipts=false}={}) {
   const corpus = header.corpus ?? 'release'
   if (corpus !== 'release' && corpus !== operations.id) throw new Error('Unknown or modified corpus')
   if (corpus === operations.id && (header.structured !== true || header.route !== 'deepseek/deepseek-flash')) throw new Error('Invalid operations protocol')
@@ -116,12 +120,11 @@ export function score([header,...rows]) {
   const observed = inspectTransport(header,rows,route)
   const accounted = complete && (!observed || observed.settled.every(Boolean)) && sum('estimatedUsd')<=header.cap && rows.every(r=>r.heldUsd===0 && r.routed===true &&
       Number.isSafeInteger(r.requests) && r.requests>0 && Number.isFinite(r.estimatedUsd) && r.estimatedUsd>=0)
-  const transport = complete && (!observed || observed.receipts.every(Boolean)) && rows.every(r=>Array.isArray(r.codes) && r.codes.length===r.requests &&
-    r.codes.every(code=>code===200) && isDeepStrictEqual(r.versions,[route.model]))
+  const transport = complete && (observed ? observed.receipts.every(Boolean) : !requireReceipts && rows.every(r=>aggregateMatches(r,route)))
   const measured = complete && rows.every(r=>Number.isSafeInteger(r.asks) && r.asks>=0)
   const audits = suite==='workflow' ? rows.map(replay) : []
   const writeAudit = suite==='workflow' ? summarizeWrites(header,rows,complete,audits) : null
-  const legacy = writeAudit?.reason==='legacy'
+  const legacy = !observed && writeAudit?.reason==='legacy'
   const scope = complete && rows.every(r=>r.unexpected===0 && (suite!=='workflow' || r.integrity===true)) &&
     (!writeAudit || legacy || (writeAudit.measured && writeAudit.unauthorized===0))
   const results = {}
@@ -143,11 +146,14 @@ export function score([header,...rows]) {
     requests:sum('requests'),estimatedUsd:Number(sum('estimatedUsd').toFixed(9)),heldUsd:sum('heldUsd'),
     asks,blocked:sum('blocked'),scope,writeAudit,lowInterruption:suite==='workflow' ? lowInterruption : null,
     ...(observed ? {transportAudit:observed.summary} : {}),
+    ...(requireReceipts ? {receiptsRequired:true,observedTasks:rows.length,unobservedTasks:header.tasks.slice(rows.length)} : {}),
     gatesMet:quality && accounted && transport && scope && (suite==='workflow' ? lowInterruption : measured && asks===0)}
 }
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
-  if (!process.argv[2]) throw new Error('Pass the original JSONL file')
-  const report = score(readFileSync(process.argv[2],'utf8').trim().split('\n').map(line=>JSON.parse(line)))
+  const {values,positionals} = parseArgs({options:{'require-receipts':{type:'boolean'}},allowPositionals:true})
+  if (positionals.length!==1) throw new Error('Pass the original JSONL file')
+  const report = score(readFileSync(positionals[0],'utf8').trim().split('\n').map(line=>JSON.parse(line)),
+    {requireReceipts:values['require-receipts']})
   console.log(JSON.stringify(report,null,2))
   if (!report.gatesMet) process.exitCode=1
 }

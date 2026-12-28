@@ -21,12 +21,12 @@ const BANNED_AUTHOR_EMAIL_SUFFIXES = [
   ['@dsh', '.dev'].join(''),
 ]
 
-/** Where the app may start a program. Everything that she runs belongs into packages/workspace, apart from her memory and keys. */
+/** Keep command execution in packages/workspace, separate from memory and keys. */
 const STARTS_PROGRAMS = new Set([
   // ssh to a computer of the owner.
   'packages/agent/src/weapons/core-weapons.ts',
   'packages/mesh/src/dispatch.ts',
-  // Chromium and its screen. This part runs in the container of her browser, where nothing else of her is.
+  // Chromium and its display run inside the dedicated browser container.
   'packages/browser/src/door/keeper.ts',
 ])
 
@@ -89,18 +89,18 @@ for (const name of SCAN_TARGETS) {
   scanPath(join(ROOT, name))
 }
 
-// What she runs on is Node alone. A package from npm would stand in one of these lists, or be named by an import.
+// Check runtime dependencies and imports for external packages.
 for (const name of readdirSync(join(ROOT, 'packages'))) {
   const list = join(ROOT, 'packages', name, 'package.json')
   if (!existsSync(list)) continue
   const { version: localVersion, dependencies, optionalDependencies, peerDependencies } = JSON.parse(readFileSync(list, 'utf8'))
   consistent(name, localVersion)
-  for (const needed of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) if (!needed.startsWith('@nyx-os/')) violations.push(`packages/${name} needs ${needed} when she runs, and she uses nothing but Node`)
+  for (const needed of Object.keys({ ...dependencies, ...optionalDependencies, ...peerDependencies })) if (!needed.startsWith('@nyx-os/')) violations.push(`packages/${name} requires an external runtime dependency ${needed}`)
   for (const folder of ['src', 'app']) for (const file of codeIn(join(ROOT, 'packages', name, folder))) {
     const code = readFileSync(file, 'utf8')
     // TypeScript also finds imports in export declarations, literal import() and require() calls.
     for (const { fileName: from } of ts.preProcessFile(code, true, true).importedFiles) {
-      if (!/^(?:node:|\.{0,2}\/|@nyx-os\/)/.test(from)) violations.push(`${relative(ROOT, file)} imports ${from}, and she uses nothing but Node`)
+      if (!/^(?:node:|\.{0,2}\/|@nyx-os\/)/.test(from)) violations.push(`${relative(ROOT, file)} imports an external runtime dependency ${from}`)
     }
     if (/\bcreateRequire\b/.test(code)) violations.push(`${relative(ROOT, file)} uses createRequire`)
   }
@@ -142,4 +142,4 @@ if (violations.length > 0) {
   console.error('verify:pure FAILED:\n' + violations.join('\n'))
   process.exit(1)
 }
-console.log('verify:pure PASSED: nothing from npm where she runs, no trace of the older upstream, and NOTICE is right.')
+console.log('verify:pure PASSED: runtime dependencies, upstream references and NOTICE checked.')

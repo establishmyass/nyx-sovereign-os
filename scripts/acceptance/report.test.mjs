@@ -127,7 +127,17 @@ test('per-request receipts cannot be dropped, merged or replaced by a shared mod
   const fixture=measured.map(row=>({...row,settledCalls:2,denied:0,transportVerified:true,
     calls:[1,2].map(call=>({call,status:200,mime:'sse',model:'match',frames:1,malformed:0,finish:true,
       usage:'valid',end:'done',providerError:false}))}))
-  const run=score([header,...fixture])
+  const strict={requireReceipts:true}
+  assert.equal(score([audited,...measured],strict).gatesMet,false)
+  const interrupted=score([header,...fixture.slice(0,4)],strict)
+  assert.equal(interrupted.observedTasks,4)
+  assert.deepEqual(interrupted.unobservedTasks,tasks.slice(4))
+  assert.equal(interrupted.gatesMet,false)
+  const stripped=structuredClone([header,...fixture])
+  delete stripped[0].writeProtocol
+  stripped.slice(1).forEach(row=>delete row.writeAudit)
+  assert.equal(score(stripped).gatesMet,false)
+  const run=score([header,...fixture],strict)
   assert.equal(run.gatesMet,true)
   assert.deepEqual(run.transportAudit,{protocol:header.transportProtocol,settledCalls:40,failed:[]})
   assert.equal(score([audited,...fixture]).gatesMet,false)
@@ -139,7 +149,7 @@ test('per-request receipts cannot be dropped, merged or replaced by a shared mod
     r=>r.calls[0].frames=0,r=>r.calls[0].malformed++,r=>r.calls[0].finish=false,r=>r.calls[0].usage='invalid',
     r=>r.calls[0].end='eof',r=>r.calls[0].providerError=true,r=>r.calls[0].mime='json',
     r=>r.calls[0].payload='secret',r=>delete r.transportVerified,r=>r.transportVerified=false,
-    r=>delete r.denied,r=>r.denied++,r=>delete r.settledCalls,r=>r.settledCalls--,
+    r=>r.codes[0]=503,r=>r.versions=[],r=>delete r.denied,r=>r.denied++,r=>delete r.settledCalls,r=>r.settledCalls--,
   ]) {
     const bad=structuredClone(fixture[0])
     alter(bad)

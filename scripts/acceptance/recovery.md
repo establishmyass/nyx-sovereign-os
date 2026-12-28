@@ -39,6 +39,17 @@ The scripted provider uses loopback. Each case runs real Nyx processes with a di
 
 Report the 90 post-write and 10 pre-write cases together as the 100 recovery attempts. One additional extensionless output omits the replay. Five owner modifications and five deletions must pause before any new inference. Record these controls separately. Keep the mail, file and live-provider denominators distinct. A local process kill does not measure disk power loss, remote service availability or a public deployment. If a user restores the original bytes before any acknowledgment or observation survives, hashes alone cannot distinguish that from a write which never occurred.
 
+## Model interruption after two files were written
+
+```sh
+node --test scripts/acceptance/interrupted.test.mjs scripts/acceptance/post-write.test.mjs
+NYX_TEST_REAL_TIMER=1 node --test scripts/acceptance/post-write.test.mjs
+```
+
+Both commands use simulated provider responses. The second includes two additional cases with a real one-minute backoff and the normal 30-second scheduler after reopening the home. Allow several minutes. The initial turn writes two files, reads them, then gets HTTP 502 on call five. The reopened router must retain the unresolved reservation. Under the lower initial budget the goal must pause before another model dispatch. With sufficient budget the scripted model repeats both writes and the reviewer can confirm completion. Check unchanged file identity, exact hashes and a single physical write per file. The resumed task keeps the original budget and unresolved hold in both cases.
+
+The harness deliberately closes and reopens Nyx services in a single process. It uses controlled inputs and a fresh provider adapter on restart. These checks provide no evidence of automatic recovery of a particular live job. Keep them separate from the process-loss trial below.
+
 ## Live interrupted work
 
 ```sh
