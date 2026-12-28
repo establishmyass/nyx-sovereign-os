@@ -70,7 +70,12 @@ public final class EverydayTest {
             field.setText(address);
             screen.findViewById(R.id.connect).performClick();
         });
-        phone.sees(phone.words(problem));
+        try {
+            phone.sees(phone.words(problem));
+        } catch (AssertionError error) {
+            android.widget.TextView actual = screen.findViewById(R.id.problem);
+            throw new AssertionError("For " + address + " the app reported: " + actual.getText(), error);
+        }
     }
 
     @Test
@@ -79,14 +84,14 @@ public final class EverydayTest {
         phone.sees(phone.words(R.string.connect_title));
         phone.picture("01-address");
         tryAddress("", R.string.wrong_empty);
-        tryAddress("http://nyx.example.com:3080", R.string.wrong_not_encrypted);
-        tryAddress("nyx.example.com:8444", R.string.wrong_certificate);
+        tryAddress("http://" + Phone.HOST + ":3080", R.string.wrong_not_encrypted);
+        tryAddress(Phone.HOST + ":8444", R.string.wrong_certificate);
         phone.picture("02-wrong-certificate");
-        tryAddress("nyx.example.com:8446", R.string.wrong_not_nyx);
-        tryAddress("nyx.example.com:8499", R.string.wrong_nobody);
+        tryAddress(Phone.HOST + ":8446", R.string.wrong_not_nyx);
+        tryAddress(Phone.HOST + ":8499", R.string.wrong_nobody);
         ConnectActivity screen = phone.onScreen(ConnectActivity.class);
         phone.tools.runOnMainSync(() -> {
-            ((EditText) screen.findViewById(R.id.address)).setText("nyx.example.com:8443");
+            ((EditText) screen.findViewById(R.id.address)).setText(Phone.HOST + ":8443");
             screen.findViewById(R.id.connect).performClick();
         });
         phone.untilPage("The sign-in page", "location.pathname === '/sign-in' && document.querySelector('#code') !== null");
@@ -369,12 +374,12 @@ public final class EverydayTest {
         phone.onScreen(MainActivity.class);
         // Even if another site got into the window, it would find nothing.
         android.webkit.WebView web = phone.web();
-        phone.tools.runOnMainSync(() -> web.loadUrl("https://nyx.example.com:8446/"));
+        phone.tools.runOnMainSync(() -> web.loadUrl("https://" + Phone.HOST + ":8446/"));
         phone.untilPage("Another site", "document.title === 'Another site'");
         assertEquals("\"undefined\"", phone.js("typeof nyxAndroid"));
         assertEquals("\"undefined\"", phone.js("typeof SpeechSynthesisUtterance"));
         // A wrong certificate shows nothing at all.
-        phone.tools.runOnMainSync(() -> web.loadUrl("https://nyx.example.com:8444/other"));
+        phone.tools.runOnMainSync(() -> web.loadUrl("https://" + Phone.HOST + ":8444/other"));
         Thread.sleep(2_000);
         assertFalse(phone.js("location.href").contains("8444/other") && phone.js("document.title").contains("Another site"));
         // Her server restarts.

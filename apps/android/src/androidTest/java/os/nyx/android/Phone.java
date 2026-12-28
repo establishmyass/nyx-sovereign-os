@@ -34,7 +34,8 @@ import java.util.regex.Pattern;
 
 /** The hands and eyes of the tests: they press and read what stands on the screen. */
 final class Phone {
-    static final String SERVER = "https://nyx.example.com:8443";
+    static final String HOST = "127.0.0.1";
+    static final String SERVER = "https://" + HOST + ":8443";
 
     final Instrumentation tools = InstrumentationRegistry.getInstrumentation();
     final Context app = tools.getTargetContext();
