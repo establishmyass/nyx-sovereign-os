@@ -1,4 +1,6 @@
 /** What the owner wrote in a chat app gets its answer there also when the power goes in the wrong moment, and only once. */
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { STANDIN_TOKEN, startTelegramStandin, type TelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { Outside, allWords, until, use, wait } from './outside/support/nyx.ts'
@@ -61,7 +63,12 @@ describe('a restart while somebody waits in a chat app', { timeout: 60_000 }, ()
     await nyx.start()
     telegram.write(7, 'Order the soup')
     await until('she begins to answer', () => texts().length > 0)
-    await wait(50)
+    // Telegram records the send before Nyx receives and commits the ID needed to retract it.
+    const db = new DatabaseSync(join(nyx.home, 'state', 'channels.sqlite'), { readOnly: true, timeout: 1000 })
+    try {
+      const pending = db.prepare('SELECT half FROM inbound_open WHERE source = ? AND message_key = ?')
+      await until('the partial reply ID is committed', () => pending.get(`telegram-${STANDIN_TOKEN.split(':')[0]}`, '1')?.half === 1)
+    } finally { db.close() }
     await nyx.stop('SIGKILL')
     telegram.slowMs = 700
     await nyx.start()
