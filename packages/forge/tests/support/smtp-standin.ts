@@ -4,12 +4,14 @@ import { createServer, type AddressInfo, type Socket } from 'node:net'
 
 export interface SmtpStandin {
   readonly port: number
+  readonly submissions: number
   readonly mails: { readonly from: string, readonly to: string[], readonly raw: string }[]
   readonly signIns: string[]
   close(): Promise<void>
 }
 
-export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null } = {}): Promise<SmtpStandin> {
+export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null, readonly disconnectBeforeStore?: boolean } = {}): Promise<SmtpStandin> {
+  let submissions = 0
   const mails: SmtpStandin['mails'] = []
   const signIns: string[] = []
   const sockets = new Set<Socket>()
@@ -26,6 +28,9 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
         if (data !== undefined) {
           const end = rest.indexOf('\r\n.\r\n')
           if (end === -1) return
+          // Both disconnect points consume the entire DATA block and send no final reply.
+          submissions++
+          if (options.disconnectBeforeStore) { socket.destroy(); return }
           mails.push({ from, to, raw: rest.slice(0, end).replace(/^\.\./gm, '.') })
           rest = rest.slice(end + 5)
           data = undefined
@@ -63,6 +68,7 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   return {
     port: (server.address() as AddressInfo).port,
+    get submissions() { return submissions },
     mails,
     signIns,
     close: () => new Promise((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => { resolve() }) }),
