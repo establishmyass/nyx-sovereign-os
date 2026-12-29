@@ -230,7 +230,8 @@ nyx_install_podman
         self.assertEqual([line for line in sockets.splitlines() if line.startswith('ListenStream=')],
                          ['ListenStream=80', 'ListenStream=443', 'ListenStream=127.0.0.1:3080'])
         self.assertIn('User=nyx-podman', service)
-        self.assertLess(service.index('systemctl --user is-system-running --wait'), service.index('ExecStart=/usr/bin/podman run'))
+        self.assertLess(service.index('systemctl --user is-system-running --wait'), service.index('pin-bridges'))
+        self.assertLess(service.index('pin-bridges'), service.index('ExecStart=/usr/bin/podman run'))
         self.assertNotIn('--publish', service)
         self.assertNotIn('--network=host', service)
         self.assertIn('Caddyfile.podman:', service)
@@ -240,6 +241,50 @@ nyx_install_podman
         for fd in (3, 4, 5):
             self.assertIn(f'bind fd/{fd}', caddy)
         self.assertIn('ask http://sovereign:3080/api/address/allowed', caddy)
+
+    def test_legacy_netavark_bridge_pinning(self):
+        mac1, mac2 = pod.bridge_mac('podman1'), pod.bridge_mac('podman2')
+        self.assertNotEqual(mac1, mac2)
+        self.assertRegex(mac2, r'^02:4e:79:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}$')
+        for version, expected in (('netavark 1.4.0', True), ('netavark 1.8.1', True),
+                                  ('netavark 1.9.0', False), ('netavark 1.14.0', False)):
+            pod._PIN_NEEDED = None
+            with patch.object(pod, 'podman', return_value=SimpleNamespace(returncode=0, stdout=version)):
+                self.assertEqual(pod.needs_bridge_pin(), expected)
+        pod._PIN_NEEDED = None
+
+        links = json.dumps([
+            {'ifname': 'podman1', 'address': mac1},
+            {'ifname': 'podman2', 'address': 'aa:bb:cc:dd:ee:ff'},
+            {'ifname': '../bad', 'address': '00:11:22:33:44:55'},
+        ])
+        calls = []
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=links if argv[:2] == ['ip', '-j'] else '')
+        with patch.object(subprocess, 'run', side_effect=fake_run):
+            pod.pin_bridges_in_netns()
+        self.assertEqual(calls, [
+            ['ip', '-j', 'link', 'show', 'type', 'bridge'],
+            ['ip', 'link', 'set', 'dev', 'podman2', 'address', mac2],
+        ])
+
+        account = SimpleNamespace(pw_uid=1234, pw_gid=2345, pw_dir='/var/lib/nyx-podman')
+        with tempfile.TemporaryDirectory() as runtime, \
+             patch.object(pod, 'needs_bridge_pin', return_value=True), \
+             patch.object(pod, 'service_account', return_value=account), \
+             patch.object(pod, 'Path', side_effect=lambda *p: Path(runtime, 'netns') if p == ('/run/user/1234/netns',) else Path(*p)), \
+             patch.object(pod, 'podman') as run:
+            # Missing rootless-netns must not spawn a new namespace.
+            pod.pin_bridges()
+            run.assert_not_called()
+            netns = Path(runtime, 'netns')
+            netns.mkdir()
+            (netns / 'rootless-netns-abc').touch()
+            pod.pin_bridges()
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[:4], ('unshare', '--rootless-netns', '/usr/bin/python3', '-I'))
+            self.assertEqual(run.call_args.args[-1], '--pin-bridges-in-netns')
 
     def test_management_is_pinned_to_account(self):
         with patch.object(care, 'config', return_value=dict(runtime='podman', account=2020)):

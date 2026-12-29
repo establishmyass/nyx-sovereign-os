@@ -60,6 +60,17 @@ print(str(host["security"]["rootless"]).lower(), host["networkBackend"], host["c
     return 1
   }
   nyx_rootless systemctl --user enable podman-restart.service
+  # Netavark < 1.9 leaves rootless bridge MACs unpinned after reboot; pin them as
+  # soon as podman-restart restores containers, before socket-activated Caddy joins.
+  nyx_rootless /usr/bin/python3 -I - "$SCRIPT_DIR/podman.py" <<'PY'
+from pathlib import Path
+import sys
+path = sys.argv[1].replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
+dropin = Path.home() / '.config/systemd/user/podman-restart.service.d'
+dropin.mkdir(parents=True, exist_ok=True)
+(dropin / 'nyx.conf').write_text(f'[Service]\nExecStartPost=-/usr/bin/python3 -I "{path}" pin-bridges\n')
+PY
+  nyx_rootless systemctl --user daemon-reload
   if ! nyx_rootless test -r "$SCRIPT_DIR/../../package.json" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/Caddyfile.podman" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/browser/seccomp.json" ||

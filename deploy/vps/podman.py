@@ -5,6 +5,7 @@ the legacy Compose deployment. No external compose provider or API socket.
 Only systemd owns the public sockets. All Podman processes drop privileges
 before exec, including builds, one-off setup jobs and volume operations.
 """
+import hashlib
 import ipaddress
 import json
 import os
@@ -24,6 +25,7 @@ HOME = '/var/lib/nyx-podman'
 PREFIX = 'sovereign_'
 # Netavark on Podman 4 invokes iptables from /usr/sbin, including rootless networks.
 PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+_PIN_NEEDED = None
 
 
 class Loader(yaml.SafeLoader):
@@ -76,13 +78,20 @@ def expand(text, env):
     return re.sub(r'\$\{([A-Z_]+):-(.*?)\}', lambda m: env.get(m[1]) or m[2], text)
 
 
-def podman(*args, capture=False, check=True, variables=None):
+def service_account():
     account = pwd.getpwnam(ACCOUNT)
     if not account.pw_uid or not account.pw_gid or account.pw_dir != HOME:
         raise SystemExit('Expected a dedicated non-root Nyx account.')
+    return account
+
+
+def podman(*args, capture=False, check=True, variables=None):
+    account = service_account()
     runtime = f'/run/user/{account.pw_uid}'
     env = dict(USER=ACCOUNT, LOGNAME=ACCOUNT, HOME=HOME, PATH=PATH,
                XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS='unix:path=' + runtime + '/bus')
+    identity = {} if os.geteuid() == account.pw_uid and os.getegid() == account.pw_gid else dict(
+        user=account.pw_uid, group=account.pw_gid, extra_groups=[])
     # No keys on the command line, in a build context, or in systemd units.
     with tempfile.NamedTemporaryFile(mode='w', dir='/run', prefix='nyx.') if variables else open(os.devnull, 'w') as file:
         if variables:
@@ -95,8 +104,54 @@ def podman(*args, capture=False, check=True, variables=None):
             os.fchmod(file.fileno(), 0o640)
             args = (args[0], '--env-file', file.name, *args[1:])
         return subprocess.run(['/usr/bin/podman', *args], check=check, env=env, cwd=HOME,
-                              user=account.pw_uid, group=account.pw_gid, extra_groups=[],
-                              stdout=subprocess.PIPE if capture else None, text=capture)
+                              stdout=subprocess.PIPE if capture else None, text=capture, **identity)
+
+
+def bridge_mac(name):
+    """Deterministic locally-administered unicast MAC for a rootless bridge."""
+    digest = hashlib.sha256(('nyx-bridge:' + name).encode()).digest()
+    return f'02:4e:79:{digest[0]:02x}:{digest[1]:02x}:{digest[2]:02x}'
+
+
+def needs_bridge_pin():
+    """Netavark < 1.9 leaves bridge MACs unpinned, causing ARP stalls on port churn."""
+    global _PIN_NEEDED
+    if _PIN_NEEDED is None:
+        info = podman('info', '--format', '{{.Host.NetworkBackendInfo.Version}}', capture=True, check=False)
+        match = re.search(r'(\d+)\.(\d+)', info.stdout or '') if info.returncode == 0 else None
+        _PIN_NEEDED = bool(match and (int(match[1]), int(match[2])) < (1, 9))
+    return _PIN_NEEDED
+
+
+def pin_bridges_in_netns():
+    """Pin each bridge MAC inside the existing rootless network namespace."""
+    result = subprocess.run(['ip', '-j', 'link', 'show', 'type', 'bridge'], capture_output=True, text=True, check=True)
+    for link in json.loads(result.stdout or '[]'):
+        name = link.get('ifname', '')
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', name):
+            continue
+        target = bridge_mac(name)
+        if (link.get('address') or '').lower() == target:
+            continue
+        # Broadcast gratuitous ARP when pinning so containers with a cached
+        # veth-derived gateway MAC update immediately instead of timing out.
+        try:
+            Path(f'/proc/sys/net/ipv4/conf/{name}/arp_notify').write_text('1\n')
+        except OSError:
+            pass
+        subprocess.run(['ip', 'link', 'set', 'dev', name, 'address', target], check=True)
+
+
+def pin_bridges():
+    if not needs_bridge_pin():
+        return
+    account = service_account()
+    netns_dir = Path(f'/run/user/{account.pw_uid}/netns')
+    # Never create a rootless network namespace when no bridge container is running.
+    if not netns_dir.is_dir() or not any(netns_dir.glob('rootless-netns-*')):
+        return
+    podman('unshare', '--rootless-netns', '/usr/bin/python3', '-I', str(Path(__file__).resolve()),
+           '--pin-bridges-in-netns', capture=True, check=False)
 
 
 def ensure_networks(config):
@@ -195,6 +250,9 @@ Environment=HOME={HOME} PATH={PATH} XDG_RUNTIME_DIR=/run/user/{uid} DBUS_SESSION
 # A socket-activated Caddy must not own the lifetime of the network helper.
 # A degraded user manager can still have successfully restored the app.
 ExecStartPre=-/usr/bin/systemctl --user is-system-running --wait
+# Netavark < 1.9 leaves bridge MACs unpinned, so joining Caddy can move the
+# gateway MAC under running containers. Pin existing bridges before starting.
+ExecStartPre=-/usr/bin/python3 -I {quote(str(HERE / 'podman.py'))} pin-bridges
 ExecStart=/usr/bin/podman run --replace --rm --name sovereign-caddy {' '.join(map(quote, args))}
 ExecStop=-/usr/bin/podman stop --ignore sovereign-caddy
 Restart=on-failure
@@ -217,6 +275,7 @@ def start_web(service, env):
     system('daemon-reload')
     system('enable', '--now', 'nyx-web.socket')
     system('start', 'nyx-web.service')
+    pin_bridges()
 
 
 def system(*args, required=True):
@@ -352,6 +411,7 @@ def main(routed, args):
             if name == 'egress' and not selected:
                 continue  # always started and health checked first by egress_start
             run_service(name, service, env)
+            pin_bridges()
             if '--wait' in args:
                 wait_for(service['container_name'], int(args[args.index('--wait-timeout')+1]))
     elif op == 'down':
@@ -374,13 +434,20 @@ def main(routed, args):
         podman('logs', '--tail=100', '-f', *[c for c in containers if not podman('container', 'exists', c, check=False).returncode])
     elif op in ('start', 'stop', 'restart', 'pause', 'unpause'):
         podman(op, *containers)
+        if op in ('start', 'restart'):
+            pin_bridges()
     else:
         raise SystemExit('Unsupported VPS operation.')
 
 
 if __name__ == '__main__':
     try:
-        main(sys.argv[1] == 'yes', sys.argv[2:])
+        if sys.argv[1:] == ['pin-bridges']:
+            pin_bridges()
+        elif sys.argv[1:] == ['--pin-bridges-in-netns']:
+            pin_bridges_in_netns()
+        else:
+            main(sys.argv[1] == 'yes', sys.argv[2:])
     except subprocess.CalledProcessError as error:
         # Arguments may contain user data. The program's stderr is inherited.
         sys.exit(error.returncode)
