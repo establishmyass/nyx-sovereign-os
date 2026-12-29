@@ -68,18 +68,26 @@ print(str(host["security"]["rootless"]).lower(), host["networkBackend"], host["c
     echo "Expected rootless Podman with Netavark and cgroup v2. Detected $config." >&2
     return 1
   }
-  nyx_rootless systemctl --user enable podman-restart.service
   # Netavark < 1.9 leaves rootless bridge MACs unpinned after reboot; pin them as
   # soon as podman-restart restores containers, before socket-activated Caddy joins.
+  # Also stop all rootless containers cleanly on shutdown so conmon's --restart=always
+  # does not respawn containers in a loop while user@uid.service exits (Podman 4.3).
   nyx_rootless /usr/bin/python3 -I - "$SCRIPT_DIR/podman.py" <<'PY'
 from pathlib import Path
 import sys
 path = sys.argv[1].replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
 dropin = Path.home() / '.config/systemd/user/podman-restart.service.d'
 dropin.mkdir(parents=True, exist_ok=True)
-(dropin / 'nyx.conf').write_text(f'[Service]\nExecStartPost=-/usr/bin/python3 -I "{path}" pin-bridges\n')
+(dropin / 'nyx.conf').write_text(
+    f'[Service]\n'
+    f'ExecStartPost=-/usr/bin/python3 -I "{path}" pin-bridges\n'
+    f'ExecStop=\n'
+    f'ExecStop=-/usr/bin/podman stop -t 10 --all\n'
+)
 PY
   nyx_rootless systemctl --user daemon-reload
+  # Activate immediately so even the very first reboot runs ExecStop cleanly.
+  nyx_rootless systemctl --user enable --now podman-restart.service
   if ! nyx_rootless test -r "$SCRIPT_DIR/../../package.json" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/Caddyfile.podman" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/browser/seccomp.json" ||
