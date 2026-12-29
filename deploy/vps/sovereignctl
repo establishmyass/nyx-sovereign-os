@@ -283,6 +283,24 @@ case "$cmd" in
     [ "$EUID" = 0 ] || { echo 'Provisioning needs root.' >&2; exit 1; }
     podman_prepare
     ;;
+  migrate-from-docker)
+    [ "$EUID" = 0 ] || { echo 'Migration needs root.' >&2; exit 1; }
+    # shellcheck source=migrate-podman.sh
+    . "$SCRIPT_DIR/migrate-podman.sh"
+    migrate_from_docker
+    ;;
+  rollback-docker-migration)
+    [ "$EUID" = 0 ] || { echo 'Rollback needs root.' >&2; exit 1; }
+    # shellcheck source=migrate-podman.sh
+    . "$SCRIPT_DIR/migrate-podman.sh"
+    rollback_docker_migration
+    ;;
+  cleanup-docker-migration)
+    [ "$EUID" = 0 ] || { echo 'Cleanup needs root.' >&2; exit 1; }
+    # shellcheck source=migrate-podman.sh
+    . "$SCRIPT_DIR/migrate-podman.sh"
+    cleanup_docker_migration
+    ;;
   has-data)
     # Distinguish an absent volume from any failure to access the rootless store.
     volumes="$(engine volume ls --format '{{.Name}}')" || exit 2

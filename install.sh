@@ -4,8 +4,9 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
 #
-# Fresh VPS installs use rootless Podman under a dedicated account. Updates preserve the
-# original engine and data. First sign-in and model configuration happen in the app.
+# All VPS installs use rootless Podman under a dedicated account. Existing legacy Docker
+# installations are automatically backed up and upgraded in-place to rootless Podman.
+# First sign-in and model configuration happen in the app.
 # Optional overrides before bash: NYX_DIR (/opt/nyx), NYX_REPO, NYX_BRANCH (main),
 # NYX_BROWSER=no, NYX_DOMAIN, NYX_YES=1 (unattended, run nyx link privately afterwards).
 # Set NO_COLOR=1 to use a plain terminal.
@@ -90,21 +91,29 @@ nyx_apt() {
 
 nyx_runtime() {
   local env_file="$NYX_DIR/deploy/vps/.env" current
+  NYX_MIGRATE_DOCKER=no
+  if [ -n "${NYX_ENGINE:-}" ] && [ "$NYX_ENGINE" != podman ]; then
+    nyx_stop "Nyx uses rootless Podman. Remove NYX_ENGINE=$NYX_ENGINE to continue with Podman."
+  fi
   if [ -e "$env_file" ]; then
     current="$(sed -n 's/^NYX_ENGINE=//p' "$env_file")"
     current="${current:-docker}"
-    if [ -n "${NYX_ENGINE:-}" ] && [ "$current" != "$NYX_ENGINE" ]; then
-      nyx_stop "This server uses $current. Changing engines needs a data migration. No changes made."
-    fi
-    NYX_ENGINE="$current"
+    case "$current" in
+      podman)
+        NYX_ENGINE=podman
+        NYX_LABEL='Rootless Podman'
+        ;;
+      docker)
+        NYX_ENGINE=podman
+        NYX_MIGRATE_DOCKER=yes
+        NYX_LABEL='Rootless Podman (upgrading from Docker)'
+        ;;
+      *) nyx_stop 'Unknown container engine. Check NYX_ENGINE.' ;;
+    esac
   else
-    NYX_ENGINE="${NYX_ENGINE:-podman}"
+    NYX_ENGINE=podman
+    NYX_LABEL='Rootless Podman'
   fi
-  case "$NYX_ENGINE" in
-    podman) NYX_LABEL='Rootless Podman' ;;
-    docker) NYX_LABEL='Docker (legacy)' ;;
-    *) nyx_stop 'Unknown container engine. Check NYX_ENGINE.' ;;
-  esac
 }
 
 nyx_check_podman_host() {
@@ -141,33 +150,15 @@ nyx_install_podman() {
   fi
 }
 
-nyx_install_docker() {
-  if command -v docker >/dev/null 2>&1; then
-    if ! docker compose version >/dev/null 2>&1; then
-      nyx_stop "Docker is here, but not its Compose part (version 2). Install it, for example with 'apt-get install docker-compose-plugin' or 'apt-get install docker-compose-v2', and run this again."
-    fi
-  else
-    nyx_step "Installing Docker"
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL "https://download.docker.com/linux/$NYX_OS/gpg" -o /etc/apt/keyrings/docker.asc
-    chmod a+r /etc/apt/keyrings/docker.asc
-    printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
-      "$(dpkg --print-architecture)" "$NYX_OS" "$NYX_OS_CODENAME" >/etc/apt/sources.list.d/docker.list
-    nyx_apt update
-    nyx_apt install --no-remove -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-  fi
-  # Nyx restarts after a restart of the server, as long as Docker does.
-  if [ -d /run/systemd/system ]; then systemctl enable --now docker >/dev/null 2>&1 || true; fi
-  docker info >/dev/null 2>&1 || nyx_stop "Docker is installed but doesn't run. Look at 'systemctl status docker', and run this again."
-}
-
 # Caddy needs these ports. Another web server would prevent startup, with a message that is hard to read.
 nyx_check_ports() {
   local port program
   command -v ss >/dev/null 2>&1 || return 0
-  if [ "$NYX_ENGINE" = podman ]; then
-    if [ -f "$NYX_DIR/deploy/vps/.env" ] && systemctl is-active -q nyx-web.socket; then return 0; fi
-  elif docker ps --format '{{.Names}}' | grep -qx sovereign-caddy; then return 0; fi
+  if [ -f "$NYX_DIR/deploy/vps/.env" ]; then
+    if [ "${NYX_MIGRATE_DOCKER:-no}" = yes ]; then
+      if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx sovereign-caddy; then return 0; fi
+    elif systemctl is-active -q nyx-web.socket; then return 0; fi
+  fi
   for port in 80 443 3080; do
     program="$(ss -Hltnp "sport = :$port" 2>/dev/null | head -n 1)"
     if [ -n "$program" ]; then
@@ -217,14 +208,14 @@ nyx_get_code() {
 # Pin the verified, encrypted snapshot made by the previous program. A stopped container still has data.
 nyx_checkpoint() {
   local control="$1" volumes output directory
-  if [ "$NYX_ENGINE" = podman ]; then
+  if [ "${NYX_MIGRATE_DOCKER:-no}" = yes ] || [ "$NYX_ENGINE" = docker ]; then
+    volumes="$(docker volume ls --format '{{.Name}}')" || nyx_stop "Unable to check Docker data volumes. Update cancelled."
+    if ! grep -qx sovereign_sovereign_data <<<"$volumes"; then return 0; fi
+  else
     if bash "$control" has-data; then :
     elif [ "$?" = 1 ]; then return 0
     else nyx_stop "Unable to check the rootless Podman volume. Update cancelled."
     fi
-  else
-    volumes="$(docker volume ls --format '{{.Name}}')" || nyx_stop "Unable to check Docker data volumes. Update cancelled."
-    if ! grep -qx sovereign_sovereign_data <<<"$volumes"; then return 0; fi
   fi
   [ -n "$prev_commit" ] || nyx_stop "Cannot identify the installed revision. Update cancelled."
   nyx_step "Making a backup first"
@@ -246,6 +237,15 @@ nyx_checkpoint() {
 nyx_rollback() {
   local control="$1" prev_commit="$2" backup_file="$3" restore_data="$4"
   nyx_step "The new version didn't start, so going back to the previous one"
+  if [ "${NYX_MIGRATE_DOCKER:-no}" = yes ]; then
+    bash "$control" rollback-docker-migration || nyx_stop "Could not roll back the Docker-to-Podman migration. Original Docker volumes remain intact."
+    if [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
+      git -C "$NYX_DIR" reset -q --keep "$prev_commit" || nyx_stop "Could not go back to the previous code in $NYX_DIR."
+    fi
+    bash "$control" build || nyx_stop "Could not rebuild the previous Docker version."
+    NYX_YES="${NYX_YES:-}" bash "$control" start || nyx_stop "The previous Docker version did not start either. Look at 'nyx logs'."
+    nyx_stop "The Podman migration failed, so Nyx returned to the previous Docker setup. Look at 'nyx logs' for why."
+  fi
   if [ "$restore_data" = yes ]; then
     if [ ! -f "$backup_file" ] || [ -L "$backup_file" ] || ! [[ "${backup_sha:-}" =~ ^[a-f0-9]{64}$ ]] ||
        [ "$(sha256sum <"$backup_file")" != "$backup_sha  -" ]; then
@@ -323,7 +323,7 @@ nyx_main() {
   NYX_OS_CODENAME="$(. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}")"
   case "$NYX_OS" in
     ubuntu | debian) ;;
-    *) nyx_stop "This server runs '$NYX_OS'. The setup knows Ubuntu and Debian only. With Docker installed, the steps in deploy/vps/README.md work here too." ;;
+    *) nyx_stop "This server runs '$NYX_OS'. The one-line setup supports Ubuntu and Debian with rootless Podman. See deploy/vps/README.md for manual setups." ;;
   esac
   if [ "$(id -u)" -ne 0 ]; then
     command -v sudo >/dev/null 2>&1 || nyx_stop "This needs the rights of root. Sign in as root, and run it again."
@@ -332,7 +332,7 @@ nyx_main() {
     # prompts in a background process group (Ubuntu LP #2150073).
     if nyx_has_terminal; then exec </dev/tty; fi
     exec sudo NYX_ENGINE="${NYX_ENGINE:-}" NO_COLOR="${NO_COLOR:-}" NYX_DIR="$NYX_DIR" NYX_REPO="$NYX_REPO" NYX_BRANCH="$NYX_BRANCH" NYX_BROWSER="${NYX_BROWSER:-}" NYX_YES="${NYX_YES:-}" NYX_DOMAIN="${NYX_DOMAIN:-}" SSH_CONNECTION="${SSH_CONNECTION:-}" \
-      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_install_docker nyx_check_ports nyx_take_version nyx_get_code nyx_checkpoint nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_install_clock nyx_main); nyx_main \"\$1\"" nyx "$install_clock"
+      bash -c "$(declare -f nyx_tui nyx_panel nyx_progress nyx_runtime nyx_check_podman_host nyx_install_podman nyx_say nyx_step nyx_stop nyx_has_terminal nyx_ask_yes nyx_apt nyx_check_ports nyx_take_version nyx_get_code nyx_checkpoint nyx_rollback nyx_set nyx_make_env nyx_make_command nyx_install_clock nyx_main); nyx_main \"\$1\"" nyx "$install_clock"
   fi
 
   if [ -n "${NYX_DOMAIN:-}" ] && ! [[ "$NYX_DOMAIN" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z][A-Za-z0-9-]*$ ]]; then
@@ -348,7 +348,7 @@ nyx_main() {
   if [ -f "$NYX_DIR/deploy/vps/.env" ]; then is_new=false; fi
 
   nyx_runtime
-  if [ "$NYX_ENGINE" = podman ]; then nyx_check_podman_host; fi
+  nyx_check_podman_host
   if [ "$is_new" = true ]; then
     nyx_panel 1 'Set up Nyx on this server'
     local browser=Enabled
@@ -356,10 +356,8 @@ nyx_main() {
     if [ -z "$NYX_PROFILES" ]; then browser='Off · nyx browser on to enable'; fi
     printf '  %-14s %s\n' System "$NYX_OS · $memory_mb MB RAM" Runtime "$NYX_LABEL" Source "$NYX_DIR" Browser "$browser"
     nyx_say ''
-    if [ "$NYX_ENGINE" = podman ]; then
-      nyx_say '  Creates the unprivileged nyx-podman account.'
-      nyx_say '  systemd listens on 80 and 443 once a domain is set.'
-    fi
+    nyx_say '  Creates the unprivileged nyx-podman account.'
+    nyx_say '  systemd listens on 80 and 443 once a domain is set.'
     nyx_say '  Installs packages, encrypted backup tools and nyx.'
     nyx_say '  Downloads app checksums from GitHub if available.'
     nyx_say '  Enables ufw if off. Keeps SSH and existing rules.'
@@ -370,6 +368,11 @@ nyx_main() {
     if [ "$memory_mb" -lt 1400 ]; then nyx_say "With less than 1.5 GB the build may run out of memory."; fi
     if [ "$disk_mb" -lt 10000 ]; then nyx_stop "Only $disk_mb MB are free on /var. Make room for 10 GB, then try again."; fi
     if [ -z "${NYX_DOMAIN:-}" ] && ! nyx_has_terminal; then nyx_stop "Set NYX_DOMAIN to your own domain before installing without a terminal."; fi
+  elif [ "$NYX_MIGRATE_DOCKER" = yes ]; then
+    nyx_panel 1 'Upgrade Nyx from Docker to Rootless Podman'
+    nyx_say '  Migrates your Docker data, browser profile, certificates and settings to Rootless Podman.'
+    nyx_say '  Creates an encrypted backup first. Unrelated Docker containers and images stay untouched.'
+    nyx_say '  If ufw is off, you can choose to enable it.'
   else
     nyx_panel 1 'Update Nyx'
     nyx_say "  Keeping $NYX_LABEL, data, chats and settings."
@@ -383,11 +386,7 @@ nyx_main() {
     nyx_apt update
     nyx_apt install --no-remove -y git curl ca-certificates age
   fi
-  if [ "$NYX_ENGINE" = podman ]; then
-    nyx_progress 'Install Podman and dependencies' nyx_install_podman
-  else
-    nyx_install_docker
-  fi
+  nyx_progress 'Install Podman and dependencies' nyx_install_podman
   nyx_check_ports
 
   # Pre-update recovery
@@ -402,8 +401,9 @@ nyx_main() {
   fi
   umask 022
   nyx_get_code
-  if [ "$NYX_ENGINE" = podman ]; then
-    bash "$control" provision-podman
+  bash "$control" provision-podman
+  if [ "$NYX_MIGRATE_DOCKER" = yes ]; then
+    nyx_progress 'Migrate Docker data to Podman' bash "$control" migrate-from-docker
   fi
   nyx_make_env
   nyx_make_command
@@ -425,7 +425,7 @@ nyx_main() {
   fi
   nyx_say '  Building images usually takes 2–10 minutes.'
   if ! nyx_progress 'Build containers' bash "$control" build; then
-    if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
+    if [ "$is_new" = false ] && { [ "$NYX_MIGRATE_DOCKER" = yes ] || { [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; }; }; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" no
     fi
     nyx_stop "The build failed."
@@ -445,10 +445,13 @@ nyx_main() {
   nyx_panel 4 "Start Nyx and check network access"
   if [ "$is_new" = true ] || [ "${NYX_YES:-}" = 1 ]; then export NYX_FIREWALL_AGREED=1; fi
   if ! NYX_YES="${NYX_YES:-}" bash "$control" start; then
-    if [ "$is_new" = false ] && [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; then
+    if [ "$is_new" = false ] && { [ "$NYX_MIGRATE_DOCKER" = yes ] || { [ -n "$prev_commit" ] && [ "$prev_commit" != "$(git -C "$NYX_DIR" rev-parse HEAD 2>/dev/null || true)" ]; }; }; then
       nyx_rollback "$control" "$prev_commit" "$backup_file" yes
     fi
     nyx_stop "Nyx did not start. This shows why: nyx logs"
+  fi
+  if [ "$NYX_MIGRATE_DOCKER" = yes ]; then
+    bash "$control" cleanup-docker-migration || true
   fi
   nyx_panel 5 "Connect to Nyx"
   if [ -t 1 ] && nyx_has_terminal && [ "${NYX_YES:-}" != 1 ] && [ "${NYX_KEEP_FIREWALL:-}" != 1 ]; then

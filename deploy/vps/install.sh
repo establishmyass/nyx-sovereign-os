@@ -106,12 +106,7 @@ install_systemd_mode() {
 }
 
 if [ -z "$MODE" ]; then
-  if [ -f "$SCRIPT_DIR/.env" ]; then
-    MODE="$(sed -n 's/^NYX_ENGINE=//p' "$SCRIPT_DIR/.env")"
-    MODE="${MODE:-docker}"
-  else
-    MODE=podman
-  fi
+  MODE=podman
 fi
 
 case "$MODE" in

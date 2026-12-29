@@ -37,16 +37,16 @@ Run `nyx update` or repeat the one-line command. **For the first upgrade from 4.
 
 If startup fails after migration, the installer checks the pinned archive, stops writers and keeps a second encrypted copy of the newer state. It restores the pre-update data and workspace before restarting the earlier revision. The older app sees only the state at the first snapshot. Later changes belong to the second archive and require the newer version on a separate installation. If verification or recovery fails, the installer stops before running older code on migrated data. Check disk space and keep both archives.
 
-**Never point 4.2 at a 5.0 data directory.** Version 4.2 reads encrypted library files as ordinary text and lacks the new per-Bot access controls. For a manual downgrade, use the earlier version with its own pre-upgrade snapshot on an isolated installation. Keep the upgraded volumes private. Browser profiles, routing credentials and server-management pairing have separate recovery procedures.
+**Never point 4.2 at a 5.0 data directory.** Version 4.2 cannot decrypt Vault v3 or the new sealed library files and lacks the new per-Bot access controls. For a manual downgrade, use the earlier version with its own pre-upgrade snapshot on an isolated installation. Keep the upgraded volumes private. Browser profiles, routing credentials and server-management pairing have separate recovery procedures.
 
-The one-line installer records `NYX_ENGINE=podman` on a fresh host. Existing Docker deployments, including unmarked `.env` files, continue using Docker. To request the legacy engine on a **new** VPS, set `NYX_ENGINE=docker` before `bash`. Changing the marker by hand can select an empty data store. There is no automatic in-place migration.
+The one-line installer uses **rootless Podman** (`NYX_ENGINE=podman`) for every VPS installation. If it detects an existing legacy Docker installation (including unmarked `.env` files), it automatically migrates the server in-place to rootless Podman:
 
-#### Moving from Docker to rootless Podman
+#### Automatic migration from Docker to rootless Podman
 
-1. Schedule downtime and pause changes. Run `nyx backup` on the old server, save the resulting `.tar.gz.age` and recovery key separately, then run `nyx stop`. Keep the old server and its volumes intact.
-2. Install on a fresh VPS. Use the same intended domain, switch DNS, and keep the temporary first link private. Follow [server recovery](#server-recovery) to put the key in place **before** taking any backup on the new host. Restore with `nyx restore /path/to/your-copy.tar.gz.age` and run `nyx start`. Sign in as the existing owner.
-3. Verify `nyx doctor`, `nyx status`, chats and workspace files before resuming work. The archive contains the app data and workspace files. Reapply host settings, browser sign-ins, proxy credentials, optional profiles and server-management pairing separately. If outbound traffic must always use a proxy, keep the new host isolated from external services until routing is configured.
-4. For a rollback, stop the new host, switch DNS back and run `nyx start` on the original server. The old copy lacks any writes made after the backup. Avoid running both copies at once.
+1. Before changing anything, the installer takes a verified encrypted `age` backup (`deploy/vps/backups/sovereign-backup-*.tar.gz.age`) using the existing Docker runtime and checks systemd / cgroup v2 support.
+2. It installs rootless Podman, creates the unprivileged `nyx-podman` account, gracefully stops and removes only Nyx's legacy Docker containers, streams all Nyx persistent volumes (`sovereign_data`, `workspace`, `workspace_state`, `browser_profile`, `desktop_settings`, `caddy_data`, `caddy_config`, `egress_settings`, `tailscale_state`) directly into rootless Podman with numeric UID/GID preservation and file-count verification, and updates `.env` to `NYX_ENGINE=podman`.
+3. If building or starting the Podman stack fails, the installer automatically stops Podman, cleans up the partial migrated volumes, restores `NYX_ENGINE=docker`, and restarts your untouched original Docker volumes.
+4. Only after the Podman server passes `/api/health`, the installer removes the legacy Nyx-only Docker volumes, networks, and project images. Unrelated Docker containers, volumes, images, and the `docker` package itself are never touched.
 
 ### Common operations
 
@@ -63,14 +63,20 @@ Servers below about 4 GB start without Chromium. Set `NYX_BROWSER=no` before `ba
 
 ### Uninstall
 
-Run `nyx uninstall` in an interactive terminal on the VPS. The command checks the default one-line installation at `/opt/nyx`, shows its resources and requires a typed confirmation. Enter cancels. Finish any updates or maintenance first.
+Run the standalone one-line uninstaller over SSH (works for intact Podman/Docker installs, partial installs, and standalone systemd installs):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/uninstall.sh | bash
+```
+
+You can also run `nyx uninstall` locally in an interactive terminal on the VPS. For intact `/opt/nyx` installations, it checks `/opt/nyx`, lists its resources and requires a typed confirmation. Enter cancels. Finish any updates or maintenance first.
 
 | Choice | Direct command | Confirmation | What remains |
 | --- | --- | --- | --- |
 | 1 | `nyx uninstall purge` | `PURGE` | No new backup. Deletes the local recovery key, which may also be needed by older encrypted backups. |
 | 2 | `nyx uninstall backup` | `BACKUP` | One verified encrypted snapshot in a new private directory under `/var/backups/nyx-*` and the separate key at `/root/.config/nyx/server.agekey`. |
 
-Both modes delete **everything in /opt/nyx**, including older backups and local changes. They remove Nyx containers, volumes, host units, server management state and logs, and the command. The dedicated `nyx-podman` account and its entire home are removed. Legacy Docker installations remove only identified project resources and project image tags. Shared packages, Docker build cache, unrelated images, SSH access and copies outside the installation are preserved. Custom paths and native systemd installations require manual removal.
+Both modes delete **everything in /opt/nyx**, including older backups and local changes. They remove Nyx containers, volumes, host units, server management state and logs, and the command. The dedicated `nyx-podman` account and its entire home are removed. Legacy Docker installations remove only identified project resources and project image tags. Shared packages, Docker build cache, unrelated images, SSH access and copies outside the installation are preserved.
 
 For choice 2, allow disk space for the snapshot. On backup failure the script stops before deleting data and attempts to restart previously active services. Check `nyx status`. Store the snapshot and recovery key separately off the VPS. Check the files with `sha256sum -c SHA256SUMS` in the snapshot directory. Follow [server recovery](#server-recovery) with the `sovereign-backup-*.tar.gz.age` file to restore application data and workspace. The encrypted `config.tgz.age` and optional `volumes.tgz.age` contain the deployment configuration and auxiliary storage such as browser profiles. These require separate manual recovery. Server management pairings must be recreated.
 
@@ -129,7 +135,7 @@ GitHub starts this setup for every pull request and uses it: sign-in, workspace 
 - **Recover on a fresh server.** Install Nyx and place the original key in the path above, with the same permissions, before the first maintenance backup. Keep any key already there safe. Run `nyx restore /path/to/your-copy.tar.gz.age`, then `nyx start`. Only restore archives you trust. Restore verifies the encrypted stream and checks the archive before stopping Nyx. Leave room for a temporary encrypted copy and the extracted data alongside the current data. If interrupted during the final file moves, keep the hidden `.restore-*` directory inside the data volume until you have recovered the original files.
 - **Review old copies.** Maintenance archives are private files (mode `600`). They remain until you move or remove them. The command warns once there are more than seven, and also warns about any older unencrypted `.tar.gz` copies. The first update from an older version may still create one with its previous backup command. These contain keys and private data. Move them to secure storage. They remain restorable with `nyx restore`.
 
-**App and nightly copies** use `.nyxbak`, separate from maintenance archives. The app asks for a passphrase for an exported copy. Copies written by 4.1 and 4.2 use format v3. Use this build or a newer compatible build to restore them. The reader still accepts v1 and v2. Keep an older copy for a rollback. Restore needs temporary space for a private copy of the encrypted archive as well as the restored data. The limits are 1 million entries, 256 GiB of file contents, and 512 MiB of JSON for legacy v1.
+**App and nightly copies** use `.nyxbak`, separate from maintenance archives. The app asks for a passphrase for an exported copy. Copies written by 4.1 and later use format v3. Use this build or a newer compatible build to restore them. The reader still accepts v1 and v2. Keep an older copy for a rollback. Restore needs temporary space for a private copy of the encrypted archive as well as the restored data. The limits are 1 million entries, 256 GiB of file contents, and 512 MiB of JSON for legacy v1.
 
 **Update:** `git pull`, then `./install.sh --mode docker` again. Make a backup first with `./sovereignctl backup`.
 
@@ -190,11 +196,11 @@ The public download page uses an optional copy of `SHA256SUMS.txt` fetched from 
 
 **Coming from an earlier version:** Caddy no longer asks for a password of its own, because Nyx does it now. `SOVEREIGN_ADMIN_USER` and `SOVEREIGN_ADMIN_PASSWORD_HASH` can go. Old share links stop working. Legacy `NYX_AUTH_TOKEN` and setup links no longer work.
 
-## 5. Models: API keys
+## 5. Models: API keys and subscription CLI plans
 
-Models use **API keys only**. `DEEPSEEK_API_KEY` alone is enough to start with DeepSeek Flash. If you set a daily limit in the app or the setup, every call counts against it, apart from those to your own computer and to plans that come with a key and a flat rate, such as Kimi Code or the GLM Coding Plan.
+Nyx supports both **API keys** and **official CLI subscription plans**. `DEEPSEEK_API_KEY` alone is enough to start with DeepSeek Flash. If you set a daily limit in the app or the setup, every paid API call counts against it, apart from calls to your own computer, flat-rate API plans (such as Kimi Code or GLM Coding Plan), and official CLI subscription plans.
 
-A personal plan, such as Claude Max or ChatGPT Pro, doesn't work here. The companies allow it only inside their own programs. Settings from an earlier version, such as `NYX_ALLOW_PLAN_SIGN_IN` or `ANTHROPIC_OAUTH_TOKEN`, do nothing any more and can go.
+To use an existing Claude, ChatGPT/Codex or Google/Antigravity subscription at $0 API cost, sign in through the provider's official CLI under **Settings → Coding agents** (or auto-detected local CLIs on non-isolated machines), then select `Claude Plan`, `ChatGPT / Codex Plan` or `Google / Antigravity Plan` under **Settings → AI model → Subscription plans**. Legacy token-scraping variables from earlier versions (`NYX_ALLOW_PLAN_SIGN_IN`, `ANTHROPIC_OAUTH_TOKEN`) are not used and can be removed.
 
 ## 6. A model at home
 
@@ -213,8 +219,8 @@ memory, files or accounts, remembers nothing from there, and can only search and
 
 - **Telegram**: Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_ALLOWED_USER_IDS`. Nyx polls Telegram without a public endpoint. Whether you can answer approval requests there is a switch under Connections, off for new connections.
 - **Feishu (Lark)**: Set `FEISHU_WEBHOOK_URL` (+ optional `FEISHU_WEBHOOK_SECRET`), or `FEISHU_APP_ID` + `FEISHU_APP_SECRET` (+ `/webhooks/feishu`, or the long connection, which needs no public address: choose "receive events through persistent connection" in the developer console). For Lark, set `FEISHU_API_URL=https://open.larksuite.com`.
-  - `/webhooks/feishu` is reachable from the internet and its messages reach the agent, so it **requires** `FEISHU_VERIFICATION_TOKEN`. Without it, every request gets HTTP 401. Copy the Verification Token from your app's event subscription settings in the Feishu developer console, restart Nyx OS, and then save the request URL in the console, because its challenge is checked with the same token.
-  - Leave the console's Encrypt Key empty. Encrypted event payloads are not supported.
+  - `/webhooks/feishu` is reachable from the internet and its messages reach the agent, so it **requires both** `FEISHU_VERIFICATION_TOKEN` and `FEISHU_ENCRYPT_KEY`. Without both, every request gets HTTP 401. Copy the Verification Token and Encrypt Key from your app's event subscription settings in the Feishu developer console, restart Nyx OS, and then save the request URL in the console.
+  - Nyx verifies signatures on the raw request body, decrypts `payload.encrypt`, checks timestamp skew (five minutes) and ignores replayed event nonces. The usual persistent long connection needs neither callback key.
 - **Discord**: Set `DISCORD_BOT_TOKEN` and `DISCORD_ALLOWED_USER_IDS`. Nyx answers direct messages, and in a channel when somebody on the list mentions Nyx. It needs no public address. `DISCORD_WEBHOOK_URL` alone is enough for alerts.
 - **Slack**: Set `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` and `SLACK_ALLOWED_USER_IDS`. Slack calls `/webhooks/slack`, and Nyx checks its signature.
 - **WhatsApp**: Set `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN` and `WHATSAPP_ALLOWED_PHONES`. Meta's Cloud API calls `/webhooks/whatsapp`, and Nyx checks its signature.

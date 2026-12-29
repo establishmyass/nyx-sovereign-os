@@ -147,7 +147,7 @@ Goal, schedule and draft tools show each bot its own work. Switching bots or men
 
 Changing a request does not raise the approved amount. Changing the spending limit leaves a paused goal paused. Review the current version before resuming. If an external action lost its receipt, check what happened before asking for another attempt.
 
-If a supported Gmail Sent search finds no copy yet, Activity shows when Nyx will check again. There are up to two further read-only checks. No message is sent during a check. A local acceptance record or a copy in Sent cannot prove the recipient received the email.
+If a supported Sent search (Gmail, Outlook, Yahoo or AgentMail) finds no copy yet, Activity shows when Nyx will check again. There are up to two further read-only checks. No message is sent during a check. A local acceptance record or a copy in Sent cannot prove the recipient received the email.
 
 If the home screen says **Paused for review**, open the review to see the latest state. Check the destination and any pending drafts before deciding. Missing confirmation can also mean that the service completed the operation but the reply never arrived. Open **Review interrupted steps** and choose the outcome. The default keeps the goal paused. If all steps took effect, continue without repeating them. For a single eligible SMTP submission or schedule creation, confirm it did not take effect only after checking. That authorizes one identical retry under current permissions. A note alone cannot authorize a retry. Review any flagged duplicate draft in the app. Telegram approval shortcuts are unavailable for those drafts.
 
@@ -175,6 +175,7 @@ A VPS below about 4 GB of RAM normally starts without Chromium. Run `nyx browser
 
 - **Approvals.** Review the domain, button and price before confirming a purchase. Payments require a fresh decision. Posting, sign-ins, account creation, access grants and ambiguous confirmation buttons can also prompt for review. Labels can be misleading. Check the page yourself when the outcome matters.
 - **Website sign-ins.** Store a username, password and optional authenticator secret under **Settings → Website sign-ins**. Nyx fills these for the saved site. If a sign-in redirects to a different site, check both domains before approving.
+- **Cards and contact profiles (Vault v3).** Store payment cards and named contact/shipping/billing profiles under **Settings → Cards and profiles**. Full card numbers and CVCs stay encrypted in Vault v3 and are never returned over HTTP or shown to AI models. Bots can list available cards/profiles or read non-secret contact details via `vault_info`, autofill shipping/contact forms on HTTPS pages (`fill_profile`), and blind-fill payment forms and secure payment iframes (`fill_card`) without auto-submitting.
 - **Take over.** For a verification challenge or a step requiring your input, press **Open the page** on the chat card. Tap, scroll or use **Drag**. Type sensitive values into the website's field. Choose **Done, go on** to continue, or **I won't do this** to decline. The request can wait up to 20 minutes.
 
 Information from sites you used or saved sign-ins for is treated as private. Review requests to move it to another site. Sign out on the site to close a session.
@@ -232,7 +233,7 @@ Changing a role or replacing a provider address or key can stop pending retries 
 
 A daily limit of zero means no daily cap. With a cap, Nyx reserves a conservative amount before each paid request, including model probes. A small cap may therefore block even a short request. Unknown prices can block a request too. Reported usage settles the reservation. An interruption without reliable billing information can leave money reserved. Check the provider's invoice for the actual charge.
 
-Use an API key for direct model requests. Personal subscription plans can be available through the provider's own coding tools.
+Use an API key for direct provider calls, **or** connect an official CLI subscription plan under **Settings → AI model → Subscription plans** (`Claude Plan`, `ChatGPT / Codex Plan`, or `Google / Antigravity Plan`, $0 API billing). On an isolated VPS, subscription plan backends reuse the official CLI sign-in from **Settings → Coding agents** inside the workspace; on local non-isolated machines, Nyx also auto-detects existing local `claude`, `codex`, or `agy` CLI logins (override paths with `NYX_CLAUDE_CLI`, `NYX_CODEX_CLI`, `NYX_AGY_CLI`, or disable local detection with `NYX_DISABLE_LOCAL_CLI_PLANS=1`).
 
 ## Coding agents
 
@@ -281,7 +282,7 @@ For a manual source install, use a private terminal for a portable copy. This ke
 )
 ```
 
-**Before upgrading**, keep a verified copy made with the previous version. Vault v2 reads v1 and upgrades on the next change. When you supply `NYX_MASTER_KEY`, keep the original value and the installation's `.master.salt` together with your recovery materials. With automatic keys, preserve `.master.key`. Keep `.old-keys` if it exists. Never publish these files. For a downgrade, restore the pre-upgrade backup with the corresponding software. The older reader cannot open new vaults or new v3 backups.
+**Before upgrading**, keep a verified copy made with the previous version. Vault v3 (`AES-256-GCM` with per-write `HKDF-SHA512` subkeys and `scrypt` 128 MiB KDF) reads v1 and v2 vaults and upgrades on the next change. When you supply `NYX_MASTER_KEY`, keep the original value and the installation's `.master.salt` together with your recovery materials. With automatic keys, preserve `.master.key`. Keep `.old-keys` if it exists. Never publish these files. For a downgrade, restore the pre-upgrade backup with the corresponding software. Older releases cannot open Vault v3 or new v3 backups.
 
 <a id="her-way-out"></a>
 

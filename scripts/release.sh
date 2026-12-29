@@ -67,10 +67,12 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   if [ "$version" = 5.0.0 ]; then
     echo '## What changed in 5.0'
     echo
-    echo '- Review completed work, check file receipts, request revisions and recover interrupted jobs.'
-    echo '- Review bot-specific memories, expiring decisions and proposed lessons before keeping them.'
-    echo '- Set model destinations, inspect estimated costs per successful task and limit what is sent.'
-    echo '- Configure optional real-time audio with explicit, revocable screen sharing.'
+    echo '- One-line VPS installs always use rootless Podman, automatically migrate legacy Docker deployments in-place after an encrypted backup, and pair with a standalone one-line `uninstall.sh`.'
+    echo '- Connect official CLI subscription plans (`claude-plan`, `codex-plan`, `antigravity-plan`) alongside API keys for $0 API billing.'
+    echo '- Vault v3 (`AES-256-GCM` + per-write `HKDF-SHA512`) stores encrypted payment cards and contact profiles with HTTPS browser blind-autofill (`fill_card`, `fill_profile`) and Bot `vault_info`.'
+    echo '- Review completed work, check SHA-256 file receipts, request revisions and recover interrupted jobs (including read-only Sent mail checks across Gmail, Outlook, Yahoo and AgentMail).'
+    echo '- Review bot-specific memories, expiring decisions and proposed lessons before keeping them, and delegate repos to Claude Code, Codex, Antigravity or FreeHand.'
+    echo '- Set model destinations, inspect estimated costs per successful task, harden MCP/mail/memory/crypto-DeFi boundaries and configure optional real-time audio with continuous screen sharing across Web, Desktop and Android.'
     echo
     echo "Read the [migration and rollback notes]($at/docs/5.0.md) before switching versions."
     echo

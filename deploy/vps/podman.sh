@@ -49,6 +49,15 @@ podman_prepare() {
   systemctl daemon-reload
   loginctl enable-linger nyx-podman
   systemctl start "user@$uid.service"
+  # Debian 12 ships Podman 4.3 where containers-common defaults to CNI unless
+  # netavark is selected explicitly. Pin netavark for the dedicated account only.
+  nyx_rootless /usr/bin/python3 -I - <<'PY'
+from pathlib import Path
+cfg = Path.home() / '.config/containers/containers.conf'
+if not cfg.exists():
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('[network]\nnetwork_backend = "netavark"\n')
+PY
   # All containers except Caddy are restarted by the dedicated user manager.
   # Caddy inherits its exact three listening sockets from nyx-web.socket.
   config="$(nyx_rootless podman info --format json | /usr/bin/python3 -I -c '
