@@ -6,9 +6,25 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
-import { openPrivateDatabase, KEPT_MS, VersionLog, atOnce, leaveNothing, type Change, type Gone, type Version } from '@nyx-os/kernel'
+import { openPrivateDatabase, KEPT_MS, VersionLog, atOnce, findSecret, leaveNothing, type Change, type Gone, type Version } from '@nyx-os/kernel'
+import { detectMemoryPoisoning } from '@nyx-os/memory'
+
+/**
+ * Reject embedded secrets, cross-session prompt-injection/sleeper poisoning, and Unicode Bidi overrides
+ * before a skill is saved, proposed, or imported into the permanent prompt surface.
+ */
+export function guardSkillContent(text: string): void {
+  const secret = findSecret(text)
+  if (secret !== undefined) {
+    throw new Error(`This skill holds a ${secret}, so it was not saved. Keep credentials in Settings, Saved keys instead of inside a playbook.`)
+  }
+  const poisoned = detectMemoryPoisoning(text)
+  if (poisoned !== undefined) {
+    throw new Error(`Refused to save skill matching poisoning guard rule "${poisoned}".`)
+  }
+}
 
 type SqlRow = Record<string, SQLOutputValue>
 
@@ -183,6 +199,7 @@ export class SkillStore {
    * neither a power cut nor a full disk can lose it.
    */
   private write(slug: string, text: string, change: Change): SkillEntry {
+    guardSkillContent(text)
     this.versions.find(slug, this.stateOf(slug))
     const path = this.pathOf(slug)
     atOnce(this.db, () => {
@@ -207,11 +224,13 @@ export class SkillStore {
     const known = this.called(input.name)
     const slug = known?.slug ?? this.freeSlug(input.name)
     const triggers = input.triggers ?? known?.triggers ?? []
+    const proposed = renderSkillMd({ ...input, triggers })
+    guardSkillContent(proposed)
     const id = `skd_${randomUUID().slice(0, 8)}`
     this.db.prepare(`
       INSERT INTO skill_diffs (id, slug, name, description, triggers_json, previous_md, proposed_md, status, requested_by, reason, job_key, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
-    `).run(id, slug, input.name, input.description, JSON.stringify(triggers), this.textOf(slug) ?? '', renderSkillMd({ ...input, triggers }), actor, reason, reason === '' ? '' : jobKey(reason), Date.now())
+    `).run(id, slug, input.name, input.description, JSON.stringify(triggers), this.textOf(slug) ?? '', proposed, actor, reason, reason === '' ? '' : jobKey(reason), Date.now())
     return this.needDiff(id)
   }
 
@@ -332,9 +351,15 @@ export class SkillStore {
 
   /** The files that lay beside it when it was deleted after that version. They stay in the database until the skill is there again. */
   private unpack(slug: string, n: number): void {
+    const root = resolve(this.skillsDir, slug)
     const files = this.db.prepare('SELECT path, mode, data FROM skill_files WHERE slug = ? AND deleted_n = (SELECT min(deleted_n) FROM skill_files WHERE slug = ? AND deleted_n > ?)').all(slug, slug, n) as unknown as { path: string, mode: number, data: Uint8Array }[]
     for (const { path, mode, data } of files) {
-      const file = join(this.skillsDir, slug, path)
+      if (isAbsolute(path)) throw new Error('Refused to unpack skill file outside its folder.')
+      const file = resolve(root, path)
+      const rel = relative(root, file)
+      if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) {
+        throw new Error('Refused to unpack skill file outside its folder.')
+      }
       mkdirSync(dirname(file), { recursive: true })
       rmSync(file, { force: true })
       if ((mode & 0o170000) === 0o120000) symlinkSync(Buffer.from(data).toString(), file)

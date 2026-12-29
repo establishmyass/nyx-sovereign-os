@@ -432,10 +432,13 @@ export class NyxMemoryService extends BaseNyxService {
 
   /** Where it comes from. In a chat with text from outside, only what the owner said themselves counts as theirs, whatever she says about it. */
   trustOf({ content, trustTier }: { readonly content?: unknown, readonly trustTier?: unknown }, sessionId: string): MemoryTrustTier {
-    const sentinel = this.kernelRef?.get<NyxService & { hasOutsideText?(id: string): boolean, isOwnersOwn?(id: string, text: string): boolean }>('sentinel')
+    const sentinel = this.kernelRef?.get<NyxService & { hasOutsideText?(id: string): boolean, isOwnersOwn?(id: string, text: string): boolean, taintStatus?(): readonly { readonly sessionId: string, readonly suspicious: boolean }[] }>('sentinel')
     const isDoubtful = sentinel?.hasOutsideText?.(sessionId) === true && sentinel.isOwnersOwn?.(sessionId, String(content ?? '')) !== true
     const claimed = (trustTier as MemoryTrustTier | undefined) ?? 'agent-inferred'
-    return claimed === 'owner-verified' && isDoubtful ? 'agent-inferred' : claimed
+    if (!isDoubtful) return claimed
+    const isSuspicious = sentinel?.taintStatus?.().some(mark => mark.sessionId === sessionId && mark.suspicious) === true
+    if (isSuspicious) return 'external-untrusted'
+    return claimed === 'owner-verified' ? 'agent-inferred' : claimed
   }
 
   /**

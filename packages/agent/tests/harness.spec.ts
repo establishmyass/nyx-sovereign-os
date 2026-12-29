@@ -187,6 +187,36 @@ describe('FreeHand-inspired harness mechanisms', () => {
       } finally { store.close() }
     })
 
+    it('supports openrouter/anthropic routes, pins pings to turn.routeUsed, and drops fallbackRoute', async () => {
+      const store = new AgentSessionStore()
+      try {
+        const calls: LlmStreamRequest[] = []
+        const parts = makeParts(store, {
+          llm: {
+            profile: () => profileOf('openrouter/anthropic/claude-sonnet-5-6', 200_000),
+            seesPictures: () => true,
+            complete: vi.fn(async (req: LlmStreamRequest) => { calls.push(req); return { text: '' } }),
+          } as unknown as AgentParts['llm'],
+        })
+        const turn = makeTurn(store, { routeUsed: 'openrouter/anthropic/claude-sonnet-5-6' })
+        turn.meter.lastRequest = {
+          route: 'openai/gpt-6.2-sol',
+          fallbackRoute: 'openrouter/anthropic/claude-sonnet-5-6',
+          systemPrompt: 'You are Nyx.',
+          messages: [{ role: 'user', content: 'Long context' }],
+          purpose: 'interactive',
+          sessionId: 's',
+        }
+
+        const stop = startCacheKeepalive(parts, turn, { intervalMs: 15, minTokens: 4_000, maxPings: 1 })
+        await expect.poll(() => calls.length, { timeout: 2_000 }).toBe(1)
+        stop()
+
+        expect(calls[0]?.route).toBe('openrouter/anthropic/claude-sonnet-5-6')
+        expect(calls[0]?.fallbackRoute).toBeUndefined()
+      } finally { store.close() }
+    })
+
     it('skips keepalive for non-Anthropic routes, small prefixes, disabled setting, or blocked dispatch', async () => {
       const store = new AgentSessionStore()
       try {
