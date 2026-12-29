@@ -8,7 +8,7 @@ on:
         description: Build, test and publish both macOS packages
         type: boolean
         required: true
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -195,6 +195,8 @@ jobs:
           publish=(-F draft=false)
           if [ "$TAG" = 5.0-dev-testing ]; then
             publish+=(-F prerelease=true -f make_latest=false)
+          else
+            publish+=(-f make_latest=true)
           fi
           gh api -X PATCH "$releases/$draft" "${publish[@]}" |
             jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag and .prerelease == ($tag == "5.0-dev-testing")'

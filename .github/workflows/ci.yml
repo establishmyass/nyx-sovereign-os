@@ -307,8 +307,8 @@ jobs:
   desktop:
     uses: ./.github/workflows/desktop.yml
 
-  # This preview ships Android, Linux and Windows (GitHub macOS runners are frequently out of stock).
-  # Resume automatic Mac checks on PRs and main once deploy/vps/RELEASE_TAG is removed for stable builds.
+  # GitHub macOS runners are frequently out of stock. Keep automatic macOS checks
+  # opt-in via the repository variable NYX_CI_MACOS=true (or run mac.yml manually).
   mac-scope:
     runs-on: ubuntu-latest
     outputs:
@@ -323,9 +323,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           BEFORE: ${{ github.event.before }}
+          ENABLE_MACOS: ${{ vars.NYX_CI_MACOS }}
         run: |
           set -euo pipefail
-          if [[ -f deploy/vps/RELEASE_TAG && "$(<deploy/vps/RELEASE_TAG)" == 5.0-dev-testing ]]; then
+          if [[ "${ENABLE_MACOS:-}" != true ]]; then
             echo 'skip_mac=true' >> "$GITHUB_OUTPUT"
           elif [[ "$EVENT" == push && "$REF" == refs/heads/main && "$(git rev-parse --verify HEAD^ 2>/dev/null)" == "$BEFORE" ]] &&
              git diff --quiet "$BEFORE" HEAD -- . ':(exclude).github/workflows/ci.yml' \

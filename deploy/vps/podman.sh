@@ -49,6 +49,15 @@ podman_prepare() {
   systemctl daemon-reload
   loginctl enable-linger nyx-podman
   systemctl start "user@$uid.service"
+  # Debian 12 ships Podman 4.3 where containers-common defaults to CNI unless
+  # netavark is selected explicitly. Pin netavark for the dedicated account only.
+  nyx_rootless /usr/bin/python3 -I - <<'PY'
+from pathlib import Path
+cfg = Path.home() / '.config/containers/containers.conf'
+if not cfg.exists():
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text('[network]\nnetwork_backend = "netavark"\n')
+PY
   # All containers except Caddy are restarted by the dedicated user manager.
   # Caddy inherits its exact three listening sockets from nyx-web.socket.
   config="$(nyx_rootless podman info --format json | /usr/bin/python3 -I -c '
@@ -59,7 +68,6 @@ print(str(host["security"]["rootless"]).lower(), host["networkBackend"], host["c
     echo "Expected rootless Podman with Netavark and cgroup v2. Detected $config." >&2
     return 1
   }
-  nyx_rootless systemctl --user enable podman-restart.service
   # Netavark < 1.9 leaves rootless bridge MACs unpinned after reboot; pin them as
   # soon as podman-restart restores containers, before socket-activated Caddy joins.
   nyx_rootless /usr/bin/python3 -I - "$SCRIPT_DIR/podman.py" <<'PY'
@@ -71,6 +79,35 @@ dropin.mkdir(parents=True, exist_ok=True)
 (dropin / 'nyx.conf').write_text(f'[Service]\nExecStartPost=-/usr/bin/python3 -I "{path}" pin-bridges\n')
 PY
   nyx_rootless systemctl --user daemon-reload
+  nyx_rootless systemctl --user enable podman-restart.service
+  # Stop all rootless containers before user@uid.service, dbus, and logind tear down.
+  # On Podman 4.3 (Debian 12), killing container scopes directly causes conmon to
+  # respawn --restart=always containers in a loop until the 90s shutdown timeout.
+  local stop_unit=/etc/systemd/system/nyx-containers.service stop_tmp
+  stop_tmp="$(mktemp /etc/systemd/system/.nyx-containers.XXXXXX)"
+  cat > "$stop_tmp" <<EOF
+[Unit]
+Description=Stop Nyx rootless containers cleanly on shutdown
+Requires=user@$uid.service
+After=user@$uid.service dbus.service dbus-broker.service systemd-logind.service
+Before=nyx-web.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=nyx-podman
+Group=nyx-podman
+Environment=HOME=/var/lib/nyx-podman PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
+ExecStart=/usr/bin/true
+ExecStop=-/usr/bin/podman stop -t 10 --all
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$stop_tmp"
+  mv -f "$stop_tmp" "$stop_unit"
+  systemctl daemon-reload
+  systemctl -q enable --now nyx-containers.service
   if ! nyx_rootless test -r "$SCRIPT_DIR/../../package.json" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/Caddyfile.podman" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/browser/seccomp.json" ||

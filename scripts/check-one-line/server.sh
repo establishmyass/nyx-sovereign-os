@@ -42,11 +42,10 @@ done
 # Keep --add-host above so the guest still knows its name after a reboot.
 cp /etc/hosts /run/nyx-check-hosts
 awk '$2 != "nyx.test.example"' /run/nyx-check-hosts >/etc/hosts
-if [ "$KIND" != older ]; then
-  # With pasta the rootless network can have the guest's primary IP too.
-  # Give just the ACME fixture a separate route back to the guest's public
-  # sockets. The external SSH and HTTPS tests still use the primary IPs.
-  cat >/etc/systemd/system/test-ca-address.service <<UNIT
+# With pasta the rootless network can have the guest's primary IP too.
+# Give just the ACME fixture a separate route back to the guest's public
+# sockets. The external SSH and HTTPS tests still use the primary IPs.
+cat >/etc/systemd/system/test-ca-address.service <<UNIT
 [Unit]
 Description=Test CA callback address
 [Service]
@@ -56,9 +55,8 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
-  systemctl daemon-reload
-  systemctl enable --now -q test-ca-address.service
-fi
+systemctl daemon-reload
+systemctl enable --now -q test-ca-address.service
 # Programs of the owner that have nothing to do with Nyx.
 listen() {
   printf '[Socket]\nListenStream=%s\nAccept=yes\n[Install]\nWantedBy=sockets.target\n' "$2" >"/etc/systemd/system/$1.socket"

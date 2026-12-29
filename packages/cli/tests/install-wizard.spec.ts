@@ -122,11 +122,21 @@ nyx_checkpoint "$control"`
     expect(readFileSync(join(folder, 'steps'), 'utf8')).not.toMatch(/reset|build|start/)
   })
 
-  it('keeps an unmarked Docker deployment intact, even if Podman is available', () => {
+  it('schedules automatic Docker-to-Podman migration for unmarked or Docker deployments', () => {
     writeFileSync(envFile(), 'SOVEREIGN_DOMAIN=existing.test\n')
-    expect(run('nyx_runtime; nyx_make_env; echo "$NYX_ENGINE"')).toEqual({ status: 0, out: 'docker\n' })
-    expect(run('nyx_runtime', { NYX_ENGINE: 'podman' }).out).toContain('migration')
+    expect(run('nyx_runtime; nyx_make_env; echo "$NYX_ENGINE:$NYX_MIGRATE_DOCKER"')).toEqual({ status: 0, out: 'podman:yes\n' })
+    expect(run('nyx_runtime', { NYX_ENGINE: 'docker' }).status).toBe(1)
     expect(readFileSync(envFile(), 'utf8')).toBe('SOVEREIGN_DOMAIN=existing.test\n')
+    writeFileSync(envFile(), 'SOVEREIGN_DOMAIN=existing.test\nNYX_ENGINE=docker\n')
+    expect(run('nyx_runtime; echo "$NYX_ENGINE:$NYX_MIGRATE_DOCKER"')).toEqual({ status: 0, out: 'podman:yes\n' })
+  })
+
+  it('rolls back a failed Docker-to-Podman migration back to Docker without deleting Docker data', () => {
+    updateFixture()
+    const result = run(update + '\ngit() { if [ "$3" = rev-parse ]; then echo newer; else echo reset >> steps; fi; }\n' + rollback, { NYX_ENGINE: 'podman', NYX_MIGRATE_DOCKER: 'yes' })
+    expect(result.status).toBe(1)
+    expect(result.out).toContain('returned to the previous Docker setup')
+    expect(readFileSync(join(folder, 'steps'), 'utf8')).toBe('backup\nrollback-docker-migration\nreset\nbuild\nstart\n')
   })
 
   it('does not silently choose a runtime if the marker is damaged', () => {

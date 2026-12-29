@@ -59,7 +59,7 @@ export function watchWayOut({ socket }: WayOut, tell: Tell, everyMs: number = 30
   const timer = setInterval(look, everyMs)
   timer.unref()
   void getsPast().then((isOpen) => {
-    if (isOpen) tell('The way out has a hole', 'I could reach the internet without the router, with the address of this server. Start me with "nyx start", so that Docker closes the other ways again.', 'high')
+    if (isOpen) tell('The way out has a hole', 'I could reach the internet without the router, with the address of this server. Run "nyx start" so container network isolation closes the other ways again.', 'high')
   })
   return () => { clearInterval(timer) }
 }

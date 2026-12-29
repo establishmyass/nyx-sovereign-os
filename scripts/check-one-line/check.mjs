@@ -50,21 +50,24 @@ async function until(what, attempt, seconds = 60) {
 const runInside = code => run(`echo ${Buffer.from(code).toString('base64')} | base64 -d | engine exec -i sovereign-agent node --input-type=module -`)
 
 /** Operate on the same engine as the installer inside the disposable guest. */
-const engine = kind === 'older' ? 'engine() { docker "$@"; }' : `engine() {
+let usePodman = kind !== 'older'
+const DOCKER_ENGINE = 'engine() { docker "$@"; }'
+const PODMAN_ENGINE = `engine() {
   uid="$(id -u nyx-podman)" || return 1
   (cd /var/lib/nyx-podman && runuser -u nyx-podman -- env -i HOME=/var/lib/nyx-podman PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin USER=nyx-podman LOGNAME=nyx-podman XDG_RUNTIME_DIR=/run/user/"$uid" DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/"$uid"/bus /usr/bin/podman "$@")
 }`
-const callback = kind === 'older' ? server : '192.0.2.77' // test-ca-address.service in the disposable guest
-const config = kind === 'older' ? 'Caddyfile' : 'Caddyfile.podman'
+const engine = () => (usePodman ? PODMAN_ENGINE : DOCKER_ENGINE)
+const callback = () => (usePodman ? '192.0.2.77' : server) // test-ca-address.service in the disposable guest
+const config = () => (usePodman ? 'Caddyfile.podman' : 'Caddyfile')
 function checkRevision() {
   if (process.env.COMMIT) check(run('git -C /opt/nyx rev-parse HEAD').trim() === process.env.COMMIT,
     'installer and deployed code match the exact CI revision')
 }
-const dataVolume = kind === 'older' ? '/var/lib/docker/volumes' : '/var/lib/nyx-podman/.local/share/containers/storage/volumes'
+const dataVolume = () => (usePodman ? '/var/lib/nyx-podman/.local/share/containers/storage/volumes' : '/var/lib/docker/volumes')
 
 /** A command as root, without a terminal. */
 const run = words => {
-  const command = `${engine}\n${words}`
+  const command = `${engine()}\n${words}`
   return execFileSync('ssh', [...SSH, `${user}@${server}`, user === 'root' ? command : `sudo sh -c '${command.replaceAll('\'', '\'\\\'\'')}'`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
 }
 
@@ -200,14 +203,14 @@ async function prepareDomain() {
     check(run('engine info --format "{{.Host.Security.Rootless}}"').trim() === 'true', 'Podman runs as an unprivileged account')
     check(run('command -v docker || echo absent').trim() === 'absent', 'the new VPS has no Docker engine')
   }
-  run(`cd /opt/nyx/scripts/check-one-line && engine run -d --restart always --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${callback} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
+  run(`cd /opt/nyx/scripts/check-one-line && engine run -d --restart always --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${callback()} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
   root = await until('The test certificates', () => run('engine exec test-ca cat /data/caddy/pki/authorities/local/root.crt'))
   run(`engine exec test-ca cat /data/caddy/pki/authorities/local/root.crt > /tmp/root.crt
     engine volume create --label com.docker.compose.project=sovereign --label com.docker.compose.volume=caddy_data sovereign_caddy_data
     for volume in sovereign_caddy_data sovereign_sovereign_data; do engine run --rm -v "$volume:/to" -v /tmp/root.crt:/root.crt:ro ${caddyImage} cp /root.crt /to/test-root.crt; done
     echo NODE_EXTRA_CA_CERTS=/data/sovereign/test-root.crt >> /opt/nyx/deploy/vps/.env
-    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/${config}
-    git -C /opt/nyx update-index --skip-worktree deploy/vps/${config}
+    sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/${config()}
+    git -C /opt/nyx update-index --skip-worktree deploy/vps/${config()}
     cp /tmp/root.crt /usr/local/share/ca-certificates/nyx-check.crt && update-ca-certificates`)
 }
 
@@ -387,7 +390,7 @@ try {
   check(waited.status === 200 && String(waited.data.owner?.id) === '4242' && !waited.data.step, 'the app asks which Telegram account to trust')
   const confirmed = await call('/api/setup/telegram/confirm', { id: paired.data.id, account: waited.data.owner.id })
   check(confirmed.data.step?.state === 'works', 'only after confirmation the app pairs Telegram and greets the owner')
-  check(run(`engine logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy ${dataVolume}/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
+  check(run(`engine logs sovereign-agent 2>&1 | grep -cE '${KEY}|${STANDIN_TOKEN}' || true; grep -rlE '${KEY}|${STANDIN_TOKEN}' /opt/nyx/deploy ${dataVolume()}/sovereign_sovereign_data || true`).trim() === '0', 'they stand in no log and no file')
   const { data: nyx } = await call('/api/nyx')
   check(nyx.persona.ownerTitle === 'Sam' && nyx.models.dailyLimitUsd === 4 && nyx.policy.find(({ id }) => id === 'messages').choice === 'ask', 'the app shows the answers', nyx)
   check((await call('/api/abilities')).data.abilities.find(({ id }) => id === 'computers').isOn === false, 'optional abilities stay off by default')
@@ -400,7 +403,7 @@ try {
   await until('The walls around her workspace', () => run('engine logs sovereign-workspace 2>&1').includes('Apart from the rest of the server.'), 90)
     .catch((error) => { throw new Error(`${error.message}\n${run('engine logs sovereign-workspace 2>&1')}`) })
   console.log('ok  her workspace is apart from the rest of the server')
-  await until('The browser health check', () => kind === 'older'
+  await until('The browser health check', () => !usePodman
     ? run('engine inspect -f "{{.State.Health.Status}}" sovereign-browser-vault').trim() === 'healthy'
     : run('engine healthcheck run sovereign-browser-vault >/dev/null && echo healthy').trim() === 'healthy', 90)
   console.log('ok  her browser runs')
@@ -420,7 +423,7 @@ try {
 
   // A working incoming connection does not verify the shared rootless network's outbound link.
   function checkModelConnection(when) {
-    if (kind === 'older') return
+    if (!usePodman) return
     const result = runInside(`import { connect } from 'node:net'
       if (process.env.DEEPSEEK_BASE_URL !== '${here}:4010/v1') { console.log('changed endpoint'); process.exit(0) }
       const socket = connect(4010, '${new URL(here).hostname}')
@@ -450,11 +453,37 @@ try {
   checkModelConnection('after reboot')
   await checkPorts('after the restart', 80, 443)
 
-  // ── The same line again ──
+  // ── The same line again (and automatic Docker → Podman upgrade on older servers) ──
   // On one server sovereignctl lost its right to run, as it did for a while on December 26, 2026. Then not even
   // "nyx update" works with the command from back then, and only the line heals it.
-  if (kind === 'older') run('chmod a-x /opt/nyx/deploy/vps/sovereignctl')
+  if (kind === 'older') {
+    run(`chmod a-x /opt/nyx/deploy/vps/sovereignctl
+      sed -i "1s|{|{\\n\\tacme_ca https://ca.test/acme/local/directory\\n\\tacme_ca_root /data/test-root.crt|" /opt/nyx/deploy/vps/Caddyfile.podman
+      git -C /opt/nyx update-index --skip-worktree deploy/vps/Caddyfile.podman`)
+  }
   const again = await talk(kind === 'older' ? 'NYX_REPO=/srv/nyx.git NYX_BRANCH=main bash /opt/nyx/install.sh' : line, [['Go on? [Y/n]', '']], 1200)
+  if (kind === 'older') {
+    usePodman = true
+    const caddyImage = 'docker.io/library/caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0'
+    check(run('engine info --format "{{.Host.Security.Rootless}}"').trim() === 'true', 'older Docker VPS automatically upgraded to rootless Podman')
+    check(run("sed -n 's/^NYX_ENGINE=//p' /opt/nyx/deploy/vps/.env").trim() === 'podman', 'migration persisted NYX_ENGINE=podman')
+    check(run("docker ps -a --format '{{.Names}}' | grep '^sovereign-' || true").trim() === '', 'no legacy Nyx Docker containers remain after migration')
+    check(run("docker volume ls --format '{{.Name}}' | grep '^sovereign_' || true").trim() === '', 'no legacy Nyx Docker volumes remain after migration')
+    check(run('engine exec -u 10003 sovereign-workspace cat /workspace/trip/plan.md').trim() === 'Lisbon', 'workspace files survived Docker → Podman migration')
+    await until('The migrated Podman browser health check', () => run('engine healthcheck run sovereign-browser-vault >/dev/null && echo healthy').trim() === 'healthy', 90)
+    const migratedCookies = runInside(`
+      import { Connection } from '/app/packages/browser/dist/cdp.js'
+      const line = new Connection(() => {})
+      await line.open({ door: '/run/nyx-browser' }, () => {})
+      console.log(JSON.stringify(await line.send('Storage.getCookies')))
+      process.exit(0)`)
+    check(migratedCookies.includes('nyx-check') && migratedCookies.includes('kept'), 'browser sign-ins survived Docker → Podman migration', migratedCookies)
+    // Move the test ACME CA fixture onto Podman's edge network so later domain re-issuance tests work on Podman.
+    run(`docker stop test-ca && docker rm test-ca
+      engine volume create test_ca >/dev/null
+      docker run --rm --network none --read-only -v test_ca:/src:ro ${caddyImage} tar -C /src -cf - . | engine run --rm -i --network none -v test_ca:/dst ${caddyImage} tar -C /dst -xpf -
+      cd /opt/nyx/scripts/check-one-line && engine run -d --restart always --name test-ca --network sovereign_sovereign_edge --network-alias ca.test --add-host ${DOMAIN}:${callback()} -v "$PWD/test-ca.Caddyfile:/etc/caddy/Caddyfile:ro" -v test_ca:/data ${caddyImage}`)
+  }
   checkRevision()
   check(again.includes('Backup created') && !again.includes('#claim=') && !again.includes('call you') && !again.includes('AI provider') && !again.includes('Your domain'), 'the line updates her, and asks nothing again')
   // Even on the older machine, this invocation now uses the current installer and installs age before backing up.
@@ -474,7 +503,7 @@ try {
   })
 
   await checkServerCare({
-    run, talk, call, until, check, appImage: kind === 'older' ? 'sovereign-sovereign' : 'localhost/nyx-runtime',
+    run, talk, call, until, check, appImage: 'localhost/nyx-runtime',
     // Building her takes minutes, so one Ubuntu and one Debian do it.
     isLong: kind === 'new' || kind === 'own-rules',
     restartServer: async () => {
@@ -498,8 +527,8 @@ try {
   // Keep the inode mounted in the container, removing inherited entries for the guest's primary IP.
   run(`hosts="$(engine inspect -f '{{.HostsPath}}' sovereign-agent)" &&
     copy=$(mktemp) && awk -v name="${DOMAIN}" '$2 != name' "$hosts" >"$copy" &&
-    echo "${callback} ${DOMAIN}" >>"$copy" && cat "$copy" >"$hosts" && rm -f "$copy"`)
-  check(run(`engine exec sovereign-agent getent ahostsv4 ${DOMAIN}`).trim().split(/\s+/)[0] === callback,
+    echo "${callback()} ${DOMAIN}" >>"$copy" && cat "$copy" >"$hosts" && rm -f "$copy"`)
+  check(run(`engine exec sovereign-agent getent ahostsv4 ${DOMAIN}`).trim().split(/\s+/)[0] === callback(),
     'the app resolves the test domain to the certificate callback address')
   // The server opens her ports now, and the connection breaks off for a moment. The app tries again then, too.
   const tested = await until('The test in the app', async () => {
