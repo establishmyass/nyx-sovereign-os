@@ -86,11 +86,27 @@ export function codingPage(isClosed) {
     if (isSure) await refresh()
   }
 
+  /** @type {Record<string, string>} */
+  const PLAN_ROUTES = {
+    claude: 'claude-plan/sonnet',
+    codex: 'codex-plan/default',
+    antigravity: 'antigravity-plan/default',
+  }
+
   /** @param {any} agent @param {boolean} isOn */
   const open = (agent, isOn) => {
     /** @type {any[]} */
     const options = [['edit', agent.hasKey ? 'Change the key or remove it' : 'Use a key and pay by use', () => useKey(agent, isOn)]]
     if (agent.plan !== '') options.unshift(['out', agent.isSignedIn ? 'Sign in again' : `Sign in with your ${agent.plan}`, () => begin(agent, isOn)])
+    const planRoute = PLAN_ROUTES[agent.id]
+    if (agent.isSignedIn && planRoute) {
+      options.unshift(['spark', 'Use this plan for Nyx chat ($0 API cost)', async () => {
+        toast('Asking…')
+        try {
+          toast((await call('/api/models/work', { id: 'all', route: planRoute })).words)
+        } catch (error) { say(error) }
+      }])
+    }
     options.push(['globe', 'Network and proxies', () => go(`/settings?page=way-out&coding=${encodeURIComponent(agent.id)}`)])
     if (agent.isSignedIn) options.push(['trash', 'Sign out', () => signOut(agent), { danger: true }])
     chooseFrom({ title: agent.name, options })

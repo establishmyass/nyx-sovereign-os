@@ -37,6 +37,8 @@ export interface ProviderRegionSpec {
   readonly anthropicBaseUrl?: string
 }
 
+export type SubscriptionAgentId = 'claude' | 'codex' | 'antigravity'
+
 export interface ProviderPresetSpec {
   readonly id: string
   readonly aliases?: readonly string[]
@@ -50,6 +52,8 @@ export interface ProviderPresetSpec {
   readonly apiKeyEnvs: readonly string[]
   readonly keyOptional?: boolean
   readonly flatRatePlan?: boolean
+  /** Official CLI agent id whose monthly subscription powers this provider with $0 API billing. */
+  readonly subscriptionAgent?: SubscriptionAgentId
   readonly supportsLiveModels: boolean
   readonly docsUrl: string
   readonly keysUrl?: string
@@ -92,6 +96,7 @@ export interface ProviderStatusView {
   readonly configured: boolean
   readonly flatRatePlan: boolean
   readonly keyOptional: boolean
+  readonly subscriptionAgent?: SubscriptionAgentId
   readonly isCustom: boolean
   readonly supportsLiveModels: boolean
   readonly docsUrl?: string
@@ -477,6 +482,77 @@ export const PROVIDER_PRESETS: readonly ProviderPresetSpec[] = [
       m('mistral-small-2603', 'Mistral Small 4', {
         releaseDate: '2026-03-16', contextWindow: 262_144, maxOutputTokens: 256_000, vision: true, inputPerMillion: 0.15, outputPerMillion: 0.6, cacheReadPerMillion: 0.015,
       }),
+    ],
+  },
+  {
+    id: 'claude-plan',
+    aliases: ['claude-cli', 'claude-subscription'],
+    name: 'Claude Plan (CLI)',
+    shortName: 'Claude Plan',
+    category: 'coding-plan',
+    protocol: 'anthropic',
+    baseUrl: 'https://claude.ai',
+    apiKeyEnvs: [],
+    keyOptional: true,
+    flatRatePlan: true,
+    subscriptionAgent: 'claude',
+    supportsLiveModels: false,
+    docsUrl: 'https://docs.anthropic.com/en/docs/claude-code/overview',
+    note: 'Uses your Claude Pro/Max subscription through the official Claude Code CLI with $0 API billing.',
+    models: [
+      m('sonnet', 'Claude Sonnet (Plan Default)', { vision: true }),
+      m('opus', 'Claude Opus (Plan)', { vision: true }),
+      m('haiku', 'Claude Haiku (Plan)', { vision: true }),
+      m('claude-sonnet-5-6', 'Claude Sonnet 5.6', { releaseDate: '2026-12-21', vision: true }),
+      m('claude-opus-5-6', 'Claude Opus 5.6', { releaseDate: '2026-12-21', vision: true }),
+      m('claude-fable-5-2', 'Claude Fable 5.2', { releaseDate: '2026-11-09', vision: true }),
+      m('claude-haiku-5-5', 'Claude Haiku 5.5', { releaseDate: '2026-10-07', vision: true }),
+    ],
+  },
+  {
+    id: 'codex-plan',
+    aliases: ['codex-cli', 'chatgpt-plan'],
+    name: 'ChatGPT / Codex Plan (CLI)',
+    shortName: 'Codex Plan',
+    category: 'coding-plan',
+    protocol: 'openai',
+    baseUrl: 'https://chatgpt.com',
+    apiKeyEnvs: [],
+    keyOptional: true,
+    flatRatePlan: true,
+    subscriptionAgent: 'codex',
+    supportsLiveModels: false,
+    docsUrl: 'https://developers.openai.com/codex/cli',
+    note: 'Uses your ChatGPT Plus/Pro subscription through the official OpenAI Codex CLI with $0 API billing.',
+    models: [
+      m('default', 'Codex Default (Account Default)', { contextWindow: 1_050_000, vision: false }),
+      m('gpt-6.2-sol', 'GPT-6.2 Sol', { releaseDate: '2026-11-17', contextWindow: 1_050_000, vision: false }),
+      m('gpt-6.3-astra', 'GPT-6.3 Astra', { releaseDate: '2026-12-11', contextWindow: 1_050_000, vision: false }),
+      m('gpt-6-luna', 'GPT-6 Luna', { releaseDate: '2026-09-22', contextWindow: 1_050_000, vision: false }),
+      m('gpt-5.4', 'GPT-5.4', { contextWindow: 1_050_000, vision: false }),
+      m('gpt-5.3-codex', 'GPT-5.3 Codex', { contextWindow: 1_050_000, vision: false }),
+    ],
+  },
+  {
+    id: 'antigravity-plan',
+    aliases: ['agy-plan', 'google-plan'],
+    name: 'Google / Antigravity Plan (CLI)',
+    shortName: 'Antigravity Plan',
+    category: 'coding-plan',
+    protocol: 'gemini',
+    baseUrl: 'https://antigravity.google',
+    apiKeyEnvs: [],
+    keyOptional: true,
+    flatRatePlan: true,
+    subscriptionAgent: 'antigravity',
+    supportsLiveModels: false,
+    docsUrl: 'https://antigravity.google/docs',
+    note: 'Uses your Google AI / Antigravity subscription through the official Antigravity CLI with $0 API billing.',
+    models: [
+      m('default', 'Antigravity Default (Account Default)', { contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: false }),
+      m('gemini-helium', 'Gemini Helium', { releaseDate: '2026-12-18', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: false }),
+      m('gemini-4-neon', 'Gemini 4 Neon', { releaseDate: '2026-11-18', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: false }),
+      m('gemini-3.8-flash', 'Gemini 3.8 Flash', { releaseDate: '2026-09-02', contextWindow: 1_048_576, maxOutputTokens: 65_536, vision: false }),
     ],
   },
   {

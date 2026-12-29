@@ -19,7 +19,7 @@ import { wyoming } from './voice/wyoming.ts'
 export const SEARCH_MAKERS: readonly SearchMaker[] = [keenable, searxng, brave, tavily, exa, firecrawl, duckduckgo]
 export const PAGE_READERS: readonly PageReader[] = [keenableReader, firecrawlReader, tavilyReader]
 export const MAIL_WAYS: readonly MailWay[] = [imapWay]
-export { CODING_AGENTS, legacyGemini } from './coding/agents.ts'
+export { CODING_AGENTS, cliPlanCommand, legacyGemini } from './coding/agents.ts'
 /** None yet, so she can't pay. The first one stands here once the owner has chosen it and it was tried with real money. */
 export const PAYMENT_WAYS: readonly PaymentWay[] = []
 export { ConnectedComputers } from './computer/connected.ts'

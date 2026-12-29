@@ -54,8 +54,22 @@ export {
   type ProviderPresetSpec,
   type ProviderRegionSpec,
   type ProviderStatusView,
+  type SubscriptionAgentId,
 } from './catalog.ts'
 export { buildAnthropicPayload } from './drivers/anthropic.ts'
+export {
+  NyxToolCallStreamParser,
+  PLAN_UNSET_ENV,
+  buildCliSystemPrompt,
+  createCliPlanDriver,
+  formatMessagesForCli,
+  type CliPlanDriverHandle,
+  type CliPlanDriverOptions,
+  type CliPlanInvocation,
+  type CliPlanLauncher,
+  type CliPlanProcess,
+  type CliPlanVendor,
+} from './drivers/cli-plan.ts'
 export { sanitizeGeminiSchema } from './drivers/gemini.ts'
 export { readArguments } from './drivers/request.ts'
 export type { LiveModel } from './live-models.ts'
@@ -103,7 +117,7 @@ export type ModelTrial =
 
 export type DynamicEndpointResolver = (model: string) => Promise<ResolvedEndpoint | undefined> | ResolvedEndpoint | undefined
 export type StreamDriver = (endpoint: ResolvedEndpoint, req: LlmStreamRequest) => AsyncGenerator<LlmStreamEvent, void>
-/** Talks to the AI models. They run on API keys. A personal plan works only inside the company's own programs, so none is used here. */
+/** Talks to the AI models via API keys or official subscription CLIs (Claude, Codex, Antigravity). */
 export class NyxLlmService extends BaseNyxService {
   private routingRevision = 0
   private readonly endpointOverrides = new Map<string, DynamicEndpointResolver>()
@@ -124,9 +138,19 @@ export class NyxLlmService extends BaseNyxService {
     this.endpointOverrides.set(provider.trim().toLowerCase(), resolver)
   }
 
-  /** Register a custom streaming driver for testing or private protocols. */
+  /** Register a custom streaming driver for subscription CLIs, testing, or private protocols. */
   setDriver(provider: string, driver: StreamDriver): void {
     this.customDrivers.set(provider.trim().toLowerCase(), driver)
+  }
+
+  /** Unregister a previously registered custom streaming driver. */
+  removeDriver(provider: string): void {
+    this.customDrivers.delete(provider.trim().toLowerCase())
+  }
+
+  /** Return whether a custom streaming driver is registered for the provider. */
+  hasDriver(provider: string): boolean {
+    return this.customDrivers.has(provider.trim().toLowerCase())
   }
 
   upsertCustomProvider(record: CustomProviderRecord): void {
@@ -393,6 +417,7 @@ export class NyxLlmService extends BaseNyxService {
         configured: this.isProviderConfigured(preset.id),
         flatRatePlan: preset.flatRatePlan === true,
         keyOptional: preset.keyOptional === true,
+        ...(preset.subscriptionAgent === undefined ? {} : { subscriptionAgent: preset.subscriptionAgent }),
         isCustom: false,
         supportsLiveModels: preset.supportsLiveModels,
         docsUrl: preset.docsUrl,
@@ -516,7 +541,18 @@ export class NyxLlmService extends BaseNyxService {
         && provider.startsWith('own-')
       const open = (limits: LlmStreamRequest): AsyncIterable<LlmStreamEvent> => {
         const request = limits.maxBilledOutputTokens === undefined ? trial : { ...trial, maxBilledOutputTokens: limits.maxBilledOutputTokens }
-        return endpoint === undefined ? this.openDriverStream(request, options.apiKey) : this.callNativeDriver(this.protectedEndpoint(endpoint, request), request)
+        if (endpoint === undefined) return this.openDriverStream(request, options.apiKey)
+        const protectedEp = this.protectedEndpoint(endpoint, request)
+        const custom = this.customDrivers.get(protectedEp.provider)
+        if (custom !== undefined) {
+          this.noteSubscriptionDispatch(protectedEp, request)
+          return custom(protectedEp, request)
+        }
+        const preset = findProviderPreset(protectedEp.provider)
+        if (preset?.subscriptionAgent !== undefined) {
+          throw new LlmAnswerError('no-key', `${preset.shortName} isn't signed in. Sign in under Settings, Coding agents.`)
+        }
+        return this.callNativeDriver(protectedEp, request)
       }
       const stream = this.kernelRef === undefined ? open(trial)
         : await this.kernelRef.runWaterfall<LlmStreamRequest & { readonly local: boolean }, AsyncIterable<LlmStreamEvent>>('llm:trial', { ...trial, local }, async limits => open(limits))
@@ -557,6 +593,16 @@ export class NyxLlmService extends BaseNyxService {
     return this.watchProblems(req.route, this.runDriver(req, triedKey), triedKey !== undefined)
   }
 
+  private noteSubscriptionDispatch(endpoint: ResolvedEndpoint, asked: LlmStreamRequest): void {
+    if (findProviderPreset(endpoint.provider)?.subscriptionAgent === undefined) return
+    const policy = readInferencePolicy(this.kernelRef?.get<SettingsStore>('settings'))
+    const attempt = inferenceAttempt(policy, endpoint.baseUrl, asked)
+    this.kernelRef?.emit('llm:attempt', attempt)
+    if (asked.sessionId && attempt.origin) {
+      this.kernelRef?.emit('llm:destination', { sessionId: asked.sessionId, origin: attempt.origin })
+    }
+  }
+
   private protectedEndpoint(resolved: ResolvedEndpoint, asked: LlmStreamRequest): ResolvedEndpoint {
     let dispatched = false
     const check = (url: string, send: boolean): void => {
@@ -581,8 +627,13 @@ export class NyxLlmService extends BaseNyxService {
     const req = { ...asked, messages: withOwnParts(asked.messages, endpoint) }
     const custom = this.customDrivers.get(endpoint.provider)
     if (custom !== undefined) {
+      this.noteSubscriptionDispatch(endpoint, req)
       yield* custom(endpoint, req)
       return
+    }
+    const subPreset = findProviderPreset(endpoint.provider)
+    if (subPreset?.subscriptionAgent !== undefined) {
+      throw new LlmAnswerError('no-key', `${subPreset.shortName} isn't signed in. Sign in under Settings, Coding agents.`)
     }
     const missing = await this.missingKey(req.route, endpoint)
     if (missing !== undefined) throw new LlmAnswerError('no-key', 'No model API key is configured. Add one in Settings, under AI model.')

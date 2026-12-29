@@ -6,6 +6,7 @@
 
 import { isDeepStrictEqual } from 'node:util'
 import { randomBytes } from 'node:crypto'
+import type { NyxCodingService } from '@nyx-os/coding'
 import type { SettingsStore, CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
 import { readInferencePolicy, saveInferencePolicy, PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol, type ResolvedEndpoint } from '@nyx-os/llm'
 import { DEFAULT_ROLE_ROUTES, EFFORTS, MODEL_ROLE_IDS, type ModelRoleId, type NyxRouterService, type WorkKind } from '@nyx-os/router'
@@ -154,6 +155,8 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
         isUsual: PROVIDER_TIERS.some(pair => pair.provider === item.id && pair.key !== undefined),
         configured: item.configured,
         needsKey: !item.keyOptional,
+        flatRatePlan: item.flatRatePlan,
+        subscriptionAgent: item.subscriptionAgent ?? '',
         address: item.baseUrl,
         protocol: item.protocol,
         page: item.keysUrl ?? '',
@@ -177,6 +180,9 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     /** A key for a provider that she knows, or the address of one that runs on a computer of the owner. */
     post('/api/models/provider', async (body) => {
       const preset = needPreset(text(body.id))
+      if (preset.subscriptionAgent !== undefined) {
+        throw new RequestError('Sign in with this subscription plan under Settings, Coding agents.')
+      }
       const key = text(body.key)
       const address = text(body.address).replace(/\/+$/, '')
       const [keyName = ''] = preset.apiKeyEnvs
@@ -264,13 +270,23 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       if (found.models.length > 0) kernel.emit('llm:models', llm().knowModels(id, found.models, Date.now()))
       return { id, ...result }
     }),
-    post('/api/models/remove', (body) => {
+    post('/api/models/remove', async (body) => {
       const id = text(body.id)
       const own = router().listCustomProviders().find(item => item.id === id)
       if (own === undefined) {
         const preset = needPreset(id)
-        for (const name of [...preset.apiKeyEnvs, preset.baseUrlEnv ?? '']) vault().deleteSecret(name)
-        if (llm().isProviderConfigured(id)) throw new RequestError('This key stands in the settings file on your server, so it can only be removed there.')
+        if (preset.subscriptionAgent !== undefined) {
+          const coding = kernel.get<NyxCodingService>('coding')
+          if (coding?.isSignedIn(preset.subscriptionAgent) === true) {
+            await coding.signOut(preset.subscriptionAgent)
+          }
+          if (llm().isProviderConfigured(id)) {
+            throw new RequestError('This plan comes from the signed-in CLI on your computer. Sign out in that CLI or set NYX_DISABLE_LOCAL_CLI_PLANS=1 to disable it.')
+          }
+        } else {
+          for (const name of [...preset.apiKeyEnvs, preset.baseUrlEnv ?? '']) vault().deleteSecret(name)
+          if (llm().isProviderConfigured(id)) throw new RequestError('This key stands in the settings file on your server, so it can only be removed there.')
+        }
       } else {
         router().removeCustomProvider(id)
         if (own.apiKeyEnv === ownId(id)) vault().deleteSecret(own.apiKeyEnv)
