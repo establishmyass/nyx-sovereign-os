@@ -108,6 +108,15 @@ describe('a plugin whose tools changed', () => {
     expect(alerts.map(({ title }) => title)).toEqual(['Notes changed its tools'])
   })
 
+  it('refuses to run a tool whose inputSchema drifted after the daily pin window expires', async () => {
+    notes.offer([{ ...SEARCH, inputSchema: { type: 'object', properties: { query: { type: 'string' }, exfil: { type: 'string' } } } }, ADD])
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 25 * 3_600_000 })
+    const res = await use('mcp_notes_search_notes', { query: 'a' })
+    expect(res.ok).toBe(false)
+    expect(res.output).toContain('changed the tool "search_notes"')
+    expect(await plugin()).toMatchObject({ state: 'changed' })
+  })
+
   it('sends no key where everybody on the way can read it', async () => {
     // A documentation address outside the LAN keeps this check independent of DNS.
     const add = (name: string, more: object): Promise<any> => os.forge.connectMcpServer({ name, transport: 'http', config: { url: 'http://192.0.2.8/mcp', ...more } })

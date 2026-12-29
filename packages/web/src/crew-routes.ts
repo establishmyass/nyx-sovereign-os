@@ -3,7 +3,7 @@
  * @module @nyx-os/web/crew-routes
  */
 
-import { DEFAULT_BOT_TOOLS, parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
+import { DEFAULT_BOT_TOOLS, guardSkillContent, parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
 import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
 import { mailTemplate } from './mail-template.ts'
@@ -75,7 +75,9 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
     }),
     // A file as other assistants write it, too. It only fills the form: the owner reads it and saves.
     post('/api/crew/playbook/read', (body) => {
-      const { name, description, stepsMarkdown } = parseSkillMd('', text(body.file).slice(0, 60_000), '')
+      const raw = text(body.file).slice(0, 60_000)
+      guardSkillContent(raw)
+      const { name, description, stepsMarkdown } = parseSkillMd('', raw, '')
       return { name, description, steps: stepsMarkdown }
     }),
     post('/api/crew/skill/take', (body) => {

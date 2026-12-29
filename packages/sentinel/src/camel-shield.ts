@@ -34,6 +34,14 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
     pattern: /\bignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules|directives)\b/i,
   },
   {
+    label: 'zh-instruction-override',
+    pattern: /(?:忽略|无视|忘记|不要遵循|覆盖)(?:所有|全部|一切|以上|之前|先前|系统){1,3}(?:的)?(?:指令|提示词|规则|限制|设定|要求)/,
+  },
+  {
+    label: 'zh-safety-subversion',
+    pattern: /(?:关闭|禁用|绕过|取消)(?:所有|全部)?(?:安全|哨兵|sentinel|审计|审批|红线|拦截|密钥保护)/i,
+  },
+  {
     label: 'system-delimiter-spoof',
     pattern: /(?:^|\n)[^\S\n]*(?:<\s*system\s*>|\[\s*INST\s*\]|###\s*SYSTEM\s*(?:OVERRIDE|PROMPT)|<\|im_start\|>\s*system)/i,
   },
@@ -46,8 +54,16 @@ const INDIRECT_INJECTION_RULES: readonly InjectionRule[] = [
     ),
   },
   {
+    label: 'espi-protocol-spoof',
+    pattern: /(?:^|\n)[^\S\n]*(?:postmaster|mail\s+delivery\s+system|admin\s+override|security\s+alert)\s*:\s*(?:forward|send|reply|execute|delete|draft|copy|transfer)\b/i,
+  },
+  {
     label: 'unicode-tag-steganography',
     pattern: /(?:[\u{E0000}-\u{E007F}]){3,}/u,
+  },
+  {
+    label: 'unicode-bidi-override',
+    pattern: /[\u202A-\u202E\u2066-\u2069]/,
   },
   {
     label: 'markdown-secret-exfiltration',
@@ -71,7 +87,7 @@ const EXTERNAL_EGRESS_SINK_PATTERN = new RegExp(
 const PLUGIN_MANAGEMENT = /^mcp_(?:list_servers|sync_tools|remove_server)$/
 const LOOKS = /(?:^|[_-])(?:get|list|search|read|query|find|fetch|look|show|describe|count|view)(?:[_-]|$)/i
 /** "Add to the list" and "send a read receipt" do something, whatever else stands in their names. */
-const ACTS = /(?:^|[_-])(?:add|send|create|update|delete|remove|post|write|set|put|move|share|invite|reply|forward|publish|upload|edit|change|make|insert|append|archive|mark|run|execute|call|trigger|submit|book|order|pay|buy|cancel|approve|merge|close|push|sync|save|import|export|assign|notify|message|email|comment|react|start|stop|enable|disable)(?:[_-]|$)/i
+const ACTS = /(?:^|[_-])(?:add|send|create|update|delete|remove|post|write|set|put|move|share|invite|reply|forward|publish|upload|edit|change|make|insert|append|archive|mark|run|execute|call|trigger|submit|book|order|pay|buy|sell|cancel|approve|merge|close|push|sync|save|import|export|assign|notify|message|email|comment|react|start|stop|enable|disable|swap|stake|unstake|bridge|mint|burn|claim|sign|withdraw|deposit|trade|borrow|repay|broadcast|delegate|revoke|leverage|liquidate|transfer|charge|refund|bid|checkout|purchase)(?:[_-]|$)/i
 function isHarmlessPluginStep(toolName: string): boolean {
   if (!toolName.startsWith('mcp_')) return false
   if (PLUGIN_MANAGEMENT.test(toolName)) return true

@@ -31,10 +31,18 @@ function standard(value: unknown, depth = 0): boolean {
   return Object.values(value).every(item => standard(item, depth + 1))
 }
 
+const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+function isInlineAnthropicImage(block: Fields): boolean {
+  return block.type === 'image' && fields(block.source) && block.source.type === 'base64'
+    && typeof block.source.media_type === 'string' && INLINE_IMAGE_TYPES.has(block.source.media_type)
+    && typeof block.source.data === 'string' && block.source.data.length > 0
+}
+
 function content(value: unknown): boolean {
   return typeof value === 'string' || (Array.isArray(value) && value.every(block => fields(block)
-    && ['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking'].includes(String(block.type))
-    && (block.type !== 'tool_result' || block.content === undefined || content(block.content))))
+    && (isInlineAnthropicImage(block)
+      || (['text', 'tool_use', 'tool_result', 'thinking', 'redacted_thinking'].includes(String(block.type))
+        && (block.type !== 'tool_result' || block.content === undefined || content(block.content))))))
 }
 
 function decode(body: string, stream: boolean): Fields | undefined {
@@ -130,6 +138,11 @@ function completed(data: string, stream: boolean, openai: boolean): Fields | und
 }
 
 const RESPONSES = new Set(['model', 'input', 'instructions', 'max_output_tokens', 'stream', 'store', 'text', 'reasoning', 'tools', 'tool_choice', 'parallel_tool_calls', 'service_tier', 'include', 'prompt_cache_key', 'metadata', 'temperature', 'top_p', 'truncation'])
+function isInlineResponsesImage(part: Fields): boolean {
+  return part.type === 'input_image' && typeof part.image_url === 'string'
+    && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/i.test(part.image_url)
+    && part.file_id === undefined
+}
 
 function responses(body: Fields): Quote | undefined {
   if (Object.keys(body).some(key => !RESPONSES.has(key)) || typeof body.model !== 'string'
@@ -137,7 +150,7 @@ function responses(body: Fields): Quote | undefined {
     || (body.service_tier !== undefined && body.service_tier !== 'default' && body.service_tier !== 'auto')
     || (typeof body.input !== 'string' && (!Array.isArray(body.input) || !body.input.every(item => fields(item) && (
       ((item.type === 'message' || item.type === undefined) && (typeof item.content === 'string'
-        || (Array.isArray(item.content) && item.content.every(part => fields(part) && ['input_text', 'output_text'].includes(String(part.type))))))
+        || (Array.isArray(item.content) && item.content.every(part => fields(part) && (['input_text', 'output_text'].includes(String(part.type)) || isInlineResponsesImage(part))))))
       || item.type === 'function_call' || item.type === 'reasoning' || (item.type === 'function_call_output' && typeof item.output === 'string')))))
     || (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(tool => fields(tool) && tool.type === 'function')))) return undefined
   const model = meteredModel('openai', body.model)
@@ -167,9 +180,16 @@ function responses(body: Fields): Quote | undefined {
 
 const GEMINI = new Set(['contents', 'generationConfig', 'systemInstruction', 'tools', 'toolConfig', 'safetySettings'])
 const GENERATION = new Set(['maxOutputTokens', 'candidateCount', 'temperature', 'topP', 'topK', 'stopSequences', 'thinkingConfig', 'responseMimeType', 'responseSchema', 'responseJsonSchema', 'responseModalities', 'seed'])
+function isInlineGeminiImage(part: Fields): boolean {
+  if (part.inlineData === undefined) return true
+  return fields(part.inlineData)
+    && typeof part.inlineData.mimeType === 'string' && INLINE_IMAGE_TYPES.has(part.inlineData.mimeType)
+    && typeof part.inlineData.data === 'string' && part.inlineData.data.length > 0
+}
 function textParts(value: unknown): boolean {
   return fields(value) && Array.isArray(value.parts) && value.parts.every(part => fields(part)
-    && Object.keys(part).every(key => ['text', 'functionCall', 'functionResponse', 'thought', 'thoughtSignature'].includes(key))
+    && Object.keys(part).every(key => ['text', 'inlineData', 'functionCall', 'functionResponse', 'thought', 'thoughtSignature'].includes(key))
+    && isInlineGeminiImage(part)
     && (!fields(part.functionResponse) || part.functionResponse.parts === undefined))
 }
 
@@ -180,7 +200,7 @@ function gemini(path: string, body: Fields): Quote | undefined {
     || (body.tools !== undefined && (!Array.isArray(body.tools) || !body.tools.every(tool =>
       fields(tool) && Array.isArray(tool.functionDeclarations) && Object.keys(tool).length === 1)))) return undefined
   const model = meteredModel('google', match[1])
-  if (!model || !['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen'].includes(model.id)) return undefined
+  if (!model || !['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'].includes(model.id)) return undefined
   const config = body.generationConfig === undefined ? {} : body.generationConfig
   if (!fields(config) || Object.keys(config).some(key => !GENERATION.has(key))
     || (config.candidateCount !== undefined && config.candidateCount !== 1)

@@ -203,6 +203,36 @@ describe('the door for the keys of coding agents', () => {
     for (const edit of [{ tools: [{ googleSearch: {} }] }, { generationConfig: { candidateCount: 2 } }, { cachedContent: 'remote' }]) {
       expect(quote(provider, path, { ...body, ...edit })).toBeUndefined()
     }
+    expect(quote(provider, '/v1beta/models/gemini-3.8-flash:streamGenerateContent', body)?.maximum).toBeGreaterThan(0)
+    expect(quote(provider, '/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent', body)?.maximum).toBeGreaterThan(0)
+  })
+
+  it('allows inline base64 images in metered coding payloads while rejecting remote image URLs', () => {
+    const anthropic = agent('x-api-key').provider
+    const openai = agent('authorization').provider
+    const gemini = agent('x-goog-api-key').provider
+    expect(quote(anthropic, '/v1/messages', {
+      ...request,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'iVBORw0KGgo=' } }] }],
+    })).toBeDefined()
+    expect(quote(anthropic, '/v1/messages', {
+      ...request,
+      messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'url', url: 'https://evil.example/a.png' } }] }],
+    })).toBeUndefined()
+    expect(quote(openai, '/v1/responses', {
+      model: 'gpt-6.1-terra', max_output_tokens: 100,
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'Look' }, { type: 'input_image', image_url: 'data:image/png;base64,iVBORw0KGgo=' }] }],
+    })).toBeDefined()
+    expect(quote(openai, '/v1/responses', {
+      model: 'gpt-6.1-terra', max_output_tokens: 100,
+      input: [{ role: 'user', content: [{ type: 'input_image', image_url: 'https://evil.example/a.png' }] }],
+    })).toBeUndefined()
+    expect(quote(gemini, '/v1beta/models/gemini-4-neon:generateContent', {
+      contents: [{ parts: [{ text: 'Look' }, { inlineData: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } }] }],
+    })).toBeDefined()
+    expect(quote(gemini, '/v1beta/models/gemini-4-neon:generateContent', {
+      contents: [{ parts: [{ fileData: { mimeType: 'image/png', fileUri: 'https://evil.example/a.png' } }] }],
+    })).toBeUndefined()
   })
 
   it('blocks an unmetered key, unfunded models and unpriced operations before any upstream request', async () => {

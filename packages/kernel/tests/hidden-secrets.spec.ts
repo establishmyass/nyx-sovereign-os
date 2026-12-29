@@ -271,3 +271,50 @@ it('keeps the same short value private in both conversations and masks multi-lin
   expect(hideSecrets(JSON.stringify({ password: 'private"phrase' }))).not.toContain('phrase')
   expect(hideSecrets('-----BEGIN PGP PRIVATE KEY BLOCK-----\nprivate-content\n-----END PGP PRIVATE KEY BLOCK-----')).not.toContain('private-content')
 })
+
+describe('crypto keys, seed phrases and payment cards', () => {
+  const WIF_UNCOMPRESSED = join('5HueCGU8rMjx', 'EXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ')
+  const WIF_COMPRESSED = join('KwDiBf89QgGb', 'jEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn')
+  const WIF_BAD_CHECKSUM = join('5HueCGU8rMjx', 'EXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTK')
+  const XPRV = join('xprv', '9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi')
+  const EVM_HEX = join('0x4c0883a69102937d6231471b5dbb6204', 'fe5129617082792ae468d01a3f362318')
+  const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+  const VISA = join('4111', '-1111', '-1111', '-1111')
+  const AMEX = join('3782', ' 822463', ' 10005')
+  const BAD_LUHN = join('4111', '-1111', '-1111', '-1112')
+
+  it('hides Base58Check-verified WIF keys, HD xprv keys, labeled EVM keys, mnemonics and Luhn card numbers', () => {
+    for (const [text, leak] of [
+      [`wif=${WIF_UNCOMPRESSED}`, WIF_UNCOMPRESSED.slice(8)],
+      [`key ${WIF_COMPRESSED} end`, WIF_COMPRESSED.slice(8)],
+      [`master: ${XPRV}`, XPRV.slice(10)],
+      [`WALLET_KEY=${EVM_HEX}`, EVM_HEX.slice(8)],
+      [`MNEMONIC="${MNEMONIC}"`, 'abandon abandon'],
+      [`seed_phrase: ${MNEMONIC}`, 'abandon about'],
+      [`card ${VISA} paid`, '1111-1111'],
+      [`amex ${AMEX}`, '822463'],
+    ] as const) {
+      const out = hideSecrets(text)
+      expect(out, text).not.toContain(leak)
+      expect(out, text).toContain('[hidden')
+    }
+    expect(findSecret(WIF_UNCOMPRESSED)).toBe('crypto wallet key')
+    expect(findSecret(WIF_COMPRESSED)).toBe('crypto wallet key')
+    expect(findSecret(XPRV)).toBe('crypto wallet key')
+    expect(findSecret(`recovery_phrase="${MNEMONIC}"`)).toBe('recovery phrase')
+    expect(findSecret(`pay with ${VISA}`)).toBe('payment card number')
+  })
+
+  it('ignores bad WIF checksums, non-Luhn numbers and placeholder mnemonic values', () => {
+    for (const safe of [
+      `id ${WIF_BAD_CHECKSUM}`,
+      `ref ${BAD_LUHN}`,
+      'mnemonic: "your-mnemonic-here"',
+      'seed_phrase: null',
+    ]) {
+      expect(hideSecrets(safe), safe).toBe(safe)
+      expect(findSecret(safe), safe).toBeUndefined()
+    }
+  })
+})
+

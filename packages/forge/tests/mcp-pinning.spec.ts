@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changedTools, pinOf } from '../src/index.ts'
+import { changedTools, classifyMcpTouches, pinOf } from '../src/index.ts'
 
 describe('the tools of a plugin, as the owner accepted them', () => {
   const list = { name: 'list_issues', description: 'List repo issues', inputSchema: { b: 2, a: { d: [1], c: 1 }, unused: undefined } }
@@ -23,5 +23,17 @@ describe('the tools of a plugin, as the owner accepted them', () => {
     expect(pinOf([list, run])).toBe(pinOf([run, list]))
     expect(pinOf([list, run])).not.toBe(pinOf([list, { ...run, description: ' ' }]))
     expect(pinOf([list])).not.toBe(pinOf([list, list]))
+  })
+
+  it('classifies financial, crypto and external-messaging MCP tools for Sentinel approval', () => {
+    for (const name of ['wallet_transfer', 'uniswap_swap', 'binance_place_order', 'stripe_charge', 'eth_sign_transaction', 'eth_send_raw_transaction', 'erc20_approve', 'withdraw_funds', 'signTransaction']) {
+      expect(classifyMcpTouches({ name, description: '' }), name).toContain('money')
+    }
+    for (const name of ['slack_send_message', 'gmail_send_email', 'github_post_comment', 'drive_share', 'sendMessage']) {
+      expect(classifyMcpTouches({ name, description: '' }), name).toEqual(['others'])
+    }
+    for (const name of ['search_notes', 'add_note', 'get_order_status', 'list_transfers', 'get_balance', 'read_email']) {
+      expect(classifyMcpTouches({ name, description: '' }), name).toBeUndefined()
+    }
   })
 })

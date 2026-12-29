@@ -167,6 +167,12 @@ export class NyxCodingService extends BaseNyxService {
     } catch { return undefined }
   }
 
+  private jobBudgetUsd(): number {
+    const raw = this.settings?.get('codingJobBudgetUsd') ?? process.env.NYX_CODING_JOB_BUDGET_USD
+    const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.min(50, parsed) : USD_FOR_ONE
+  }
+
   // The jobs.
 
   begin({ agent: asked, project: folder, task, minutes }: { readonly agent: string, readonly project: string, readonly task: string, readonly minutes: number }, step: Pick<NyxToolCallContext, 'sessionId' | 'runId' | 'callId'>): CodingJob {
@@ -176,7 +182,7 @@ export class NyxCodingService extends BaseNyxService {
     this.needMoney(agent, step.sessionId)
     // The question belongs to the shield. This only makes sure that it was asked, and about this very agent.
     if (!this.on.store.mayHave(agent.id, project) && !(this.askedAbout.get(project) === agent.id && this.kernelRef?.get<NyxSentinelService>('sentinel')?.hasYes(step, 'coding_agent') === true)) throw new Error(`The owner hasn't said yet that ${agent.name} may see "${project}". Start it again, and they are asked.`)
-    const job = this.on.desk.begin(agent, { project, task: task.slice(0, 50_000), sessionId: step.sessionId }, { minutes, usd: USD_FOR_ONE })
+    const job = this.on.desk.begin(agent, { project, task: task.slice(0, 50_000), sessionId: step.sessionId }, { minutes, usd: this.jobBudgetUsd() })
     this.askedAbout.delete(project)
     this.on.store.letHave(agent.id, project, Date.now())
     this.changed()
@@ -192,7 +198,7 @@ export class NyxCodingService extends BaseNyxService {
     if (!this.on.store.mayHave(agent.id, job.project)) throw new Error(`${agent.name} may not have this project any more. Start a new job, and the owner is asked again.`)
     this.needNoSignIn(agent)
     this.needMoney(agent, sessionId)
-    const again = this.on.desk.goOn(agent, job, task.slice(0, 50_000), sessionId, { minutes, usd: USD_FOR_ONE })
+    const again = this.on.desk.goOn(agent, job, task.slice(0, 50_000), sessionId, { minutes, usd: this.jobBudgetUsd() })
     this.changed()
     return again
   }

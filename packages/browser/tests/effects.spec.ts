@@ -52,4 +52,14 @@ describe('what a button does to others', () => {
   it('goes by what weighs more, whoever says it', () => {
     expect([stricter('messages', 'money'), stricter('money', undefined), stricter(undefined, 'accounts'), stricter('accounts', 'messages'), stricter(undefined, undefined)]).toEqual(['money', 'money', 'accounts', 'accounts', undefined])
   })
+
+  it('treats DeFi, crypto signing and trading buttons as money and recognizes crypto and fiat tickers', () => {
+    for (const word of ['Swap', 'Stake ETH', 'Unstake', 'Bridge tokens', 'Mint NFT', 'Claim rewards', 'Approve USDC', 'Approve spending', 'Sign transaction', 'Connect wallet', 'Open long', 'Close position', 'Deposit', 'Borrow', 'Repay', '提币', '闪兑', '质押', '签名交易', '买入', '卖出', '开多', '平仓', '连接钱包']) {
+      expect(effectOf(word), word).toBe('money')
+    }
+    expect(effectOf('Approve')).toBe('messages')
+    for (const price of ['0.5 ETH', '1200 USDC', 'BTC 0.02', '50 SOL', 'GBP 50', '200 CNY']) {
+      expect(showsPrice(price), price).toBe(true)
+    }
+  })
 })

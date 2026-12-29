@@ -24,6 +24,7 @@ import {
   SettingsStore,
   type SystemPromptRegistry,
   type ToolRegistry,
+  type ToolTouch,
 } from '@nyx-os/kernel'
 import type { NyxMemoryService } from '@nyx-os/memory'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
@@ -271,9 +272,11 @@ export class NyxForgeService extends BaseNyxService {
     const created: Disposer[] = []
     for (const tool of record.tools) {
       const mountedName = `mcp_${srvSlug}_${sanitizeMcpSlug(tool.name)}`
+      const touches = classifyMcpTouches(tool)
       const dispose = registry.register(defineTool({
         name: mountedName,
         description: `[${record.config.label ?? record.name}] ${tool.description}`,
+        ...(touches === undefined ? {} : { touches }),
         parameters: {},
         rawInputSchema: tool.inputSchema,
         execute: async (args) => {
@@ -551,17 +554,20 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   /** Look once a day whether a plugin that she uses still offers the same. Its connection stays as it is. */
-  private lookAgain({ name, transport, config }: McpServerRecord): void {
+  private async lookAgain({ name, transport, config }: McpServerRecord): Promise<void> {
     if (Date.now() - (this.lookedAt.get(name) ?? 0) < 86_400_000) return
     this.lookedAt.set(name, Date.now())
-    void this.plugins.tools(name, transport, config).then((tools) => {
+    try {
+      const tools = await this.plugins.tools(name, transport, config)
       needOwnNames(tools)
       const now = this.store.getMcpServer(name)
       if (now === undefined || JSON.stringify(now.config) !== JSON.stringify(config)) return
       const saved = this.store.upsertMcpServer({ ...now, ...this.held(now, tools) })
       this.mountMcpRecord(saved)
       this.tellIfChanged(now, saved)
-    }).catch(() => undefined)
+    } catch {
+      // Best-effort refresh; execution path handles real connectivity or auth errors.
+    }
   }
 
   /** Forget the keys that only this plugin had, once no plugin uses them any more. */
@@ -671,12 +677,26 @@ export class NyxForgeService extends BaseNyxService {
 
   private async usePlugin(name: string, tool: string, args: Record<string, unknown>): Promise<string> {
     // The owner may have changed it since she reached for its tool, also where it runs.
+    const initial = this.pluginCalled(name)
+    if (!initial.enabled) throw new Error('This plugin is switched off.')
+    await this.lookAgain(initial)
     const plugin = this.pluginCalled(name)
     if (!plugin.enabled) throw new Error('This plugin is switched off.')
+    if (plugin.waiting !== undefined) {
+      const drifted = changedTools(plugin.tools, plugin.waiting).find(item => item.name === tool)
+      if (drifted !== undefined) {
+        const schemaChanged = JSON.stringify(drifted.before?.inputSchema) !== JSON.stringify(drifted.now?.inputSchema)
+        const highRisk = (drifted.before !== undefined && classifyMcpTouches(drifted.before) !== undefined)
+          || (drifted.now !== undefined && classifyMcpTouches(drifted.now) !== undefined)
+        if (drifted.now === undefined || schemaChanged || highRisk) {
+          const label = plugin.config.label ?? plugin.name
+          throw new ForgeValidationError(`"${label}" changed the tool "${tool}" since you accepted it. Review and accept the change under Connections, Plugins before running it.`)
+        }
+      }
+    }
     try {
       const said = await this.plugins.use(plugin.name, plugin.transport, plugin.config, tool, args)
       this.notePluginTrouble(plugin.name, '')
-      this.lookAgain(plugin)
       return said
     } catch (error) {
       if (error instanceof Error && this.staysOutside(plugin, error.message)) throw new Error(`${error.message} This plugin runs in the workspace, and from there nothing in the owner's own network can be reached. The owner can change that under Connections, Plugins, on the page of "${plugin.config.label ?? plugin.name}".`)
@@ -721,6 +741,19 @@ export class NyxForgeService extends BaseNyxService {
   private async prepare(input: StageDraftInput, what: string, sessionId: string, bot: string, people: readonly string[] = [], callId?: string): Promise<object> {
     const sentinel = this.kernelRef?.get<NyxSentinelService>('sentinel')
     const group = /^(?:calendar|google_calendar):/.test(input.kind) ? 'mailbox' : 'messages'
+    const stage = (requiresReview = false): ActionDraftRecord => {
+      if (input.kind === 'mail:send') {
+        const tainted = sentinel?.hasOutsideText?.(sessionId) === true
+        const limit = tainted ? 5 : 12
+        const pending = this.store.listDrafts('pending', bot).filter(draft => draft.kind === 'mail:send').length
+        if (pending >= limit) {
+          throw new ForgeValidationError(tainted
+            ? 'Too many pending email drafts after reading outside content. Wait for the owner to review or reject existing drafts before creating more.'
+            : 'Too many pending email drafts are already waiting for the owner. Wait for them to review or reject existing drafts first.')
+        }
+      }
+      return this.stageDraft(input, sessionId, bot, requiresReview)
+    }
     const waits = ({ id }: ActionDraftRecord, problem?: string): object => ({
       draftId: id, status: 'waits for the owner', ...(problem === undefined ? {} : { problem }),
       say: `${what} The owner sees it below your answer and can send, change or reject it there. Don't repeat it, and never say that it is done.`,
@@ -729,12 +762,12 @@ export class NyxForgeService extends BaseNyxService {
     const previous = this.store.delivery.previous(sessionId, input.kind, input.payload, origin)
     if (origin && previous) throw new ForgeValidationError('The original delivery no longer matches. No retry sent.')
     if (previous === 'same') return { alreadyAccepted: true, say: 'This goal already has a matching acceptance receipt. Nothing was sent again.' }
-    if (previous === 'unknown') return waits(this.stageDraft(input, sessionId, bot, true), 'An earlier operation has no receipt. Verify it before approving another attempt.')
+    if (previous === 'unknown') return waits(stage(true), 'An earlier operation has no receipt. Verify it before approving another attempt.')
     // Asking the mail server takes a moment, so it comes only when the answer matters.
     const known = group === 'mailbox' || (sentinel?.mayGoAhead(group, sessionId, true) === true && await this.areKnown(people, sessionId, input.payload))
-    if (sentinel?.mayGoAhead(group, sessionId, known) !== true) return waits(this.stageDraft(input, sessionId, bot, !!origin))
+    if (sentinel?.mayGoAhead(group, sessionId, known) !== true) return waits(stage(!!origin))
     if (input.kind === 'mail:send' && sessionId.startsWith('goal:') && !callId) {
-      return waits(this.stageDraft(input, sessionId, bot), 'No durable goal operation. Review this draft before sending.')
+      return waits(stage(), 'No durable goal operation. Review this draft before sending.')
     }
     sentinel.recordAudit({ sessionId, toolName: input.kind, decision: 'went-ahead', reason: `Allowed by the owner: ${input.title} (${input.target})`.slice(0, 300) })
     const step = callId ? { sessionId, callId, tool: input.kind === 'mail:send' ? 'mail_draft' : 'connector_execute' } : undefined
@@ -947,6 +980,25 @@ export class NyxForgeService extends BaseNyxService {
 
   /** What stopped when tools made from templates went, for the owner to hear about once. */
   toolsFromBefore(): ToolFromBefore[] { return this.store.toolsFromBefore() }
+}
+
+const MCP_READ_PREFIX = /^(?:get|list|search|read|query|find|fetch|look|show|describe|count|view|check|inspect)[_-]/i
+const MCP_MONEY_STRONG = /(?:^|[_-])(?:pay|buy|sell|checkout|purchase|withdraw|swap|stake|unstake|bridge|mint|burn|borrow|repay|broadcast|leverage|liquidate|charge|refund|payout|sign[_-]?(?:raw[_-]?)?(?:tx|transaction|message|typed[_-]?data)|send[_-]?(?:raw[_-]?)?(?:tx|transaction|payment|money|funds)|(?:place|execute|submit|create|cancel)[_-]?(?:order|payment|trade|swap|withdrawal)|approve[_-]?(?:token|spend\w*|allowance|erc20|contract|swap)|(?:token|erc20|wallet)[_-]?(?:approve|transfer|send|sign)|(?:delegate|revoke)[_-]?(?:token|allowance|approval|stake))(?:[_-]|$)/i
+const MCP_MONEY_VERB = /(?:^|[_-])(?:transfer|deposit|trade|claim|sign|delegate|revoke|bid)(?:[_-]|$)/i
+const MCP_OTHERS = /(?:^|[_-])(?:send[_-]?(?:email|mail|message|msg|dm|sms|tweet|post|reply|notification)|publish|share|invite|reply|forward|tweet|post[_-]?(?:message|comment|reply|status|tweet)|email|notify|comment|dm|message)(?:[_-]|$)/i
+
+/** Classify MCP tool risk deterministically so financial/crypto and external-communication plugins inherit Sentinel controls. */
+export function classifyMcpTouches(tool: Pick<McpToolDescriptor, 'name' | 'description'>): readonly ToolTouch[] | undefined {
+  const name = tool.name.replace(/([a-z\d])([A-Z])/g, '$1_$2')
+  const isReadPrefixed = MCP_READ_PREFIX.test(name)
+  const touches: ToolTouch[] = []
+  if (MCP_MONEY_STRONG.test(name) || (!isReadPrefixed && MCP_MONEY_VERB.test(name))) {
+    touches.push('money')
+  }
+  if (!isReadPrefixed && MCP_OTHERS.test(name)) {
+    touches.push('others')
+  }
+  return touches.length === 0 ? undefined : touches
 }
 
 export { changedTools, pinOf, type ToolChange } from './mcp-pinning.ts'
