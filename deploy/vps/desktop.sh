@@ -16,7 +16,7 @@ set_part() {
 }
 
 desktop() {
-  local before
+  local before names
   [ -f "$ENV_FILE" ] || { echo "Set Nyx up first." >&2; return 1; }
   before="$(parts)"
   case "${1:-}" in
@@ -45,7 +45,7 @@ desktop() {
     '')
       if ! has_part desktop; then
         echo "Server desktop is off. It needs about 1.5 GB of free memory and 2 GB of disk. Turn it on with: $ME desktop on"
-      elif engine ps --format '{{.Names}}' | grep -qx sovereign-desktop; then
+      elif names="$(engine ps --format '{{.Names}}')" && grep -qx sovereign-desktop <<<"$names"; then
         echo "Server desktop is on. Open Settings → Computers to view it."
       else
         echo "Server desktop should be on, but it doesn't run. This shows why: $ME logs desktop" >&2
@@ -61,7 +61,7 @@ desktop() {
 
 # Keep the browser profile volume when disabling this service. Only the Unix socket is shared.
 browser() {
-  local before
+  local before names
   [ -f "$ENV_FILE" ] || { echo "Set Nyx up first." >&2; return 1; }
   before="$(parts)"
   case "${1:-}" in
@@ -94,7 +94,7 @@ browser() {
     '')
       if ! has_part browser; then
         echo "Browser off. Run $ME browser on to enable it."
-      elif engine ps --format '{{.Names}}' | grep -qx sovereign-browser-vault; then
+      elif names="$(engine ps --format '{{.Names}}')" && grep -qx sovereign-browser-vault <<<"$names"; then
         echo "Browser container running. Open Settings → Browser."
       else
         echo "Browser unavailable. Check $ME logs browser-vault." >&2

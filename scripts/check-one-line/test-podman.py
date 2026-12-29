@@ -326,6 +326,132 @@ nyx_install_podman
             pod.main(False, ['exec', '-T', 'sovereign', 'node', 'bin.js', 'qr'])
             run.assert_called_with('exec', '-i', 'sovereign-agent', 'node', 'bin.js', 'qr')
 
+    def test_docker_to_podman_migration_and_rollback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            vps = root / 'deploy/vps'
+            vps.mkdir(parents=True)
+            for name in ('migrate-podman.sh', 'recovery.sh'):
+                (vps / name).write_text((VPS / name).read_text())
+            docker_vols = root / 'docker-vols'
+            podman_vols = root / 'podman-vols'
+            (docker_vols / 'sovereign_sovereign_data').mkdir(parents=True)
+            (docker_vols / 'sovereign_sovereign_data/settings.json').write_text('{"domain":"nyx.example"}')
+            (docker_vols / 'sovereign_browser_profile').mkdir(parents=True)
+            (docker_vols / 'sovereign_browser_profile/cookie').write_text('kept')
+            (docker_vols / 'unrelated_app').mkdir(parents=True)
+            podman_vols.mkdir()
+            env_file = vps / '.env'
+            env_file.write_text('SOVEREIGN_DOMAIN=nyx.example\n')
+            marker = root / 'migration-pending'
+            log = root / 'actions.log'
+
+            harness = f'''
+set -euo pipefail
+SCRIPT_DIR="{vps}"
+COMPOSE_FILE="{vps}/docker-compose.yml"
+ENV_FILE="{env_file}"
+read_env() {{ sed -n "s|^$1=||p" "$ENV_FILE" | tail -n 1; }}
+set_env() {{
+  if grep -q "^$1=" "$ENV_FILE"; then sed -i "s|^$1=.*|$1=$2|" "$ENV_FILE"; else printf '%s=%s\\n' "$1" "$2" >>"$ENV_FILE"; fi
+}}
+egress_is_on() {{ return 1; }}
+id() {{ echo 1234; }}
+systemctl() {{ echo "systemctl $*" >> "{log}"; }}
+docker() {{
+  echo "docker $*" >> "{log}"
+  case "$1" in
+    info|pull) return 0 ;;
+    image)
+      if [ "$2" = inspect ]; then return 0; fi
+      if [ "$2" = ls ]; then printf '%s\\n' sovereign-sovereign:latest unrelated:latest; return 0; fi
+      ;;
+    ps) echo sovereign-agent ;;
+    inspect) echo "$SCRIPT_DIR" ;;
+    stop|rm) return 0 ;;
+    network)
+      if [ "$2" = ls ]; then echo sovereign_sovereign_edge; return 0; fi
+      ;;
+    volume)
+      if [ "$2" = ls ]; then ls -1 "{docker_vols}"; return 0; fi
+      if [ "$2" = rm ]; then rm -rf "{docker_vols}/$3"; return 0; fi
+      ;;
+    run)
+      local vol=""
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = -v ]; then vol="${{2%%:*}}"; shift 2; continue; fi
+        if [ "$1" = tar ]; then tar -C "{docker_vols}/$vol" -cf - .; return 0; fi
+        if [ "$1" = sh ]; then find "{docker_vols}/$vol" -type f | wc -l; return 0; fi
+        shift
+      done
+      ;;
+  esac
+}}
+nyx_rootless() {{
+  if [ "$1" = touch ]; then touch "$2"; return 0; fi
+  if [ "$1" = rm ]; then rm -f "$3"; return 0; fi
+  shift # podman
+  echo "podman $*" >> "{log}"
+  case "$1" in
+    image) return 0 ;;
+    stop|rm) return 0 ;;
+    volume)
+      if [ "$2" = ls ]; then ls -1 "{podman_vols}"; return 0; fi
+      if [ "$2" = create ]; then mkdir -p "{podman_vols}/$3"; return 0; fi
+      if [ "$2" = rm ]; then shift 2; [ "$1" = -f ] && shift; rm -rf "{podman_vols}/$1"; return 0; fi
+      ;;
+    run)
+      local vol=""
+      while [ "$#" -gt 0 ]; do
+        if [ "$1" = -v ]; then vol="${{2%%:*}}"; shift 2; continue; fi
+        if [ "$1" = tar ]; then tar -C "{podman_vols}/$vol" -xpf -; return 0; fi
+        if [ "$1" = sh ]; then find "{podman_vols}/$vol" -type f | wc -l; return 0; fi
+        shift
+      done
+      ;;
+  esac
+}}
+. "{vps}/migrate-podman.sh"
+MIGRATE_MARKER="{marker}"
+docker_local() {{ docker "$@"; }}
+'''
+            script = (VPS / 'migrate-podman.sh').read_text().replace('[ "$EUID" -eq 0 ]', 'true')
+            (vps / 'migrate-podman.sh').write_text(script)
+
+            # 1. Refuse to clobber a pre-existing non-migration Podman volume.
+            (podman_vols / 'sovereign_sovereign_data').mkdir()
+            refused = subprocess.run(['bash', '-c', harness + '\nmigrate_from_docker'], capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('existing Podman data volume', refused.stderr)
+            (podman_vols / 'sovereign_sovereign_data').rmdir()
+
+            # 2. Successful migration copies persistent volumes and marks NYX_ENGINE=podman.
+            ok = subprocess.run(['bash', '-c', harness + '\nmigrate_from_docker'], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertEqual((podman_vols / 'sovereign_sovereign_data/settings.json').read_text(), '{"domain":"nyx.example"}')
+            self.assertEqual((podman_vols / 'sovereign_browser_profile/cookie').read_text(), 'kept')
+            self.assertFalse((podman_vols / 'unrelated_app').exists())
+            self.assertIn('NYX_ENGINE=podman', env_file.read_text())
+            self.assertTrue(marker.exists())
+            self.assertTrue((docker_vols / 'sovereign_sovereign_data').exists())
+
+            # 3. Rollback removes migrated Podman volumes and switches .env back to docker, keeping Docker data intact.
+            rb = subprocess.run(['bash', '-c', harness + '\nrollback_docker_migration'], capture_output=True, text=True)
+            self.assertEqual(rb.returncode, 0, rb.stderr)
+            self.assertFalse((podman_vols / 'sovereign_sovereign_data').exists())
+            self.assertFalse(marker.exists())
+            self.assertIn('NYX_ENGINE=docker', env_file.read_text())
+            self.assertTrue((docker_vols / 'sovereign_sovereign_data/settings.json').exists())
+
+            # 4. Re-migrate and run post-health cleanup: deletes only Nyx Docker volumes, leaves unrelated_app untouched.
+            self.assertEqual(subprocess.run(['bash', '-c', harness + '\nmigrate_from_docker && cleanup_docker_migration'], capture_output=True, text=True).returncode, 0)
+            self.assertFalse(marker.exists())
+            self.assertFalse((docker_vols / 'sovereign_sovereign_data').exists())
+            self.assertTrue((docker_vols / 'unrelated_app').exists())
+            actions = log.read_text()
+            self.assertIn('docker image rm sovereign-sovereign:latest', actions)
+            self.assertNotIn('docker image rm unrelated:latest', actions)
+
 
 if __name__ == '__main__':
     unittest.main()

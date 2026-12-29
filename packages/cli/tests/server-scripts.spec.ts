@@ -336,4 +336,26 @@ if [ "$1" = run ]; then printf partial; exit 1; fi`)
     expect(update()).not.toBe(0)
     expect(readFileSync(at('server', control), 'utf8')).toBe('mine\n')
   })
+
+  it('stops a running sovereign-agent before setup even when engine ps streams more container names after it', () => {
+    writeFileSync(at('running'), '')
+    program('docker', `case "$1" in
+  ps)
+    echo test-ca
+    echo sovereign-agent
+    sleep 0.05
+    echo sovereign-workspace
+    echo sovereign-browser-vault
+    echo sovereign-caddy ;;
+  compose)
+    echo "$*" >>'${at('asked')}'
+    while [ "$#" -gt 0 ] && [ "$1" != node ]; do shift; done
+    [ "$#" -gt 1 ] || exit 0
+    shift 2
+    exec '${process.execPath}' '${BIN}' "$@" ;;
+esac`)
+    const result = sovereignctl('setup', '--before-start', 'domain', 'nyx.example.org')
+    expect(result.code, result.out).toBe(0)
+    expect(readFileSync(at('asked'), 'utf8')).toContain('--progress quiet stop sovereign')
+  }, 30_000)
 })

@@ -19,3 +19,10 @@ apps/desktop/out/
 **/*.pk8
 **/*.lineage
 **/.nyx-sign.*/
+*.log
+.master.key
+.master.salt
+.old-keys
+vault.enc.json
+server.agekey
+.nyx-jobs/

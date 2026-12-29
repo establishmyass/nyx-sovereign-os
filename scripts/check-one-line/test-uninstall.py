@@ -147,5 +147,97 @@ class Uninstall(unittest.TestCase):
         self.assertNotIn('volume rm', self.actions)
         self.assertNotIn('engine rm', self.actions)
 
+
+class StandaloneUninstall(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.repo = self.root / 'opt/nyx'
+        self.home = self.root / 'var/lib/nyx-podman'
+        self.system = self.root / 'etc/systemd/system'
+        self.wrapper = self.root / 'usr/local/bin/nyx'
+        self.key = self.root / 'root/.config/nyx/server.agekey'
+        for path in (self.root / 'usr/local/bin', self.root / 'run/systemd/system', self.system):
+            path.mkdir(parents=True)
+        raw = (VPS.parents[1] / 'uninstall.sh').read_text()
+        for prefix in ('/opt/nyx', '/opt/sovereign', '/etc/sovereign', '/var/', '/root/', '/etc/systemd/', '/usr/local/', '/run'):
+            raw = raw.replace(prefix, str(self.root) + prefix)
+        raw = raw.replace('</dev/tty', '').replace('>/dev/tty', '')
+        raw = raw.replace('[ "$(id -u)" -ne 0 ]', 'false')
+        raw = raw.replace('stat -c %u "$path"', 'echo 0')
+        raw = raw.replace('stat -c %u "$home"', 'echo 1234')
+        raw = raw.replace('nyx_un_has_terminal() { (: ) 2>/dev/null; }', 'nyx_un_has_terminal() { return 0; }')
+        mocks = '''
+systemctl() { echo "systemctl $*" >> "$fixture/actions"; }
+loginctl() { echo "loginctl $*" >> "$fixture/actions"; }
+userdel() { echo "userdel $*" >> "$fixture/actions"; }
+ufw() { :; }
+id() {
+  if [[ ${has_podman_user:-no} != yes ]]; then return 1; fi
+  if [[ $1 == -Gn ]]; then echo nyx-podman; else echo 1234; fi
+}
+getent() { echo "nyx-podman:x:1234:1234:${account}:$fixture/var/lib/nyx-podman:/usr/sbin/nologin"; }
+nyx_un_podman() { echo "podman $*" >> "$fixture/actions"; }
+nyx_un_docker() { return 1; }
+'''
+        self.script = raw.replace('nyx_uninstall_main "$@"', mocks + '\nnyx_uninstall_main "$@"')
+
+    def run_script(self, answer='PURGE\n', has_podman_user='no', account='Nyx rootless containers', env_extra=None):
+        env = dict(PATH=os.environ['PATH'], HOME=str(self.root / 'root'), fixture=str(self.root),
+                   has_podman_user=has_podman_user, account=account, **(env_extra or {}))
+        result = subprocess.run(['bash', '-c', self.script], input=answer, capture_output=True, text=True, env=env)
+        actions = self.root / 'actions'
+        self.actions = actions.read_text() if actions.exists() else ''
+        return result
+
+    def test_clean_server_noop(self):
+        result = self.run_script(answer='')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('No Nyx installation found', result.stdout)
+        self.assertEqual(self.actions, '')
+
+    def test_partial_podman_purge(self):
+        self.repo.mkdir(parents=True)
+        self.home.mkdir(parents=True)
+        (self.system / 'nyx-web.socket').touch()
+        (self.system / 'nyx-containers.service').touch()
+        self.key.parent.mkdir(parents=True)
+        self.key.write_text('fixture-key')
+        self.wrapper.write_text(f'#!/bin/bash\nexec bash {self.repo}/deploy/vps/sovereignctl "$@"\n')
+        result = self.run_script(answer='PURGE\n', has_podman_user='yes')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertFalse(self.home.exists())
+        self.assertFalse(self.wrapper.exists())
+        self.assertFalse(self.key.exists())
+        self.assertFalse((self.system / 'nyx-web.socket').exists())
+        self.assertFalse((self.system / 'nyx-containers.service').exists())
+        self.assertIn('userdel nyx-podman', self.actions)
+
+    def test_cancel_and_unrelated_account_protection(self):
+        self.repo.mkdir(parents=True)
+        self.home.mkdir(parents=True)
+        cancelled = self.run_script(answer='\n', has_podman_user='yes')
+        self.assertNotEqual(cancelled.returncode, 0)
+        self.assertTrue(self.repo.exists())
+        self.assertTrue(self.home.exists())
+        unrelated = self.run_script(answer='PURGE\n', has_podman_user='yes', account='someone else')
+        self.assertNotEqual(unrelated.returncode, 0)
+        self.assertIn('not a dedicated Nyx service account', unrelated.stderr)
+        self.assertTrue(self.home.exists())
+
+    def test_delegates_when_intact_install_exists(self):
+        vps = self.repo / 'deploy/vps'
+        vps.mkdir(parents=True)
+        for path in (vps / 'sovereignctl', vps / 'recovery.sh', vps / '.env', self.repo / 'install.sh', vps / 'docker-compose.yml'):
+            path.touch()
+        (vps / 'uninstall.sh').write_text('#!/usr/bin/env bash\necho "delegated:$*"\n')
+        self.wrapper.write_text(f'exec bash {vps}/sovereignctl "$@"\n')
+        result = self.run_script(answer='', env_extra={'NYX_UNINSTALL_MODE': 'backup'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('delegated:backup', result.stdout)
+
+
 if __name__ == '__main__':
     unittest.main()
