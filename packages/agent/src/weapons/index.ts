@@ -22,12 +22,14 @@ import { createHelperTools } from './helper-tools.ts'
 import { createLibraryTools } from './library-tools.ts'
 import { NO_SERVER_CARE, createServerCareTools } from './server-care.ts'
 import { createSkillTools } from './skill-tools.ts'
+import { createVaultInfoTool } from './vault-tool.ts'
 
 export interface OwnToolsContext {
   readonly helpers: Helpers
   readonly live: LiveRuns
   readonly browser: HerBrowser
   readonly browserFor: (id: string) => HerBrowser
+  readonly personalVault: () => import('@nyx-os/kernel').PersonalVault
   readonly bindBrowser: (id: string, via: string) => Promise<void>
   readonly wasOwnersSite: (host: string, path: string) => boolean
   readonly startPlan: (id: string) => boolean
@@ -85,6 +87,7 @@ export function createOwnTools(parts: AgentParts, registry: ToolRegistry, ctx: O
         return await parts.sentinel.askOwner({ sessionId, toolName: 'browser:hand_over', reason, detail: url, waitMs: 20 * 60_000, ...(runId === undefined || callId === undefined ? {} : { runId, callId, durable: durable === true }) }, signal) === 'approved'
       },
     }),
+    createVaultInfoTool(ctx.personalVault, ctx.browserFor),
     ...createHelperTools(parts, ctx.helpers, (...about) => ctx.live.steer(...about), ctx.saveHelper, ctx.deleteHelper),
     ...createSkillTools(parts.skills),
     ...createFindTools(parts, registry, absent),

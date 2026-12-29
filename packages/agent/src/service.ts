@@ -7,7 +7,7 @@
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { HerBrowser, LoginBook, type BrowserAddress } from '@nyx-os/browser'
-import { BaseNyxService, publicAddress, scopeOf, scopedEgressPort, setScopedRoute, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { BaseNyxService, PersonalVault, publicAddress, scopeOf, scopedEgressPort, setScopedRoute, type CredentialsVault, type Disposer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import { privateTo } from '@nyx-os/memory'
 import { dayKey } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
@@ -117,6 +117,7 @@ export class NyxAgentService extends BaseNyxService {
         live,
         browser: this.browser,
         browserFor: id => this.browserFor(id),
+        personalVault: () => this.personalVault,
         bindBrowser: (id, via) => this.bindBrowser(id, via),
         wasOwnersSite: (host, path) => this.browser.logins.isUsedByOwner(host, path) || this.listTeammates().some(bot => this.browserFor(bot.id).logins.isUsedByOwner(host, path)),
         startPlan: id => plans.start(id),
@@ -156,6 +157,16 @@ export class NyxAgentService extends BaseNyxService {
     super.stop()
   }
 
+  /** Shared owner vault for encrypted payment cards and contact/shipping/identity profiles. */
+  get personalVault(): PersonalVault {
+    const kernel = this.kernelRef
+    if (!kernel) throw new Error('Nyx is not running.')
+    return new PersonalVault(
+      () => kernel.require<CredentialsVault>('vault'),
+      () => kernel.require<SettingsStore>('settings'),
+    )
+  }
+
   /** The original profile belongs to the main Bot alone. Deleted Bot IDs are never reused. */
   get browser(): HerBrowser { return this.browserFor('') }
 
@@ -177,7 +188,9 @@ export class NyxAgentService extends BaseNyxService {
     const browser = new HerBrowser({
       address, workspace: (): Workspace => this.parts.workspace,
       ...(id ? { downloadFolder: `downloads/${id}` } : {}),
-      logins: new LoginBook(vault, settings, profile), settings,
+      logins: new LoginBook(vault, settings, profile),
+      personalVault: new PersonalVault(vault, settings),
+      settings,
     })
     this.browsers.set(id, browser)
     return browser

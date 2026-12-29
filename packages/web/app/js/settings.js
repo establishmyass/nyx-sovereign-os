@@ -22,6 +22,7 @@ import { providersPage } from './providers.js'
 import { LIVE_PAGE } from './questions.js'
 import { backupPage, devicesPage, signInPage, signOut } from './security.js'
 import { serverPage } from './server-care.js'
+import { vaultPage } from './vault.js'
 import { voicePage } from './voice-settings.js'
 import { wayOutPage } from './way-out.js'
 import { whoPage } from './who.js'
@@ -153,6 +154,7 @@ function index() {
         switchRow({ title: 'Keep chats offline on this device', sub: 'Turn off to remove local reading copies. Unsent messages stay queued until sent or removed.', on: keepsChats(), change: keepChats }),
         row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
+        row({ title: 'Cards and profiles', sub: 'Payment cards, shipping addresses and contact info', href: '/settings?page=vault' }),
         row({ title: 'Saved keys', href: '/settings?page=keys' }),
         row({ title: 'Log', sub: 'Actions and approvals', href: '/settings?page=log' }),
       ]),
@@ -170,7 +172,7 @@ function index() {
       group('', [row({ title: 'Sign out', danger: true, onclick: signOut })]),
       h('footer.sign', {}, face(64), h('b', {}, herName()), version),
     )
-    const aliases = { '/settings?page=voice': 'tts stt speech voice audio 语音 朗读 听写', '/settings?page=way-out': 'egress ip proxy socks5 出口 代理', '/settings?page=computers': 'pair desktop pc local 电脑 本地 配对', '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
+    const aliases = { '/settings?page=voice': 'tts stt speech voice audio 语音 朗读 听写', '/settings?page=way-out': 'egress ip proxy socks5 出口 代理', '/settings?page=computers': 'pair desktop pc local 电脑 本地 配对', '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api', '/settings?page=vault': 'vault cards credit billing shipping address contact 银行卡 信用卡 地址 联系人 保险箱', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
     for (const [path, words] of Object.entries(aliases)) {
       const item = body.querySelector(`a[href="${path}"]`)
       if (item) item.dataset.search = words
@@ -250,6 +252,7 @@ const PAGES = {
   } },
   coding: { title: 'Coding agents', about: 'Connect external coding tools for project work.', build: ({ isClosed }) => codingPage(isClosed) },
   logins: { title: 'Website sign-ins', build: ({ isClosed }) => loginsPage(isClosed) },
+  vault: { title: 'Cards and profiles', about: 'Encrypted payment cards, shipping addresses and contact profiles for autofill.', build: ({ isClosed }) => vaultPage(isClosed) },
   devices: { title: 'Signed-in devices', build: ({ isClosed }) => devicesPage(isClosed) },
   'sign-in': { title: 'Password and codes', build: ({ isClosed }) => signInPage(isClosed) },
   address: { title: 'Server address', about: 'Connect to this server from your phone or computer.', build: ({ isClosed }) => addressPage(isClosed) },

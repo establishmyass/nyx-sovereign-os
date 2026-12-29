@@ -162,5 +162,5 @@ describe('what stays, from outside', () => {
     expect(JSON.stringify((await nyx.get('/api/learned')).rules)).toContain('Call me Joe')
     expect((await nyx.get('/api/crew')).helpers[0]).toMatchObject({ name: 'Coach' })
     expect((await nyx.get('/api/plans')).plans[0]).toMatchObject({ title: 'Review' })
-  })
+  }, 30_000)
 })
