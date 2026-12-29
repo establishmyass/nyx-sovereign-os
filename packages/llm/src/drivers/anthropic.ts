@@ -143,7 +143,8 @@ export function buildAnthropicPayload(
     max_tokens: answerLimit(endpoint, req) ?? (thinksFirst ? 32_000 : 8192),
     stream: true,
     // A single question, such as for notes, never comes back, and remembering it would only cost more.
-    messages: cacheEnabled && (req.purpose !== 'auxiliary' || toolsField !== undefined) ? markForCache(messages) : messages,
+    // Explicit keepalive pings set enablePromptCaching: true so tool-less turns still refresh their cache breakpoint.
+    messages: cacheEnabled && (req.purpose !== 'auxiliary' || toolsField !== undefined || req.enablePromptCaching === true) ? markForCache(messages) : messages,
     ...(thinksFirst ? { thinking: THINKING } : {}),
     ...(thinksFirst && effort !== undefined ? { output_config: { effort } } : {}),
     ...(systemField === undefined ? {} : { system: systemField }),

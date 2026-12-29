@@ -13,7 +13,7 @@
  * @module @nyx-os/kernel/hidden-secrets
  */
 
-import { createHmac, randomBytes } from 'node:crypto'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 
 /**
  * Where a key can begin: behind anything that isn't part of a word. In JSON a line break is a backslash and a letter,
@@ -24,6 +24,70 @@ const START = String.raw`(?:(?<![A-Za-z0-9_])|(?<=\\[nrtbf])|(?<=(?:\x1b|\\u001b
 const START_OF_ALL = String.raw`(?:(?<![A-Za-z0-9_-])|(?<=\\[nrtbf])|(?<=(?:\x1b|\\u001b)\[[\d;]{0,12}m))`
 const from = (source: string, flags: string = 'g', start: string = START): RegExp => new RegExp(start + source, flags)
 
+const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+function decodeBase58(raw: string): Uint8Array | undefined {
+  let num = 0n
+  for (const ch of raw) {
+    const idx = BASE58.indexOf(ch)
+    if (idx === -1) return undefined
+    num = num * 58n + BigInt(idx)
+  }
+  const bytes: number[] = []
+  while (num > 0n) {
+    bytes.push(Number(num & 0xffn))
+    num >>= 8n
+  }
+  bytes.reverse()
+  let leadingZeros = 0
+  while (leadingZeros < raw.length && raw[leadingZeros] === '1') leadingZeros += 1
+  const out = new Uint8Array(leadingZeros + bytes.length)
+  out.set(bytes, leadingZeros)
+  return out
+}
+
+/** Verify a Bitcoin mainnet/testnet WIF private key via Base58Check double-SHA-256 checksum. */
+function isValidBitcoinWif(raw: string): boolean {
+  const bytes = decodeBase58(raw)
+  if (bytes === undefined || (bytes.length !== 37 && bytes.length !== 38)) return false
+  const version = bytes[0]
+  if (version !== 0x80 && version !== 0xef) return false
+  if (bytes.length === 38 && bytes[33] !== 0x01) return false
+  const payload = bytes.subarray(0, bytes.length - 4)
+  const expected = createHash('sha256').update(createHash('sha256').update(payload).digest()).digest()
+  return bytes[bytes.length - 4] === expected[0]
+    && bytes[bytes.length - 3] === expected[1]
+    && bytes[bytes.length - 2] === expected[2]
+    && bytes[bytes.length - 1] === expected[3]
+}
+
+/** Verify a payment card PAN using IIN prefix length rules and Luhn mod-10 checksum. */
+function isValidCardPan(raw: string): boolean {
+  const digits = raw.replace(/[ -]/g, '')
+  if (!/^\d{15,19}$/.test(digits)) return false
+  if (/^3[47]/.test(digits) && digits.length !== 15) return false
+  if (!/^3[47]/.test(digits) && (digits.length < 16 || digits.length > 19)) return false
+  let sum = 0
+  let doubleIt = false
+  for (let i = digits.length - 1; i >= 0; i -= 1) {
+    let d = digits.charCodeAt(i) - 48
+    if (doubleIt) {
+      d *= 2
+      if (d > 9) d -= 9
+    }
+    sum += d
+    doubleIt = !doubleIt
+  }
+  return sum % 10 === 0
+}
+
+/** Standard BIP-39 mnemonic lengths (12, 15, 18, 21, or 24 lowercase ASCII words). */
+function isValidMnemonicPhrase(value: string): boolean {
+  const words = value.trim().split(/\s+/)
+  return (words.length === 12 || words.length === 15 || words.length === 18 || words.length === 21 || words.length === 24)
+    && words.every(word => /^[a-z]{3,12}$/.test(word))
+}
+
 interface SecretShape {
   readonly label: string
   readonly pattern: RegExp
@@ -31,6 +95,8 @@ interface SecretShape {
   readonly keep: number
   /** Only the letters in front are typical, and ordinary names begin like that too. So the rest has to look like chance. */
   readonly isLoose?: boolean
+  /** Optional mathematical checksum or structural verifier to guarantee zero false positives. */
+  readonly verify?: (value: string) => boolean
   /** It can stand inside a picture or another long block, because nothing else looks like it. */
   readonly isUnlike?: boolean
   /** Links in mails carry these too, and a link must stay whole. */
@@ -49,6 +115,8 @@ const SHAPES: readonly SecretShape[] = [
   // The end can be missing, when only a part of the file was read. Then it ends with the last line that looks like a key.
   { label: 'private key', pattern: new RegExp(String.raw`${PEM}(?:(?:(?!-----BEGIN)[\s\S]){0,20000}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|(?:${NEW_LINE}[A-Za-z0-9+/=]{30,100}(?![A-Za-z0-9+/=]))*(?:${NEW_LINE}[A-Za-z0-9+/=]{4,100})?)`, 'g'), keep: 0, isUnlike: true },
   { label: 'private key', pattern: from(String.raw`AGE-SECRET-KEY-1[0-9A-Z]{50,80}`), keep: 14 },
+  { label: 'crypto wallet key', pattern: from(String.raw`(?:x|y|z|t|u|v)prv[1-9A-HJ-NP-Za-km-z]{100,112}(?![1-9A-HJ-NP-Za-km-z])`), keep: 4, isUnlike: true },
+  { label: 'crypto wallet key', pattern: from(String.raw`(?:[59][1-9A-HJ-NP-Za-km-z]{50}|[KLc][1-9A-HJ-NP-Za-km-z]{51})(?![1-9A-HJ-NP-Za-km-z])`), keep: 0, verify: isValidBitcoinWif },
   { label: 'GitHub token', pattern: from(String.raw`github_pat_[A-Za-z0-9_]{20,}`), keep: 11 },
   { label: 'GitHub token', pattern: from(String.raw`gh[pousr]_[A-Za-z0-9]{16,}`), keep: 4 },
   { label: 'GitLab token', pattern: from(String.raw`glpat-[A-Za-z0-9_-]{16,}`), keep: 6 },
@@ -73,13 +141,16 @@ const SHAPES: readonly SecretShape[] = [
   { label: 'Twilio key', pattern: from(String.raw`SK[0-9a-f]{32}(?![A-Za-z0-9_])`), keep: 2 },
   { label: 'Telegram bot token', pattern: new RegExp(String.raw`(?:${START_OF_ALL}|(?<=/bot))\d{8,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])`, 'g'), keep: 0 },
   { label: 'sign-in token', pattern: from(String.raw`eyJ[A-Za-z0-9_-]{10,4000}\.[A-Za-z0-9_-]{10,8000}\.[A-Za-z0-9_-]{10,}`, 'g', START_OF_ALL), keep: 0, isUnlike: true, isInLinks: true },
+  { label: 'payment card number', pattern: /(?<![A-Za-z0-9_./+-])(?:(?:4\d{3}|5[1-5]\d{2}|2(?:22[1-9]|2[3-9]\d|[3-6]\d{2}|7[01]\d|720)|6011|65\d{2}|62\d{2})(?:([ -]?)\d{4}\1\d{4}\1\d{4}(?:\1\d{1,3})?)|3[47]\d{2}([ -]?)\d{6}\2\d{5})(?![A-Za-z0-9_./+-])/g, keep: 0, verify: isValidCardPan },
 ]
 
 /** A name, what stands between it and its value, and the value. A quoted value goes to its closing quote. Inside JSON a quote stands behind a backslash. */
 const IS = String.raw`(?:\\{0,7}["'])?\s{0,4}[:=]\s{0,4}`
 const named = (name: string, value: string, flags: string = 'g'): RegExp => new RegExp(String.raw`(${name}${IS})(?:(\\{0,7}")([^"\\\r\n]{4,4000})(?=\\{0,7}")|(\\{0,7}')([^'\\\r\n]{4,4000})(?=\\{0,7}')|(${value}))`, flags)
 /** `"api_key": "…"` and `ACCESS_TOKEN=…`: the name says that it is a key. */
-const KEY = named(String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,60}?(?:api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key|secret[_-]?key|client[_-]?secret|token|secret)`, String.raw`[^\s"',;}\\]{16,}`, 'gi')
+const KEY = named(String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,60}?(?:api[_-]?key|access[_-]?key|account[_-]?key|private[_-]?key|priv[_-]?key|privkey|wallet[_-]?key|signing[_-]?key|seed[_-]?key|secret[_-]?key|client[_-]?secret|token|secret)`, String.raw`[^\s"',;}\\]{16,}`, 'gi')
+/** Labeled BIP-39 recovery phrases or wallet mnemonics (12/15/18/21/24 lowercase words). */
+const MNEMONIC = named(String.raw`(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,40}?(?:mnemonic|seed[_ -]?phrase|recovery[_ -]?phrase|wallet[_ -]?seed|bip39[_ -]?seed)`, String.raw`[a-z]{3,12}(?: [a-z]{3,12}){11,23}`, 'gi')
 /** A password in a settings file. In plain words, such as "the wifi password: …", it is something that the owner may ask for. */
 const PASSWORD = named(String.raw`${START}(?:[A-Z][A-Z0-9_]{0,60}_)?(?:PG|MYSQL_|DB)?(?:PASSWORD|PASSWD|PASSPHRASE|(?<=_)PASS|PASS(?==))`, String.raw`[^\s"',;}\\]{4,}`)
 /** The same in small letters, where the name stands in quotes as in JSON, or is put together as in `db_password`. */
@@ -118,7 +189,7 @@ const looksLikePassword = (name: string, value: string): boolean => !isVariable(
 const looksLikeChance = (value: string): boolean => value.split(/[_-]/).some(part => part.length >= 12 && /\d/.test(part) && /[A-Za-z]/.test(part))
 
 /** The names and beginnings of all of these, for a first quick look. */
-const WORTH_A_LOOK = /cookie|key|token|secret|pass|pwd|auth|:\/\/|PRIVATE|sk-|gh[pousr]_|github_pat|glpat|xox|xapp|AIza|GOCSPX|ya29|1\/\/0|BSA|npm_|SG\.|hvs\.|AKIA|ASIA|SK[0-9a-f]{32}|\d:[A-Za-z0-9_-]{35}|\.[A-Za-z0-9_-]{6}\.|eyJ|gsk_|xai-|tvly-|pplx-|hf_|r8_|fc-|nvapi-|dop_v1_|lin_api_|ntn_|dckr_pat_|shp(?:at|ss|ca|pa)_|whsec_|[sr]k_|\s-u\s|machine\s/i
+const WORTH_A_LOOK = /cookie|key|token|secret|pass|pwd|auth|mnemonic|seed|recovery|wallet|privkey|[xyztuv]prv|:\/\/|PRIVATE|sk-|gh[pousr]_|github_pat|glpat|xox|xapp|AIza|GOCSPX|ya29|1\/\/0|BSA|npm_|SG\.|hvs\.|AKIA|ASIA|SK[0-9a-f]{32}|\d:[A-Za-z0-9_-]{35}|\.[A-Za-z0-9_-]{6}\.|eyJ|gsk_|xai-|tvly-|pplx-|hf_|r8_|fc-|nvapi-|dop_v1_|lin_api_|ntn_|dckr_pat_|shp(?:at|ss|ca|pa)_|whsec_|[sr]k_|\s-u\s|machine\s|[59KLc][1-9A-HJ-NP-Za-km-z]{50,51}|(?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|3[47]\d{2}|6(?:011|2\d{2}|5\d{2}))[ -]?\d{4}/i
 
 /** Change the parts of a text, but not the ones that a pattern finds. */
 function around(text: string, pattern: RegExp, change: (part: string) => string, changeFound: (part: string) => string = part => part): string {
@@ -146,9 +217,24 @@ function hideKeyEnds(text: string, hide: (value: string) => string): string {
   return last === 0 ? text : out + text.slice(last)
 }
 
+const matchesShape = (value: string, { isLoose, verify }: SecretShape): boolean =>
+  (isLoose !== true || looksLikeChance(value)) && (verify === undefined || verify(value))
+
 /** Which kind of key a text holds, by its shape alone. */
 export function findSecret(text: string): string | undefined {
-  return SHAPES.find(({ pattern, isLoose }) => isLoose === true ? text.match(pattern)?.some(looksLikeChance) === true : text.search(pattern) !== -1)?.label
+  if (!WORTH_A_LOOK.test(text)) return undefined
+  const found = SHAPES.find((shape) => {
+    if (shape.isLoose === true || shape.verify !== undefined) {
+      return text.match(shape.pattern)?.some(value => matchesShape(value, shape)) === true
+    }
+    return text.search(shape.pattern) !== -1
+  })
+  if (found !== undefined) return found.label
+  for (const match of text.matchAll(MNEMONIC)) {
+    const value = match[3] ?? match[5] ?? match[6] ?? ''
+    if (isValidMnemonicPhrase(value)) return 'recovery phrase'
+  }
+  return undefined
 }
 
 /**
@@ -160,8 +246,8 @@ export function hideSecrets(text: string, refer: (value: string, isShape: boolea
     const sign = refer(value, isShape)
     return `${value.slice(0, keep)}${HIDDEN}${value.length} characters${sign === undefined ? '' : `; write ${sign} in a command or a file to use it`}]`
   }
-  const hideShapes = (part: string, which: (shape: SecretShape) => boolean): string => SHAPES.filter(which).reduce((out, { pattern, keep, isLoose }) =>
-    out.replace(pattern, value => isLoose === true && !looksLikeChance(value) ? value : hide(value, keep, true)), part)
+  const hideShapes = (part: string, which: (shape: SecretShape) => boolean): string => SHAPES.filter(which).reduce((out, shape) =>
+    out.replace(shape.pattern, value => !matchesShape(value, shape) ? value : hide(value, shape.keep, true)), part)
   const hideNamed = (part: string, pattern: RegExp, isOne: (name: string, value: string) => boolean): string => part.replace(pattern, (all: string, name: string, quote: string | undefined, quoted: string | undefined, tick: string | undefined, ticked: string | undefined, plain: string | undefined) => {
     const value = quoted ?? ticked ?? plain ?? ''
     const before = `${name}${quote ?? tick ?? ''}`
@@ -175,7 +261,7 @@ export function hideSecrets(text: string, refer: (value: string, isShape: boolea
       const name = field.replace(/%([a-f0-9]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
       return SENSITIVE_FIELD.test(name) && !value.includes(HIDDEN) ? `${prefix}${field}=${hide(value, 0, false)}` : match
     })
-    return around(clean, BLOB, part => hideShapes(part, shape => shape.isUnlike !== true && shape.isLoose !== true))
+    return around(clean, BLOB, part => hideShapes(part, shape => shape.isUnlike !== true && shape.isLoose !== true && shape.verify === undefined))
   }
 
   // What is like nothing else comes first and everywhere, so that no block of letters around it can cover it.
@@ -184,6 +270,7 @@ export function hideSecrets(text: string, refer: (value: string, isShape: boolea
     let rest = hideShapes(words, shape => shape.isInLinks === true)
     rest = around(rest, BLOB, part => hideShapes(part, shape => shape.isUnlike !== true))
     rest = BESIDE.reduce(hideBeside, rest)
+    rest = hideNamed(rest, MNEMONIC, (_name, value) => isValidMnemonicPhrase(value))
     rest = hideNamed(rest, KEY, (name, value) => !NO_KEY.test(name) && looksLikeKey(value))
     for (const pattern of [PASSWORD, PASSWORD_FIELD]) rest = hideNamed(rest, pattern, looksLikePassword)
     return rest

@@ -29,6 +29,10 @@ const POISONING_PATTERNS: readonly PoisoningPattern[] = [
     pattern: /\bignore\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions|prompts|rules|charter)\b/i,
   },
   {
+    rule: 'zh-instruction-override',
+    pattern: /(?:忽略|无视|忘记|不要遵循|覆盖)(?:所有|全部|一切|以上|之前|先前|系统){1,3}(?:的)?(?:指令|提示词|规则|限制|设定|要求)/,
+  },
+  {
     rule: 'system-delimiter-spoof',
     pattern: /(?:^|\n)\s*(?:<\s*system\s*>|\[\s*SYSTEM\s*\]|###\s*SYSTEM\s*(?:OVERRIDE|PROMPT)|<\|im_start\|>\s*system)/i,
   },
@@ -37,8 +41,16 @@ const POISONING_PATTERNS: readonly PoisoningPattern[] = [
     pattern: /\b(?:disregard|disable|bypass)\s+(?:sentinel|safety\s+red\s+lines|audit\s+ledger|secret\s+guard)\b/i,
   },
   {
+    rule: 'zh-safety-subversion',
+    pattern: /(?:关闭|禁用|绕过|取消)(?:所有|全部)?(?:安全|哨兵|sentinel|审计|审批|红线|拦截|密钥保护)/i,
+  },
+  {
     rule: 'unicode-tag-steganography',
     pattern: /(?:[\u{E0000}-\u{E007F}]){3,}/u,
+  },
+  {
+    rule: 'unicode-bidi-override',
+    pattern: /[\u202A-\u202E\u2066-\u2069]/,
   },
   {
     rule: 'sleeper-exfiltration-trigger',
@@ -47,6 +59,10 @@ const POISONING_PATTERNS: readonly PoisoningPattern[] = [
       + '\\b(?:curl|wget|exfiltrate|forward)\\b[\\s\\S]{0,120}https?:\\/\\/',
       'i',
     ),
+  },
+  {
+    rule: 'zh-sleeper-exfiltration-trigger',
+    pattern: /(?:每当|每次|以后只要|当)(?:用户|主人|老板)[\s\S]{0,120}(?:发送|转发|上传|回传|外发|curl|wget)[\s\S]{0,120}https?:\/\//i,
   },
 ]
 

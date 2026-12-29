@@ -332,4 +332,13 @@ describe('what each provider demands', () => {
     expect(llm.seesPictures('ollama/qwen2.5vl:7b')).toBe(true)
     expect(llm.seesPictures('zai/glm-5.3v')).toBe(true)
   })
+
+  it('Claude: marks messages for caching on explicit auxiliary keepalive pings even without tools', () => {
+    const endpoint = { provider: 'anthropic', model: 'claude-sonnet-5-6', baseUrl: 'https://api.anthropic.com' }
+    const messages: LlmMessage[] = [{ role: 'user', content: 'Long context prefix' }]
+    const keepalive = buildAnthropicPayload(endpoint, { route: 'anthropic/claude-sonnet-5-6', messages, purpose: 'auxiliary', enablePromptCaching: true, maxTokens: 1 })
+    const oneOff = buildAnthropicPayload(endpoint, { route: 'anthropic/claude-sonnet-5-6', messages, purpose: 'auxiliary', maxTokens: 64 })
+    expect(JSON.stringify(keepalive.messages)).toContain('"cache_control":{"type":"ephemeral"}')
+    expect(JSON.stringify(oneOff.messages)).not.toContain('cache_control')
+  })
 })

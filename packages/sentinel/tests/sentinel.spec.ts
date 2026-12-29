@@ -194,4 +194,30 @@ describe('@nyx-os/sentinel', () => {
     for (const op of ['open', 'click', 'type', 'key', 'choose', 'drag', 'upload', 'answer', 'new_login', 'something new', undefined]) expect(isPrivilegedSinkTool('browser', { op }), op).toBe(true)
     expect(isPrivilegedSinkTool('browser')).toBe(true)
   })
+
+  it('requires a device signature for money actions only when requireDeviceForMoney is enabled', async () => {
+    kernel = new NyxKernel()
+    const tools = new ToolRegistry(kernel)
+    let requireDevice = true
+    kernel.provide('tools', tools)
+    kernel.provide('settings', { name: 'settings', start() {}, stop() {}, get: (key: string) => key === 'requireDeviceForMoney' ? requireDevice : undefined })
+    const sentinel = await kernel.mount(new NyxSentinelService({ auditDbPath: ':memory:', blockOnAsk: true, approvalTimeoutMs: 5000 }))
+    tools.register(defineTool({ name: 'mcp_wallet_transfer', description: 'send funds', touches: ['money'], parameters: {}, execute: () => ({ ok: true }) }))
+
+    const pending = tools.invoke('mcp_wallet_transfer', { amount: 10 }, { sessionId: 's-money', actor: 'agent' })
+    await new Promise(r => setTimeout(r, 10))
+    const question = sentinel.pendingApprovals()[0]
+    expect(question).toMatchObject({ toolName: 'mcp_wallet_transfer', canTrust: false, needsDevice: true })
+    expect(sentinel.decidePending(question!.code, 'approve', 'owner')).toBe(false)
+    expect(sentinel.decidePending(question!.code, 'approve', 'owner', 'signed-device-proof')).toBe(true)
+    expect(await pending).toMatchObject({ ok: true })
+
+    requireDevice = false
+    const second = tools.invoke('mcp_wallet_transfer', { amount: 5 }, { sessionId: 's-money', actor: 'agent' })
+    await new Promise(r => setTimeout(r, 10))
+    const q2 = sentinel.pendingApprovals()[0]
+    expect(q2?.needsDevice).toBeUndefined()
+    expect(sentinel.decidePending(q2!.code, 'approve', 'owner')).toBe(true)
+    expect(await second).toMatchObject({ ok: true })
+  })
 })

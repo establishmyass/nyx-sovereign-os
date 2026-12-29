@@ -29,7 +29,7 @@ export function startCacheKeepalive(
 ): () => void {
   if (parts.settings?.get('promptCacheKeepalive') === false) return () => undefined
   const base = turn.meter.lastRequest
-  if (!base || !turn.routeUsed.startsWith('anthropic/')) return () => undefined
+  if (!base || !/^(?:anthropic|openrouter\/anthropic)\//.test(turn.routeUsed)) return () => undefined
   const minTokens = options.minTokens ?? CACHE_KEEPALIVE_MIN_TOKENS
   const prefixTokens = Math.max(turn.meter.lastContextTokens, turn.meter.lastCacheTokens)
   if (prefixTokens < minTokens) return () => undefined
@@ -60,8 +60,10 @@ export function startCacheKeepalive(
     inFlight = new AbortController()
     const signal = AbortSignal.any([turn.signal, inFlight.signal])
     try {
+      const { fallbackRoute: _dropFallback, ...requestBase } = base
       await parts.llm.complete({
-        ...base,
+        ...requestBase,
+        route: turn.routeUsed,
         maxTokens: 1,
         maxBilledOutputTokens: 1,
         purpose: 'auxiliary',
