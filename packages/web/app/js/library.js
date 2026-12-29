@@ -1,7 +1,7 @@
 /** The Library: pages that she made, trackers that both keep, and the files in her workspace. */
 
 import { OfflineError, call, load } from './api.js'
-import { ask, chooseFrom, go, h, icon, iconButton, shortWhen, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, icon, iconButton, parseUrl, shortWhen, toast, when } from './dom.js'
 import { resultsScreen } from './results.js'
 import { startChat } from './home.js'
 import { t } from './i18n.js'
@@ -62,7 +62,7 @@ async function newTracker() {
 
 /** @param {string} url */
 async function leaveTo(url) {
-  const target = URL.parse(url)
+  const target = parseUrl(url)
   if (target === null || !/^(?:https?|mailto):$/.test(target.protocol)) return
   // The owner has to see all of it. Something hidden at the end could carry words out of the page.
   if (url.length > 2000) { toast('This link is too long to show, so it stays closed.'); return }

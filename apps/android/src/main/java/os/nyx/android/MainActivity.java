@@ -13,6 +13,9 @@ import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Message;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -44,6 +47,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Nyx herself: the pages of the owner's server, with what the phone adds. */
 public final class MainActivity extends Activity {
@@ -54,14 +58,18 @@ public final class MainActivity extends Activity {
     private static final int ASK_MICROPHONE = 3;
     static final int ASK_ALERTS = 4;
     private static final int ASK_SCREEN = 5;
+    private static final long BACK_TIMEOUT_MS = 2_000L;
+    private static final long POPUP_CLEANUP_MS = 5_000L;
 
     /** With her on the screen, a question or an answer needs no alert. */
     static volatile boolean isInFront;
 
+    private final Handler ui = new Handler(Looper.getMainLooper());
     private Prefs prefs;
     private String server;
     private View root;
     private WebView web;
+    private WebView pendingPopup;
     private View unreachable;
     private Voice voice;
     private Ears ears;
@@ -71,6 +79,7 @@ public final class MainActivity extends Activity {
     private JavaScriptReplyProxy page;
     private boolean hasFailed;
     private boolean visible;
+    private boolean needsRecreate;
     private int pendingScreenId;
     private PermissionRequest pendingCapture;
     /** Runs after the owner decided about the microphone. */
@@ -132,6 +141,7 @@ public final class MainActivity extends Activity {
     /** {@link #onCreate} looked whether this web view has all of it. */
     @SuppressLint({"SetJavaScriptEnabled", "RequiresFeature"})
     private void setUpWeb() {
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true);
         web.setBackgroundColor(getColor(R.color.ground));
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -141,7 +151,8 @@ public final class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setGeolocationEnabled(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setSupportMultipleWindows(false);
+        // Route user-gestured target="_blank" and window.open calls through Extras.onCreateWindow.
+        settings.setSupportMultipleWindows(true);
         // She answers aloud a moment after the owner spoke, and not at a tap.
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(settings.getUserAgentString() + " NyxAndroid/" + BuildConfig.VERSION_NAME);
@@ -181,6 +192,7 @@ public final class MainActivity extends Activity {
 
     /** Open the page that an alert or a shortcut leads to, or the first one. */
     private void open(Intent intent) {
+        if (web == null) return;
         unreachable.setVisibility(View.GONE);
         hasFailed = false;
         boolean talk = intent != null && intent.getComponent() != null
@@ -207,12 +219,14 @@ public final class MainActivity extends Activity {
             case "listen" -> withMicrophone(isAllowed -> ears.listen(message, isAllowed));
             case "listened" -> ears.stop(message.optInt("id"), message.optBoolean("drop"));
             case "save" -> files.saveFromPage(message);
-            case "settings" -> startActivity(new Intent(this, SettingsActivity.class));
+            case "settings" -> {
+                if (!isFinishing() && !isDestroyed()) startActivity(new Intent(this, SettingsActivity.class));
+            }
             case "screenStart" -> startScreenShare(message.optInt("id"));
             case "screenStop" -> stopScreenShare();
             case "voiceBrowser" -> {
                 // Never forward a session URL or a value supplied by a page to another app.
-                if (!visible || !isInFront || isFinishing()) return;
+                if (!visible || !isInFront || isFinishing() || isDestroyed()) return;
                 new AlertDialog.Builder(this)
                     .setTitle(R.string.voice_browser)
                     .setMessage(getString(R.string.voice_browser_about, server))
@@ -227,7 +241,14 @@ public final class MainActivity extends Activity {
 
     @SuppressLint("RequiresFeature")
     private void tell(JSONObject message) {
-        runOnUiThread(() -> { if (page != null && !isDestroyed()) page.postMessage(message.toString()); });
+        runOnUiThread(() -> {
+            if (page == null || isDestroyed()) return;
+            try {
+                page.postMessage(message.toString());
+            } catch (IllegalStateException ignored) {
+                // The page navigated or its renderer detached before the reply landed.
+            }
+        });
     }
 
     private void tellScreen(int sessionId, String step, String url) {
@@ -245,7 +266,8 @@ public final class MainActivity extends Activity {
 
     @SuppressWarnings("deprecation")
     private void startScreenShare(int id) {
-        if (id <= 0 || !visible || !isInFront || isFinishing() || pendingScreenId != 0 || !Address.isOnServer(web.getUrl(), server)) {
+        if (id <= 0 || !visible || !isInFront || isFinishing() || isDestroyed() || pendingScreenId != 0
+            || web == null || !Address.isOnServer(web.getUrl(), server)) {
             tellScreen(id, "error", null);
             return;
         }
@@ -274,9 +296,9 @@ public final class MainActivity extends Activity {
         ears.stopAll();
         stopScreenShare();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Address.isBeforeSignIn(url, server) || Server.signIn(server) == null) return;
+        if (isFinishing() || isDestroyed() || Address.isBeforeSignIn(url, server) || Server.signIn(server) == null) return;
         // Write the sign-in down at once. Android may end the app at any moment.
-        CookieManager.getInstance().flush();
+        try { CookieManager.getInstance().flush(); } catch (RuntimeException ignored) { }
         // Only the first screen has a field to put it into.
         JSONObject waiting = url.equals(server + "/") ? shared.next() : null;
         if (waiting != null) tell(waiting);
@@ -285,7 +307,7 @@ public final class MainActivity extends Activity {
     }
 
     private void askAboutAlerts() {
-        if (isFinishing()) return;
+        if (!visible || isFinishing() || isDestroyed()) return;
         prefs.setWantsAlerts(false);
         new AlertDialog.Builder(this)
             .setTitle(R.string.alerts_ask)
@@ -299,7 +321,7 @@ public final class MainActivity extends Activity {
     }
 
     private void withMicrophone(java.util.function.Consumer<Boolean> then) {
-        if (!visible || afterMicrophone != null || !Address.isOnServer(web.getUrl(), server)) {
+        if (!visible || afterMicrophone != null || web == null || !Address.isOnServer(web.getUrl(), server)) {
             then.accept(false);
             return;
         }
@@ -325,7 +347,7 @@ public final class MainActivity extends Activity {
             if (!isAllowed && !shouldShowRequestPermissionRationale(android.Manifest.permission.RECORD_AUDIO)) {
                 Toast.makeText(this, R.string.mic_denied, Toast.LENGTH_LONG).show();
             }
-            then.accept(isAllowed && visible && Address.isOnServer(web.getUrl(), server));
+            then.accept(isAllowed && visible && web != null && Address.isOnServer(web.getUrl(), server));
         }
     }
 
@@ -337,7 +359,8 @@ public final class MainActivity extends Activity {
             int id = pendingScreenId;
             pendingScreenId = 0;
             if (id <= 0) return;
-            if (result != RESULT_OK || data == null || isFinishing() || isDestroyed() || !Address.isOnServer(web.getUrl(), server)) {
+            if (result != RESULT_OK || data == null || isFinishing() || isDestroyed()
+                || web == null || !Address.isOnServer(web.getUrl(), server)) {
                 tellScreen(id, "error", null);
                 return;
             }
@@ -362,7 +385,11 @@ public final class MainActivity extends Activity {
             String url = request.getUrl().toString();
             // What a frame may load is up to the rules of her page. It can't start another app.
             if (!request.isForMainFrame()) return !url.startsWith("https://");
-            if (Address.isOnServer(url, server) && !Address.isShareLink(url, server)) return false;
+            if (Address.isOnServer(url, server)
+                && !Address.isShareLink(url, server)
+                && !Address.isDownloadPage(url, server)) {
+                return false;
+            }
             // A page opens nothing by itself, only at a tap.
             if (request.hasGesture()) openOutside(url);
             return true;
@@ -398,9 +425,18 @@ public final class MainActivity extends Activity {
 
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-            // Android took the page's memory. Start it again instead of closing the app.
+            // Android took the page's memory. Detach and destroy the dead WebView before recreating.
             page = null;
-            view.post(MainActivity.this::recreate);
+            if (view == web) web = null;
+            if (view != null) {
+                if (view.getParent() instanceof android.view.ViewGroup parent) parent.removeView(view);
+                try { view.destroy(); } catch (RuntimeException ignored) { }
+            }
+            if (visible && !isFinishing() && !isDestroyed()) {
+                ui.post(() -> { if (!isFinishing() && !isDestroyed()) recreate(); });
+            } else {
+                needsRecreate = true;
+            }
             return true;
         }
     }
@@ -412,7 +448,78 @@ public final class MainActivity extends Activity {
         unreachable.setVisibility(View.VISIBLE);
     }
 
+    private void destroyPopup() {
+        WebView old = pendingPopup;
+        pendingPopup = null;
+        if (old != null) {
+            try {
+                old.stopLoading();
+                old.destroy();
+            } catch (RuntimeException ignored) { }
+        }
+    }
+
+    private void routePopupUrl(String url) {
+        if (url == null || url.isEmpty() || "about:blank".equals(url)) return;
+        if (Address.isOnServer(url, server)
+            && !Address.isShareLink(url, server)
+            && !Address.isDownloadPage(url, server)) {
+            if (web != null) web.loadUrl(url);
+        } else {
+            openOutside(url);
+        }
+    }
+
     private final class Extras extends WebChromeClient {
+        @Override
+        public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+            // A page opens nothing by itself, only at a tap.
+            if (!isUserGesture || resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport transport)
+                || web == null || isFinishing() || isDestroyed()) {
+                return false;
+            }
+            destroyPopup();
+            WebView popup = new WebView(MainActivity.this);
+            WebSettings s = popup.getSettings();
+            s.setJavaScriptEnabled(false);
+            s.setAllowFileAccess(false);
+            s.setAllowContentAccess(false);
+            pendingPopup = popup;
+            AtomicBoolean handled = new AtomicBoolean(false);
+            Runnable cleanup = () -> {
+                if (pendingPopup == popup) destroyPopup();
+            };
+            ui.postDelayed(cleanup, POPUP_CLEANUP_MS);
+            popup.setWebViewClient(new WebViewClient() {
+                private void handle(String url) {
+                    if (!handled.compareAndSet(false, true)) return;
+                    ui.removeCallbacks(cleanup);
+                    popup.stopLoading();
+                    ui.post(() -> {
+                        if (pendingPopup == popup) destroyPopup();
+                        else {
+                            try { popup.destroy(); } catch (RuntimeException ignored) { }
+                        }
+                    });
+                    routePopupUrl(url);
+                }
+
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                    handle(request.getUrl().toString());
+                    return true;
+                }
+
+                @Override
+                public void onPageStarted(WebView v, String url, android.graphics.Bitmap favicon) {
+                    handle(url);
+                }
+            });
+            transport.setWebView(popup);
+            resultMsg.sendToTarget();
+            return true;
+        }
+
         @Override
         public void onPermissionRequest(PermissionRequest request) {
             boolean isMicrophone = request.getResources().length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(request.getResources()[0]);
@@ -463,6 +570,11 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         visible = true;
+        if (needsRecreate) {
+            needsRecreate = false;
+            recreate();
+            return;
+        }
         if (web != null) web.onResume();
     }
 
@@ -497,7 +609,7 @@ public final class MainActivity extends Activity {
                     web.evaluateJavascript("window.dispatchEvent(new Event('nyx:hidden'))", null);
                 }
             }
-            CookieManager.getInstance().flush();
+            try { CookieManager.getInstance().flush(); } catch (RuntimeException ignored) { }
             web.onPause();
         }
         super.onStop();
@@ -505,14 +617,17 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        destroyPopup();
         stopScreenShare();
+        if (files != null) files.close();
+        if (voice != null) voice.close();
+        if (ears != null) ears.close();
+        page = null;
         if (web != null) {
-            files.close();
-            voice.close();
-            ears.close();
-            page = null;
-            ((android.view.ViewGroup) root).removeView(web);
-            web.destroy();
+            if (web.getParent() instanceof android.view.ViewGroup parent) parent.removeView(web);
+            try { web.destroy(); } catch (RuntimeException ignored) { }
+            web = null;
         }
         super.onDestroy();
     }
@@ -535,19 +650,57 @@ public final class MainActivity extends Activity {
     /** First what lies on top of the page, then the page before, and then the phone's own screen. */
     private void goBack() {
         if (web == null) {
-            finish();
+            if (needsRecreate) moveTaskToBack(true);
+            else finish();
             return;
         }
+        if (hasFailed || (unreachable != null && unreachable.getVisibility() == View.VISIBLE)) {
+            moveTaskToBack(true);
+            return;
+        }
+        AtomicBoolean settled = new AtomicBoolean(false);
+        Runnable fallback = () -> {
+            if (settled.compareAndSet(false, true)) finishBack(null);
+        };
+        ui.postDelayed(fallback, BACK_TIMEOUT_MS);
         web.evaluateJavascript("""
             (() => {
-              const top = [...document.querySelectorAll('dialog[open]')].at(-1)
-              if (top === undefined) return false
-              if (top.dispatchEvent(new Event('cancel', { cancelable: true }))) top.close()
-              return true
-            })()""", wasOpen -> {
-            if ("true".equals(wasOpen) && unreachable.getVisibility() != View.VISIBLE) return;
-            if (web.canGoBack() && !hasFailed) web.goBack();
-            else moveTaskToBack(true);
+              const dialogs = document.querySelectorAll('dialog[open]')
+              if (dialogs.length > 0) {
+                const top = dialogs[dialogs.length - 1]
+                if (top.dispatchEvent(new Event('cancel', { cancelable: true }))) top.close()
+                return 'handled'
+              }
+              const menu = document.querySelector('#menu.open, .menu.open')
+              if (menu) {
+                window.dispatchEvent(new Event('nyx:menu-close'))
+                return 'handled'
+              }
+              const p = location.pathname
+              if ((p === '/' && !location.search) || p === '/sign-in' || p === '/setup') return 'exit'
+              return 'back'
+            })()""", result -> {
+            if (!settled.compareAndSet(false, true)) return;
+            ui.removeCallbacks(fallback);
+            finishBack(result);
         });
+    }
+
+    private void finishBack(String result) {
+        if (isFinishing() || isDestroyed()) return;
+        if ("\"handled\"".equals(result) && unreachable != null && unreachable.getVisibility() != View.VISIBLE) return;
+        if ("\"exit\"".equals(result)) {
+            moveTaskToBack(true);
+            return;
+        }
+        if (web != null && !hasFailed && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        if ("\"back\"".equals(result) && web != null && !hasFailed && Address.isOnServer(web.getUrl(), server)) {
+            web.evaluateJavascript("window.dispatchEvent(new CustomEvent('nyx:back',{detail:'/'}))", null);
+            return;
+        }
+        moveTaskToBack(true);
     }
 }

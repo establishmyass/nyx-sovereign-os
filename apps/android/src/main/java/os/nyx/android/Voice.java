@@ -37,22 +37,43 @@ final class Voice {
         }
         waiting.add(then);
         if (speech != null) return;
-        speech = new TextToSpeech(context, status -> {
-            isReady = status == TextToSpeech.SUCCESS;
-            isBroken = !isReady;
-            if (isReady) speech.setOnUtteranceProgressListener(new Progress());
-            for (Runnable each : new ArrayList<>(waiting)) each.run();
+        try {
+            speech = new TextToSpeech(context, status -> context.getMainExecutor().execute(() -> {
+                if (isBroken || speech == null) {
+                    waiting.clear();
+                    return;
+                }
+                isReady = status == TextToSpeech.SUCCESS;
+                isBroken = !isReady;
+                if (isReady) {
+                    try {
+                        speech.setOnUtteranceProgressListener(new Progress());
+                    } catch (RuntimeException problem) {
+                        isReady = false;
+                        isBroken = true;
+                    }
+                }
+                List<Runnable> pending = new ArrayList<>(waiting);
+                waiting.clear();
+                for (Runnable each : pending) each.run();
+            }));
+        } catch (RuntimeException problem) {
+            isBroken = true;
+            List<Runnable> pending = new ArrayList<>(waiting);
             waiting.clear();
-        });
+            for (Runnable each : pending) each.run();
+        }
     }
 
     private static boolean offline(android.speech.tts.Voice voice) {
-        return voice != null && !voice.isNetworkConnectionRequired()
-            && !voice.getFeatures().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
+        if (voice == null || voice.isNetworkConnectionRequired()) return false;
+        java.util.Set<String> features = voice.getFeatures();
+        return features == null || !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED);
     }
 
     /** An engine can lose a voice pack or change its default after the settings page closes. */
     private boolean selectBackup(String wanted) {
+        if (speech == null) return false;
         try {
             if (speech.getVoices() == null) return false;
             for (android.speech.tts.Voice voice : speech.getVoices()) {
@@ -72,8 +93,8 @@ final class Voice {
         whenReady(() -> {
             JSONArray found = new JSONArray();
             try {
-                android.speech.tts.Voice usual = isReady ? speech.getDefaultVoice() : null;
-                if (isReady && speech.getVoices() != null) {
+                android.speech.tts.Voice usual = isReady && speech != null ? speech.getDefaultVoice() : null;
+                if (isReady && speech != null && speech.getVoices() != null) {
                     for (android.speech.tts.Voice voice : speech.getVoices()) {
                         if (!offline(voice)) continue;
                         found.put(new JSONObject()
@@ -99,30 +120,50 @@ final class Voice {
         }
         inLine += 1;
         whenReady(() -> {
-            if (!isReady || !selectBackup(wanted)) {
+            if (!isReady || speech == null || !selectBackup(wanted)) {
                 over(String.valueOf(id), "error");
                 return;
             }
-            speech.setSpeechRate((float) Math.max(0.3, Math.min(3, message.optDouble("rate", 1))));
-            speech.setPitch((float) Math.max(0.5, Math.min(2, message.optDouble("pitch", 1))));
-            String text = message.optString("text");
-            int most = TextToSpeech.getMaxSpeechInputLength() - 1;
-            if (speech.speak(text.substring(0, Math.min(most, text.length())), TextToSpeech.QUEUE_ADD, new Bundle(), String.valueOf(id)) != TextToSpeech.SUCCESS) over(String.valueOf(id), "error");
+            try {
+                speech.setSpeechRate((float) Math.max(0.3, Math.min(3, message.optDouble("rate", 1))));
+                speech.setPitch((float) Math.max(0.5, Math.min(2, message.optDouble("pitch", 1))));
+                String text = message.optString("text");
+                int most = Math.max(1, TextToSpeech.getMaxSpeechInputLength() - 1);
+                if (speech.speak(text.substring(0, Math.min(most, text.length())), TextToSpeech.QUEUE_ADD, new Bundle(), String.valueOf(id)) != TextToSpeech.SUCCESS) {
+                    over(String.valueOf(id), "error");
+                }
+            } catch (RuntimeException problem) {
+                over(String.valueOf(id), "error");
+            }
         });
     }
 
     void stop() {
         waiting.clear();
         inLine = 0;
-        if (isReady) speech.stop();
+        if (isReady && speech != null) {
+            try {
+                speech.stop();
+            } catch (RuntimeException ignored) {
+                // Engine already detached or failed.
+            }
+        }
         onSpeaking.accept(false);
     }
 
     void close() {
         waiting.clear();
-        if (speech != null) speech.shutdown();
+        TextToSpeech old = speech;
+        speech = null;
         isReady = false;
         isBroken = true;
+        if (old != null) {
+            try {
+                old.shutdown();
+            } catch (RuntimeException ignored) {
+                // Ignore teardown failures on broken TTS services.
+            }
+        }
     }
 
     private void say(String id, String step) {

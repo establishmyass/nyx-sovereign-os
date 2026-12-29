@@ -146,7 +146,13 @@ final class Files {
             if (picked.contains(taken)) picked.remove(taken);
             boolean isTaken = result == Activity.RESULT_OK && picked.isEmpty() && hasContent(taken);
             if (isTaken) picked.add(taken);
-            else activity.getContentResolver().delete(taken, null, null);
+            else {
+                try {
+                    activity.getContentResolver().delete(taken, null, null);
+                } catch (RuntimeException ignored) {
+                    // Some OEM gallery providers disallow deleting empty placeholder rows.
+                }
+            }
         }
         ValueCallback<Uri[]> done = onFiles;
         onFiles = null;
@@ -312,6 +318,8 @@ final class Files {
     }
 
     private void say(int text) {
-        Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+        if (!activity.isFinishing() && !activity.isDestroyed()) {
+            Toast.makeText(activity, text, Toast.LENGTH_LONG).show();
+        }
     }
 }

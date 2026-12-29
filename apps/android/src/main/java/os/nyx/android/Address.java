@@ -69,6 +69,11 @@ final class Address {
         return isOnServer(url, server) && url.startsWith(server + "/share/");
     }
 
+    /** The download page opens in the browser so it does not displace an active pairing or settings flow. */
+    static boolean isDownloadPage(String url, String server) {
+        return isOnServer(url, server) && (url.equals(server + "/download") || url.startsWith(server + "/download?"));
+    }
+
     /** May this open in another app? Anything else could start something that the owner doesn't expect. */
     static boolean mayOpenOutside(String url) {
         if (url == null || UNSAFE.matcher(url).find()) return false;

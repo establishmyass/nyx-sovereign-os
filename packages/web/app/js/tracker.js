@@ -1,7 +1,7 @@
 /** One tracker: what it adds up to, a chart when it has days and numbers, and its rows. */
 
 import { call } from './api.js'
-import { ask, h, icon, iconButton, toast } from './dom.js'
+import { ask, h, icon, iconButton, parseUrl, toast } from './dom.js'
 import { locale } from './i18n.js'
 
 /** @typedef {{ name: string, type: string, unit?: string, options?: string[], total?: string, goal?: number }} Column */
@@ -23,7 +23,7 @@ function totalOf(rows, column, /** @type {Column | undefined} */ day) {
   const inOrder = column.total !== 'last' || day === undefined ? rows : [...rows].sort((a, b) => String(a.values[day.name] ?? '').localeCompare(String(b.values[day.name] ?? '')) || a.row - b.row)
   const values = inOrder.map(({ values: cells }) => cells[column.name]).filter(value => typeof value === 'number')
   if (values.length === 0) return 0
-  if (column.total === 'last') return values.at(-1) ?? 0
+  if (column.total === 'last') return values[values.length - 1] ?? 0
   const sum = values.reduce((all, value) => all + value, 0)
   return column.total === 'average' ? sum / values.length : Math.round(sum * 1e6) / 1e6
 }
@@ -73,7 +73,8 @@ function chart(columns, rows) {
   const high = Math.max(...amounts)
   const span = high - low || 1
   const first = Date.parse(points[0]?.[0] ?? '')
-  const length = Date.parse(points.at(-1)?.[0] ?? '') - first || 1
+  const lastDay = points[points.length - 1]?.[0] ?? ''
+  const length = Date.parse(lastDay) - first || 1
   const [width, height] = [600, 130]
   const place = (/** @type {[string, number]} */ [at, amount]) => ({ x: 8 + (Date.parse(at) - first) / length * (width - 16), y: 8 + (high - amount) / span * (height - 16) })
   const thick = Math.max(3, Math.min(26, (width - 16) / (length / 86_400_000 + 1) * 0.7))
@@ -85,8 +86,8 @@ function chart(columns, rows) {
   })
   const line = isSum ? [] : [svg('polyline', { points: points.map(point => { const { x, y } = place(point); return `${x},${y}` }).join(' ') })]
   return h('figure.chart', {}, h('figcaption', {}, h('span', {}, value.name), h('span', {}, `${showNumber(low, value)} to ${showNumber(high, value)}`)),
-    svg('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `${value.name} from ${showDay(points[0]?.[0] ?? '')} to ${showDay(points.at(-1)?.[0] ?? '')}` }, [...line, ...marks]),
-    h('div.ends', {}, h('span', {}, showDay(points[0]?.[0] ?? '')), h('span', {}, showDay(points.at(-1)?.[0] ?? ''))))
+    svg('svg', { viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': `${value.name} from ${showDay(points[0]?.[0] ?? '')} to ${showDay(lastDay)}` }, [...line, ...marks]),
+    h('div.ends', {}, h('span', {}, showDay(points[0]?.[0] ?? '')), h('span', {}, showDay(lastDay))))
 }
 
 /** The fields for one row. @param {Column[]} columns @param {Record<string, any>} values @param {boolean} isNew */
@@ -139,7 +140,7 @@ export function trackerView(id, refresh) {
       case 'number': return h('td.n', {}, value === undefined ? '' : showNumber(value, column))
       case 'date': return h('td.day', {}, value === undefined ? '' : showDay(value))
       case 'choice': return h('td', {}, value === undefined ? '' : h('span.pill', {}, value))
-      case 'link': return h('td', {}, value === undefined ? '' : h('a', { href: value, target: '_blank', rel: 'noopener noreferrer', onclick: (/** @type {Event} */ event) => event.stopPropagation() }, URL.parse(value)?.hostname.replace(/^www\./, '') ?? value))
+      case 'link': return h('td', {}, value === undefined ? '' : h('a', { href: value, target: '_blank', rel: 'noopener noreferrer', onclick: (/** @type {Event} */ event) => event.stopPropagation() }, parseUrl(value)?.hostname.replace(/^www\./, '') ?? value))
       default: return h('td.words', {}, value ?? '')
     }
   }
