@@ -17,6 +17,7 @@ import {
   type NyxKernel,
   type NyxTool,
   type NyxToolCallContext,
+  type SettingsStore,
   type ToolPostExecuteEvent,
   type ToolPreExecuteDecision,
   type ToolPreExecuteRequest,
@@ -1076,7 +1077,7 @@ export class NyxSentinelService extends BaseNyxService {
   pendingApprovals(): PendingImApproval[] {
     return this.approvals.list('pending', 100)
       .filter(item => item.expiresAt > Date.now() && (item.durable || this.waiting.has(item.code)))
-      .map(toPending)
+      .map(item => this.toPending(item))
   }
 
   /** The latest questions and how each one ended, newest first. */
@@ -1094,6 +1095,19 @@ export class NyxSentinelService extends BaseNyxService {
     this.shuttingDown = true
   }
 
+  private requiresDeviceApproval(toolName: string): boolean {
+    if (needsDevice(toolName)) return true
+    if (this.kernelRef?.get<SettingsStore>('settings')?.get('requireDeviceForMoney') !== true) return false
+    const bare = toolName.replace(ONCE, '')
+    if (/^browser:money(?: .*)?$/.test(bare)) return true
+    const baseName = bare.split(':')[0] ?? bare
+    return this.touches(baseName, 'money')
+  }
+
+  private toPending(record: ApprovalRecord): PendingImApproval {
+    return toPending(record, this.requiresDeviceApproval(record.toolName))
+  }
+
   private wait(code: string): Promise<ApprovalStatus> {
     return new Promise((resolve) => {
       this.waiting.set(code, (status) => {
@@ -1105,8 +1119,8 @@ export class NyxSentinelService extends BaseNyxService {
 
   private waitAgain(record: ApprovalRecord): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     // A step that had started before the restart may have finished, so it never starts again.
-    if (record.status !== 'pending') return { approval: toPending(record), promise: Promise.resolve(record.status) }
-    const approval = toPending(record)
+    if (record.status !== 'pending') return { approval: this.toPending(record), promise: Promise.resolve(record.status) }
+    const approval = this.toPending(record)
     const promise = this.wait(record.code)
     // Not a new question, so nobody gets a second alert. But the turn must show again that it waits.
     this.kernelRef?.emit('sentinel:approval-waiting-again', approval)
@@ -1129,7 +1143,7 @@ export class NyxSentinelService extends BaseNyxService {
   }): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     const now = Date.now()
     const durable = input.durable === true
-    const approval = toPending(this.approvals.add({
+    const approval = this.toPending(this.approvals.add({
       sessionId: input.sessionId,
       runId: input.runId ?? '',
       callId: input.callId ?? '',
@@ -1154,7 +1168,7 @@ export class NyxSentinelService extends BaseNyxService {
     const key = code.trim().toUpperCase()
     const item = this.approvals.get(key)
     const status = action === 'deny' ? 'denied' : 'approved'
-    if (item !== undefined && action !== 'deny' && needsDevice(item.toolName)) {
+    if (item !== undefined && action !== 'deny' && this.requiresDeviceApproval(item.toolName)) {
       if (proof === '') return false
       this.approvals.keepProof(key, proof)
     }
@@ -1196,9 +1210,9 @@ function explainRefusal(status: ApprovalStatus, reason: string): string {
   }
 }
 
-function toPending(record: ApprovalRecord): PendingImApproval {
+function toPending(record: ApprovalRecord, requiresDevice: boolean = needsDevice(record.toolName)): PendingImApproval {
   const { code, sessionId, runId, toolName, reason, expiresAt, createdAt, detail } = record
-  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName: toolName.replace(ONCE, ''), reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName), ...(needsDevice(toolName) ? { needsDevice: true } : {}) }
+  return { code, sessionId, ...(runId === '' ? {} : { runId }), toolName: toolName.replace(ONCE, ''), reason, expiresAt, createdAt, detail, canTrust: canTrust(toolName), ...(requiresDevice ? { needsDevice: true } : {}) }
 }
 
 /** What these write comes back in other chats. */
