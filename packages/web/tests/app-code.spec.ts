@@ -108,3 +108,43 @@ describe('i18n', () => {
     expect(t('Press "Sign on" on example.com', 'zh')).toBe('在 example.com 点击 "Sign on"')
   })
 })
+
+describe('android webview compatibility', () => {
+  it('avoids post-WebView-86 JS APIs across client scripts and auth pages', async () => {
+    const { readdirSync } = await import('node:fs')
+    const { parseUrl, hasOwn } = await import('../app/js/dom.js')
+    expect(parseUrl('https://example.com/docs')?.hostname).toBe('example.com')
+    expect(parseUrl('not a url')).toBeNull()
+    expect(hasOwn({ a: 1 }, 'a')).toBe(true)
+    expect(hasOwn({ a: 1 }, 'toString')).toBe(false)
+
+    const jsDir = new URL('../app/js/', import.meta.url)
+    const files = readdirSync(jsDir).filter(name => name.endsWith('.js')).map(name => ({
+      name,
+      text: readFileSync(new URL(name, jsDir), 'utf8'),
+    }))
+    files.push({ name: 'auth/pages.ts', text: readFileSync(new URL('../../auth/src/pages.ts', import.meta.url), 'utf8') })
+    for (const { name, text } of files) {
+      expect(text, `${name} uses Chrome-126-only URL.parse`).not.toMatch(/\bURL\.parse\s*\(/)
+      expect(text, `${name} uses Chrome-97-only findLast/findLastIndex`).not.toMatch(/\.findLast(?:Index)?\s*\(/)
+      expect(text, `${name} uses Chrome-92-only .at(-N)`).not.toMatch(/\.at\(\s*-\d+\s*\)/)
+      expect(text, `${name} uses Chrome-93-only Object.hasOwn`).not.toMatch(/\bObject\.hasOwn\s*\(/)
+    }
+  })
+
+  it('provides vh/100% fallbacks for every dvh declaration and fallbacks for color-mix()', () => {
+    const css = readFileSync(new URL('../app/app.css', import.meta.url), 'utf8')
+    expect(css).toContain('#app { display: grid; height: 100%; height: 100dvh;')
+    for (const line of css.split('\n')) {
+      if (line.includes('dvh')) {
+        expect(line, `missing vh/100% fallback on: ${line}`).toMatch(/(?:100%|vh\b).*dvh/)
+      }
+      if (line.includes('color-mix(')) {
+        expect(line, `missing fallback before color-mix on: ${line}`).toMatch(/(?:background|box-shadow)\s*:[^;]*;\s*(?:background|box-shadow)\s*:[^;]*color-mix\(/)
+      }
+    }
+    const authPages = readFileSync(new URL('../../auth/src/pages.ts', import.meta.url), 'utf8')
+    expect(authPages).toContain('min-height:100vh;min-height:100dvh;')
+    expect(authPages).toContain('interactive-widget=resizes-content')
+  })
+})

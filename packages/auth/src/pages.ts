@@ -17,7 +17,7 @@ const STYLE = `
 @media (prefers-color-scheme:light){:root:not([data-theme=dark]){${LIGHT}}}
 :root[data-theme=light]{${LIGHT}}
 *{box-sizing:border-box}
-body{margin:0;min-height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1.4fr);justify-items:center;padding:24px 20px calc(16px + env(safe-area-inset-bottom));background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;grid-template-rows:minmax(0,1fr) auto minmax(0,1.4fr);justify-items:center;padding:24px 20px calc(16px + env(safe-area-inset-bottom));background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
 main{grid-row:2;width:100%;max-width:380px}
 main{min-width:0;overflow-wrap:anywhere}
 .center{text-align:center}
@@ -47,6 +47,16 @@ button[disabled]{opacity:.5;cursor:default}
 .error{color:var(--bad);margin:14px 16px 0}
 .error:empty{display:none}
 .language{grid-row:3;align-self:end;width:auto;min-height:40px;margin:16px 0 0;padding:6px 18px;background:none;color:var(--faint);font-size:14px;font-weight:500}
+@media (max-height:580px){
+body{padding:12px 20px calc(12px + env(safe-area-inset-bottom));grid-template-rows:auto auto auto}
+.face{width:56px;height:56px;margin-bottom:8px}
+h1{font-size:22px}
+h1+p{margin-bottom:10px}
+label{margin:10px 16px 4px}
+input[type=text],input[type=password]{min-height:44px;padding:8px 16px}
+button{min-height:44px;margin-top:12px}
+.language{margin-top:8px}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 [hidden]{display:none!important}
 `
@@ -125,7 +135,7 @@ if(theme==='dark'||theme==='light')document.documentElement.dataset.theme=theme;
 const chosen=localStorage.getItem('nyx.lang')||(/(?:^|; *)nyx_lang=(zh|en)/.exec(document.cookie)||[])[1];
 const isZh=chosen?chosen==='zh':navigator.language.toLowerCase().startsWith('zh');
 const ZH=${JSON.stringify(CHINESE).replaceAll('<', '\\u003c')};
-const t=words=>isZh&&Object.hasOwn(ZH,words)?ZH[words]:words;
+const t=words=>isZh&&Object.prototype.hasOwnProperty.call(ZH,words)?ZH[words]:words;
 if(isZh){
   document.documentElement.lang='zh-CN';
   document.title=t(document.title);
@@ -172,7 +182,7 @@ export function renderPage(title: string, body: string, script: string, mode: 'a
 <head>
 <meta charset="utf-8">
 <script nonce="${nonce}">${readClaim ? "let firstLink=location.hash.startsWith('#claim=')?location.origin+'/'+location.hash:'';" : ''}if(location.hash)history.replaceState(null,'',location.pathname)</script>
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="robots" content="noindex">
 <title>${title}</title>
 <link rel="icon" href="/icon.svg">
@@ -207,7 +217,7 @@ export function renderSignInPage(): AuthPage {
   <button type="submit">Sign in</button>
 </form>`, `
 // Nobody is signed in on this device, so it keeps no chats. The app does this too, unless it was closed when the device was removed.
-try{localStorage.setItem('nyx.signedOut',crypto.randomUUID());}catch{}
+try{localStorage.setItem('nyx.signedOut',typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():String(Date.now()));}catch{}
 try{localStorage.removeItem('nyx.mood');}catch{}
 try{for(const k of Object.keys(sessionStorage))if(k.startsWith('nyx.'))sessionStorage.removeItem(k);}catch{}
 try{indexedDB.deleteDatabase('nyx');}catch{}

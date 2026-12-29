@@ -48,10 +48,10 @@ async function signInAt(open, name) {
 
 /**
  * Add a plugin, or give it new keys. It asks for what is missing, one thing after the other.
- * @param {Record<string, unknown>} wanted @returns {Promise<Plugin | undefined>}
+ * @param {Record<string, unknown>} wanted @param {AbortSignal} [signal] @returns {Promise<Plugin | undefined>}
  */
-async function addPlugin(wanted) {
-  const said = await call('/api/plugins/add', wanted)
+async function addPlugin(wanted, signal) {
+  const said = await call('/api/plugins/add', wanted, signal)
   if (said.plugin !== undefined) return said.plugin
   if (said.signIn !== undefined) return signInAt(said.signIn, said.name)
   /** @type {Record<string, unknown> | undefined} */
@@ -77,23 +77,37 @@ async function addPlugin(wanted) {
       action: 'Start it', submit: form => { more = { ...wanted, isSure: true, ...(said.needsHome === true ? { isBesideHer: form.has('home') } : {}) } },
     })
   }
-  return more === undefined ? undefined : whileTrying(() => addPlugin(/** @type {Record<string, unknown>} */ (more)))
+  return more === undefined ? undefined : whileTrying(nextSignal => addPlugin(/** @type {Record<string, unknown>} */ (more), nextSignal))
 }
 
-/** A program is fetched at its first start, which takes a while. @template T @param {() => Promise<T>} work */
+/** A program is fetched at its first start, which takes a while. @template T @param {(signal: AbortSignal) => Promise<T>} work */
 async function whileTrying(work) {
-  const box = h('dialog', { oncancel: (/** @type {Event} */ event) => event.preventDefault() }, h('p.trying', { role: 'status' }, 'Trying it…'))
+  const controller = new AbortController()
+  const box = h('dialog', {
+    oncancel: () => { controller.abort() },
+  }, h('form', { method: 'dialog' },
+    h('p.trying', { role: 'status' }, 'Trying it…'),
+    h('div.buttons', {}, h('button', { type: 'button', onclick: () => { controller.abort(); box.close() } }, 'Cancel'))))
   document.body.append(box)
   box.showModal()
   // The next question opens on top. Then this one has said enough.
   const watch = new MutationObserver(() => { if (document.querySelectorAll('dialog[open]').length > 1) box.close() })
   watch.observe(document.body, { childList: true })
-  try { return await work() } finally { watch.disconnect(); box.close(); box.remove() }
+  try {
+    return await work(controller.signal)
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return undefined
+    throw error
+  } finally {
+    watch.disconnect()
+    if (box.open) box.close()
+    box.remove()
+  }
 }
 
 /** @param {Pick} pick */
 async function addPick(pick) {
-  if (pick.how === 'sign-in') return whileTrying(() => addPlugin({ pick: pick.id }))
+  if (pick.how === 'sign-in') return whileTrying(signal => addPlugin({ pick: pick.id }, signal))
   /** @type {Plugin | undefined} */
   let plugin
   await ask({
@@ -107,7 +121,7 @@ async function addPick(pick) {
 
 /** The owner signs in again, or gives another token. @param {Plugin} plugin */
 async function letInAgain(plugin) {
-  if (plugin.way === 'sign-in') return whileTrying(() => addPlugin({ id: plugin.id }))
+  if (plugin.way === 'sign-in') return whileTrying(signal => addPlugin({ id: plugin.id }, signal))
   const { picks } = await call('/api/plugins')
   const pick = picks.find((/** @type {Pick} */ item) => item.id === plugin.pick)
   if (pick !== undefined) return addPick(pick)
@@ -130,7 +144,7 @@ async function addOther(pasted = '') {
     ],
     action: 'Go on', submit: form => { wanted = Object.fromEntries(form) },
   })
-  return wanted === undefined ? undefined : whileTrying(() => addPlugin(/** @type {Record<string, unknown>} */ (wanted)))
+  return wanted === undefined ? undefined : whileTrying(signal => addPlugin(/** @type {Record<string, unknown>} */ (wanted), signal))
 }
 
 /** @param {() => Promise<Plugin | undefined>} work @param {() => Promise<void>} refresh */

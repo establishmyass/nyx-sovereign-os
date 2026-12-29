@@ -29,7 +29,11 @@ final class Server {
     /** @return the sign-in of this phone, or {@code null} when it has none */
     static String signIn(String server) {
         if (server.isEmpty()) return null;
-        return NotificationSession.cookie(CookieManager.getInstance().getCookie(server + "/"));
+        try {
+            return NotificationSession.cookie(CookieManager.getInstance().getCookie(server + "/"));
+        } catch (RuntimeException problem) {
+            return null;
+        }
     }
 
     /** A request that never follows the server to another address. */

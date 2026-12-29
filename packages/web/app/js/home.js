@@ -88,7 +88,9 @@ export function primaryInfo() {
   async function showNotice() {
     const { notice: item, first } = await call('/api/setup/notice').catch(() => ({ notice: null }))
     if (item === null || !el.isConnected) { notice.replaceChildren(); return }
-    if (first && location.search === '' && !sessionStorage.getItem(`nyx.draft.${botSession()}`)) {
+    let skipped = false
+    try { skipped = sessionStorage.getItem('nyx.setupLater') === '1' } catch { /* Storage unavailable. */ }
+    if (first && location.search === '' && !skipped && !sessionStorage.getItem(`nyx.draft.${botSession()}`)) {
       history.replaceState(history.state, '', '/what-works?step=model')
       go('/what-works?step=model')
       return

@@ -31,7 +31,7 @@ export function herScreen(side) {
     h('header.profile', {},
       h('div.look', {}, herFace, h('a.pen', { href: '/settings?page=look', data: { nav: '1' }, 'aria-label': 'Edit avatar', title: 'Edit avatar' }, icon('edit'))),
       name),
-    h('nav.sides', { 'aria-label': 'Profile' }, Object.entries(SIDES).map(([id, [image, label]]) => h('a', { href: `/${id}`, data: { nav: '1' }, 'aria-current': id === side ? 'page' : undefined }, icon(image), h('span', {}, label)))),
+    h('nav.sides', { 'aria-label': 'Profile' }, Object.entries(SIDES).map(([id, [image, label]]) => h('a', { href: `/${id}`, data: { nav: '1', replace: '1' }, 'aria-current': id === side ? 'page' : undefined }, icon(image), h('span', {}, label)))),
     side === 'memory' ? group('', [row({ title: 'Library', sub: 'Pages, trackers and files', lead: 'library', href: '/library' })]) : '',
     content.el))
   const offs = [onHome(show)]

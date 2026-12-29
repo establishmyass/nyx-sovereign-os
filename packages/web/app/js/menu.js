@@ -84,9 +84,9 @@ export function createMenu(main) {
   }
 
   function close() {
-    if (!el.classList.contains('open')) return
-    el.classList.remove('open')
     main.inert = false
+    if (!el.classList.contains('open')) { settle(); return }
+    el.classList.remove('open')
     settle()
     opener?.focus()
   }

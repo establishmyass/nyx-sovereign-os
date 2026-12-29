@@ -44,7 +44,9 @@ final class Ears implements RecognitionListener {
     void listen(JSONObject message, boolean isAllowed) {
         if (id != -1) {
             // Its last words would come under the new number.
-            if (recognizer != null) recognizer.cancel();
+            if (recognizer != null) {
+                try { recognizer.cancel(); } catch (RuntimeException ignored) { }
+            }
             end();
         }
         id = message.optInt("id");
@@ -61,25 +63,39 @@ final class Ears implements RecognitionListener {
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, message.optString("lang", "en-US"))
             .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, isSending)
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, BuildConfig.APPLICATION_ID);
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context);
-            recognizer.setRecognitionListener(this);
+        try {
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(context);
+                recognizer.setRecognitionListener(this);
+            }
+            say("start", null);
+            if (!isResting) recognizer.startListening(wanted);
+        } catch (RuntimeException problem) {
+            say("error", "service-not-allowed");
+            end();
         }
-        say("start", null);
-        if (!isResting) recognizer.startListening(wanted);
     }
 
     void stop(int which, boolean drop) {
         if (which != id || id == -1) return;
         goesOn = false;
-        // The last words still come, and then the end.
-        if (!drop && !isResting) {
-            recognizer.stopListening();
-            // Between two sentences the phone has nothing to say any more.
-            later.postDelayed(() -> { if (which == id) end(); }, 2500);
+        later.removeCallbacksAndMessages(null);
+        if (recognizer == null) {
+            end();
             return;
         }
-        recognizer.cancel();
+        // The last words still come, and then the end.
+        if (!drop && !isResting) {
+            try {
+                recognizer.stopListening();
+                // Between two sentences the phone has nothing to say any more.
+                later.postDelayed(() -> { if (which == id) end(); }, 2500);
+                return;
+            } catch (RuntimeException ignored) {
+                // Fall through and end cleanly.
+            }
+        }
+        try { recognizer.cancel(); } catch (RuntimeException ignored) { }
         end();
     }
 
@@ -90,25 +106,43 @@ final class Ears implements RecognitionListener {
     void rest(boolean speaking) {
         if (isResting == speaking) return;
         isResting = speaking;
-        if (id == -1) return;
-        if (speaking) recognizer.cancel();
-        else recognizer.startListening(wanted);
+        if (id == -1 || recognizer == null) return;
+        try {
+            if (speaking) recognizer.cancel();
+            else if (wanted != null) recognizer.startListening(wanted);
+        } catch (RuntimeException ignored) {
+            end();
+        }
     }
 
     void close() {
         id = -1;
-        if (recognizer != null) recognizer.destroy();
+        later.removeCallbacksAndMessages(null);
+        SpeechRecognizer old = recognizer;
         recognizer = null;
+        if (old != null) {
+            try { old.destroy(); } catch (RuntimeException ignored) { }
+        }
     }
 
     private void end() {
+        later.removeCallbacksAndMessages(null);
         say("end", null);
         id = -1;
     }
 
     private void again() {
         if (id == -1 || isResting) return;
-        if (goesOn) later.postDelayed(() -> { if (id != -1 && goesOn && !isResting && recognizer != null) recognizer.startListening(wanted); }, 150);
+        if (goesOn) later.postDelayed(() -> {
+            if (id != -1 && goesOn && !isResting && recognizer != null && wanted != null) {
+                try {
+                    recognizer.startListening(wanted);
+                } catch (RuntimeException ignored) {
+                    say("error", "service-not-allowed");
+                    end();
+                }
+            }
+        }, 150);
         else end();
     }
 

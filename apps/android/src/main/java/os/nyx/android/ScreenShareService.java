@@ -44,6 +44,7 @@ public final class ScreenShareService extends Service {
     private static final long MIN_FRAME_INTERVAL_MS = 800;
 
     private static volatile Listener activeListener;
+    private static volatile boolean running;
 
     private final Object lock = new Object();
     private int currentSessionId;
@@ -56,34 +57,45 @@ public final class ScreenShareService extends Service {
 
     static void start(Context context, int sessionId, int resultCode, Intent data, Listener listener) {
         activeListener = listener;
+        running = true;
         Intent intent = new Intent(context, ScreenShareService.class)
             .putExtra(EXTRA_ID, sessionId)
             .putExtra(EXTRA_CODE, resultCode)
             .putExtra(EXTRA_DATA, data);
         try {
             context.startForegroundService(intent);
-        } catch (IllegalStateException problem) {
+        } catch (RuntimeException problem) {
+            running = false;
             Log.w(TAG, "Could not start screen sharing service", problem);
             listener.onStopped(sessionId, true);
         }
     }
 
     static void stop(Context context) {
-        context.stopService(new Intent(context, ScreenShareService.class));
+        if (!running) return;
+        running = false;
+        try {
+            context.stopService(new Intent(context, ScreenShareService.class));
+        } catch (RuntimeException ignored) {
+            // Service was already stopped or cannot be reached during teardown.
+        }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        running = true;
         Alerts.makeChannels(this);
         try {
             startForeground(Alerts.SCREEN_ID, Alerts.line(this, R.string.screen_sharing), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } catch (RuntimeException problem) {
+            running = false;
             Log.w(TAG, "Foreground screen capture refused", problem);
             notifyStopped(intent == null ? 0 : intent.getIntExtra(EXTRA_ID, 0), true);
             stopSelf();
             return START_NOT_STICKY;
         }
         if (intent == null) {
+            running = false;
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -91,6 +103,7 @@ public final class ScreenShareService extends Service {
         int resultCode = intent.getIntExtra(EXTRA_CODE, 0);
         Intent grant = readGrant(intent);
         if (sessionId <= 0 || grant == null) {
+            running = false;
             notifyStopped(sessionId, true);
             stopSelf();
             return START_NOT_STICKY;
@@ -102,6 +115,7 @@ public final class ScreenShareService extends Service {
 
     @Override
     public void onDestroy() {
+        running = false;
         teardown(true);
         super.onDestroy();
     }

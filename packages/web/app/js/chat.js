@@ -6,7 +6,7 @@ import { botPanel } from './bot-panel.js'
 import { chatDetails } from './chat-details.js'
 import { botOf, botSession, botUrl, helperOf, herState, home, isLoaded, loadHome, manageChat, onHome, placeOf } from './chats.js'
 import { computerStrip } from './computers.js'
-import { buzz, h, icon, iconButton, say, toast } from './dom.js'
+import { buzz, h, icon, iconButton, isBackdropClick, say, toast } from './dom.js'
 import { face, herName, setMood } from './face.js'
 import { primaryInfo } from './home.js'
 import { goalCards } from './goals.js'
@@ -102,7 +102,7 @@ export function chatScreen() {
   }
   const documents = filePicker('*/*')
   const photos = filePicker('image/*')
-  const attachments = h('dialog.attachments', { 'aria-label': 'Add a file' },
+  const attachments = h('dialog.attachments', { 'aria-label': 'Add a file', onclick: (/** @type {MouseEvent} */ event) => { if (isBackdropClick(attachments, event)) attachments.close() } },
     h('header', {}, h('h2', {}, 'Add a file'), iconButton('close', 'Close', () => attachments.close())),
     h('div.card.options', {},
       h('button.row', { type: 'button', 'aria-label': 'File manager', onclick: () => { attachments.close(); documents.click() } }, icon('file'), h('span.main', {}, 'File manager')),
@@ -168,12 +168,26 @@ export function chatScreen() {
   // ── Following the conversation ───────────────────────────────────────────
   const isAtEnd = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80
   let stick = true
+  let touching = false
+  let lastTop = 0
+  scroller.addEventListener('touchstart', () => { touching = true }, { passive: true })
+  const releaseTouch = () => { touching = false; if (isAtEnd()) stick = true }
+  scroller.addEventListener('touchend', releaseTouch, { passive: true })
+  scroller.addEventListener('touchcancel', releaseTouch, { passive: true })
   scroller.addEventListener('scroll', () => {
-    stick = isAtEnd()
-    down.hidden = stick || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 400
-    top.classList.toggle('scrolled', scroller.scrollTop > 8)
+    const currentTop = scroller.scrollTop
+    if (currentTop < lastTop - 2) stick = false
+    else if (isAtEnd()) stick = true
+    lastTop = currentTop
+    down.hidden = stick || scroller.scrollHeight - currentTop - scroller.clientHeight < 400
+    top.classList.toggle('scrolled', currentTop > 8)
   }, { passive: true })
-  const sizes = new ResizeObserver(() => { if (stick) scroller.scrollTop = scroller.scrollHeight })
+  const sizes = new ResizeObserver(() => {
+    if (stick && !touching) {
+      scroller.scrollTop = scroller.scrollHeight
+      lastTop = scroller.scrollTop
+    }
+  })
   sizes.observe(now)
   sizes.observe(saved)
 
@@ -529,8 +543,10 @@ export function chatScreen() {
     if (decision === undefined || open.length === 0) return false
     const [card] = open
     // She may ask something else below an older card, or ask in words while a mail waits. Then the "yes" is for her words.
-    const last = [...scroller.querySelectorAll('.hers')].at(-1)
-    const asksInWords = card.classList.contains('draft') && [...last?.querySelectorAll('.md') ?? []].at(-1)?.textContent?.trim().endsWith('?') === true
+    const hers = [...scroller.querySelectorAll('.hers')]
+    const last = hers[hers.length - 1]
+    const lastMd = card.classList.contains('draft') ? [...last?.querySelectorAll('.md') ?? []] : []
+    const asksInWords = lastMd[lastMd.length - 1]?.textContent?.trim().endsWith('?') === true
     if (last === undefined || !last.contains(card) || asksInWords) return false
     // Recognition (including interim results) can be wrong. Only a written
     // shortcut may decide a request. Focus the group, never an action button.

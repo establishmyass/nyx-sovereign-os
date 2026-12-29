@@ -73,7 +73,15 @@ public final class SettingsActivity extends Activity {
 
     private void changeAlerts() {
         if (prefs.wantsAlerts() && !Alerts.mayShow(this)) {
-            startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            try {
+                startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            } catch (android.content.ActivityNotFoundException problem) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName())));
+                } catch (android.content.ActivityNotFoundException ignored) {
+                    Toast.makeText(this, R.string.no_app, Toast.LENGTH_LONG).show();
+                }
+            }
             return;
         }
         prefs.setWantsAlerts(!prefs.wantsAlerts());
@@ -94,12 +102,15 @@ public final class SettingsActivity extends Activity {
             try {
                 Server.post(server, "/api/push/test", new JSONObject());
             } catch (IOException | JSONException problem) {
-                runOnUiThread(() -> Toast.makeText(this, R.string.test_failed, Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> {
+                    if (!isFinishing() && !isDestroyed()) Toast.makeText(this, R.string.test_failed, Toast.LENGTH_LONG).show();
+                });
             }
         }).start();
     }
 
     private void changeServer() {
+        if (isFinishing() || isDestroyed()) return;
         new AlertDialog.Builder(this)
             .setTitle(R.string.server_change_ask)
             .setMessage(R.string.server_change_about)
@@ -122,16 +133,24 @@ public final class SettingsActivity extends Activity {
         prefs.clear();
         AlertService.sync(context);
         Alerts.clear(context);
-        WebStorage.getInstance().deleteAllData();
-        android.webkit.WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword();
-        WebView web = new WebView(context);
-        web.clearCache(true);
-        web.destroy();
+        try {
+            WebStorage.getInstance().deleteAllData();
+            android.webkit.WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword();
+            WebView web = new WebView(context);
+            web.clearCache(true);
+            web.destroy();
+        } catch (RuntimeException ignored) {
+            // WebView may be updating or unavailable during sign-out cleanup.
+        }
         // Cookies span ports. Never load the next server before asynchronous deletion has completed.
-        CookieManager.getInstance().removeAllCookies(ignored -> {
-            CookieManager.getInstance().flush();
+        try {
+            CookieManager.getInstance().removeAllCookies(ignored -> {
+                try { CookieManager.getInstance().flush(); } catch (RuntimeException ignoredFlush) { }
+                afterClear.run();
+            });
+        } catch (RuntimeException problem) {
             afterClear.run();
-        });
+        }
         if (cookies == null) return;
         new Thread(() -> {
             try {

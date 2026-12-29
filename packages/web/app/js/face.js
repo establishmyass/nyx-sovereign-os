@@ -202,7 +202,7 @@ if (typeof document !== 'undefined') {
     if (event !== undefined && event.pointerType !== 'mouse') away = setTimeout(() => watch(undefined), 1200)
     if (!isPlanned) { isPlanned = true; requestAnimationFrame(look) }
   }
-  document.addEventListener('pointermove', watch, { passive: true })
+  document.addEventListener('pointermove', (event) => { if (event.pointerType !== 'touch') watch(event) }, { passive: true })
   document.addEventListener('pointerdown', watch, { passive: true })
   document.documentElement.addEventListener('pointerleave', () => watch(undefined))
 }
