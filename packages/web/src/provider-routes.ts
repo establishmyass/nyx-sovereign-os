@@ -129,6 +129,11 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       recordOrigins: router().recordOrigins,
       privacy: readInferencePolicy(kernel.get<SettingsStore>('settings')),
       activity: router().modelActivity(),
+      insights: router().routingInsights().filter(item => item.judged > 0).map(item => ({
+        ...item,
+        work: KINDS[item.kind as WorkKind] ?? item.kind,
+        selected: { ...item.selected, model: modelName(item.selected.route) },
+      })),
       learns: router().learns,
       lately: router().recentRuns(8).map(({ at, kind, route, effort, why }) => ({ at, work: KINDS[kind], model: modelName(route), effort, why })),
       work: WORK.map(([id, label]) => {

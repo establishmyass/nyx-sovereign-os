@@ -86,6 +86,30 @@ describe.each(['folder', 'door'])('her workspace as a %s', (kind) => {
     await expect.poll(async () => await workspace.run('process_manage', { op: 'list' })).toMatchObject({ processes: [{ id, exitCode: 137 }] })
   })
 
+  it('supports bash_exec timeoutSeconds, background mode, and spills truncated output to .nyx-jobs', async () => {
+    expect(await workspace.run('bash_exec', { command: 'sleep 5', timeoutSeconds: 1 })).toMatchObject({ ok: false, stopped: expect.stringContaining('1 seconds') })
+    const small = await workspace.run('bash_exec', { command: 'echo tiny' }) as { stdout: string, outputFile?: string }
+    expect(small.stdout).toBe('tiny\n')
+    expect(small.outputFile).toBeUndefined()
+
+    const big = await workspace.run('bash_exec', { command: 'seq 1 100000' }) as { stdout: string, outputFile?: string, hint?: string }
+    expect(big.stdout).toContain('characters left out')
+    expect(big.outputFile).toMatch(/^\.nyx-jobs\/cmd-.*\.log$/)
+    expect(big.hint).toContain(big.outputFile ?? '')
+    const full = await workspace.run('fs_read', { path: big.outputFile, startLine: 49_998, endLine: 50_002 }) as { content: string }
+    expect(full.content).toContain('50000')
+
+    const bg = await workspace.run('bash_exec', { command: 'echo bg-ready; sleep 20', background: true }) as { ok: boolean, running: boolean, id: string, logPath: string }
+    expect(bg).toMatchObject({ ok: true, running: true, logPath: expect.stringMatching(/^\.nyx-jobs\/.*\.log$/) })
+    await expect.poll(async () => await workspace.run('process_manage', { op: 'logs', id: bg.id })).toMatchObject({ stdout: 'bg-ready\n', exitCode: null })
+    await expect.poll(async () => (await workspace.run('fs_read', { path: bg.logPath }) as { content: string }).content).toContain('bg-ready')
+    expect(await workspace.run('process_manage', { op: 'kill', id: bg.id })).toMatchObject({ killed: true })
+
+    // Temporary .nyx-jobs logs stay out of workspace backups.
+    const { names } = await kept(workspace.keep())
+    expect(Object.keys(names).some(name => name.startsWith('.nyx-jobs'))).toBe(false)
+  }, 15_000)
+
   it('writes, changes, finds and reads files', async () => {
     await workspace.run('fs_write', { path: 'a/b.txt', content: 'one $& two' })
     expect(await workspace.run('fs_edit', { path: 'a/b.txt', oldText: 'two', newText: '$& three' })).toMatchObject({ replaced: 1 })

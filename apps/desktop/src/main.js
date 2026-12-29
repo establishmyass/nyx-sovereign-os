@@ -7,7 +7,7 @@
 
 import { isAbsolute, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeTheme, net, Notification, screen, session, shell, systemPreferences, Tray } from 'electron'
 import { isOnServer, mayOpenOutside, readServerAddress } from './address.js'
 import { setAutostart } from './autostart.js'
 import { openComputer } from './computer/app.js'
@@ -190,6 +190,43 @@ function setUpSession() {
   })
   nyx.setPermissionCheckHandler((contents, permission, origin, details) => contents === win?.webContents
     && isServerPage(contents.getURL()) && may(permission, origin, /** @type {any} */ (details)))
+
+  let pickingDisplay = false
+  nyx.setDisplayMediaRequestHandler((request, callback) => {
+    void (async () => {
+      const canShare = () => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+        && !switching && request.frame === win.webContents.mainFrame && isServerPage(win.webContents.getURL())
+      if (pickingDisplay || !canShare()) { callback({}); return }
+      pickingDisplay = true
+      try {
+        const raw = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+        const sources = raw.filter(source => source.name.trim() !== '').slice(0, 8)
+        if (sources.length === 0 || !canShare() || !win) { callback({}); return }
+        const zh = app.getLocale().startsWith('zh')
+        const labels = sources.map(source => {
+          const kind = source.id.startsWith('screen:') ? (zh ? '屏幕' : 'Screen') : (zh ? '窗口' : 'Window')
+          const clean = source.name.replace(/\p{Cc}/gu, ' ').trim().slice(0, 60)
+          return `[${kind}] ${clean}`
+        })
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question',
+          message: zh ? '选择要预览的屏幕或窗口' : 'Choose a screen or window to preview',
+          detail: zh
+            ? '画面会先在本地预览，不会自动发送，也不包含系统声音。'
+            : 'The selection stays in local preview until you share it. System audio is never captured.',
+          buttons: [zh ? '取消' : 'Cancel', ...labels],
+          cancelId: 0,
+          defaultId: 0,
+        })
+        const chosen = response > 0 ? sources[response - 1] : undefined
+        callback(chosen && canShare() ? { video: chosen } : {})
+      } catch {
+        callback({})
+      } finally {
+        pickingDisplay = false
+      }
+    })()
+  })
 }
 
 /** Only one server may occupy the persistent partition, even if its replacement uses another port on the same host.

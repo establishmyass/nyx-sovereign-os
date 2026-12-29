@@ -11,7 +11,7 @@ export interface SmtpStandin {
   close(): Promise<void>
 }
 
-export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null, readonly disconnectBeforeStore?: boolean, readonly before354?: () => void } = {}): Promise<SmtpStandin> {
+export async function startSmtpStandin(options: { readonly refuse?: string, readonly acceptance?: string | null, readonly disconnectBeforeStore?: boolean, readonly before354?: () => void, readonly xoauth2?: { readonly user: string, readonly token: string } } = {}): Promise<SmtpStandin> {
   let submissions = 0
   let bodyBytes = 0
   const mails: SmtpStandin['mails'] = []
@@ -48,7 +48,9 @@ export async function startSmtpStandin(options: { readonly refuse?: string, read
         if (/^EHLO/i.test(line)) say(`250-standin\r\n250 AUTH PLAIN LOGIN XOAUTH2`)
         else if (line.startsWith('AUTH XOAUTH2 ')) {
           const auth = Buffer.from(line.slice(13), 'base64').toString()
-          const user = auth === 'user=owner@example.invalid\x01auth=Bearer standin-token\x01\x01' ? 'owner@example.invalid' : ''
+          const expectedUser = options.xoauth2?.user ?? 'owner@example.invalid'
+          const expectedToken = options.xoauth2?.token ?? 'standin-token'
+          const user = auth === `user=${expectedUser}\x01auth=Bearer ${expectedToken}\x01\x01` ? expectedUser : ''
           if (user) signIns.push(user)
           say(user ? '235 Welcome' : '535 Invalid test token')
         }

@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { NotSignedInError, type AgentAtWork, type AgentEvent, type AgentStep, ty
 import { CODING_AGENTS, legacyGemini, openAcp, type AcpOptions } from '../src/index.ts'
 import { antigravity } from '../src/coding/agents.ts'
 import { agy } from '../src/coding/antigravity.ts'
+import { freehandAcp } from '../src/coding/freehand.ts'
 
 const STANDIN = fileURLToPath(new URL('../../coding/tests/support/agent.mjs', import.meta.url))
 const DO = (...acts: object[]): string => `Do this. DO:${JSON.stringify(acts)}`
@@ -219,7 +220,7 @@ describe('the Agent Client Protocol', () => {
 
   it('limits each coding credential to model requests for that service', () => {
     for (const { id, provider } of [...CODING_AGENTS, legacyGemini]) {
-      const path = id === 'claude' ? '/v1/messages' : id === 'codex' ? '/v1/responses' : '/v1beta/models/gemini-flash:streamGenerateContent'
+      const path = id === 'claude' || id === 'freehand' ? '/v1/messages' : id === 'codex' ? '/v1/responses' : '/v1beta/models/gemini-flash:streamGenerateContent'
       expect(provider?.allows('POST', path), id).toBe(true)
       expect(provider?.allows('GET', path), id).toBe(false)
       expect(provider?.allows('POST', '/v1/files'), id).toBe(false)
@@ -239,6 +240,12 @@ describe('the Agent Client Protocol', () => {
         expect(calls[0]?.env).toEqual({ GEMINI_API_KEY: 'a-token', GOOGLE_GEMINI_BASE_URL: 'http://127.0.0.1:3129' })
         expect(signIn?.args[1]).toContain('login --no-browser')
         expect(signIn?.sites).toContain('accounts.google.com')
+      } else if (id === 'freehand') {
+        expect(calls[0]?.command).toBe('/bin/sh')
+        expect(calls[0]?.args[1]).toContain('--provider anthropic')
+        expect(calls[0]?.args[1]).toContain('--api-key-env ANTHROPIC_API_KEY')
+        expect(calls[0]?.args[1]).toContain('FREEHAND_HOME="$HOME/.freehand"')
+        expect(calls[0]?.env).toEqual({ FREEHAND_NO_UPDATE_CHECK: '1', ANTHROPIC_API_KEY: 'a-token', ANTHROPIC_BASE_URL: 'http://127.0.0.1:3129' })
       } else {
         expect(calls[0]?.command).toBe('npx')
         expect(calls[0]?.args[1]).toMatch(/^@[\w-]+\/[\w-]+@\d+\.\d+\.\d+$/)
@@ -294,5 +301,29 @@ ${script.replaceAll(/hash=[0-9a-f]{64}/g, 'hash=' + digest)}`, ...program.args.s
     const cache = /cache="\$HOME\/(.+)"/.exec(script)?.[1] ?? ''
     writeFileSync(join(folder, cache, 'cli.tar.gz'), 'bad cache')
     expect(run()).toMatchObject({ status: 1, stdout: '', stderr: expect.stringContaining('SHA-256 verification') })
+  })
+
+  it.skipIf(process.platform !== 'linux')('launches FreeHand via installed binary or uvx fallback with isolated home and metered API base', () => {
+    const program = freehandAcp()
+    const bin = join(folder, 'bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'freehand'), '#!/bin/sh\necho "bin:$* home=$FREEHAND_HOME no_update=$FREEHAND_NO_UPDATE_CHECK"\n', { mode: 0o700 })
+    const direct = spawnSync(program.command, program.args, {
+      cwd: folder,
+      encoding: 'utf8',
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: folder, ANTHROPIC_BASE_URL: 'http://127.0.0.1:4123', ANTHROPIC_API_KEY: 'metered-token' },
+    })
+    expect(direct.status).toBe(0)
+    expect(direct.stdout).toBe(`bin:--provider anthropic --api-base http://127.0.0.1:4123 --api-key-env ANTHROPIC_API_KEY acp home=${folder}/.freehand no_update=1\n`)
+
+    rmSync(join(bin, 'freehand'))
+    writeFileSync(join(bin, 'uvx'), '#!/bin/sh\necho "uvx:$* home=$FREEHAND_HOME"\n', { mode: 0o700 })
+    const viaUvx = spawnSync(program.command, program.args, {
+      cwd: folder,
+      encoding: 'utf8',
+      env: { PATH: `${bin}:/usr/bin:/bin`, HOME: folder, ANTHROPIC_BASE_URL: 'http://127.0.0.1:4123', ANTHROPIC_API_KEY: 'metered-token' },
+    })
+    expect(viaUvx.status).toBe(0)
+    expect(viaUvx.stdout).toBe(`uvx:--from freehand-ai==0.2.1 freehand --provider anthropic --api-base http://127.0.0.1:4123 --api-key-env ANTHROPIC_API_KEY acp home=${folder}/.freehand\n`)
   })
 })

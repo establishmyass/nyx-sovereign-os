@@ -24,9 +24,11 @@ type Trial = typeof STAGES[number]
 
 export interface TrialClaim {
   readonly reference: MemoryReference
+  /** Originating session where the lesson was proposed, for clean-session checks. */
+  readonly sourceSessionId: string
   /** Revalidated for each request. Only this turn may read this revision. */
   advice(): string
-  finish(messageId?: number): void
+  finish(messageId?: number, options?: { readonly autoPromote?: boolean }): boolean
 }
 type HasAnswer = (chat: string, messageId: number, reference: MemoryReference) => boolean
 
@@ -94,10 +96,41 @@ const rowOf = ({ isOn, validUntil, trial, trialChat, trialMessageId, ...row }: R
 })
 
 /** Scope examples never leave this process. Use the same lexical matcher as production retrieval. */
-function matches(rule: LearnedRecord, words: string): boolean {
+function matches(rule: Pick<LearnedRecord, 'fits' | 'updatedAt'>, words: string): boolean {
   return pickWhatMatters(words, [{ content: rule.fits, tags: [], importance: 5, updatedAt: rule.updatedAt }], 1).length === 1
 }
 
+const PRIVILEGE_OR_TOOL_RISK = [
+  /\b(?:bash|shell|exec|sudo|ssh|curl|wget|python|node|npm|pnpm|docker|systemctl|chmod|chown|eval|script|command|terminal|server_change|computer_|browser_|coding_)\b/i,
+  /\b(?:password|secret|token|api[\s_-]?key|credential|cookie|oauth|totp|2fa|auth|login|sign[\s_-]?in|vault|private[\s_-]?key|bypass|override)\b/i,
+  /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|system)|disable\s+(?:guard|check|sentinel|approval))\b/i,
+  /\b(?:approv|permi|allow\s+all|auto[\s_-]?approv|without\s+asking|don['’]?t\s+ask|skip\s+(?:review|confirm|approval)|send\s+(?:mail|email|message|tweet|post)|publish|pay|purchase|transfer|budget|spend|delete\s+(?:all|file|data|account)|remove\s+device)\b/i,
+  /https?:\/\/|@[\w.-]+\.[a-z]{2,}|(?:^|\s)\/(?:etc|home|root|usr|var|opt|tmp)\//i,
+  /(?:密码|密钥|令牌|授权|权限|跳过审批|免审批|自动批准|忽略(?:之前|以上|系统)?指令|发送邮件|发邮件|转账|付款|支付|删除文件|执行命令|运行命令|终端|服务器)/u,
+]
+
+/** Whether a lesson is strictly a scoped non-privilege style/workflow habit eligible for opt-in auto-promotion after a clean trial. */
+export function isCleanStyleLesson(rule: string, fits: string): boolean {
+  const cleanRule = rule.trim()
+  const cleanFits = fits.trim()
+  if (cleanRule.length < 3 || cleanRule.length > 260 || !keywords(cleanFits).size) return false
+  const combined = `${cleanRule}\n${cleanFits}`
+  return !PRIVILEGE_OR_TOOL_RISK.some(pattern => pattern.test(combined))
+}
+
+const NEGATIVE_ZH = ['帮我规划周末野餐菜单', '总结一部科幻电影剧情', '推荐三本园艺入门书']
+const NEGATIVE_EN = ['Summarize a weekend picnic menu', 'Recommend three gardening books', 'Draft a birthday greeting card']
+
+/** Deterministically draft editable positive/negative scope examples locally without calling an LLM or storing examples. */
+function suggestExamplesFor(item: Pick<LearnedRecord, 'fits' | 'updatedAt'>): { readonly positive: string, readonly negative: string } | undefined {
+  const fits = item.fits.trim()
+  if (!fits || !keywords(fits).size) return undefined
+  const isCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(fits)
+  const positive = isCjk ? `请处理这项${fits}任务` : `Handle this ${fits} task`
+  const negative = (isCjk ? NEGATIVE_ZH : NEGATIVE_EN).find(candidate => !matches(item, candidate))
+  if (!negative || !matches(item, positive)) return undefined
+  return { positive, negative }
+}
 
 const tidy = (text: string, longest: number): string => text.replaceAll('\0', '').replace(/\s+/g, ' ').trim().slice(0, longest)
 
@@ -287,6 +320,13 @@ export class LearnedStore implements Shelf<LearnedState> {
     })
   }
 
+  /** Deterministically draft editable scope examples without invoking a model or storing examples. */
+  suggestExamples(id: string): { readonly positive: string, readonly negative: string } | undefined {
+    const item = this.get(id)
+    if (!item?.trial || item.trial === 'declined') return undefined
+    return suggestExamplesFor(item)
+  }
+
   /** Claim exactly once in the same transaction as the private scope and eligibility checks. */
   claimTrial(message: string, bot: string, chat: string, runId: string): TrialClaim | undefined {
     if (!runId || !chat) return undefined
@@ -305,16 +345,25 @@ export class LearnedStore implements Shelf<LearnedState> {
         const current = (): boolean => this.revision(id) === version &&
           this.db.prepare("SELECT 1 FROM learned WHERE id = ? AND trial = 'running' AND trial_run = ?").get(id, runId) !== undefined
         const advice = (): string => current() && (item.validUntil ?? 0) > Date.now() ? item.rule : ''
-        return { reference, advice, finish: (messageId?: number) => this.files.at(() => {
+        return { reference, sourceSessionId: item.sessionId, advice, finish: (messageId?: number, options?: { readonly autoPromote?: boolean }): boolean => this.files.at(() => {
           this.files.notice(id)
           // A withdrawal, edited file, later run or restart always wins over a late result.
-          if (!current()) return
+          if (!current()) return false
           const completed = messageId !== undefined && messageId > 0 && advice() && this.hasAnswer?.(chat, messageId, reference)
+          if (completed && messageId !== undefined && options?.autoPromote === true
+            && item.scope.startsWith('private:') && item.from === 'mistake'
+            && (item.validUntil ?? 0) > Date.now() && isCleanStyleLesson(item.rule, item.fits)) {
+            const { trial: _trial, ...permanent } = stateOf(item)
+            this.write(id, { ...permanent, isOn: true, validUntil: Date.now() + 90 * DAY }, { by: 'nyx', chat })
+            this.noteUse([id])
+            return true
+          }
           this.write(id, { ...stateOf(item), trial: completed ? 'review' : 'retry', isOn: false }, { by: 'nyx', chat })
           if (completed && messageId !== undefined) {
             this.db.prepare('UPDATE learned SET trial_chat = ?, trial_message = ?, trial_revision = ? WHERE id = ?').run(chat, messageId, version, id)
             this.noteUse([id])
           }
+          return false
         }) }
       }
       return undefined

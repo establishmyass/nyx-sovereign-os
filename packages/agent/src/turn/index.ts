@@ -66,7 +66,11 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
     callOff()
     const { trial, trialAnswer, trialFailed } = turn.reading
     if (trial) {
-      trial.finish(completed && !trialFailed && !turn.signal.aborted && !ctx.parts.isStopping ? trialAnswer : undefined)
+      const cleanFinish = completed && !trialFailed && !turn.signal.aborted && !ctx.parts.isStopping
+      const cleanSessions = !ctx.parts.sentinel?.hasOutsideText(turn.session.id)
+        && !(trial.sourceSessionId !== '' && ctx.parts.sentinel?.hasOutsideText(trial.sourceSessionId))
+      const autoPromote = cleanFinish && cleanSessions && ctx.parts.settings?.get('autoPromoteCleanLessons') === true
+      trial.finish(cleanFinish ? trialAnswer : undefined, { autoPromote })
       ctx.parts.kernel.emit('agent:learned', { count: 1 })
     }
   }

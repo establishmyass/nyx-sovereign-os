@@ -428,10 +428,15 @@ try {
       socket.once('error', err => console.log(err.code))
       socket.setTimeout(4000, () => { console.log('timeout'); socket.destroy() })`).trim()
     if (result !== 'connected') {
+      const host = new URL(here).hostname
       // This test process hosts the model and is waiting on SSH. Only check the TCP handshake.
-      console.log(run(`timeout 4 bash -c 'exec 3<>/dev/tcp/${new URL(here).hostname}/4010' && echo 'guest connected' || echo 'guest unavailable'
+      console.log(run(`timeout 4 bash -c 'exec 3<>/dev/tcp/${host}/4010' && echo 'guest connected' || echo 'guest unavailable'
         ps -eo pid,cgroup:130,comm | grep -E 'slirp4netns|aardvark|pasta' || true
-        engine exec sovereign-agent cat /proc/net/route`))
+        engine exec sovereign-agent cat /proc/net/route
+        cpid="$(engine inspect -f '{{.State.Pid}}' sovereign-agent 2>/dev/null || true)"
+        [ -n "$cpid" ] && nsenter -t "$cpid" -n ip neigh 2>/dev/null || true
+        apid="$(pgrep -x aardvark-dns | head -n1 || true)"
+        [ -n "$apid" ] && nsenter -t "$apid" -n ip -o link show type bridge 2>/dev/null || true`))
     }
     check(result === 'connected', `the app reaches the test model ${when}`, result)
   }
