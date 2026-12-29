@@ -63,4 +63,5 @@
     <string name="not_saved">The file could not be saved.</string>
     <string name="no_app">No app on this phone can open that.</string>
     <string name="mic_denied">Nyx may not use the microphone. You can allow it in Android\'s settings, under Apps, Nyx.</string>
+    <string name="screen_sharing">Sharing screen</string>
 </resources>

@@ -11,6 +11,7 @@ import { letGo, openBeside, stepName, waitForSteps } from './beside.ts'
 import { recallSources, sourcesOf } from './remembered.ts'
 import { filesOf } from './files.ts'
 import { withoutRepeats } from './guards.ts'
+import { startCacheKeepalive } from './keepalive.ts'
 import type { Answer, OpenStep, StepOutcome, Turn, TurnContext } from './turn.ts'
 
 /** How the providers say that an answer reached the longest length, or that a model doesn't want to give one. */
@@ -121,10 +122,17 @@ function explainUnseen({ tools, foundTools }: TurnContext['parts'], { session, s
   return tool.behind === undefined ? howItWorks(toolToJsonSchema(tool as NyxTool<never, unknown>), args) : undefined
 }
 
-const runSteps = (ctx: TurnContext, turn: Turn, steps: readonly OpenStep[]): Promise<void> => waitForSteps(ctx, turn, steps, (step, words) => {
-  ctx.publish(turn.run, turn.req, { type: 'tool-end', call: step.call, ...(turn.req.actor === 'goal' ? { callId: step.callId } : {}), ok: true, goesOn: true, output: words })
-  keepResult(ctx, turn, step.call, words)
-})
+const runSteps = async (ctx: TurnContext, turn: Turn, steps: readonly OpenStep[]): Promise<void> => {
+  const stopKeepalive = startCacheKeepalive(ctx.parts, turn)
+  try {
+    await waitForSteps(ctx, turn, steps, (step, words) => {
+      ctx.publish(turn.run, turn.req, { type: 'tool-end', call: step.call, ...(turn.req.actor === 'goal' ? { callId: step.callId } : {}), ok: true, goesOn: true, output: words })
+      keepResult(ctx, turn, step.call, words)
+    })
+  } finally {
+    stopKeepalive()
+  }
+}
 
 /** `callId` stays the same after a restart, unlike the ids of some models, which repeat within a run. */
 function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string, known?: StepOutcome, readReceipt = false): OpenStep {

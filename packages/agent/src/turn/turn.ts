@@ -12,7 +12,7 @@
  * @module @nyx-os/agent/turn/turn
  */
 
-import type { LlmAttachment, LlmToolCall, ProviderParts } from '@nyx-os/llm'
+import type { LlmAttachment, LlmStreamRequest, LlmToolCall, ProviderParts } from '@nyx-os/llm'
 import type { ModelRoleId } from '@nyx-os/router'
 import type { LiveRun } from '../live-runs.ts'
 import type { AgentParts, Route } from '../parts.ts'
@@ -123,6 +123,20 @@ export interface Turn {
   /** She wrote something down herself, so nothing is guessed from the message afterwards. */
   hasRemembered: boolean
   hasLearned: boolean
+  /** Lightweight per-turn telemetry for trailing step meter and prompt-cache keepalive. */
+  readonly meter: TurnMeter
+}
+
+export interface TurnMeter {
+  readonly startedAt: number
+  readonly startedCostUsd: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  lastCacheTokens: number
+  lastContextTokens: number
+  lastContextRoom: number
+  lastRequest: LlmStreamRequest | undefined
 }
 
 /** What the model answered in one step. */
@@ -135,6 +149,21 @@ export interface Answer {
   readonly providerParts?: ProviderParts
   /** She was stopped, because she repeated the same thing without end. */
   readonly wasStuck?: 'thinking' | 'text' | 'call'
+}
+
+/** Compact single-line meter for persisted context checkpoints and final-step wrap-up. */
+export function formatTurnMeter(parts: AgentParts, turn: Turn): string {
+  const meter = turn.meter
+  const used = meter?.lastContextTokens ?? 0
+  const room = Math.max(1, meter?.lastContextRoom ?? 1)
+  const ctxPct = Math.min(100, Math.round((used / room) * 100))
+  const totalIn = (meter?.inputTokens ?? 0) + (meter?.cacheReadTokens ?? 0)
+  const cachePart = totalIn > 0 ? ` | cached ${Math.round(((meter?.cacheReadTokens ?? 0) / totalIn) * 100)}%` : ''
+  const startedCost = meter?.startedCostUsd ?? 0
+  const deltaUsd = Math.max(0, (parts.router?.dailySummary().totalCostUsd ?? startedCost) - startedCost)
+  const costPart = deltaUsd > 0 ? ` | $${deltaUsd.toFixed(3)}` : ''
+  const mins = (Math.max(0, Date.now() - (meter?.startedAt ?? Date.now())) / 60_000).toFixed(1)
+  return `[meter] step ${turn.steps}/${turn.maxSteps} | context ${ctxPct}% (${used}/${room} tok)${cachePart}${costPart} | ${mins}m`
 }
 
 export const resultOf = (turn: Turn): AgentChatResult => ({

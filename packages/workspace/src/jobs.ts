@@ -57,7 +57,7 @@ function searchFolder(
     try { entries = readdirSync(safeFolder, { withFileTypes: true }) } catch { continue }
     for (const entry of entries) {
       if (hits.length >= most) break
-      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist') continue
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist' || entry.name === '.nyx-jobs') continue
       const candidate = join(safeFolder, entry.name)
       let safePath: string
       try {
@@ -79,6 +79,15 @@ function searchFolder(
 }
 
 const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
+const JOBS_DIR = '.nyx-jobs'
+const MAX_BG_LOG_BYTES = 4 * 1024 * 1024
+
+function resolveTimeoutMs(args: Args): number {
+  const fromSeconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) && args.timeoutSeconds > 0
+    ? Math.round(args.timeoutSeconds * 1000) : undefined
+  const raw = fromSeconds ?? (Number(args.timeoutMs ?? 60_000) || 60_000)
+  return Math.max(1000, Math.min(600_000, raw))
+}
 
 export class WorkspaceJobs {
   private readonly options: JobOptions
@@ -126,9 +135,19 @@ export class WorkspaceJobs {
     }
   }
 
-  private command(args: Args, signal?: AbortSignal): Promise<unknown> {
+  private async command(args: Args, signal?: AbortSignal): Promise<unknown> {
+    if (args.background === true) {
+      return this.program({ op: 'start', command: args.command, cwd: args.cwd })
+    }
     const cwd = this.place(args.cwd)
-    return runCommand('bash', buildLoginShellArgs(cwd, String(args.command ?? '')), { cwd, env: this.env, timeoutMs: Math.max(1000, Math.min(600_000, Number(args.timeoutMs ?? 60_000) || 60_000)), ...(signal === undefined ? {} : { signal }) })
+    return runCommand('bash', buildLoginShellArgs(cwd, String(args.command ?? '')), {
+      cwd,
+      env: this.env,
+      timeoutMs: resolveTimeoutMs(args),
+      spillDir: join(this.options.root, JOBS_DIR),
+      spillRelativeDir: JOBS_DIR,
+      ...(signal === undefined ? {} : { signal }),
+    })
   }
 
   private program(args: Args): unknown {
@@ -140,13 +159,30 @@ export class WorkspaceJobs {
       const id = `proc_${++this.count}`
       const child = spawn('bash', buildLoginShellArgs(cwd, command), { cwd, env: this.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
       const program: Program = { command, child, startedAt: Date.now(), stdout: new Output(), stderr: new Output(), exitCode: null }
-      child.stdout.on('data', (chunk: Buffer) => { program.stdout.add(chunk) })
-      child.stderr.on('data', (chunk: Buffer) => { program.stderr.add(chunk) })
-      child.on('error', (error) => { program.stderr.add(error.message); program.exitCode = 127 })
+      let logPath: string | undefined
+      let logAbs: string | undefined
+      let loggedBytes = 0
+      try {
+        const dir = join(this.options.root, JOBS_DIR)
+        mkdirSync(dir, { recursive: true })
+        logPath = `${JOBS_DIR}/${id}.log`
+        logAbs = join(dir, `${id}.log`)
+        writeFileSync(logAbs, '', 'utf8')
+      } catch { logPath = undefined; logAbs = undefined }
+      const appendLog = (chunk: Buffer | string): void => {
+        if (!logAbs || loggedBytes >= MAX_BG_LOG_BYTES) return
+        const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk
+        const slice = buf.length + loggedBytes <= MAX_BG_LOG_BYTES ? buf : buf.subarray(0, MAX_BG_LOG_BYTES - loggedBytes)
+        loggedBytes += slice.length
+        try { writeFileSync(logAbs, slice, { flag: 'a' }) } catch { /* ignore */ }
+      }
+      child.stdout.on('data', (chunk: Buffer) => { program.stdout.add(chunk); appendLog(chunk) })
+      child.stderr.on('data', (chunk: Buffer) => { program.stderr.add(chunk); appendLog(chunk) })
+      child.on('error', (error) => { program.stderr.add(error.message); appendLog(error.message); program.exitCode = 127 })
       child.on('exit', (code) => { program.exitCode = code ?? 137 })
       this.programs.set(id, program)
       for (const [old, { exitCode }] of this.programs) if (this.programs.size > 50 && exitCode !== null) this.programs.delete(old)
-      return { ok: true, id, pid: child.pid ?? null, command }
+      return { ok: true, id, pid: child.pid ?? null, command, running: true, ...(logPath ? { logPath } : {}) }
     }
     if (op === 'list') return { processes: [...this.programs].map(([id, { command, child, startedAt, exitCode }]) => ({ id, pid: child.pid ?? null, command, startedAt, exitCode })) }
     const id = text(args.id)

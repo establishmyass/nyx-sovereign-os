@@ -16,7 +16,9 @@ import { repairToolTranscript, type StoredMessageRecord } from '../session-store
 import { selectTools } from '../tool-router.ts'
 import { sourcesOf } from './remembered.ts'
 import { readConversation } from './conversation.ts'
-import type { Turn } from './turn.ts'
+import { formatTurnMeter, type Turn } from './turn.ts'
+
+export { formatTurnMeter }
 
 const SAY_WHERE_IT_STANDS = 'No tool runs any more in this turn. Answer the owner in words now: what you did, what you found and what is left to do.'
 const WITHOUT_WORDS = 'Your last answer held no words, so the owner has read nothing yet.'
@@ -32,7 +34,8 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   const { route, fallbackRoute } = turn.route
   const tools = toolsFor(parts, turn)
   turn.shownTools = new Set(tools.map(({ name }) => name))
-  const rows = await readConversation(parts, turn, countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route)))
+  const around = countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route))
+  const rows = await readConversation(parts, turn, around)
   const systemPrompt = turn.systemPrompt
   const trial = turn.reading.trial
   const refs = trial?.advice() ? [...turn.reading.fixed, trial.reference] : turn.reading.fixed
@@ -40,20 +43,22 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   turn.reading.sentKinds = sourceKindsOf(rows)
   const seeing = hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route
   const effort = seeing === route ? turn.route.effort : parts.router?.effortOf('picture')
-  return {
+  const request: LlmStreamRequest = {
     // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
     route: seeing,
     ...(turn.route.mayDispatch === undefined ? {} : { mayDispatch: turn.route.mayDispatch }),
     sourceKinds: turn.reading.sentKinds,
     ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(effort === undefined ? {} : { reasoningEffort: effort }),
-    messages: withLastStepNote(turn, repairToolTranscript(toLlmMessages(rows, turn, whoWrote(parts, turn), parts.store.notes.told(turn.session.id).at))),
+    messages: withTrailingNotes(parts, turn, repairToolTranscript(toLlmMessages(rows, turn, whoWrote(parts, turn), parts.store.notes.told(turn.session.id).at))),
     systemPrompt,
     ...(tools.length > 0 ? { tools } : {}),
     purpose: turn.role === 'heartbeat-daemon' ? 'auxiliary' : 'interactive',
     sessionId: turn.session.id,
     signal: turn.signal,
   }
+  turn.meter.lastRequest = request
+  return request
 }
 
 function whyLast({ repeated, run, steps, maxSteps }: Turn): string | undefined {
@@ -62,11 +67,13 @@ function whyLast({ repeated, run, steps, maxSteps }: Turn): string | undefined {
   return steps >= maxSteps && maxSteps > 1 ? NO_STEPS_LEFT : undefined
 }
 
-/** It stands at the very end. Above a long conversation she misses it, and everything below it would be read again for the full price. */
-function withLastStepNote({ lastStepNote, lostAnswers }: Turn, messages: readonly LlmMessage[]): LlmMessage[] {
+/** Notes stand at the very end. Above a long conversation she misses them, and everything below would be read again for the full price. */
+function withTrailingNotes(parts: AgentParts, turn: Turn, messages: readonly LlmMessage[]): LlmMessage[] {
+  if (turn.lastStepNote === undefined) return [...messages]
   const last = messages.at(-1)
-  if (lastStepNote === undefined || last === undefined) return [...messages]
-  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n[${lostAnswers > 0 ? `${WITHOUT_WORDS} ` : ''}${lastStepNote}]` }]
+  if (last === undefined) return [...messages]
+  const meter = turn.steps > 1 ? `${formatTurnMeter(parts, turn)}\n` : ''
+  return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${meter}[${turn.lostAnswers > 0 ? `${WITHOUT_WORDS} ` : ''}${turn.lastStepNote}]` }]
 }
 
 /** Read again before each step, because she may have found or made a tool, or added a plugin. */

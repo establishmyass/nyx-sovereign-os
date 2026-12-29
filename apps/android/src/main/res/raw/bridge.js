@@ -16,6 +16,57 @@
     heard.get(message.about)?.(message)
   }
 
+  // ── Native screen preview for direct calls ───────────────────────────────
+  {
+    let screenId = 0
+    let activeId = 0
+    let starting
+    const frameListeners = new Set()
+    const stopListeners = new Set()
+    heard.set('screen', ({ id, step, url }) => {
+      if (id !== activeId) return
+      if (step === 'start') {
+        const done = starting
+        starting = undefined
+        done?.resolve()
+      } else if (step === 'frame' && typeof url === 'string') {
+        for (const listener of frameListeners) listener(url)
+      } else if (step === 'stop' || step === 'error') {
+        activeId = 0
+        const done = starting
+        starting = undefined
+        if (done) done.reject(new Error('Screen preview unavailable.'))
+        for (const listener of stopListeners) listener()
+      }
+    })
+    window.nyxAndroidScreen = {
+      supported: true,
+      start: () => new Promise((resolve, reject) => {
+        if (activeId !== 0) tell({ do: 'screenStop' })
+        activeId = screenId += 1
+        starting = { resolve, reject }
+        tell({ do: 'screenStart', id: activeId })
+      }),
+      stop: () => {
+        if (activeId !== 0) {
+          activeId = 0
+          const done = starting
+          starting = undefined
+          done?.reject(new Error('Stopped.'))
+          tell({ do: 'screenStop' })
+        }
+      },
+      onFrame: (listener) => {
+        frameListeners.add(listener)
+        return () => { frameListeners.delete(listener) }
+      },
+      onStop: (listener) => {
+        stopListeners.add(listener)
+        return () => { stopListeners.delete(listener) }
+      },
+    }
+  }
+
   // ── The color of the phone's bars ────────────────────────────────────────
   let shown = ''
   const showLook = () => {

@@ -15,7 +15,7 @@ import type { DeliveryAttempt } from '../delivery.ts'
 import { CalDav } from './caldav.ts'
 import { buildEvent, fromWallTime, newEventId, readEvents, wallTime, type CalendarEvent, type NewEvent } from './ical.ts'
 import { buildMail, parseMail, parseRecipients, readableText, showAddress, type MailAddress, type ParsedMail } from './mime.ts'
-import { canCheckSent, supportsSentCheck, senderTag, sentDigest, type SentEvidence } from './sent.ts'
+import { canCheckSent, sentCheckProvider, senderTag, sentDigest, type SentCheckProvider, type SentEvidence } from './sent.ts'
 
 export interface Provider {
   readonly id: string
@@ -88,7 +88,7 @@ export interface AccountView {
   readonly canAddEvents: boolean
   readonly isHers: boolean
   readonly defaultSender: boolean
-  readonly sentCheck: 'gmail' | 'none'
+  readonly sentCheck: SentCheckProvider | 'none'
   readonly problem: string
 }
 
@@ -211,7 +211,7 @@ export class AccountBook {
       address: account.address,
       hasMail: this.hasMail(account),
       defaultSender: defaults.some(item => item?.id === account.id),
-      sentCheck: supportsSentCheck(account) && this.hasMail(account) && this.wayOf(account).id === 'imap' && this.wayOf(account).sentOriginal ? 'gmail' : 'none',
+      sentCheck: this.hasMail(account) && this.wayOf(account).id === 'imap' && this.wayOf(account).sentOriginal ? sentCheckProvider(account) ?? 'none' : 'none',
       hasCalendar: account.caldav !== undefined || account.isLink === true,
       canAddEvents: account.caldav !== undefined,
       isHers: account.isHers === true,
@@ -311,8 +311,8 @@ export class AccountBook {
 
   // ── Microsoft's own sign-in ──────────────────────────────────────────────
 
-  private async askMicrosoft(path: string, form: Record<string, string>): Promise<Record<string, unknown>> {
-    const response = await (this.options.fetchFn ?? fetch)(`${MICROSOFT}/${path}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(), signal: AbortSignal.timeout(20_000) })
+  private async askMicrosoft(path: string, form: Record<string, string>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    const response = await (this.options.fetchFn ?? fetch)(`${MICROSOFT}/${path}`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString(), signal: signal ?? AbortSignal.timeout(20_000) })
     return await response.json() as Record<string, unknown>
   }
 
@@ -358,6 +358,19 @@ export class AccountBook {
     this.tokens.set(account.id, { token: said.access_token, until: Date.now() + Number(said.expires_in ?? 3600) * 1000 })
     if (typeof said.refresh_token === 'string') this.options.vault.setSecret(this.secretName(account.id), said.refresh_token)
     return { user: account.user, token: said.access_token }
+  }
+
+  /** Obtain read-only IMAP credentials for Sent verification without mutating stored vault secrets. */
+  private async readOnlySignIn(account: Account, signal: AbortSignal): Promise<MailSignIn | undefined> {
+    const secret = this.secret(account.id)
+    if (secret === '') return undefined
+    if (account.microsoftClient === undefined) return { user: account.user, password: secret }
+    const known = this.tokens.get(account.id)
+    if (known !== undefined && known.until > Date.now() + 60_000) return { user: account.user, token: known.token }
+    const said = await this.askMicrosoft('token', {
+      grant_type: 'refresh_token', client_id: account.microsoftClient, refresh_token: secret, scope: MICROSOFT_SCOPE,
+    }, signal)
+    return typeof said.access_token === 'string' ? { user: account.user, token: said.access_token } : undefined
   }
 
   private hasMail(account: MailPlace): boolean { return this.options.ways.makers.some(way => way.serves(account)) }
@@ -664,7 +677,7 @@ export class AccountBook {
     }).catch(() => false)
   }
 
-  /** A positive result attests only to an exact copy under the original provider's Sent label.
+  /** A positive result attests only to an exact copy under the original provider's Sent folder.
    * A miss, an expired permission or a replacement account is inconclusive. Never retry SMTP. */
   async confirmSent(evidence: SentEvidence, signal: AbortSignal, mayLook: () => boolean = () => true, onPending?: () => void): Promise<boolean> {
     try {
@@ -674,19 +687,21 @@ export class AccountBook {
       const original = (): Account | undefined => {
         const matches = this.all().filter(item => {
           if (!canCheckSent(item, messageId)) return false
-          const password = this.secret(item.id)
-          return password !== '' && senderTag(item, password, messageId) === accountId
+          const secret = this.secret(item.id)
+          return secret !== '' && senderTag(item, secret, messageId) === accountId
         })
         return matches.length === 1 ? matches[0] : undefined
       }
       const account = original()
-      if (!account) return false
+      const provider = account ? sentCheckProvider(account) : undefined
+      if (!account || !provider) return false
       const way = this.wayOf(account)
       if (way.id !== 'imap' || !way.sentOriginal) return false
       const until = AbortSignal.any([signal, AbortSignal.timeout(6000)])
       const allowed = (): boolean => !until.aborted && mayLook() && original() !== undefined && this.wayOf(account) === way
       if (!allowed()) return false
-      const who = { user: account.user, password: this.secret(account.id) }
+      const who = await this.readOnlySignIn(account, until)
+      if (!who || !allowed()) return false
       const expired = new Promise<undefined>(resolve => until.addEventListener('abort', () => { resolve(undefined) }, { once: true }))
       const raw = await Promise.race([expired, way.sentOriginal(account, who, messageId, until, allowed)])
       if (raw === 'pending') {
@@ -694,7 +709,7 @@ export class AccountBook {
         if (allowed()) onPending?.()
         return false
       }
-      return raw !== undefined && allowed() && sentDigest(raw, messageId) === sha256
+      return raw !== undefined && allowed() && sentDigest(raw, messageId, provider) === sha256
     } catch { return false }
   }
 
@@ -727,9 +742,11 @@ export class AccountBook {
     const way = this.wayOf(account)
     const who = await this.signInOf(account)
     // There is no authoritative Bcc list in the MIME copy. Never infer blind delivery from it.
-    if (onPrepared && !bcc?.length && who.password && way.id === 'imap' && way.sentOriginal && canCheckSent(account, messageId)) {
-      const sha256 = sentDigest(raw, messageId)
-      if (sha256) onPrepared({ messageId, sha256, accountId: senderTag(account, who.password, messageId) })
+    const checkProvider = sentCheckProvider(account)
+    const bindingSecret = this.secret(account.id)
+    if (onPrepared && !bcc?.length && bindingSecret !== '' && way.id === 'imap' && way.sentOriginal && checkProvider && canCheckSent(account, messageId)) {
+      const sha256 = sentDigest(raw, messageId, checkProvider)
+      if (sha256) onPrepared({ messageId, sha256, accountId: senderTag(account, bindingSecret, messageId) })
     }
     checkSender?.(nonce => who.password && way.id === 'imap'
       ? senderTag(account, who.password, JSON.stringify([nonce, account.address, account.smtp, way.id])) : '')

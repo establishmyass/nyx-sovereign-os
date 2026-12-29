@@ -120,9 +120,9 @@ Use the profile at the top of Settings to write general instructions. For exampl
 
 Nyx can learn from explicit corrections and propose improvements after a tool fails. Daily review can identify repeated requests and suggest an automation. Open **Memory** to inspect the source of a preference, edit it or take it back. Mark a decision for review in 90 days. It stops applying when it expires.
 
-To test a suggested lesson, supply one example where it should apply and another where it should stay out. **Check examples** runs a local keyword check. It makes no model requests and saves neither example. It checks when the lesson applies. You judge the quality of the advice.
+To test a suggested lesson, review or edit the locally pre-filled example where it should apply and another where it should stay out. **Check examples** runs a local keyword check. It makes no model requests and saves neither example. It checks when the lesson applies. You judge the quality of the advice.
 
-**Try on one task** adds the suggestion to the next matching private request to that bot within seven days. An interrupted request can consume the trial. Check the result before choosing **Use for 90 days**. **Dismiss** leaves the lesson off. You can take an adopted lesson back at any time. Existing permissions apply throughout.
+**Try on one task** adds the suggestion to the next matching private request to that bot within seven days. An interrupted request can consume the trial. Check the result before choosing **Use for 90 days**, or opt into **Auto-adopt clean style lessons** in Memory if you want verified non-privilege style lessons from clean sessions to activate automatically for 90 days after a clean trial. **Dismiss** leaves the lesson off. You can take an adopted lesson back at any time. Existing permissions apply throughout.
 
 ## Memory
 
@@ -236,7 +236,7 @@ Use an API key for direct model requests. Personal subscription plans can be ava
 
 ## Coding agents
 
-Open **Settings → Coding agents** and select Claude Code, Codex or Antigravity. Sign in with a supported [Claude account](https://code.claude.com/docs/en/cli-reference), [ChatGPT account](https://developers.openai.com/codex/auth/) or [Google account](https://antigravity.google/docs/install/). Complete sign-in on the provider’s page. The first launch downloads the tool in the workspace. Antigravity requires Linux x64 or arm64 and access to `storage.googleapis.com`.
+Open **Settings → Coding agents** and select Claude Code, Codex, Antigravity or FreeHand. Sign in with a supported [Claude account](https://code.claude.com/docs/en/cli-reference), [ChatGPT account](https://developers.openai.com/codex/auth/) or [Google account](https://antigravity.google/docs/install/). Complete sign-in on the provider’s page. The first launch downloads the tool in the workspace. Antigravity requires Linux x64 or arm64 and access to `storage.googleapis.com`. FreeHand runs over ACP with a metered Anthropic API key using `freehand` or `uvx` inside the isolated workspace.
 
 For pay-as-you-go use, create a dedicated API key for the agent. Nyx gives the agent a single-job token and substitutes the provider key when forwarding supported model requests. Requests without a verifiable spending limit are blocked. Existing Gemini CLI keys stay with that tool. To switch, connect Antigravity separately.
 
@@ -260,7 +260,7 @@ Tap the phone in a chat. The microphone stays active during playback. Speaking i
 
 To direct a call to one computer, choose a connected device in **Settings → Computers** and tap **Start voice task**. That call can use only the selected computer. Confirm the requested apps and time on screen. Use **Take over** or **Stop session** in the call to regain control. **Hang up** ends the call. Work you already approved can continue and its controls remain in the chat.
 
-For speech-to-speech conversation, set up a [direct call](realtime.md) in **Settings → Voice → Direct call service**. When you tap the phone, choose **Voice task** to stay with your bot or **Direct call** to talk separately. The latter sends your device IP, audio and any approved images directly to the displayed service. Its billing and data policies apply. It has no chat history or tools. In a supported desktop browser, use **Preview screen** to check what will be shared before sending one image or a one-minute series. Leaving the tab or hiding the app ends the call.
+For speech-to-speech conversation, set up a [direct call](realtime.md) in **Settings → Voice → Direct call service**. When you tap the phone, choose **Voice task** to stay with your bot or **Direct call** to talk separately. The latter sends your device IP, audio and any approved images directly to the displayed service. Its billing and data policies apply. It has no chat history or tools. In a supported desktop browser, the desktop app or the Android app, use **Preview screen** to check what will be shared before sending one image, a one-minute series or continuous change-detected updates. Leaving the tab or hiding the app ends the call.
 
 ## Sign-in and backups
 

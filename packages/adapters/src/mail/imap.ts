@@ -182,14 +182,22 @@ export class Imap implements MailSession {
     return answers
   }
 
-  /** AccountBook pins Gmail's TLS endpoints and verifies the complete message. An ordinary folder
-   * named Sent, or a message merely mentioning the ID, is never evidence. No APPEND, flag changes
-   * or second SMTP connection. Drop the short-lived connection even if permission just expired. */
-  static async sentOriginal(address: ServerAddress, who: MailSignIn, messageId: string, probe: ReadProbe): Promise<Buffer | 'pending' | undefined> {
-    if (!/^<[0-9a-f-]{36}@(gmail|googlemail)\.com>$/i.test(messageId)) return
+  /** AccountBook pins the provider's TLS endpoints and verifies the complete message. An ordinary
+   * folder named Sent, or a message merely mentioning the ID, is never evidence. No APPEND, flag
+   * changes or second SMTP connection. Drop the short-lived connection even if permission expires. */
+  static async sentOriginal(address: ServerAddress, who: MailSignIn, messageId: string, probe: ReadProbe, provider = 'gmail'): Promise<Buffer | 'pending' | undefined> {
+    const allowedDomains: Record<string, RegExp> = {
+      gmail: /^<[0-9a-f-]{36}@(?:gmail|googlemail)\.com>$/i,
+      outlook: /^<[0-9a-f-]{36}@(?:outlook|hotmail|live|msn)\.com>$/i,
+      yahoo: /^<[0-9a-f-]{36}@(?:yahoo|ymail|aol)\.com>$/i,
+      agentmail: /^<[0-9a-f-]{36}@agentmail\.to>$/i,
+    }
+    const pattern = allowedDomains[provider]
+    if (!pattern?.test(messageId)) return
     const imap = await Imap.open(address, who, probe)
     try {
-      if (!imap.abilities.has('X-GM-EXT-1')) return
+      const isGmail = provider === 'gmail'
+      if (isGmail && !imap.abilities.has('X-GM-EXT-1')) return
       const sent = (await imap.run(['LIST "" "*"'])).filter(line => text(line[0]).toUpperCase() === 'LIST' &&
         Array.isArray(line[1]) && line[1].some(item => text(item).toLowerCase() === '\\sent'))
       const flags = sent[0]?.[1]
@@ -202,7 +210,10 @@ export class Imap implements MailSession {
       if (results.length === 1 && results[0]?.length === 1) return 'pending'
       const uid = text(results[0]?.[1])
       if (results.length !== 1 || results[0]?.length !== 2 || !/^[1-9]\d{0,9}$/.test(uid) || Number(uid) > 0xffffffff) return
-      const found = (await imap.run([`UID FETCH ${uid} (UID FLAGS X-GM-MSGID X-GM-LABELS RFC822.SIZE BODY.PEEK[]<0.524288>)`], 'sent-query'))
+      const fetchItems = isGmail
+        ? 'UID FLAGS X-GM-MSGID X-GM-LABELS RFC822.SIZE BODY.PEEK[]<0.524288>'
+        : 'UID FLAGS RFC822.SIZE BODY.PEEK[]<0.524288>'
+      const found = (await imap.run([`UID FETCH ${uid} (${fetchItems})`], 'sent-query'))
         .filter(line => text(line[1]).toUpperCase() === 'FETCH')
       check(probe)
       const values = found[0]?.[2]
@@ -213,12 +224,15 @@ export class Imap implements MailSession {
         if (fields.has(key)) return
         fields.set(key, values[i + 1] ?? null)
       }
-      const gmailId = text(fields.get('X-GM-MSGID'))
-      const labels = fields.get('X-GM-LABELS')
       const state = fields.get('FLAGS')
       const raw = fields.get('BODY[]')
-      if (text(fields.get('UID')) !== uid || !/^[1-9]\d{0,19}$/.test(gmailId) || BigInt(gmailId) > 0xffffffffffffffffn) return
-      if (!Array.isArray(labels) || new Set(labels).size !== labels.length || !labels.includes('\\Sent') || !labels.every(label => ['\\Sent', '\\Important', '\\Starred'].includes(text(label)))) return
+      if (text(fields.get('UID')) !== uid) return
+      if (isGmail) {
+        const gmailId = text(fields.get('X-GM-MSGID'))
+        const labels = fields.get('X-GM-LABELS')
+        if (!/^[1-9]\d{0,19}$/.test(gmailId) || BigInt(gmailId) > 0xffffffffffffffffn) return
+        if (!Array.isArray(labels) || new Set(labels).size !== labels.length || !labels.includes('\\Sent') || !labels.every(label => ['\\Sent', '\\Important', '\\Starred'].includes(text(label)))) return
+      }
       if (!Array.isArray(state) || state.some(item => typeof item !== 'string' || /^\\(?:Deleted|Draft)$/i.test(item))) return
       if (Buffer.isBuffer(raw) && raw.length <= 524288 && String(raw.length) === text(fields.get('RFC822.SIZE'))) return raw
     } catch (error) {

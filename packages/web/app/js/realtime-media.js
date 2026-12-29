@@ -31,19 +31,22 @@ export function readVoiceEvent(data, state) {
 }
 
 /** Transmit only a resized still. Never add a desktop video or system audio track to WebRTC.
- * @param {HTMLVideoElement} preview
+ * @param {HTMLVideoElement | HTMLImageElement} preview
  * @param {{ x: number, y: number } | undefined} point
  * @param {number} limit
  */
 export function screenMessage(preview, point, limit) {
-  if (preview.readyState < 2 || !preview.videoWidth || !preview.videoHeight) return
+  const ready = 'naturalWidth' in preview ? preview.complete : preview.readyState >= 2
+  const width = 'naturalWidth' in preview ? preview.naturalWidth : preview.videoWidth
+  const height = 'naturalWidth' in preview ? preview.naturalHeight : preview.videoHeight
+  if (!ready || !width || !height) return
   const canvas = document.createElement('canvas')
   const g = canvas.getContext('2d')
   if (!g) return
   for (const longest of [1280, 960, 640, 480]) {
-    const ratio = Math.min(1, longest / Math.max(preview.videoWidth, preview.videoHeight))
-    canvas.width = Math.max(1, Math.round(preview.videoWidth * ratio))
-    canvas.height = Math.max(1, Math.round(preview.videoHeight * ratio))
+    const ratio = Math.min(1, longest / Math.max(width, height))
+    canvas.width = Math.max(1, Math.round(width * ratio))
+    canvas.height = Math.max(1, Math.round(height * ratio))
     g.drawImage(preview, 0, 0, canvas.width, canvas.height)
     if (point) {
       g.beginPath()

@@ -107,4 +107,21 @@ describe('learning which model is enough', { timeout: 60_000 }, () => {
     expect(ask(good, 0)).toEqual({ arm: { route: FAST, effort: 'low' }, reason: 'try' })
     expect(armKey(ask(good, 0, false).arm)).toBe(armKey(usual))
   })
+
+  it('optimizes by latency, quality, and balanced objectives when priority is set', () => {
+    const quick: Arm = { route: 'p/quick', effort: 'medium' }
+    const cheapSlow: Arm = { route: 'p/cheap', effort: 'medium' }
+    const elite: Arm = { route: 'p/elite', effort: 'high' }
+    const pool = [quick, cheapSlow, elite]
+    const runs: Judged[] = [
+      ...Array.from({ length: 40 }, (_, i): Judged => ({ ...quick, isGood: i % 10 !== 0, costUsd: 0.05, ms: 400, at: 1000 })),
+      ...Array.from({ length: 40 }, (_, i): Judged => ({ ...cheapSlow, isGood: i % 10 !== 0, costUsd: 0.04, ms: 6000, at: 1000 })),
+      ...Array.from({ length: 40 }, (): Judged => ({ ...elite, isGood: true, costUsd: 0.12, ms: 2000, at: 1000 })),
+    ]
+    const base = { usual: quick, strongest: elite, arms: pool, runs, priceOf: () => 1, mayTry: false, now: 1000, random: () => 0.5 }
+    expect(chooseArm({ ...base, priority: 'cost' }).arm).toEqual(cheapSlow)
+    expect(chooseArm({ ...base, priority: 'latency' }).arm).toEqual(quick)
+    expect(chooseArm({ ...base, priority: 'quality' }).arm).toEqual(elite)
+    expect(chooseArm({ ...base, priority: 'balanced' }).arm).toEqual(quick)
+  })
 })
