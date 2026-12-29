@@ -18,8 +18,8 @@ export function createVaultInfoTool(
   return defineTool({
     name: 'vault_info',
     description: [
-      'Inspect the owner’s encrypted personal vault: list saved website logins (site & username only), saved payment cards (label, brand, last 4 digits, expiry — NEVER card numbers or CVCs), and saved contact/shipping/company profiles, or read a contact/address profile for emails, forms, bookings, or invoices.',
-      'For filling passwords or payment cards into web pages, use the `browser` tool (`sign_in`, `fill_card`, `fill_profile`).',
+      'Inspect the owner’s encrypted personal vault: list saved website logins (site and username only), saved payment cards (label, brand, last 4 digits, expiry, never card numbers or CVCs), and saved contact or company profiles, or read a contact/address profile for emails, forms, bookings, or invoices.',
+      'To fill passwords or payment cards into web pages, use the `browser` tool (`sign_in`, `fill_card`, `fill_profile`).',
     ].join(' '),
     parameters: {
       op: {

@@ -360,6 +360,7 @@ const ZH = {
   'Nyx tests this model first via your subscription plan ($0 API billing). This model will handle all roles without fallback.': 'Nyx 会先通过你的月付订阅测试该模型（$0 API 费用）。测试通过后，所有角色都将使用它且不自动回退。',
   'Nyx signs out of this CLI plan. Work that used it goes back to the usual model.': 'Nyx 将退出此 CLI 订阅登录。原本使用它的任务会恢复为默认模型。',
   'Cards and profiles': '银行卡与联系资料',
+  'Find tools, saved keys, cards, contact profiles, and pending approvals.': '查找工具、已保存密钥、银行卡、联系资料和待审批事项。',
   'Payment cards, shipping addresses and contact info': '支付卡、收货地址与联系资料',
   'Encrypted payment cards, shipping addresses and contact profiles for autofill.': '加密保存的支付卡、收货地址与联系资料，供 Nyx 自动填表使用。',
   'Payment cards': '支付卡',

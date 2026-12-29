@@ -12,7 +12,7 @@ import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 const ASKS_BY_ITSELF = ['calendar_draft', 'calendar_remove', 'draft_stage', 'mail_draft']
 const ONLY_LOOKS = [
   'channel_list', 'draft_list', 'goal_list', 'memory_commitment_list', 'mesh_list_nodes',
-  'pulse_status', 'router_fleet_status', 'router_status', 'sentinel_status', 'skill_list', 'skill_read', 'tool_search', 'vault_status',
+  'pulse_status', 'router_fleet_status', 'router_status', 'sentinel_status', 'skill_list', 'skill_read', 'tool_search', 'vault_info', 'vault_status',
 ]
 /** What they change is hers or the owner's own, and stays here. What a helper, a plan or a goal does then has the rules of each step. */
 const STAYS_HERE = [

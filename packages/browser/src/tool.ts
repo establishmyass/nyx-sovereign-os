@@ -102,8 +102,8 @@ function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
     description: [
       'Use this Bot’s browser for sign-ins, forms and web apps. Search and web_fetch use separate routes and sessions.',
       'Start with `open`. Target a number like [4 button "Search"], or `look` with `picture` and use a point like "640,300".',
-      'Use `sign_in` for saved logins, `new_login` for a new account, `fill_profile` for saved contact/shipping addresses, and `fill_card` for saved payment cards (blind-filled directly into HTTPS forms & payment iframes). Never request passwords or card numbers in chat.',
-      'Short loading screens and redirects are followed automatically. Continue when ready. For an uncertain result, `wait` or `look` without resubmitting. Use `hand_over` only for a required personal step like an interactive human check or a code only the owner has.',
+      'Use `sign_in` for saved logins, `new_login` for a new account, `fill_profile` for contact/shipping forms, and `fill_card` for HTTPS payment forms. Never ask for passwords or card numbers.',
+      'Loading screens follow automatically. Use `hand_over` only for a required human check or one-time code.',
     ].join(' '),
     parameters: {
       op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text. fill_profile: autofill saved contact/address fields on an HTTPS page. fill_card: blind-fill a saved payment card on an HTTPS checkout page or payment iframe without submitting. network: configure this Bot’s browser proxy by saved name or obtain the owner setup link.' },
