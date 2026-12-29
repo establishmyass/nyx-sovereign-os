@@ -37,9 +37,17 @@ export AGY="$cache/antigravity"
 if [ "$1" = login ]; then
   exec script --echo never -qefc '"$AGY" login --no-browser' /dev/null
 fi
+if [ "$1" = headless ]; then
+  shift
+fi
 export PATH="$saved_path"
 exec "$AGY" "$@"`
 
-export function agy(action: 'login' | 'acp'): ProgramCall {
-  return { command: '/bin/sh', args: ['-c', BOOT, 'agy', action, ...(action === 'acp' ? ['--process-per-session'] : [])], env: {} }
+export function agy(action: 'login' | 'acp' | 'headless', extraArgs: readonly string[] = []): ProgramCall {
+  const args = action === 'acp'
+    ? ['--process-per-session', ...extraArgs]
+    : action === 'headless'
+      ? [...extraArgs]
+      : []
+  return { command: '/bin/sh', args: ['-c', BOOT, 'agy', action, ...args], env: {} }
 }

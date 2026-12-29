@@ -62,8 +62,8 @@ function readDetail(message: string): string {
 }
 
 function kindOf(provider: string, status: number, body: string): LlmProblemKind {
-  // Google says "quota" for the free amount of a minute, and nobody has to pay for that.
-  if (status === 429 && provider === 'google') return 'busy'
+  // Google says "quota" for the free amount of a minute, and flat-rate subscriptions hit window limits rather than API credit exhaustion.
+  if (status === 429 && (provider === 'google' || findProviderPreset(provider)?.flatRatePlan === true)) return 'busy'
   // The words come first, because providers use the numbers in different ways. Some send 400 for a wrong key or 429 for an empty account.
   if (/insufficient[ _](?:balance|quota|credits?|funds)|credit balance is too low|(?:out of|no|enough|any) (?:more )?credits?\b|exceeded your current quota|billing(?:_| )?(?:hard|not)|payment required/i.test(body) || status === 402) return 'no-credit'
   if (status === 401 || /(?:invalid|incorrect|wrong|expired|not valid)[^.{}]{0,40}(?:api[ _-]?key|token|credential)|api[ _-]?key[^.{}]{0,40}(?:invalid|incorrect|not valid|not found|expired|revoked)|authentication[ _](?:error|fails?|failed)/i.test(body)) return 'refused-key'

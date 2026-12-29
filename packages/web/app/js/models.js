@@ -1,7 +1,7 @@
 /** The AI model that she thinks with: whose it is, how much she uses, and the keys. */
 
 import { call } from './api.js'
-import { ask, chooseFrom, h, toast } from './dom.js'
+import { ask, chooseFrom, h, say, toast } from './dom.js'
 import { t } from './i18n.js'
 import { group, row, selectRow } from './parts.js'
 
@@ -61,6 +61,16 @@ export function modelPage({ models }, refresh) {
   }
   const saved = models.keys.filter((/** @type {any} */ key) => key.configured)
   const others = models.keys.filter((/** @type {any} */ key) => !key.configured)
+  const subscriptions = /** @type {{ id: string, agent: string, label: string, configured: boolean, active: boolean, defaultRoute: string }[]} */ (models.subscriptions ?? [])
+  const useSubscription = async (/** @type {{ label: string, defaultRoute: string }} */ sub) => {
+    toast(t(`Asking ${sub.label}…`))
+    try {
+      toast((await call('/api/models/work', { id: 'all', route: sub.defaultRoute })).words)
+      await refresh()
+    } catch (error) {
+      say(error)
+    }
+  }
   const addKey = () => chooseFrom({ title: 'Add a key', about: 'Which provider is it from?', options: others.map((/** @type {any} */ key) => ['plus', key.label, () => editKey(key, refresh, true)]) })
   const pinned = models.pinned
   return [
@@ -76,11 +86,24 @@ export function modelPage({ models }, refresh) {
       models.thinksWith === '' || pinned ? '' : selectRow({ title: 'Reasoning', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),
       row({ title: 'Daily limit', sub: 'Nyx reserves the maximum estimated cost before a call. A low limit may block even a short request.', value: models.dailyLimitUsd > 0 ? `$${models.dailyLimitUsd.toFixed(2)}` : 'None', onclick: () => editLimit(models.dailyLimitUsd, refresh) }),
     ], { note: models.thinksWith === '' || pinned ? '' : 'Fast is the cheapest. Mixed uses the stronger model for research and design. Best uses it for everything and costs more.' }),
+    subscriptions.length === 0 ? '' : group('Subscription plans', subscriptions.map(sub => sub.configured
+      ? row({
+        title: sub.label,
+        sub: sub.active ? 'Using your monthly plan ($0 API cost)' : 'Signed in via official CLI ($0 API cost)',
+        value: sub.active ? 'In use' : 'Use for chat',
+        ...(sub.active ? { href: '/settings?page=providers' } : { onclick: () => useSubscription(sub) }),
+      })
+      : row({
+        title: sub.label,
+        sub: 'Monthly plan via official CLI ($0 API cost)',
+        value: 'Sign in',
+        href: '/settings?page=coding',
+      })), { note: 'Sign in once through the official Claude, Codex, or Antigravity CLI to power Nyx chat, bots, and goals with your existing subscription instead of pay-per-token API keys.' }),
     group('Keys', [
       ...saved.map((/** @type {any} */ key) => row({ title: key.label, value: 'Saved', onclick: () => editKey(key, refresh, true) })),
       others.length === 0 ? '' : row({ title: 'Add a key', onclick: addKey }),
       saved.length === 0 ? '' : row({ title: 'Test the connection', sub: result, onclick: test }),
-    ], { note: 'What you write goes to the provider whose model Nyx uses. A Claude or ChatGPT plan is no key: it works only in programs of these companies.' }),
+    ], { note: 'API keys bill per token. To use your monthly Claude, ChatGPT, or Google plan instead ($0 API cost), sign in under Subscription plans above.' }),
     group('', [row({ title: 'All providers and models', sub: 'Other providers, and a model for each kind of work', href: '/settings?page=providers' })]),
   ]
 }

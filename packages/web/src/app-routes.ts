@@ -22,7 +22,7 @@ import {
   type SettingsStore,
   type AbilityRegistry,
 } from '@nyx-os/kernel'
-import type { NyxLlmService } from '@nyx-os/llm'
+import { PROVIDER_PRESETS, splitRoute, type NyxLlmService } from '@nyx-os/llm'
 import { toScope, type MemoryCategory, type NyxMemoryService } from '@nyx-os/memory'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
@@ -165,6 +165,7 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const channels = kernel.get<NyxChannelsService>('channels')
       const llm = kernel.get<NyxLlmService>('llm')
       const active = activePair(router(), llm)
+      const currentProvider = splitRoute(router().resolveRolePlan('coordinator').primaryRoute).provider
       return {
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
@@ -178,6 +179,14 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
           activeProvider: active.provider,
           thinksWith: thinksWith(router(), llm),
           providers: PROVIDER_TIERS.filter(entry => llm?.isProviderConfigured(entry.provider) === true).map(entry => ({ id: entry.provider, label: entry.label })),
+          subscriptions: PROVIDER_PRESETS.flatMap(preset => preset.subscriptionAgent === undefined ? [] : [{
+            id: preset.id,
+            agent: preset.subscriptionAgent,
+            label: preset.shortName,
+            configured: llm?.isProviderConfigured(preset.id) === true,
+            active: currentProvider === preset.id,
+            defaultRoute: `${preset.id}/${preset.models[0]?.id ?? 'default'}`,
+          }]),
           keys: vault.listSecretStatus(Object.keys(APP_KEYS)).map(entry => ({ name: entry.key, label: APP_KEYS[entry.key], configured: entry.configured })),
           dailyLimitUsd: router().dailySummary().dailyBudgetUsd,
         },

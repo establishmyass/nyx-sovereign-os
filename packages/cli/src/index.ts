@@ -36,6 +36,7 @@ import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/
 import { NyxWebService } from '@nyx-os/web'
 
 import { holdHome, tidyRestores } from './backup.ts'
+import { wireSubscriptionCliPlans } from './cli-plans.ts'
 import { readDailyLimit } from './daily-limit.ts'
 import { BackupKeeper } from './backup-keeper.ts'
 import { createGoalWorker } from './goal-work.ts'
@@ -252,6 +253,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   fill(MAIL_SLOT, MAIL_WAYS)
   fill(CODING_SLOT, CODING_AGENTS)
   if (vault.resolve(legacyGemini.key.name)?.trim()) fill(CODING_SLOT, [legacyGemini])
+  const offCliPlans = wireSubscriptionCliPlans({ kernel, llm, coding, workspace, env })
   for (const way of PAYMENT_WAYS) payments.connect(way)
   // The owner's computers open a line to here, each with its own key.
   const computers = new ConnectedComputers((target) => { mesh.saw(target); kernel.emit('computer:changed', { target }) })
@@ -493,6 +495,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
       offTiming?.()
       offResumed()
       offGivenUp()
+      offCliPlans()
       await backups.stop()
       serverDesktop?.close()
       await http.close()
