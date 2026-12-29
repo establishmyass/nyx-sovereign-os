@@ -107,7 +107,7 @@ describe('@nyx-os/kernel', () => {
     }
   })
 
-  it('reads v1 without rewriting it, migrates on write and authenticates the version', () => {
+  it('reads v1 and v2 without rewriting them, migrates to v3 on write, and authenticates version and salt', () => {
     const homeDir = mkdtempSync(join(tmpdir(), 'nyx-upgrade-'))
     const masterKey = 'synthetic vault test key'
     const path = join(homeDir, 'vault.enc.json')
@@ -123,12 +123,16 @@ describe('@nyx-os/kernel', () => {
       vault.setSecret('NEW', 'stored')
       const salt = readFileSync(join(homeDir, '.master.salt'))
       expect(salt).toHaveLength(16)
-      const v2 = JSON.parse(readFileSync(path, 'utf8'))
-      expect(v2.version).toBe(2)
+      const v3 = JSON.parse(readFileSync(path, 'utf8')) as { version: number; salt: string; iv: string; tag: string; ciphertext: string }
+      expect(v3.version).toBe(3)
+      expect(Buffer.from(v3.salt, 'base64')).toHaveLength(32)
       expect(new CredentialsVault({ homeDir, masterKey }).resolve('OLD')).toBe('kept')
-      writeFileSync(path, JSON.stringify({ ...v2, version: 1 }))
+      // Downgrade or salt tampering must fail GCM authentication.
+      writeFileSync(path, JSON.stringify({ ...v3, version: 1 }))
       expect(() => new CredentialsVault({ homeDir, masterKey })).toThrow()
-      writeFileSync(path, JSON.stringify(v2))
+      writeFileSync(path, JSON.stringify({ ...v3, salt: randomBytes(32).toString('base64') }))
+      expect(() => new CredentialsVault({ homeDir, masterKey })).toThrow()
+      writeFileSync(path, JSON.stringify(v3))
       writeFileSync(join(homeDir, '.master.salt'), randomBytes(16))
       expect(() => new CredentialsVault({ homeDir, masterKey })).toThrow()
     } finally { rmSync(homeDir, { recursive: true, force: true }) }

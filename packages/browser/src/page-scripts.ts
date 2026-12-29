@@ -461,3 +461,115 @@ export const CLEAR = String.raw`function () {
   this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
   return true
 }`
+
+/** Fill an input, textarea, or select element cleanly from the owner's encrypted vault without exposing secrets to page readers. */
+export const SET_VAULT_FIELD = String.raw`function (value, isSecret, altValues) {
+  if (!this.isConnected || this.ownerDocument !== document) return false
+  if (this.disabled || this.readOnly) return false
+  if (isSecret) {
+    (globalThis.__nyxFilled ??= new WeakSet()).add(this)
+    const typed = globalThis.__nyxTyped ??= { of: new WeakMap(), all: [] }
+    if (value && !typed.all.some(one => one.filled && one.value === value)) typed.all.push({ value, filled: true })
+  }
+  if (this.localName === 'select') {
+    const candidates = [value, ...(Array.isArray(altValues) ? altValues : [])].map(v => String(v ?? '').trim()).filter(Boolean)
+    const options = [...this.options]
+    const norm = s => s.trim().toLowerCase()
+    const match = candidates.map(want =>
+      options.find(opt => norm(opt.value) === norm(want) || norm(opt.label) === norm(want))
+      ?? options.find(opt => norm(opt.label).includes(norm(want)) || norm(opt.value).includes(norm(want))),
+    ).find(Boolean)
+    if (!match) return false
+    this.value = match.value
+    this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+    this.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  }
+  const proto = this.localName === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+  if (!setter) return false
+  setter.call(this, String(value))
+  this.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
+  this.dispatchEvent(new Event('change', { bubbles: true }))
+  return true
+}`
+
+/** Find visible payment card fields in this frame (supports standard forms, Shadow DOM, and payment iframes like Stripe/Shopify). */
+export const CARD_FIELDS = String.raw`(() => {
+  const all = []
+  const collect = (root) => { for (const el of root.querySelectorAll('*')) { if (el.localName === 'input' || el.localName === 'select') all.push(el); if (el.shadowRoot) collect(el.shadowRoot) } }
+  collect(document)
+  const open = all.filter(el => !el.disabled && !el.readOnly && el.type !== 'hidden' && el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'submit' && el.type !== 'button' && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().width > 3)
+  const ac = el => String(el.autocomplete ?? '').toLowerCase()
+  const about = el => [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute('aria-label'), ...[...el.labels ?? []].map(l => l.innerText)].join(' ')
+  const pick = (fn) => open.find(fn)
+
+  const number = pick(el => /\bcc-number\b/.test(ac(el)))
+    ?? pick(el => el.localName === 'input' && /(?:card.?num|cc.?num|credit.?card|debit.?card|pan\b|卡号|信用卡号)/i.test(about(el)) && !/cvc|cvv|csc|sec|exp|name|holder|zip|post/i.test(about(el)))
+  const cvc = pick(el => /\bcc-csc\b/.test(ac(el)))
+    ?? pick(el => el.localName === 'input' && /\b(?:cvc|cvv|csc|cvn|cid)\b|security.?code|card.?code|安全码|背面|校验码/i.test(about(el)))
+  const expMonth = pick(el => /\bcc-exp-month\b/.test(ac(el)))
+    ?? pick(el => /(?:exp.?month|card.?month|expiry.?month|有效期.?月|到期.?月)/i.test(about(el)))
+  const expYear = pick(el => /\bcc-exp-year\b/.test(ac(el)))
+    ?? pick(el => /(?:exp.?year|card.?year|expiry.?year|有效期.?年|到期.?年)/i.test(about(el)))
+  const exp = (expMonth && expYear) ? undefined
+    : (pick(el => /\bcc-exp\b/.test(ac(el)))
+      ?? pick(el => el.localName === 'input' && el !== number && el !== cvc && /(?:expir|exp.?date|mm\s*\/\s*yy|valid.?thru|有效期|到期日)/i.test(about(el))))
+  const holder = pick(el => /\bcc-name\b/.test(ac(el)))
+    ?? pick(el => el.localName === 'input' && el !== number && el !== cvc && el !== exp && /(?:card.?holder|name.?on.?card|cc.?name|持卡人)/i.test(about(el)))
+  const zip = pick(el => el !== number && el !== cvc && el !== exp && /\b(?:billing.*postal-code|postal-code)\b/.test(ac(el)))
+    ?? pick(el => el.localName === 'input' && el !== number && el !== cvc && el !== exp && /(?:billing.?zip|billing.?post|card.?zip|zip.?code|postal.?code|邮编)/i.test(about(el)))
+
+  const map = {}
+  const meta = {}
+  for (const [k, el] of Object.entries({ number, cvc, exp, expMonth, expYear, holder, zip })) {
+    if (el) {
+      map[k] = el
+      meta[k] = { tag: el.localName, maxLength: el.maxLength ?? -1, placeholder: el.placeholder ?? '' }
+    }
+  }
+  globalThis.__nyxCard = map
+  return { page: location.href, keys: Object.keys(map), meta }
+})`
+
+/** Find visible contact, shipping, billing, and identity fields in this frame without touching password or payment-card inputs. */
+export const PROFILE_FIELDS = String.raw`(() => {
+  const all = []
+  const collect = (root) => { for (const el of root.querySelectorAll('*')) { if (el.localName === 'input' || el.localName === 'select' || el.localName === 'textarea') all.push(el); if (el.shadowRoot) collect(el.shadowRoot) } }
+  collect(document)
+  const open = all.filter(el => !el.disabled && !el.readOnly && el.type !== 'hidden' && el.type !== 'password' && el.type !== 'checkbox' && el.type !== 'radio' && el.type !== 'submit' && el.type !== 'button' && el.type !== 'file' && el.type !== 'search' && el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && el.getBoundingClientRect().width > 3)
+  const ac = el => String(el.autocomplete ?? '').toLowerCase()
+  const about = el => [el.name, el.id, el.autocomplete, el.placeholder, el.getAttribute('aria-label'), ...[...el.labels ?? []].map(l => l.innerText)].join(' ')
+  const notCard = el => !/\bcc-/.test(ac(el)) && !/(?:card.?num|cvc|cvv|csc|expir|card.?holder|search|coupon|promo|voucher|captcha|otp|2fa)/i.test(about(el))
+  const used = new Set()
+  const take = (fn) => {
+    const el = open.find(node => !used.has(node) && notCard(node) && fn(node))
+    if (el) used.add(el)
+    return el
+  }
+
+  const firstName = take(el => /\bgiven-name\b/.test(ac(el))) ?? take(el => el.localName === 'input' && /(?:first.?name|given.?name|fname|\b名字\b)/i.test(about(el)))
+  const lastName = take(el => /\bfamily-name\b/.test(ac(el))) ?? take(el => el.localName === 'input' && /(?:last.?name|family.?name|surname|lname|\b姓氏?\b)/i.test(about(el)))
+  const fullName = (firstName && lastName) ? undefined
+    : (take(el => /\bname\b/.test(ac(el)) && !/given|family|user|org/.test(ac(el)))
+      ?? take(el => el.localName === 'input' && /(?:full.?name|your.?name|contact.?name|recipient|收件人|姓名)/i.test(about(el)) && !/user|company|org|card|first|last/i.test(about(el))))
+  const email = take(el => el.type === 'email' || /\bemail\b/.test(ac(el))) ?? take(el => el.localName === 'input' && /(?:e-?mail|邮箱|电子邮件)/i.test(about(el)))
+  const phone = take(el => el.type === 'tel' || /\btel\b/.test(ac(el))) ?? take(el => el.localName === 'input' && /(?:phone|mobile|tel(?:ephone)?|cell|手机|电话)/i.test(about(el)))
+  const company = take(el => /\borganization\b/.test(ac(el))) ?? take(el => el.localName === 'input' && /(?:company|organization|org.?name|business.?name|公司|单位)/i.test(about(el)))
+  const jobTitle = take(el => /\borganization-title\b/.test(ac(el))) ?? take(el => el.localName === 'input' && /(?:job.?title|position|role|职位|头衔)/i.test(about(el)))
+  const address1 = take(el => /\b(?:address-line1|street-address)\b/.test(ac(el))) ?? take(el => /(?:address.?1|street|addr.?line.?1|shipping.?addr|billing.?addr|详细地址|街道地址|收货地址)/i.test(about(el)) && !/line.?2|apt|suite|email/i.test(about(el)))
+  const address2 = take(el => /\baddress-line2\b/.test(ac(el))) ?? take(el => /(?:address.?2|addr.?line.?2|apt|apartment|suite|unit|floor|楼层|门牌|单元)/i.test(about(el)))
+  const city = take(el => /\baddress-level2\b/.test(ac(el))) ?? take(el => /(?:city|town|locality|城市|\b市\b)/i.test(about(el)))
+  const state = take(el => /\baddress-level1\b/.test(ac(el))) ?? take(el => /(?:state|province|region|prefecture|省份?|州)/i.test(about(el)))
+  const postalCode = take(el => /\bpostal-code\b/.test(ac(el))) ?? take(el => /(?:postal|zip.?code|\bzip\b|post.?code|邮编|邮政编码)/i.test(about(el)))
+  const country = take(el => /\bcountry(?:-name)?\b/.test(ac(el))) ?? take(el => /(?:country|nation|国家|地区)/i.test(about(el)))
+  const dateOfBirth = take(el => /\bbday\b/.test(ac(el))) ?? take(el => /(?:birth.?date|date.?of.?birth|\bdob\b|出生日期|生日)/i.test(about(el)))
+  const taxId = take(el => /(?:tax.?id|vat.?num|\bein\b|\bssn\b|tin\b|税号|纳税人识别号)/i.test(about(el)))
+
+  const map = {}
+  for (const [k, el] of Object.entries({ firstName, lastName, fullName, email, phone, company, jobTitle, address1, address2, city, state, postalCode, country, dateOfBirth, taxId })) {
+    if (el) map[k] = el
+  }
+  globalThis.__nyxProfile = map
+  return { page: location.href, keys: Object.keys(map) }
+})`

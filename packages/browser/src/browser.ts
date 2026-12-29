@@ -10,13 +10,13 @@ import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as pause } from 'node:timers/promises'
-import type { SettingsStore } from '@nyx-os/kernel'
+import type { PersonalVault, SavedCard, SavedProfile, SettingsStore } from '@nyx-os/kernel'
 import type { Workspace } from '@nyx-os/workspace'
 import { Connection, PageError, type Answer } from './cdp.ts'
 import { effectOf, effectOfLink, givesAccess, isOnTheWay, isUnclear, isWayOut, namesPrice, showsPrice, stricter, type Effect } from './effects.ts'
 import { heldKeys, isCopying, isLetter, isPasting, isSending, isShortcut, keyIn, pressesOf, signOf } from './keys.ts'
 import { LoginBook, LoginError, loginSite, makePassword, type SavedLogin } from './logins.ts'
-import { AGAIN, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, LOGIN_READY, POINT, READ, SET, SET_LOGIN, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
+import { AGAIN, CARD_FIELDS, CHOOSE, CLEAR, DRAW, FIELD, GUARD, KEYBOARD, LOGIN_FIELDS, LOGIN_READY, POINT, PROFILE_FIELDS, READ, SET, SET_LOGIN, SET_VAULT_FIELD, THING, UNDER, UNDRAW, type Keyboard, type Mark, type PageText } from './page-scripts.ts'
 import { isTransition, lostDocument, observe } from './transition.ts'
 import { stopBrowserProfile, doorSocket, knock, type BrowserAddress } from './wire.ts'
 import { fileRoot, profileId } from './door/start.ts'
@@ -26,6 +26,8 @@ export interface BrowserOptions {
   readonly workspace: () => Workspace
   readonly downloadFolder?: string
   readonly logins: LoginBook
+  /** Owner's encrypted payment cards and contact/shipping/identity profiles. */
+  readonly personalVault?: PersonalVault
   /** Keeps which chat has which page, so that a restart of Nyx takes none away. Without it that lasts as long as the program. */
   readonly settings?: () => SettingsStore
 }
@@ -120,6 +122,7 @@ const siteOfFrame = (frame: FrameAt): string => [...frame.parents, frame.url].ma
 
 export class HerBrowser {
   readonly logins: LoginBook
+  readonly personalVault: PersonalVault | undefined
   private readonly options: BrowserOptions
   private connection: Connection | undefined
   private opening: Promise<Connection> | undefined
@@ -151,6 +154,7 @@ export class HerBrowser {
   constructor(options: BrowserOptions) {
     this.options = options
     this.logins = options.logins
+    this.personalVault = options.personalVault
   }
 
   /** Whether there is a browser, as far as that is known without a look. */
@@ -524,7 +528,8 @@ export class HerBrowser {
   }
 
   private mask(tab: Tab, text: string, filled: readonly string[] = []): string {
-    return this.logins.maskPasswords(text, tab.filledCode ? [...filled, tab.filledCode] : filled)
+    const masked = this.logins.maskPasswords(text, tab.filledCode ? [...filled, tab.filledCode] : filled)
+    return this.personalVault === undefined ? masked : this.personalVault.maskCardSecrets(masked, filled)
   }
 
   private async viewOf(tab: Tab, isScreen: boolean, from = 0, withPicture = false, filled: readonly string[] = [], receipt = ''): Promise<View> {
@@ -1073,6 +1078,151 @@ export class HerBrowser {
         throw error
       }
       return this.viewOf(tab, true, 0, false, [password], `Made a password for ${user} at ${site}, saved it for later sign-ins (login ${login.id}), and filled it in. Nothing is sent yet: fill in the rest and press the button.\n`)
+    })
+  }
+
+  // ── Personal Vault Autofill (Cards & Profiles) ──
+
+  /** Which saved card would be used on the current page, without exposing PAN or CVC. */
+  cardFor(owner: string, query?: string): { readonly host: string, readonly card: SavedCard | undefined } {
+    const tab = this.tabs.get(this.current.get(owner) ?? '')
+    return { host: loginAt(tab?.url ?? ''), card: this.personalVault?.findCard(query) }
+  }
+
+  /** Which saved contact/shipping profile would be used on the current page. */
+  profileFor(owner: string, query?: string): { readonly host: string, readonly profile: SavedProfile | undefined } {
+    const tab = this.tabs.get(this.current.get(owner) ?? '')
+    return { host: loginAt(tab?.url ?? ''), profile: this.personalVault?.findProfile(query) }
+  }
+
+  /**
+   * Blind-fill a saved payment card into visible card fields (including HTTPS cross-origin payment iframes
+   * such as Stripe Elements or Shopify). Never exposes the full card number or CVC to the model and never auto-submits.
+   */
+  fillCard(owner: string, query?: string, asked?: StepEffect): Promise<View> {
+    return this.step(owner, async () => {
+      const tab = this.tabFor(owner)
+      if (asked !== undefined) this.compare(asked, { ...asked, host: hostOf(tab.url), tab: tab.targetId })
+      const page = URL.parse(tab.url)
+      const isSecure = (u: URL | null): boolean => u !== null && (u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)))
+      if (!isSecure(page)) throw new LoginError('Payment card autofill requires an HTTPS page.')
+      const card = this.personalVault?.findCard(query)
+      if (card === undefined) throw new LoginError('No matching saved card found. The owner can add cards under Settings, Cards and profiles.')
+      const secrets = this.personalVault?.cardSecrets(card.id) ?? { number: '', cvc: '' }
+      if (secrets.number === '') throw new LoginError(`Saved card "${card.label}" is missing its encrypted card number.`)
+
+      type FieldMeta = { tag: string, maxLength: number, placeholder: string }
+      const filledFields: string[] = []
+      const labelMap: Readonly<Record<string, string>> = {
+        number: 'card number', cvc: 'security code', exp: 'expiry', expMonth: 'expiry month',
+        expYear: 'expiry year', holder: 'cardholder name', zip: 'billing postal code',
+      }
+      const alreadyFilled = new Set<string>()
+      for (const frame of await this.framesOf(tab)) {
+        const frameUrl = URL.parse(frame.url)
+        if (frame.url !== '' && !frame.url.startsWith('about:') && !isSecure(frameUrl)) continue
+        const found = await this.inFrame(frame, CARD_FIELDS).catch(() => undefined)
+        const result = found?.value as { page: string, keys: string[], meta: Record<string, FieldMeta> } | undefined
+        if (!result || result.keys.length === 0) continue
+
+        for (const key of result.keys) {
+          if (alreadyFilled.has(key)) continue
+          const info = result.meta[key]
+          let value = ''
+          let alts: string[] = []
+          let isSecret = false
+          if (key === 'number') { value = secrets.number; isSecret = true }
+          else if (key === 'cvc') { value = secrets.cvc; isSecret = true }
+          else if (key === 'holder') { value = card.holder }
+          else if (key === 'zip') { value = card.billingZip ?? '' }
+          else if (key === 'exp') {
+            const wantsLong = info !== undefined && (/yyyy/i.test(info.placeholder) || info.maxLength >= 7)
+            value = wantsLong ? `${card.expMonth}/${card.expYear}` : `${card.expMonth}/${card.expYear.slice(-2)}`
+          } else if (key === 'expMonth') {
+            value = card.expMonth
+            alts = [String(Number(card.expMonth))]
+          } else if (key === 'expYear') {
+            value = info?.maxLength === 2 ? card.expYear.slice(-2) : card.expYear
+            alts = [card.expYear, card.expYear.slice(-2)]
+          }
+          if (value === '') continue
+          const { objectId } = await this.inFrame(frame, `globalThis.__nyxCard?.[${JSON.stringify(key)}]`, false).catch(() => ({ objectId: undefined }))
+          if (typeof objectId !== 'string') continue
+          const ok = await this.onElement(frame.session, objectId, SET_VAULT_FIELD, [value, isSecret, alts]).catch(() => false)
+          if (ok === true) {
+            alreadyFilled.add(key)
+            filledFields.push(labelMap[key] ?? key)
+          }
+        }
+      }
+      if (filledFields.length === 0) {
+        throw new LoginError('No visible payment card fields were found on this page. Open the payment section first, or hand the page over with `hand_over`.')
+      }
+      const receipt = `Filled ${filledFields.join(', ')} using saved card "${card.label}" (${card.brand} •••• ${card.last4}) on ${hostOf(tab.url)}. Payment was NOT submitted — verify the total before clicking pay.\n`
+      return this.viewOf(tab, true, 0, false, [secrets.number, secrets.cvc].filter(Boolean), receipt)
+    })
+  }
+
+  /** Autofill visible contact, shipping, billing, and identity fields from a saved vault profile. */
+  fillProfile(owner: string, query?: string, asked?: StepEffect): Promise<View> {
+    return this.step(owner, async () => {
+      const tab = this.tabFor(owner)
+      if (asked !== undefined) this.compare(asked, { ...asked, host: hostOf(tab.url), tab: tab.targetId })
+      const page = URL.parse(tab.url)
+      const isSecure = (u: URL | null): boolean => u !== null && (u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)))
+      if (!isSecure(page) || page === null) throw new LoginError('Contact profile autofill requires an HTTPS page.')
+      const profile = this.personalVault?.findProfile(query)
+      if (profile === undefined) throw new LoginError('No matching saved profile found. The owner can add contact and address profiles under Settings, Cards and profiles.')
+      const data = this.personalVault?.readProfile(profile.id)
+      if (data === undefined) throw new LoginError(`Saved profile "${profile.label}" could not be read from the vault.`)
+
+      const filledFields: string[] = []
+      const alreadyFilled = new Set<string>()
+      const fieldValues: Readonly<Record<string, string>> = {
+        fullName: data.fullName,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        email: data.email,
+        phone: data.phone,
+        company: data.company,
+        jobTitle: data.jobTitle,
+        address1: data.address1,
+        address2: data.address2,
+        city: data.city,
+        state: data.state,
+        postalCode: data.postalCode,
+        country: data.country,
+        dateOfBirth: data.dateOfBirth,
+        taxId: data.taxId,
+      }
+      const secretKeys = new Set(['taxId', 'dateOfBirth'])
+
+      for (const frame of await this.framesOf(tab)) {
+        const frameUrl = URL.parse(frame.url)
+        if (frame.url !== '' && !frame.url.startsWith('about:') && frameUrl?.origin !== page.origin) continue
+        const found = await this.inFrame(frame, PROFILE_FIELDS).catch(() => undefined)
+        const result = found?.value as { page: string, keys: string[] } | undefined
+        if (!result || result.keys.length === 0) continue
+
+        for (const key of result.keys) {
+          if (alreadyFilled.has(key)) continue
+          const value = fieldValues[key] ?? ''
+          if (value === '') continue
+          const { objectId } = await this.inFrame(frame, `globalThis.__nyxProfile?.[${JSON.stringify(key)}]`, false).catch(() => ({ objectId: undefined }))
+          if (typeof objectId !== 'string') continue
+          const ok = await this.onElement(frame.session, objectId, SET_VAULT_FIELD, [value, secretKeys.has(key), []]).catch(() => false)
+          if (ok === true) {
+            alreadyFilled.add(key)
+            filledFields.push(key)
+          }
+        }
+      }
+      if (filledFields.length === 0) {
+        throw new LoginError('No matching contact or address fields were found on this page.')
+      }
+      const sensitive = [data.taxId].filter(v => v.length >= 6)
+      const receipt = `Filled ${filledFields.join(', ')} from saved profile "${profile.label}" on ${hostOf(tab.url)}. Nothing was submitted.\n`
+      return this.viewOf(tab, true, 0, false, sensitive, receipt)
     })
   }
 

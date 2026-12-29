@@ -18,12 +18,24 @@ export {
 } from './kernel.ts'
 export {
   CredentialsVault,
+  VAULT_CRYPTO_INFO,
   parseEnvFile,
   type SecretSourceKind,
   type SecretStatusEntry,
   openVault,
   vaultKeyFrom,
 } from './vault.ts'
+export {
+  PersonalVault,
+  PersonalVaultError,
+  detectCardBrand,
+  type CardInput,
+  type CardSecrets,
+  type ProfileData,
+  type ProfileInput,
+  type SavedCard,
+  type SavedProfile,
+} from './personal-vault.ts'
 export { answered } from './answered.ts'
 export { HiddenSecrets, findSecret, hideSecrets } from './hidden-secrets.ts'
 export { decodeEntities, extractReadableHtml, plainText } from './html.ts'
