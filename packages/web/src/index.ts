@@ -39,6 +39,7 @@ import { registerProviderRoutes } from './provider-routes.ts'
 import { registerPushRoutes } from './push-routes.ts'
 import { keepStreamAlive, registerRunRoutes } from './run-routes.ts'
 import { registerServerCareRoutes } from './server-care-routes.ts'
+import { registerVaultRoutes } from './vault-routes.ts'
 import { registerWayOutRoutes } from './way-out-routes.ts'
 import { registerWorkspaceRoutes } from './workspace-routes.ts'
 import { registerSetupRoutes } from './setup-routes.ts'
@@ -200,6 +201,7 @@ export class NyxWebService extends BaseNyxService {
       ...registerBrowserRoutes(kernel, http, maxBodyBytes),
       ...registerPushRoutes(kernel, http, this.pushHub),
       ...registerServerCareRoutes(kernel, http),
+      ...registerVaultRoutes(kernel, http),
       ...registerWayOutRoutes(kernel, http),
       ...registerWorkspaceRoutes(kernel, http),
       http.register({

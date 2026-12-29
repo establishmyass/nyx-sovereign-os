@@ -8,11 +8,21 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { dirname, join } from 'node:path'
 
 interface VaultEnvelope {
-  readonly version: 1 | 2
+  readonly version: 1 | 2 | 3
+  readonly salt?: string
   readonly iv: string
   readonly tag: string
   readonly ciphertext: string
 }
+
+/** Public summary of Nyx's symmetric, post-quantum-resistant vault encryption parameters. */
+export const VAULT_CRYPTO_INFO = {
+  version: 3,
+  cipher: 'AES-256-GCM',
+  perWriteKdf: 'HKDF-SHA512',
+  passphraseKdf: 'scrypt (N=131072, 128 MiB)',
+  postQuantumSymmetricBits: 128,
+} as const
 
 /** Parse simple KEY=VALUE lines from an optional `.env` file. */
 export function parseEnvFile(content: string): Record<string, string> {
@@ -43,6 +53,12 @@ export interface SecretStatusEntry {
 }
 
 const VAULT_CONTEXT = Buffer.from('nyx-vault-v2')
+const VAULT_V3_CONTEXT = Buffer.from('nyx-vault-v3')
+
+/** Derive a fresh one-time 256-bit AES key per vault write using HKDF-SHA512 to eliminate GCM nonce-reuse bounds. */
+function deriveWriteKey(masterKey: Buffer, salt: Buffer): Buffer {
+  return Buffer.from(hkdfSync('sha512', masterKey, salt, VAULT_V3_CONTEXT, 32))
+}
 
 /** The unsalted call is exclusively for opening records from installations before v2. */
 export function vaultKeyFrom(masterKey: string, salt?: Buffer): Buffer {
@@ -51,17 +67,27 @@ export function vaultKeyFrom(masterKey: string, salt?: Buffer): Buffer {
   return scryptSync(masterKey.trim(), salt, 32, { N: 131072, r: 8, p: 1, maxmem: 192 * 1024 ** 2 })
 }
 
-/** Read a vault with the first key that opens it. It throws when none does. */
+/** Read a vault (v1, v2, or v3) with the first key that opens it. It throws when none does. */
 export function openVault(path: string, keys: readonly Buffer[]): Record<string, unknown> {
   const raw = JSON.parse(readFileSync(path, 'utf8')) as VaultEnvelope
   const iv = Buffer.from(raw.iv, 'base64')
   const tag = Buffer.from(raw.tag, 'base64')
-  if ((raw.version !== 1 && raw.version !== 2) || iv.length !== 12 || tag.length !== 16) throw new Error('Invalid vault envelope.')
+  const salt = raw.version === 3 ? Buffer.from(raw.salt ?? '', 'base64') : undefined
+  if (
+    (raw.version !== 1 && raw.version !== 2 && raw.version !== 3)
+    || iv.length !== 12
+    || tag.length !== 16
+    || (raw.version === 3 && (salt === undefined || salt.length !== 32))
+  ) {
+    throw new Error('Invalid vault envelope.')
+  }
   let problem: unknown = new Error('There is no key for this vault.')
   for (const key of keys) {
     try {
-      const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 })
+      const dataKey = raw.version === 3 && salt !== undefined ? deriveWriteKey(key, salt) : key
+      const decipher = createDecipheriv('aes-256-gcm', dataKey, iv, { authTagLength: 16 })
       if (raw.version === 2) decipher.setAAD(VAULT_CONTEXT)
+      else if (raw.version === 3 && salt !== undefined) decipher.setAAD(Buffer.concat([VAULT_V3_CONTEXT, salt]))
       decipher.setAuthTag(tag)
       return JSON.parse(Buffer.concat([decipher.update(Buffer.from(raw.ciphertext, 'base64')), decipher.final()]).toString('utf8')) as Record<string, unknown>
     } catch (error) {
@@ -72,7 +98,7 @@ export function openVault(path: string, keys: readonly Buffer[]): Record<string,
 }
 
 /**
- * Encrypted local secret store backed by AES-256-GCM.
+ * Encrypted local secret store backed by AES-256-GCM with per-write HKDF-SHA512 subkeys (v3).
  * Resolution priority: encrypted vault -> `.env` file -> `process.env`.
  */
 export class CredentialsVault {
@@ -145,14 +171,17 @@ export class CredentialsVault {
 
   private saveVault(next: ReadonlyMap<string, string>): void {
     mkdirSync(dirname(this.vaultPath), { recursive: true, mode: 0o700 })
+    const salt = randomBytes(32)
     const iv = randomBytes(12)
-    const cipher = createCipheriv('aes-256-gcm', this.masterKey, iv)
-    cipher.setAAD(VAULT_CONTEXT)
+    const writeKey = deriveWriteKey(this.masterKey, salt)
+    const cipher = createCipheriv('aes-256-gcm', writeKey, iv)
+    cipher.setAAD(Buffer.concat([VAULT_V3_CONTEXT, salt]))
     const plaintext = JSON.stringify(Object.fromEntries(next))
     const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
     const tag = cipher.getAuthTag()
     const envelope: VaultEnvelope = {
-      version: 2,
+      version: 3,
+      salt: salt.toString('base64'),
       iv: iv.toString('base64'),
       tag: tag.toString('base64'),
       ciphertext: ciphertext.toString('base64'),
@@ -190,8 +219,8 @@ export class CredentialsVault {
     if (!scope || scope.includes('__')) return undefined
     if (key.startsWith(`PLUGIN_${scope}__`) || key === `PLUGIN_${scope}_TOKEN`) return this.resolve(key)
     // Old owner-created configurations can still refer to a saved custom key. Never inherit
-    // environment variables, another plugin's key, model API keys, or channel credentials.
-    if (!legacy || /^(?:PLUGIN|NYX|SOVEREIGN|ACCOUNT|LOGIN|CODING|VAPID|TELEGRAM|SLACK|WHATSAPP|FEISHU|DISCORD|QQ|TWILIO|GOOGLE|GITHUB|X)_|(?:^|_)API_KEY$/i.test(key)) return undefined
+    // environment variables, another plugin's key, model API keys, personal vault records, or channel credentials.
+    if (!legacy || /^(?:PLUGIN|NYX|SOVEREIGN|ACCOUNT|LOGIN|CARD|PROFILE|VAULT|CODING|VAPID|TELEGRAM|SLACK|WHATSAPP|FEISHU|DISCORD|QQ|TWILIO|GOOGLE|GITHUB|X)_|(?:^|_)API_KEY$/i.test(key)) return undefined
     return this.secrets.get(key)
   }
 

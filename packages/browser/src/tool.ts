@@ -16,7 +16,7 @@ export interface BrowserToolHooks {
   readonly handOver: (request: { readonly url: string, readonly reason: string } & Pick<NyxToolCallContext, 'sessionId' | 'runId' | 'callId' | 'durable' | 'signal'>) => Promise<boolean>
 }
 
-const OPS = ['open', 'look', 'read', 'click', 'type', 'key', 'scroll', 'choose', 'hover', 'drag', 'upload', 'tabs', 'back', 'forward', 'reload', 'wait', 'answer', 'sign_in', 'new_login', 'hand_over', 'network'] as const
+const OPS = ['open', 'look', 'read', 'click', 'type', 'key', 'scroll', 'choose', 'hover', 'drag', 'upload', 'tabs', 'back', 'forward', 'reload', 'wait', 'answer', 'sign_in', 'new_login', 'fill_card', 'fill_profile', 'hand_over', 'network'] as const
 const EFFECTS: Readonly<Record<string, Effect | undefined>> = { sends: 'messages', account: 'accounts', pays: 'money' }
 
 type Args = Readonly<Record<string, unknown>>
@@ -80,6 +80,11 @@ function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
   /** What this step does to others, going by the page and by what she says herself. The one that weighs more counts. */
   const effectOf = (args: Args, sessionId: string): StepEffect => {
     const seen = browser.effectOfStep(sessionId, stepOf(args))
+    if (args.op === 'fill_card') {
+      const { card } = browser.cardFor(sessionId, text(args.card) || undefined)
+      return { ...seen, effect: card !== undefined ? 'money' : undefined }
+    }
+    if (args.op === 'fill_profile') return { ...seen, effect: undefined }
     // Without a saved login there is nothing to say yes to, and she only hears that there is none. A password for a new
     // account does nothing before the button that opens it, whatever she says. Where there is an account already, it may.
     const isLogin = args.op === 'sign_in' || args.op === 'new_login'
@@ -97,11 +102,11 @@ function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
     description: [
       'Use this Bot’s browser for sign-ins, forms and web apps. Search and web_fetch use separate routes and sessions.',
       'Start with `open`. Target a number like [4 button "Search"], or `look` with `picture` and use a point like "640,300".',
-      'Use `sign_in` for saved logins and `new_login` only for an account the owner wants. Never request passwords.',
-      'Short loading screens and redirects are followed automatically. Continue when ready. For an uncertain result, `wait` or `look` without resubmitting. Use `hand_over` only for a required personal step like an interactive human check, payment confirmation or a code only the owner has.',
+      'Use `sign_in` for saved logins, `new_login` for a new account, `fill_profile` for saved contact/shipping addresses, and `fill_card` for saved payment cards (blind-filled directly into HTTPS forms & payment iframes). Never request passwords or card numbers in chat.',
+      'Short loading screens and redirects are followed automatically. Continue when ready. For an uncertain result, `wait` or `look` without resubmitting. Use `hand_over` only for a required personal step like an interactive human check or a code only the owner has.',
     ].join(' '),
     parameters: {
-      op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text. network: configure this Bot’s browser proxy by saved name or obtain the owner setup link.' },
+      op: { type: 'string', required: true, enum: OPS, description: 'open: an address. look: the screen. read: the whole page as text. click, hover: a target. type: text into a target. key: a key such as Enter, Escape or Control+A. scroll: down or up. choose: from a list. drag: from target to `to`. upload: files of your workspace. What you download lands there in the folder downloads. tabs: list, go to or close. answer: a question that the page asks. wait: for seconds or for a text. fill_profile: autofill saved contact/address fields on an HTTPS page. fill_card: blind-fill a saved payment card on an HTTPS checkout page or payment iframe without submitting. network: configure this Bot’s browser proxy by saved name or obtain the owner setup link.' },
       url: { type: 'string', description: 'For open.' },
       target: { type: 'string', description: 'A number from the page, or a point such as "640,300".' },
       to: { type: 'string', description: 'For drag: where to.' },
@@ -118,14 +123,28 @@ function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
       close: { type: 'boolean', description: 'For tabs: close it instead.' },
       yes: { type: 'boolean', description: 'For answer.' },
       login: { type: 'string', description: 'For sign_in: which saved login, when a site has several. For new_login: the user name or mail address.' },
+      card: { type: 'string', description: 'For fill_card: card id, label, or last 4 digits (optional if one card is saved).' },
+      profile: { type: 'string', description: 'For fill_profile: profile id or label such as "Personal" or "Company" (optional if one profile is saved).' },
       proxy: { type: 'string', description: 'For network only: a saved proxy name for this Bot. Omit to get a secure setup link. Never request or include credentials in chat.' },
       reason: { type: 'string', description: 'For hand_over: what the owner should do there, in one sentence.' },
       effect: { type: 'string', enum: ['none', 'sends', 'account', 'pays'], description: 'What this step does to others: sends or posts something or changes a booking, opens or changes an account, or costs money. Say it whenever it does.' },
     },
     missing: args => args?.op === 'network' ? undefined : browser.missing(),
     worksWith: () => {
+      const parts: string[] = []
       const sites = [...new Set(browser.logins.list().map(login => login.site))]
-      return sites.length === 0 ? 'no saved login yet. The owner adds one in the app under Settings, Website sign-ins' : `saved logins for ${sites.slice(0, 12).join(', ')}${sites.length > 12 ? ` and ${sites.length - 12} more` : ''}`
+      parts.push(sites.length === 0
+        ? 'no saved login yet. The owner adds one in the app under Settings, Website sign-ins'
+        : `saved logins for ${sites.slice(0, 12).join(', ')}${sites.length > 12 ? ` and ${sites.length - 12} more` : ''}`)
+      const cards = browser.personalVault?.listCards() ?? []
+      if (cards.length > 0) {
+        parts.push(`saved cards: ${cards.slice(0, 6).map(c => `${c.label} (${c.brand} •••• ${c.last4})`).join(', ')}`)
+      }
+      const profiles = browser.personalVault?.listProfiles() ?? []
+      if (profiles.length > 0) {
+        parts.push(`saved profiles: ${profiles.slice(0, 6).map(p => p.fullName ? `${p.label} (${p.fullName})` : p.label).join(', ')}`)
+      }
+      return parts.join('; ')
     },
     // A step belongs to the page that the one before it left behind.
     isOneByOne: true,
@@ -154,6 +173,8 @@ function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
       if (op === 'open') return `Open ${text(args.url)}`
       if (op === 'sign_in') { const { login } = browser.loginFor(about?.sessionId ?? '', text(args.login) || undefined); return `Sign in at ${host}${login === undefined ? '' : ` as ${login.user || login.site}`}, with the login that ${login?.isHers === true ? 'Nyx created there' : 'you saved'}` }
       if (op === 'new_login') return `Make a password for a new account at ${host}, as ${text(args.login)}`
+      if (op === 'fill_card') { const { card } = browser.cardFor(about?.sessionId ?? '', text(args.card) || undefined); return `Fill saved card${card === undefined ? '' : ` ${card.label} (${card.brand} •••• ${card.last4})`} on ${host}` }
+      if (op === 'fill_profile') { const { profile } = browser.profileFor(about?.sessionId ?? '', text(args.profile) || undefined); return `Fill contact profile${profile === undefined ? '' : ` ${profile.label}`} on ${host}` }
       if (op === 'upload') { const files = Array.isArray(args.paths) ? args.paths.map(String).join(', ') : ''; return name === '' || name.startsWith('file field') ? `Hand over to ${host}: ${files}` : `Hand over to ${host}, after a press on ${name}: ${files}` }
       if (op === 'key' && isPasting(text(args.text))) return `Paste into the page of ${host} the clipboard contents`
       if (op === 'type') return `Type at ${host}: ${text(args.text)}${args.enter === true ? `\nThen press ${name || 'Enter'}` : ''}`
@@ -217,6 +238,8 @@ function toolFor(browser: HerBrowser, hooks: BrowserToolHooks): NyxTool {
             return browser.signIn(me, login?.id, asked)
           }
           case 'new_login': return browser.newLogin(me, text(args.login).trim(), asked)
+          case 'fill_card': return browser.fillCard(me, text(args.card) || undefined, asked)
+          case 'fill_profile': return browser.fillProfile(me, text(args.profile) || undefined, asked)
           case 'hand_over': {
             const isDone = await browser.inOwnersHands(me, async () => {
               ctx.signal?.throwIfAborted()
