@@ -8,10 +8,10 @@ import { BaseNyxService, Slot, offerAbility, readSlotOrder, type CredentialsVaul
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxSentinelService } from '@nyx-os/sentinel'
-import { CODING_SLOT, type CodingAgent } from '@nyx-os/slots'
+import { CODING_SLOT, type CodingAgent, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import { canMeter } from './meter.ts'
-import { CodingDesk, programName } from './desk.ts'
+import { CodingDesk, programName, startAs } from './desk.ts'
 import { KeyDoor } from './key-door.ts'
 import { previewChanges } from './parcel.ts'
 import { SignIns } from './sign-in.ts'
@@ -250,6 +250,23 @@ export class NyxCodingService extends BaseNyxService {
   private signedIn(): readonly string[] {
     const saved = this.settings?.get(SIGNED_IN)
     return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : []
+  }
+  /** Whether the owner completed an official CLI subscription sign-in for this agent. */
+  isSignedIn(agentId: string): boolean {
+    return this.signedIn().includes(agentId)
+  }
+  /** Clear a recorded sign-in after a CLI reports an expired or revoked session. */
+  markSignedOut(agentId: string): void {
+    const agent = this.slot.makers.find(maker => maker.id === agentId)
+    if (agent !== undefined && this.signedIn().includes(agent.id)) {
+      this.noteSignIn(agent, false)
+    }
+  }
+  /** Launch an official subscription CLI inside the agent's isolated UID and home directory. */
+  async launchPlanCli(agentId: string, program: ProgramCall): Promise<ProgramLine> {
+    if (!this.isPossible) throw new Error(NOT_APART)
+    const agent = this.needAgent(agentId)
+    return startAs(this.options.workspace, agent, this.settings)(program)
   }
   private noteSignIn(agent: CodingAgent, isIn: boolean): void {
     this.settings?.set(SIGNED_IN, [...this.signedIn().filter(id => id !== agent.id), ...(isIn ? [agent.id] : [])])

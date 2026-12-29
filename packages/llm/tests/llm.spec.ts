@@ -312,13 +312,27 @@ describe('@nyx-os/llm', () => {
     expect(seenModels.slice(4)).toEqual(['claude-opus-5.6', 'claude-opus-5.6'])
   })
 
-  it('knows 26 providers, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
+  it('knows 29 providers including CLI subscription plans, guards keyOptional local ports, discovers live /models, and decodes Zhipu 200 refusals', async () => {
     const { PROVIDER_PRESETS, findProviderPreset } = await import('../src/index.ts')
-    expect(PROVIDER_PRESETS.length).toBe(26)
+    expect(PROVIDER_PRESETS.length).toBe(29)
     expect(findProviderPreset('zai')?.apiKeyEnvs).toContain('ZAI_API_KEY')
     expect(findProviderPreset('volcengine-coding')?.supportsLiveModels).toBe(false)
+    for (const id of ['claude-plan', 'codex-plan', 'antigravity-plan']) {
+      const plan = findProviderPreset(id)
+      expect(plan?.flatRatePlan).toBe(true)
+      expect(plan?.subscriptionAgent).toBeTruthy()
+      expect(plan?.apiKeyEnvs).toEqual([])
+    }
 
     const llm = new NyxLlmService()
+    expect(llm.isProviderConfigured('claude-plan')).toBe(false)
+    llm.setDriver('claude-plan', async function* () { yield { type: 'text-delta', delta: 'ok' } })
+    expect(llm.isProviderConfigured('claude-plan')).toBe(true)
+    expect(llm.hasDriver('claude-plan')).toBe(true)
+    llm.removeDriver('claude-plan')
+    expect(llm.isProviderConfigured('claude-plan')).toBe(false)
+    expect(llm.hasDriver('claude-plan')).toBe(false)
+
     const origOllama = process.env.OLLAMA_BASE_URL
     delete process.env.OLLAMA_BASE_URL
     try {

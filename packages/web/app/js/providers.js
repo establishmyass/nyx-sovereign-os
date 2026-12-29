@@ -1,7 +1,7 @@
 /** AI providers beyond the usual ones, addresses of the owner's own, and a model for each kind of work. */
 
 import { call } from './api.js'
-import { ask, chooseFrom, h, say, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, say, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { group, nothing, row, switchRow } from './parts.js'
 
@@ -51,7 +51,9 @@ export function providersPage(isClosed, privacyOnly = false) {
     const done = await ask({
       title: provider.name,
       about: work === 'all'
-        ? 'One short test may cost money. No chats or memories are sent. This model will handle all roles without fallback.'
+        ? (provider.flatRatePlan
+          ? 'Nyx tests this model first via your subscription plan ($0 API billing). This model will handle all roles without fallback.'
+          : 'One short test may cost money. No chats or memories are sent. This model will handle all roles without fallback.')
         : 'Nyx tests this model first. If it answers, this role will use it without automatic fallback.',
       fields: [list, h('div', {}, other, h('input', { id: 'other', type: 'text', name: 'other', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' }))],
       action: 'Use it',
@@ -108,14 +110,16 @@ export function providersPage(isClosed, privacyOnly = false) {
     })
     if (done) await refresh()
   }
-  const addKnown = () => chooseFrom({ title: 'Add a provider', about: 'Which one is it?', options: data.providers.filter((/** @type {any} */ item) => !item.configured && !item.isUsual).map((/** @type {any} */ item) => ['plus', item.name, () => editKnown(item), item.needsKey ? {} : { sub: 'On a computer of yours' }]) })
+  const addKnown = () => chooseFrom({ title: 'Add a provider', about: 'Which one is it?', options: data.providers.filter((/** @type {any} */ item) => !item.configured && !item.isUsual).map((/** @type {any} */ item) => item.subscriptionAgent ? ['out', item.name, () => go('/settings?page=coding'), { sub: 'Monthly plan via official CLI ($0 API cost)' }] : ['plus', item.name, () => editKnown(item), item.needsKey ? {} : { sub: 'On a computer of yours' }]) })
   /** @param {any} provider */
   const openProvider = provider => chooseFrom({ title: provider.name, options: [
     ['check', 'Test it', () => { toast('Asking…'); return then(() => call('/api/models/test', { id: provider.id })) }],
     ['spark', 'Use it for everything', () => chooseModel(provider, 'all')],
-    ['edit', provider.isOwn ? 'Change it' : provider.needsKey ? 'Change the key' : 'Change the address', () => provider.isOwn ? editOwn(provider) : editKnown(provider)],
+    provider.subscriptionAgent
+      ? ['out', 'Manage sign-in', () => go('/settings?page=coding')]
+      : ['edit', provider.isOwn ? 'Change it' : provider.needsKey ? 'Change the key' : 'Change the address', () => provider.isOwn ? editOwn(provider) : editKnown(provider)],
     ['trash', 'Remove', async () => {
-      if (await ask({ title: `Remove ${provider.name}?`, about: 'Nyx forgets its key. Work that used it goes back to the usual model.', action: 'Remove', danger: true, submit: () => call('/api/models/remove', { id: provider.id }) })) await refresh()
+      if (await ask({ title: `Remove ${provider.name}?`, about: provider.subscriptionAgent ? 'Nyx signs out of this CLI plan. Work that used it goes back to the usual model.' : 'Nyx forgets its key. Work that used it goes back to the usual model.', action: 'Remove', danger: true, submit: () => call('/api/models/remove', { id: provider.id }) })) await refresh()
     }, { danger: true }],
   ] })
 

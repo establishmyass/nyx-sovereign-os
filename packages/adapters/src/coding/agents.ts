@@ -3,7 +3,7 @@
  * @module @nyx-os/adapters/coding/agents
  */
 
-import type { AgentAtWork, AgentPlace, CodingAgent } from '@nyx-os/slots'
+import type { AgentAtWork, AgentPlace, CodingAgent, ProgramCall } from '@nyx-os/slots'
 import { openAcp, type AcpOptions } from './acp.ts'
 import { agy } from './antigravity.ts'
 import { freehandAcp } from './freehand.ts'
@@ -20,6 +20,7 @@ async function start(options: AcpOptions, place: AgentPlace): Promise<AgentAtWor
 
 const CLAUDE = '@agentclientprotocol/claude-agent-acp@0.119.2'
 const CODEX = '@agentclientprotocol/codex-acp@2.18.0'
+const CODEX_CLI = '@openai/codex@0.180.0'
 const GEMINI = '@google/gemini-cli@0.74.1'
 
 const anthropic: NonNullable<CodingAgent['provider']> = {
@@ -44,7 +45,7 @@ export const claudeCode: CodingAgent = {
 export const codex: CodingAgent = {
   id: 'codex', name: 'Codex', company: 'OpenAI',
   key: { name: 'CODING_CODEX_KEY', label: 'Codex (key of the OpenAI API)', about: 'Standard Responses API text requests only. Choose a listed model such as GPT-6 Luna that fits the $5 job budget.', page: 'https://platform.openai.com/api-keys' },
-  signIn: { plan: 'ChatGPT plan', sites: ['openai.com', 'chatgpt.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched('@openai/codex@0.180.0', 'login', '--device-auth')) },
+  signIn: { plan: 'ChatGPT plan', sites: ['openai.com', 'chatgpt.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched(CODEX_CLI, 'login', '--device-auth')) },
   provider: {
     origin: 'https://api.openai.com', header: 'authorization',
     allows: (method, path) => method === 'GET' ? path === '/v1/models'
@@ -96,3 +97,42 @@ export const legacyGemini: CodingAgent = {
 }
 
 export const CODING_AGENTS: readonly CodingAgent[] = [claudeCode, codex, antigravity, freehand]
+
+/**
+ * Build an isolated `ProgramCall` for running an unmodified official vendor CLI
+ * in headless subscription-plan mode, explicitly stripping API-billing env vars.
+ */
+export function cliPlanCommand(
+  vendor: 'claude' | 'codex' | 'antigravity',
+  invocation: {
+    readonly args: readonly string[]
+    readonly env: Readonly<Record<string, string>>
+    readonly unsetEnv: readonly string[]
+  },
+  options: { readonly binaryOverride?: string; readonly preferSystemBinary?: boolean } = {},
+): ProgramCall {
+  const unsetFlags = invocation.unsetEnv.flatMap(name => ['-u', name])
+  const wrapEnv = (command: string, args: readonly string[], extraEnv: Readonly<Record<string, string>> = {}): ProgramCall => ({
+    command: '/usr/bin/env',
+    args: [...unsetFlags, command, ...args],
+    env: { ...extraEnv, ...invocation.env },
+  })
+  const override = options.binaryOverride?.trim() ?? ''
+  if (override.length > 0) {
+    return wrapEnv(override, invocation.args)
+  }
+  if (vendor === 'claude') {
+    const script = `if command -v claude >/dev/null 2>&1; then exec claude "$@"; else exec npx -y ${CLAUDE} --cli "$@"; fi`
+    return wrapEnv('/bin/sh', ['-c', script, 'claude', ...invocation.args])
+  }
+  if (vendor === 'codex') {
+    const script = `if command -v codex >/dev/null 2>&1; then exec codex "$@"; else exec npx -y ${CODEX_CLI} "$@"; fi`
+    return wrapEnv('/bin/sh', ['-c', script, 'codex', ...invocation.args])
+  }
+  if (options.preferSystemBinary === true) {
+    const script = 'if command -v agy >/dev/null 2>&1; then exec agy "$@"; else exec antigravity "$@"; fi'
+    return wrapEnv('/bin/sh', ['-c', script, 'antigravity', ...invocation.args])
+  }
+  const base = agy('headless', invocation.args)
+  return wrapEnv(base.command, base.args, base.env)
+}
