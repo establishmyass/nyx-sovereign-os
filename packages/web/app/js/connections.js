@@ -7,7 +7,7 @@ import { accountsGroup, herMailboxGroup } from './accounts.js'
 import { call, load } from './api.js'
 import { chatAppGroups } from './chat-apps.js'
 import { computersGroup } from './computers.js'
-import { chooseFrom, h, icon, say } from './dom.js'
+import { chooseFrom, h, hasOwn, icon, say } from './dom.js'
 import { t } from './i18n.js'
 import { editKey } from './models.js'
 import { group, nothing, page, row } from './parts.js'
@@ -42,10 +42,10 @@ export function connectionsScreen() {
     void refresh()
     return { el: view.el, close() { closed = true } }
   }
-  const [, , about, open] = PARTS[Object.hasOwn(PARTS, chosen) ? chosen : 'apps'] ?? []
+  const [, , about, open] = PARTS[hasOwn(PARTS, chosen) ? chosen : 'apps'] ?? []
   const part = /** @type {() => { el: HTMLElement, close: () => void }} */ (open)()
   const { el } = page({ title: 'Connections', back: '/', ...(about === undefined ? {} : { about }) },
-    h('nav.sides', { 'aria-label': 'Connections' }, Object.entries(PARTS).map(([name, [image, label]]) => h('a', { href: name === 'apps' ? '/connections' : `/connections?part=${name}`, data: { nav: '1' }, 'aria-current': name === chosen ? 'page' : undefined }, icon(image), h('span', {}, label)))),
+    h('nav.sides', { 'aria-label': 'Connections' }, Object.entries(PARTS).map(([name, [image, label]]) => h('a', { href: name === 'apps' ? '/connections' : `/connections?part=${name}`, data: { nav: '1', replace: '1' }, 'aria-current': name === chosen ? 'page' : undefined }, icon(image), h('span', {}, label)))),
     part.el)
   return { el, close: part.close }
 }

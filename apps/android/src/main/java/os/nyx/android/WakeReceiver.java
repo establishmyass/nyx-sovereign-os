@@ -10,6 +10,7 @@ public final class WakeReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent == null) return;
         String why = intent.getAction();
         if (CHECK.equals(why) || Intent.ACTION_BOOT_COMPLETED.equals(why) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(why)) AlertService.sync(context);
     }

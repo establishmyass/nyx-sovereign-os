@@ -1,7 +1,7 @@
 /** One answer from Nyx: her text, and the steps she took on the way. Built from a stream or from saved messages. */
 
 import { botUrl, helperOf } from './chats.js'
-import { h, icon, iconButton, siteOf, toast } from './dom.js'
+import { h, hasOwn, icon, iconButton, siteOf, toast } from './dom.js'
 import { face } from './face.js'
 import { isZh, locale, t } from './i18n.js'
 import { copy, markdown } from './markdown.js'
@@ -156,7 +156,7 @@ const IN_BROWSER = {
   hand_over: ['Ask you to take over', 'Asked you to take over', 'reason'],
 }
 /** @param {string} name @param {any} args @returns {[string, string, string?] | undefined} */
-const browserStep = (name, args) => name === 'browser' && Object.hasOwn(IN_BROWSER, args.op) ? IN_BROWSER[args.op] : undefined
+const browserStep = (name, args) => name === 'browser' && hasOwn(IN_BROWSER, args.op) ? IN_BROWSER[args.op] : undefined
 
 const MAKES_ITEMS = new Set(['artifact_publish', 'tracker_make', 'tracker_change'])
 const MAKES_DRAFTS = new Set(['mail_draft', 'calendar_draft', 'calendar_remove', 'draft_stage', 'connector_execute'])
@@ -417,7 +417,10 @@ const dayOf = at => new Date(at).toDateString()
  */
 export function renderMessages(messages, { helper = '', onEdit, onAgain, onCorrect, learned = [] } = {}) {
   const out = []
-  const last = messages.findLast(message => message.role === 'user')
+  let last
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role === 'user') { last = messages[i]; break }
+  }
   let day = messages[0]?.createdAt ? '' : dayOf(Date.now())
   // A conversation of one day needs no dates.
   if (messages.every(message => dayOf(message.createdAt ?? Date.now()) === dayOf(Date.now()))) day = dayOf(Date.now())

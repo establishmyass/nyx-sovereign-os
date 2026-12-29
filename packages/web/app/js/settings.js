@@ -7,7 +7,7 @@ import { codingPage } from './coding.js'
 import { computersGroup } from './computers.js'
 import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
-import { ask, buzz, h, icon, say, toast } from './dom.js'
+import { ask, buzz, h, hasOwn, icon, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
 import { getLangMode, locale, setLangMode, t } from './i18n.js'
 import { keysPage } from './keys.js'
@@ -56,7 +56,7 @@ export function settingsScreen() {
     const view = page({ title: 'Computers', back: '/settings' }, panel.el)
     return { el: view.el, close: panel.close }
   }
-  const known = Object.hasOwn(PAGES, wanted) ? PAGES[wanted] : undefined
+  const known = hasOwn(PAGES, wanted) ? PAGES[wanted] : undefined
   return known === undefined ? index() : below(known)
 }
 
@@ -72,9 +72,16 @@ function index() {
     const groups = [...body.querySelectorAll('section.group')].filter(group => group.querySelector('h2'))
     const top = view.el.getBoundingClientRect().top + view.el.querySelector('.bar').offsetHeight + 12
     const last = view.el.scrollTop > 0 && view.el.scrollHeight - view.el.clientHeight - view.el.scrollTop < 2
-    const index = last ? groups.length - 1 : Math.max(0, groups.findLastIndex(group => group.getBoundingClientRect().top <= top))
+    let active = 0
+    if (last) {
+      active = Math.max(0, groups.length - 1)
+    } else {
+      for (let i = groups.length - 1; i >= 0; i -= 1) {
+        if (groups[i].getBoundingClientRect().top <= top) { active = i; break }
+      }
+    }
     for (const [i, button] of [...shortcuts.children].entries()) {
-      if (i === index) button.setAttribute('aria-current', 'location')
+      if (i === active) button.setAttribute('aria-current', 'location')
       else button.removeAttribute('aria-current')
     }
   }
@@ -203,6 +210,10 @@ function below({ title, about, back = '/settings', build }) {
     // The copy from last time would overwrite a field that is being filled in, so only the first one counts.
     let shown = false
     await load('/api/nyx', (data, fresh) => { if (!closed && typeof made === 'function' && (fresh || !shown)) {
+      if (shown && document.activeElement instanceof HTMLElement && body.contains(document.activeElement)
+        && document.activeElement.matches('input, textarea, select')) {
+        return
+      }
       shown = true
       const at = view.el.scrollTop
       body.replaceChildren(...made(data))

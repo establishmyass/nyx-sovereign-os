@@ -5,7 +5,7 @@ import { chatScreen } from './chat.js'
 import { home, loadHome, onHome } from './chats.js'
 import { connectionsScreen } from './connections.js'
 import { startDesktopAlerts } from './desktop.js'
-import { h, iconButton } from './dom.js'
+import { h, hasOwn, iconButton } from './dom.js'
 import { herName, setLook, showEnd } from './face.js'
 import { botsScreen } from './bots.js'
 import { herScreen } from './her.js'
@@ -56,7 +56,7 @@ let depth = 0
 function show() {
   const moved = location.pathname === '/helpers' ? '/bots' + location.search : MOVED[location.pathname + location.search]
   if (moved !== undefined) history.replaceState(history.state, '', moved)
-  const path = Object.hasOwn(SCREENS, location.pathname) ? location.pathname : '/'
+  const path = hasOwn(SCREENS, location.pathname) ? location.pathname : '/'
   const [label, create] = /** @type {[string, () => Screen]} */ (SCREENS[path])
   stopReading()
   screen?.close()
@@ -71,13 +71,24 @@ function show() {
   if (document.activeElement === document.body) main.focus({ preventScroll: true })
 }
 
-/** @param {string} url */
-function go(url) {
-  if (url !== location.pathname + location.search) {
-    depth += 1
-    const inSettings = location.pathname === '/settings'
-    const returnDepth = inSettings ? history.state?.returnDepth : depth - 1
-    history.pushState({ depth, returnDepth }, '', url)
+/** @param {string} url @param {boolean} [replace] */
+function go(url, replace = false) {
+  const current = location.pathname + location.search
+  if (url !== current) {
+    if (!replace && depth > 0 && history.state?.prev === url) {
+      history.back()
+      return
+    }
+    const isRootTarget = url === '/' || url.startsWith('/?')
+    const inSettingsFlow = location.pathname === '/settings' || history.state?.settingsFlow === true
+    const nextSettingsFlow = !isRootTarget && (inSettingsFlow || url === '/settings' || url.startsWith('/settings?'))
+    if (replace) {
+      history.replaceState({ ...history.state, depth, settingsFlow: nextSettingsFlow }, '', url)
+    } else {
+      depth += 1
+      const returnDepth = inSettingsFlow ? history.state?.returnDepth : depth - 1
+      history.pushState({ depth, returnDepth, settingsFlow: nextSettingsFlow, prev: current }, '', url)
+    }
   }
   show()
 }
@@ -106,7 +117,7 @@ document.addEventListener('click', (event) => {
   const link = /** @type {any} */ (event.target).closest?.('a[data-nav]')
   if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey) return
   event.preventDefault()
-  go(link.pathname + link.search)
+  go(link.pathname + link.search, link.dataset.replace === '1')
 })
 addEventListener('popstate', () => { depth = history.state?.depth ?? 0; show() })
 addEventListener('nyx:go', (/** @type {any} */ event) => go(event.detail))
@@ -118,6 +129,7 @@ addEventListener('nyx:back', (/** @type {any} */ event) => {
 // The bar on top is clear until something lies under it.
 main.addEventListener('scroll', (/** @type {any} */ event) => event.target.querySelector?.(':scope > .bar')?.classList.toggle('over', event.target.scrollTop > 6), { capture: true, passive: true })
 addEventListener('nyx:menu', () => menu.open())
+addEventListener('nyx:menu-close', () => menu.close())
 
 onHome(() => {
   // The number on the app's icon.

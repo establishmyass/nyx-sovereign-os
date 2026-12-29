@@ -49,6 +49,10 @@ public final class AddressTest {
         assertFalse(Address.isOnServer(null, NYX));
         assertTrue(Address.isShareLink(NYX + "/share/abc?exp=1&sig=2", NYX));
         assertFalse(Address.isShareLink(NYX + "/library", NYX));
+        assertTrue(Address.isDownloadPage(NYX + "/download", NYX));
+        assertTrue(Address.isDownloadPage(NYX + "/download?platform=android", NYX));
+        assertFalse(Address.isDownloadPage(NYX + "/downloads", NYX));
+        assertFalse(Address.isDownloadPage("https://evil.test/download", NYX));
     }
 
     @Test

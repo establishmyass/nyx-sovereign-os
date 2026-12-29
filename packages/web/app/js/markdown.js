@@ -1,6 +1,6 @@
 /** Turns Nyx's Markdown into page elements. It never creates HTML from text, so an answer can't run code. */
 
-import { h, icon, toast } from './dom.js'
+import { h, icon, parseUrl, toast } from './dom.js'
 
 /** Where the ids of her sources lead, while one text is turned into elements. @type {ReadonlyMap<string, string>} */
 let known = new Map()
@@ -153,7 +153,7 @@ const CONTROL = /[\p{Cc}\p{Cf}]/u
 
 /** The small number behind a claim, which leads to the page that says it. @param {string} id @param {string} address */
 function sourceLink(id, address) {
-  const url = URL.parse(address)
+  const url = parseUrl(address)
   if (url === null || !/^https?:\/\//i.test(address) || url.username || url.password || CONTROL.test(address)) return `[${id}]`
   const site = url.hostname.replace(/^www\./, '')
   return h('a.source', { href: url.href, target: '_blank', rel: 'noopener noreferrer', title: site, 'aria-label': `Source: ${site}` }, id.slice(1))
@@ -165,7 +165,7 @@ function link(target, label) {
   const isShare = SAFE_SHARE_TARGET.test(target)
   if (CONTROL.test(target)) return h('span', {}, label)
   const isMailto = SAFE_MAILTO_TARGET.test(target) && !/%0[ad]/i.test(target)
-  const parsedHttp = /^https?:\/\//i.test(target) ? URL.parse(target) : null
+  const parsedHttp = /^https?:\/\//i.test(target) ? parseUrl(target) : null
   if (parsedHttp?.username || parsedHttp?.password) return h('span', {}, parsedHttp.hostname)
   const isHttp = parsedHttp !== null && (parsedHttp.protocol === 'http:' || parsedHttp.protocol === 'https:') && parsedHttp.hostname !== ''
   if (!isShare && !isMailto && !isHttp) return h('span', {}, label, ` (${target})`)

@@ -35,6 +35,8 @@ final class Alerts {
     }
 
     static void makeChannels(Context context) {
+        NotificationManager mgr = manager(context);
+        if (mgr == null) return;
         NotificationChannel line = new NotificationChannel(LINE, context.getString(R.string.channel_line), NotificationManager.IMPORTANCE_LOW);
         line.setDescription(context.getString(R.string.channel_line_about));
         line.setShowBadge(false);
@@ -43,15 +45,17 @@ final class Alerts {
         questions.setDescription(context.getString(R.string.channel_questions_about));
         NotificationChannel messages = new NotificationChannel(MESSAGES, context.getString(R.string.channel_messages), NotificationManager.IMPORTANCE_DEFAULT);
         messages.setDescription(context.getString(R.string.channel_messages_about));
-        for (NotificationChannel channel : new NotificationChannel[] {line, questions, messages}) manager(context).createNotificationChannel(channel);
+        for (NotificationChannel channel : new NotificationChannel[] {line, questions, messages}) mgr.createNotificationChannel(channel);
     }
 
     static boolean mayShow(Context context) {
-        return manager(context).areNotificationsEnabled();
+        NotificationManager mgr = manager(context);
+        return mgr != null && mgr.areNotificationsEnabled();
     }
 
     static boolean mayRunInBackground(Context context) {
-        return context.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(context.getPackageName());
+        PowerManager power = context.getSystemService(PowerManager.class);
+        return power != null && power.isIgnoringBatteryOptimizations(context.getPackageName());
     }
 
     /** Ask for the two things that alerts need. The answer to the first leads to the second. */
@@ -70,8 +74,12 @@ final class Alerts {
         if (mayRunInBackground(activity)) return;
         try {
             activity.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + activity.getPackageName())));
-        } catch (ActivityNotFoundException problem) {
-            activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.getPackageName())));
+        } catch (ActivityNotFoundException | SecurityException problem) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.getPackageName())));
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                android.widget.Toast.makeText(activity, R.string.no_app, android.widget.Toast.LENGTH_LONG).show();
+            }
         }
     }
 
@@ -91,6 +99,8 @@ final class Alerts {
 
     /** Never expose a task, a decision, or a server-supplied link on the lock screen, even with older servers. */
     static void show(Context context, JSONObject alert) {
+        NotificationManager mgr = manager(context);
+        if (mgr == null) return;
         String tag = alert.optString("tag", "nyx");
         String id = NotificationSession.id(tag);
         boolean question = tag.startsWith("approval-");
@@ -106,17 +116,28 @@ final class Alerts {
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
             .build();
-        manager(context).notify(id, ALERT_ID, shown);
+        try {
+            mgr.notify(id, ALERT_ID, shown);
+        } catch (SecurityException ignored) {
+            // Notification permission was revoked before the alert fired.
+        }
     }
 
     static void withdraw(Context context, String tag) {
-        manager(context).cancel(NotificationSession.id(tag), ALERT_ID);
+        NotificationManager mgr = manager(context);
+        if (mgr != null) mgr.cancel(NotificationSession.id(tag), ALERT_ID);
     }
 
     /** With the app open, everything stands there. */
     static void clear(Context context) {
-        for (StatusBarNotification shown : manager(context).getActiveNotifications()) {
-            if (shown.getId() == ALERT_ID) manager(context).cancel(shown.getTag(), ALERT_ID);
+        NotificationManager mgr = manager(context);
+        if (mgr == null) return;
+        try {
+            for (StatusBarNotification shown : mgr.getActiveNotifications()) {
+                if (shown.getId() == ALERT_ID) mgr.cancel(shown.getTag(), ALERT_ID);
+            }
+        } catch (RuntimeException ignored) {
+            // Some OEMs throw on getActiveNotifications() while locked or during teardown.
         }
     }
 }

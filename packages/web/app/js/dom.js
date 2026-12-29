@@ -116,12 +116,27 @@ export function toast(message) {
   setTimeout(() => el.remove(), 4000)
 }
 
+/** Safe URL parser for older Android WebViews (Chrome < 126 lacks URL.parse). @param {string} value @param {string} [base] */
+export function parseUrl(value, base) {
+  try { return new URL(value, base) } catch { return null }
+}
+
+/** Own-property check compatible with older Android WebViews (Chrome < 93 lacks Object.hasOwn). @param {object} obj @param {PropertyKey} key */
+export const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
+
+/** True when a tap or click lands on a modal dialog's backdrop outside its box (works reliably on touch screens without :hover). @param {HTMLDialogElement} dialog @param {MouseEvent} event */
+export function isBackdropClick(dialog, event) {
+  if (event.target !== dialog || (event.clientX === 0 && event.clientY === 0)) return false
+  const box = dialog.getBoundingClientRect()
+  return event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom
+}
+
 /**
  * Open a dialog with a form. `submit` may throw an error whose message is shown in the dialog.
- * @param {{ title: string, about?: unknown, fields?: any[], action: string, danger?: boolean, cancel?: string | null, submit: (form: FormData) => Promise<unknown> | unknown }} options
+ * @param {{ title: string, about?: unknown, fields?: any[], action: string, danger?: boolean, cancel?: string | null, dismissible?: boolean, submit: (form: FormData) => Promise<unknown> | unknown }} options
  * @returns {Promise<boolean>} whether it was submitted
  */
-export function ask({ title, about, fields = [], action, danger = false, cancel = 'Cancel', submit }) {
+export function ask({ title, about, fields = [], action, danger = false, cancel = 'Cancel', dismissible = fields.length === 0, submit }) {
   return new Promise((resolve) => {
     const error = h('p.error', { role: 'alert' })
     const button = h(`button${danger ? '.danger' : '.primary'}`, { type: 'submit' }, t(action))
@@ -143,7 +158,7 @@ export function ask({ title, about, fields = [], action, danger = false, cancel 
     }, h('h2', {}, t(title)), typeof about === 'string' ? h('p', {}, t(about)) : about, fields, error,
     h('div.buttons', {}, cancel === null ? null : h('button', { type: 'button', onclick: () => dialog.close() }, t(cancel)), button))
     if (cancel === null) button.classList.remove('primary')
-    const dialog = h('dialog', { onclick: (/** @type {any} */ event) => { if (event.target === dialog && fields.length === 0) dialog.close() }, onclose: () => { resolve(dialog.returnValue === 'done'); dialog.remove() } }, form)
+    const dialog = h('dialog', { onclick: (/** @type {MouseEvent} */ event) => { if (dismissible && isBackdropClick(dialog, event)) dialog.close() }, onclose: () => { resolve(dialog.returnValue === 'done'); dialog.remove() } }, form)
     document.body.append(dialog)
     dialog.showModal()
   })
@@ -196,7 +211,7 @@ export async function chooseFrom({ title, about, options }) {
   /** @type {(() => unknown) | undefined} */
   let next
   await ask({
-    title, about,
+    title, about, dismissible: true,
     fields: [h('div.card.options', {}, options.filter(item => item !== undefined).map(([image, name, work, { sub, danger, face } = {}]) =>
       h(`button.row${danger ? '.danger' : ''}`, { type: 'button', onclick: (/** @type {any} */ event) => { next = work; leaveDialog(event) } }, face ?? icon(image), h('span.main', {}, h('b', {}, name), sub === undefined ? '' : h('small', {}, sub)))))],
     action: 'Close', cancel: null, submit: () => undefined,

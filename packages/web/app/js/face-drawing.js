@@ -91,7 +91,7 @@ function eyes(expression, { ink, line, blush }) {
     focused: [open(41, 51, 6.6, 7.8) + open(62, 51, 6.6, 7.8) + `<circle cx="42.5" cy="54" r="2.1" fill="${ink}"/><circle cx="60.5" cy="54" r="2.1" fill="${ink}"/>`],
     dizzy: [open(41, 50, 7.4, 7.4) + open(62, 50, 7.4, 7.4) + `<path d="M41 47 A2.9 2.9 0 1 1 38.6 51.4 M62 47 A2.9 2.9 0 1 1 59.6 51.4" fill="none" stroke="${ink}" stroke-width="2.1" stroke-linecap="round"/>`, 'strong'],
   }
-  const [drawn, color = 'soft'] = Object.hasOwn(all, expression) ? /** @type {typeof all[string]} */ (all[expression]) : /** @type {typeof all[string]} */ (all.attentive)
+  const [drawn, color = 'soft'] = Object.prototype.hasOwnProperty.call(all, expression) ? /** @type {typeof all[string]} */ (all[expression]) : /** @type {typeof all[string]} */ (all.attentive)
   return (color === 'none' ? '' : cheeks(blush, color === 'strong')) + `<g transform="rotate(-5 52 51)">${drawn}</g>`
 }
 
@@ -120,7 +120,7 @@ function badge(state, ink) {
 }
 
 /** @template T @param {Record<string, T>} all @param {unknown} id @param {string} usual @returns {T} */
-const pick = (all, id, usual) => /** @type {T} */ (all[typeof id === 'string' && Object.hasOwn(all, id) ? id : usual])
+const pick = (all, id, usual) => /** @type {T} */ (all[typeof id === 'string' && Object.prototype.hasOwnProperty.call(all, id) ? id : usual])
 
 /**
  * @param {{ shape?: string, color?: string, accessory?: string, customImage?: string } | undefined} chosen what was saved. Anything unknown gives the usual one.

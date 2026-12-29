@@ -152,6 +152,12 @@ public final class EverydayTest {
 
     @Test
     public void f_goesBackStepByStep() throws Exception {
+        // Opening the drawer and pressing Back closes the drawer without leaving the app.
+        phone.tap(".bar .menu-button");
+        phone.untilPage("Menu opens", "document.querySelector('#menu.open') !== null");
+        phone.device.pressBack();
+        phone.untilPage("Back closes the menu", "document.querySelector('#menu.open') === null && !document.querySelector('#screen')?.inert && location.pathname === '/'");
+        assertTrue("Back closed the drawer instead of leaving the app", MainActivity.isInFront);
         // By a real tap, because Android's back passes over pages that opened by themselves.
         phone.link("/activity");
         phone.untilPage("Another screen", "location.pathname === '/activity' && document.readyState === 'complete'");
@@ -160,11 +166,9 @@ public final class EverydayTest {
         phone.untilPage("Back closes the box", "location.pathname === '/activity' && document.querySelector('#test-box[open]') === null");
         phone.device.pressBack();
         phone.untilPage("Back goes to the screen before", "location.pathname === '/'");
-        for (int i = 0; i < 12 && MainActivity.isInFront; i += 1) {
-            phone.device.pressBack();
-            Thread.sleep(700);
-        }
-        assertFalse("Back leaves the app in the end", MainActivity.isInFront);
+        // From the root screen, a single Back press exits cleanly instead of walking stale history.
+        phone.device.pressBack();
+        Phone.until("Back leaves the app in one press", () -> !MainActivity.isInFront);
         // All apps, with her icon among them.
         phone.device.pressHome();
         int middle = phone.device.getDisplayWidth() / 2;
@@ -366,15 +370,21 @@ public final class EverydayTest {
     @Test
     public void o_opensOtherSitesInTheBrowser() throws Exception {
         Instrumentation.ActivityMonitor browser = answer(Intent.ACTION_VIEW, null);
-        for (String[] link : new String[][] {{"https://example.com/page", "https://example.com/page"}, {"/share/x?exp=1&sig=y", Phone.SERVER + "/share/x?exp=1&sig=y"}}) {
+        for (String[] link : new String[][] {{"https://example.com/page", "https://example.com/page"}, {"/share/x?exp=1&sig=y", Phone.SERVER + "/share/x?exp=1&sig=y"}, {"/download", Phone.SERVER + "/download"}}) {
             last = null;
             phone.link(link[0]);
             Phone.until("The browser opens", () -> last != null);
             assertEquals(link[1], last.getDataString());
         }
-        // Without a tap, a page opens nothing.
+        // User-gestured window.open opens external pages in the system browser.
         last = null;
-        phone.js("setTimeout(() => { location.href = 'https://example.com/by-itself' }, 6000)");
+        phone.js("(() => { const b = document.createElement('button'); b.id = 'test-win'; b.textContent = 'Open'; b.style.cssText = 'position:fixed;left:40px;top:160px;z-index:9999;padding:16px'; b.onclick = () => { window.open('https://example.com/window', '_blank', 'noopener,noreferrer'); b.remove() }; document.body.append(b) })()");
+        phone.tap("#test-win");
+        Phone.until("Gestured window.open opens outside", () -> last != null);
+        assertEquals("https://example.com/window", last.getDataString());
+        // Without a tap, a page opens nothing (neither location change nor window.open).
+        last = null;
+        phone.js("setTimeout(() => { location.href = 'https://example.com/by-itself'; window.open('https://example.com/popup', '_blank') }, 6000)");
         Thread.sleep(8_000);
         assertEquals(null, last);
         assertTrue(phone.js("location.origin").contains(Phone.SERVER));

@@ -11,7 +11,10 @@ export function firstModelScreen() {
   let busy = false
   const content = h('div.stack')
   const status = h('p.note', { role: 'status', 'aria-live': 'polite' }, 'Loading…')
-  const skip = () => go('/?later=1')
+  const skip = () => {
+    try { sessionStorage.setItem('nyx.setupLater', '1') } catch { /* Storage unavailable. */ }
+    go('/')
+  }
   const later = h('button.small', { type: 'button', onclick: skip }, 'Later')
   const el = h('div.scroll.connect-model', {}, bar({ right: later }),
     h('div.page', {}, h('div.intro', {}, face(62), h('h1', {}, 'Connect a model'),
@@ -75,6 +78,7 @@ export function firstModelScreen() {
       try {
         await call('/api/setup/connect', { provider: provider.value, model: model.value, recipient: selected()?.recipient, key: key.value, address: address.value })
         key.value = ''
+        try { sessionStorage.removeItem('nyx.setupLater') } catch { /* Storage unavailable. */ }
         if (!closed) {
           history.replaceState(history.state, '', '/')
           startChat()

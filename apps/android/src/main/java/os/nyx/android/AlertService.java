@@ -75,7 +75,7 @@ public final class AlertService extends Service {
         }
         try {
             context.startForegroundService(service);
-        } catch (IllegalStateException problem) {
+        } catch (RuntimeException problem) {
             // Android doesn't let the app start by itself now. It goes on when the owner opens it.
             Log.w(TAG, "Not now", problem);
         }
@@ -88,7 +88,14 @@ public final class AlertService extends Service {
         Alerts.makeChannels(this);
         awake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nyx:alert");
         awake.setReferenceCounted(false);
-        getSystemService(ConnectivityManager.class).registerDefaultNetworkCallback(networks);
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null) {
+            try {
+                cm.registerDefaultNetworkCallback(networks);
+            } catch (RuntimeException problem) {
+                Log.w(TAG, "Could not watch network changes", problem);
+            }
+        }
     }
 
     @Override
@@ -96,7 +103,7 @@ public final class AlertService extends Service {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) startForeground(Alerts.LINE_ID, Alerts.line(this, textOf(state)), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             else startForeground(Alerts.LINE_ID, Alerts.line(this, textOf(state)));
-        } catch (IllegalStateException problem) {
+        } catch (RuntimeException problem) {
             // Android started it again by itself, and doesn't let it stay without the owner's yes to the background.
             Log.w(TAG, "Not now", problem);
             stopSelf();
@@ -120,8 +127,14 @@ public final class AlertService extends Service {
     @Override
     public void onDestroy() {
         isOver = true;
-        getSystemService(ConnectivityManager.class).unregisterNetworkCallback(networks);
-        getSystemService(AlarmManager.class).cancel(check());
+        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        if (cm != null) {
+            try { cm.unregisterNetworkCallback(networks); } catch (RuntimeException ignored) { }
+        }
+        AlarmManager alarms = getSystemService(AlarmManager.class);
+        if (alarms != null) {
+            try { alarms.cancel(check()); } catch (RuntimeException ignored) { }
+        }
         startAnew();
         state = State.OFF;
         super.onDestroy();
@@ -138,7 +151,13 @@ public final class AlertService extends Service {
 
     /** While the phone sleeps, no clock in the app runs. This one of Android does. */
     private void checkLater() {
-        getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + CHECK_MS, check());
+        AlarmManager alarms = getSystemService(AlarmManager.class);
+        if (alarms == null) return;
+        try {
+            alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + CHECK_MS, check());
+        } catch (RuntimeException problem) {
+            Log.w(TAG, "Could not schedule wake check", problem);
+        }
     }
 
     /** Long enough for a new line, also over a slow network. The phone could fall asleep in the middle of it. */
@@ -258,6 +277,13 @@ public final class AlertService extends Service {
         state = next;
         // The owner may have removed a lost phone. What it shows could be private.
         if (next == State.SIGNED_OUT) Alerts.clear(this);
-        Alerts.manager(this).notify(Alerts.LINE_ID, Alerts.line(this, textOf(next)));
+        android.app.NotificationManager mgr = Alerts.manager(this);
+        if (mgr != null) {
+            try {
+                mgr.notify(Alerts.LINE_ID, Alerts.line(this, textOf(next)));
+            } catch (SecurityException ignored) {
+                // Notification permission revoked while service is running.
+            }
+        }
     }
 }

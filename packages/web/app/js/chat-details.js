@@ -1,6 +1,6 @@
 /** A private, on-demand view of the conversation ledger. */
 import { call } from './api.js'
-import { h, iconButton, when } from './dom.js'
+import { h, iconButton, isBackdropClick, when } from './dom.js'
 import { t } from './i18n.js'
 import { group, row } from './parts.js'
 
@@ -13,7 +13,7 @@ export function chatDetails(sessionId) {
   const panel = h('dialog.chat-details', { 'aria-label': 'Usage and memory' },
     h('header', {}, h('h2', {}, 'Usage and memory'), iconButton('close', 'Close', () => panel.close())), body)
   panel.addEventListener('click', (/** @type {MouseEvent} */ event) => {
-    if (event.target === panel && !panel.matches(':hover')) panel.close()
+    if (isBackdropClick(panel, event)) panel.close()
     if (event.target instanceof Element && event.target.closest('a[data-nav]')) panel.close()
   })
   panel.addEventListener('close', () => body.replaceChildren())
