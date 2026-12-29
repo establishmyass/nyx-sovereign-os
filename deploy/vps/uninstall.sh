@@ -168,7 +168,7 @@ remove_nyx() {
     if grep -Fxq "$name" <<<"$running"; then resume_containers+=("$name"); fi
   done
   trap restart_previous EXIT
-  for unit in nyx-web-ports.path nyx-web-ports.service nyx-server-care.service nyx-web.socket nyx-web.service; do
+  for unit in nyx-web-ports.path nyx-web-ports.service nyx-server-care.service nyx-web.socket nyx-web.service nyx-containers.service; do
     if [[ -f "$system/$unit" ]]; then
       if systemctl is-active --quiet "$unit"; then resume_units+=("$unit"); fi
       systemctl stop "$unit"
@@ -187,7 +187,7 @@ remove_nyx() {
   fi
   trap - EXIT
   for unit in "${units[@]}"; do
-    case "$unit" in *.path|*.socket|nyx-server-care.service) systemctl disable "$unit" ;; esac
+    case "$unit" in *.path|*.socket|nyx-server-care.service|nyx-containers.service) systemctl disable "$unit" ;; esac
     rm -f -- "$system/$unit"
   done
   if (( ${#containers[@]} )); then engine rm "${containers[@]}"; fi

@@ -70,24 +70,44 @@ print(str(host["security"]["rootless"]).lower(), host["networkBackend"], host["c
   }
   # Netavark < 1.9 leaves rootless bridge MACs unpinned after reboot; pin them as
   # soon as podman-restart restores containers, before socket-activated Caddy joins.
-  # Also stop all rootless containers cleanly on shutdown so conmon's --restart=always
-  # does not respawn containers in a loop while user@uid.service exits (Podman 4.3).
   nyx_rootless /usr/bin/python3 -I - "$SCRIPT_DIR/podman.py" <<'PY'
 from pathlib import Path
 import sys
 path = sys.argv[1].replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$')
 dropin = Path.home() / '.config/systemd/user/podman-restart.service.d'
 dropin.mkdir(parents=True, exist_ok=True)
-(dropin / 'nyx.conf').write_text(
-    f'[Service]\n'
-    f'ExecStartPost=-/usr/bin/python3 -I "{path}" pin-bridges\n'
-    f'ExecStop=\n'
-    f'ExecStop=-/usr/bin/podman stop -t 10 --all\n'
-)
+(dropin / 'nyx.conf').write_text(f'[Service]\nExecStartPost=-/usr/bin/python3 -I "{path}" pin-bridges\n')
 PY
   nyx_rootless systemctl --user daemon-reload
-  # Activate immediately so even the very first reboot runs ExecStop cleanly.
-  nyx_rootless systemctl --user enable --now podman-restart.service
+  nyx_rootless systemctl --user enable podman-restart.service
+  # Stop all rootless containers before user@uid.service, dbus, and logind tear down.
+  # On Podman 4.3 (Debian 12), killing container scopes directly causes conmon to
+  # respawn --restart=always containers in a loop until the 90s shutdown timeout.
+  local stop_unit=/etc/systemd/system/nyx-containers.service stop_tmp
+  stop_tmp="$(mktemp /etc/systemd/system/.nyx-containers.XXXXXX)"
+  cat > "$stop_tmp" <<EOF
+[Unit]
+Description=Stop Nyx rootless containers cleanly on shutdown
+Requires=user@$uid.service
+After=user@$uid.service dbus.service dbus-broker.service systemd-logind.service
+Before=nyx-web.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=nyx-podman
+Group=nyx-podman
+Environment=HOME=/var/lib/nyx-podman PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin XDG_RUNTIME_DIR=/run/user/$uid DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus
+ExecStart=/usr/bin/true
+ExecStop=-/usr/bin/podman stop -t 10 --all
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$stop_tmp"
+  mv -f "$stop_tmp" "$stop_unit"
+  systemctl daemon-reload
+  systemctl -q enable --now nyx-containers.service
   if ! nyx_rootless test -r "$SCRIPT_DIR/../../package.json" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/Caddyfile.podman" ||
      ! nyx_rootless test -r "$SCRIPT_DIR/browser/seccomp.json" ||

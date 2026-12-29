@@ -201,6 +201,7 @@ nyx_un_docker() { return 1; }
         self.repo.mkdir(parents=True)
         self.home.mkdir(parents=True)
         (self.system / 'nyx-web.socket').touch()
+        (self.system / 'nyx-containers.service').touch()
         self.key.parent.mkdir(parents=True)
         self.key.write_text('fixture-key')
         self.wrapper.write_text(f'#!/bin/bash\nexec bash {self.repo}/deploy/vps/sovereignctl "$@"\n')
@@ -211,6 +212,7 @@ nyx_un_docker() { return 1; }
         self.assertFalse(self.wrapper.exists())
         self.assertFalse(self.key.exists())
         self.assertFalse((self.system / 'nyx-web.socket').exists())
+        self.assertFalse((self.system / 'nyx-containers.service').exists())
         self.assertIn('userdel nyx-podman', self.actions)
 
     def test_cancel_and_unrelated_account_protection(self):

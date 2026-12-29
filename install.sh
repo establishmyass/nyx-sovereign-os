@@ -152,15 +152,15 @@ nyx_install_podman() {
 
 # Caddy needs these ports. Another web server would prevent startup, with a message that is hard to read.
 nyx_check_ports() {
-  local port program
+  local port program names
   command -v ss >/dev/null 2>&1 || return 0
   if [ -f "$NYX_DIR/deploy/vps/.env" ]; then
     if [ "${NYX_MIGRATE_DOCKER:-no}" = yes ]; then
-      if command -v docker >/dev/null 2>&1 && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx sovereign-caddy; then return 0; fi
+      if command -v docker >/dev/null 2>&1 && names="$(docker ps --format '{{.Names}}' 2>/dev/null)" && grep -qx sovereign-caddy <<<"$names"; then return 0; fi
     elif systemctl is-active -q nyx-web.socket; then return 0; fi
   fi
   for port in 80 443 3080; do
-    program="$(ss -Hltnp "sport = :$port" 2>/dev/null | head -n 1)"
+    program="$(ss -Hltnp "sport = :$port" 2>/dev/null | awk 'NR==1 { print }')"
     if [ -n "$program" ]; then
       nyx_stop "Another program already uses port $port of this server: $(printf '%s' "$program" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | grep . || echo 'an unknown one'). Stop it, and run this again."
     fi

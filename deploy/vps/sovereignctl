@@ -63,7 +63,9 @@ compose() {
 . "$SCRIPT_DIR/egress.sh"
 
 is_running() {
-  engine ps --format '{{.Names}}' | grep -qx sovereign-agent
+  local names
+  names="$(engine ps --format '{{.Names}}')" || return 1
+  grep -qx sovereign-agent <<<"$names"
 }
 
 # Wait until she answers through her web server.

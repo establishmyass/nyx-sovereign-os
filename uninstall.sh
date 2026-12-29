@@ -113,7 +113,7 @@ nyx_un_cleanup_fallback() {
     fi
   fi
 
-  for unit in nyx-web-ports.path nyx-web-ports.service nyx-server-care.service nyx-web.socket nyx-web.service nyx-care-reboot.timer nyx-care-reboot.service; do
+  for unit in nyx-web-ports.path nyx-web-ports.service nyx-server-care.service nyx-web.socket nyx-web.service nyx-containers.service nyx-care-reboot.timer nyx-care-reboot.service; do
     if [[ -f "$system/$unit" ]]; then
       units+=("$unit")
       has_units=yes
@@ -187,7 +187,7 @@ nyx_un_cleanup_fallback() {
   for unit in "${units[@]}"; do
     if [[ -d /run/systemd/system ]]; then
       systemctl stop "$unit" 2>/dev/null || true
-      case "$unit" in *.path|*.socket|*.timer|nyx-server-care.service) systemctl disable "$unit" 2>/dev/null || true ;; esac
+      case "$unit" in *.path|*.socket|*.timer|nyx-server-care.service|nyx-containers.service) systemctl disable "$unit" 2>/dev/null || true ;; esac
     fi
     rm -f -- "$system/$unit"
   done
