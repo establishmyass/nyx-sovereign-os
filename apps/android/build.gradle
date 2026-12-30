@@ -18,6 +18,15 @@ android {
     }
 
     buildTypes {
+        // Private test channel. Never overwrite a release install or share its data.
+        developer {
+            initWith debug
+            applicationIdSuffix = '.developer'
+            versionNameSuffix = '-developer.' + (System.getenv('NYX_BUILD_ID') ?: 'local')
+            matchingFallbacks = ['debug']
+            debuggable = false
+            signingConfig = signingConfigs.debug
+        }
         release {
             // The production signing keys never enter the Gradle process.
             signingConfig = signingConfigs.debug

@@ -1,13 +1,17 @@
 /** What the packages for all systems share. */
 
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url))
 export const OUT = join(ROOT, 'out')
-export const { version: VERSION, description: DESCRIPTION } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+const { version, description: DESCRIPTION } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'))
+const build = process.env.NYX_BUILD_ID
+if (build && !/^[a-z0-9]{1,40}$/.test(build)) throw Error('Invalid build id')
+export const VERSION = build ? version + '-developer.' + build : version
+export { DESCRIPTION }
 
 /**
  * Put Electron into `folder`. Its own step fetches it from its GitHub releases, if it isn't here yet, and checks it
@@ -28,4 +32,8 @@ export function unpackElectron(folder, arch = process.arch) {
 export function addNyx(resources) {
   rmSync(join(resources, 'default_app.asar'), { force: true })
   for (const path of ['package.json', 'src', 'assets']) cpSync(join(ROOT, path), join(resources, 'app', path), { recursive: true })
+  if (build) {
+    const file = join(resources, 'app', 'package.json')
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), name: 'nyx-developer', productName: 'Nyx Developer', version: VERSION }))
+  }
 }
