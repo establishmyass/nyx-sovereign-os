@@ -462,6 +462,34 @@ async function unpackBackup(inPath: string, secrets: readonly string[], into: st
   throw new Error(WRONG)
 }
 
+const resetFlag = '.reset-device-trust'
+
+function clearRestoredLogins(homeDir: string): void {
+  const path = join(homeDir, 'state', 'auth.sqlite')
+  if (!existsSync(path)) return
+  const db = openPrivateDatabase(path)
+  try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices; DROP TABLE IF EXISTS first_install;') } finally { db.close() }
+}
+
+/**
+ * Both restore paths put the flag beside the restored vault. Only start accepting
+ * connections after the normal vault has opened and all old trust is gone.
+ * A failed or interrupted reset leaves the flag in place for the next start.
+ */
+export function finishDeviceReset(homeDir: string, vault: CredentialsVault): void {
+  const flag = join(homeDir, resetFlag)
+  if (!existsSync(flag)) return
+  clearRestoredLogins(homeDir)
+  const path = join(homeDir, 'state', 'mesh.sqlite')
+  if (existsSync(path)) {
+    const db = openPrivateDatabase(path)
+    try { db.exec('DELETE FROM mesh_nodes') } finally { db.close() }
+  }
+  // Pairing keys may have outlived a device record. Leave unrelated credentials alone.
+  for (const key of vault.listVaultKeys()) if (key.startsWith('NYX_PC_KEY_')) vault.deleteSecret(key)
+  rmSync(flag)
+}
+
 /**
  * Bring a backup back. Nothing changes before all of it is read and proven to be whole. What was there before goes into a
  * folder beside it, and comes back by itself when something goes wrong.
@@ -481,12 +509,8 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
     const { paths, secret } = await unpackBackup(archive, secrets, work)
     rmSync(archive)
     const source = join(work, readdirSync(work)[0] ?? '')
-    const authDb = join(source, 'state', 'auth.sqlite')
-    // A backup can hold a device that was removed later, so after a restore every device signs in again.
-    if (existsSync(authDb)) {
-      const db = openPrivateDatabase(authDb)
-      try { db.exec('PRAGMA journal_mode = DELETE; DELETE FROM devices; DROP TABLE IF EXISTS first_install;') } finally { db.close() }
-    }
+    clearRestoredLogins(source)
+    writeFileSync(join(source, resetFlag), '', { mode: 0o600, flush: true })
     const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : [])])]
     const keyFile = linesOf(join(source, '.master.key'))
     const saltDir = existsSync(join(source, '.master.salt')) ? source : homeDir

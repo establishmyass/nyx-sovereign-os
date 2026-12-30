@@ -167,10 +167,13 @@ server_restore() (
       for file in *; do
         if [ "$file" != "$stage" ]; then mv -T -- "$file" "$stage/original/$file"; fi
       done
+      # Restore data without reviving access for devices removed since the snapshot.
+      # Put the flag in place before any restored file can become live.
+      : > .reset-device-trust
       for file in "$stage/sovereign/"*; do mv -T -- "$file" "${file##*/}"; done
       chown 10001:10001 .
       chmod --reference="$stage/sovereign" .
       rm -rf -- "$stage"' restore "${pinned:+rollback}" /data/sovereign /files
   compose run --rm --no-deps -T sovereign node "$NYX_BIN" auth close-first-install </dev/null
-  echo "Restored backup from $archive. Start Nyx with: $ME start"
+  echo "Restored backup from $archive. Run $ME start, then sign in again and reconnect your computers."
 )
