@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict'
+import { pair, connectComputer } from '../../../apps/desktop/src/computer/computer.js'
+import { grantProject } from '../../../apps/desktop/src/computer/developer.js'
+import { StandinDriver } from '../../../apps/desktop/tests/support/standin-driver.js'
+
+export const title = 'Project jobs keep one ID across phone, conversation, replacement and server restart'
+
+export default async function ({ page, home, until, api, answer, restart }) {
+  const switches = (await api('/api/abilities')).abilities.filter(a => ['coding-agents','computer-use'].includes(a.id))
+  for (const {id} of switches) await api('/api/abilities',{id,isOn:true})
+  const {code} = await api('/api/computers/pair',{})
+  const identity = await pair(home,code,'developer-80')
+  const calls = []
+  const grant = grantProject({name:'nyx-core',base:'a'.repeat(40)},5,async (_p,what,signal,report)=>{
+    calls.push(what)
+    report({state:'editing',before:'failed'})
+    if (calls.length===1) await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+    report({after:'passed',note:'1 file changed',diff:'Address.java | +2 -1'})
+    return {apk:Buffer.alloc(650000,1),patch:Buffer.from('Android test fixture')}
+  })
+  const computer=connectComputer({driver:new StandinDriver(),server:home,platform:'linux',...identity,developer:grant.answer})
+  const read=async()=> (await api('/api/developer')).jobs.find(j=>j.project.node===identity.id)
+  try {
+    await until('Linux grant available',async()=> (await api('/api/developer?projects=1')).projects.some(p=>p.grant===grant.grant))
+    await page.size('phone')
+    await page.open('/?lang=zh')
+    await page.press('项目任务')
+    await page.sees('选择电脑和项目')
+    await page.fill('工作位置',grant.grant)
+    await page.fill('项目指令','修复 Android 下载页链接')
+    await page.shot('80-project')
+    await page.press('开始任务')
+    await until('Worker started', async()=> (await read())?.status==='editing',30)
+    const {id}=await read()
+    answer(/构建期间能聊天吗/,{content:'当然，开发任务会继续。'})
+    await page.write('构建期间能聊天吗？')
+    await page.sees('当然，开发任务会继续。',30)
+    await page.shot('80-conversation')
+    await page.send('Page.navigate', {url:'about:blank'})
+    await until('Phone app closed before server restart',()=>page.run("location.href === 'about:blank'"))
+    await restart()
+    await until('Returned to project',async()=> (await api('/api/developer?projects=1')).projects.length>0,30)
+    await page.size('desktop')
+    await page.open('/?lang=en')
+    await page.press('nyx-core ·')
+    await page.press('Edit instructions')
+    await page.fill('Project instructions','Handle download anchors and test the change')
+    await page.press('Stop and restart')
+    await until('Revised APK received', async()=> (await read())?.status==='done',30)
+    assert.equal((await read()).id,id)
+    assert.equal((await read()).revision,2)
+    assert.deepEqual(calls,['修复 Android 下载页链接','Handle download anchors and test the change'])
+    await page.press('nyx-core ·')
+    await page.sees('Test APK')
+    await page.shot('80-receipt')
+    await page.press('Review patch')
+    await page.sees('Android test fixture')
+    await page.press('Close')
+    await page.press('Close')
+    await page.open('/?lang=zh')
+  } finally {
+    grant.revoke()
+    await computer.close()
+    await api('/api/computers/remove',{id:identity.id})
+    for (const {id,isOn} of switches) await api('/api/abilities',{id,isOn})
+    await page.open('/?lang=en')
+  }
+}

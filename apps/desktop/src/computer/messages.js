@@ -20,7 +20,8 @@ export const REMOVED = 4001
  *   | { do: 'open', app: string }} Act
  */
 /**
- * @typedef {{ id: number, do: 'apps' }
+ * @typedef {{ id: number, do: 'developer', request: Record<string, unknown> }
+ *   | { id: number, do: 'apps' }
  *   | { id: number, do: 'open', session: string, apps: string[], forMs: number }
  *   | { id: number, do: 'look', session: string, picture: boolean, whole: boolean }
  *   | { id: number, do: 'act', session: string, state: string, act: Act }
@@ -65,6 +66,7 @@ export function readMessage(text) {
   if (Number.isSafeInteger(said?.cancel)) return { cancel: said.cancel }
   const { id, session, apps, forMs, state, to } = said ?? {}
   if (!Number.isSafeInteger(id)) throw wrong()
+  if (said.do === 'developer' && said.request && typeof said.request === 'object' && !Array.isArray(said.request)) return { id, do: 'developer', request: said.request }
   if (said.do === 'apps') return { id, do: 'apps' }
   if (!isText(session, 100)) throw wrong()
   if (said.do === 'open' && Array.isArray(apps) && apps.length > 0 && apps.length <= 100 && apps.every(app => isText(app, 200)) && Number.isFinite(forMs) && forMs > 0) return { id, do: 'open', session, apps, forMs: Math.min(forMs, LIMITS.sessionMs) }

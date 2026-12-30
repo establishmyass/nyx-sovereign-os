@@ -14,6 +14,7 @@ export const NEWER_LINE = 4000
 export const REMOVED = 4001
 
 export type Question =
+  | { readonly do: 'developer', readonly request: Fields }
   | { readonly do: 'apps' }
   | { readonly do: 'open', readonly session: string, readonly apps: readonly string[], readonly forMs: number }
   | { readonly do: 'look', readonly session: string, readonly picture?: true, readonly whole?: true }

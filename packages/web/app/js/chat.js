@@ -3,6 +3,7 @@
 import { watchStream } from './stream-health.js'
 import { takeTransfer } from './transfer.js'
 import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
+import { developerPanel } from './developer.js'
 import { botPanel } from './bot-panel.js'
 import { chatDetails } from './chat-details.js'
 import { botOf, botSession, botUrl, helperOf, herState, home, isLoaded, loadHome, manageChat, onHome, placeOf } from './chats.js'
@@ -156,7 +157,9 @@ export function chatScreen() {
   offs.push(panel.close)
   const phone = iconButton('phone', 'Voice call', () => { startCall(sessionId).catch(say) })
   const top = bar({ title: who, ...(active && !archived ? {} : { back: botUrl(withHelper) }), right: [panel.open, details.button, phone, moreButton] })
-  const box = h('div.box', {}, editRow, fileRow, nameRow, modes, h('div.line', {}, iconButton('plus', 'Add a file', () => attachments.showModal()), input, mic, sendButton))
+  const developer = primary ? developerPanel() : undefined
+  if (developer) offs.push(developer.close)
+  const box = h('div.box', {}, editRow, fileRow, nameRow, modes, developer?.launch, h('div.line', {}, iconButton('plus', 'Add a file', () => attachments.showModal()), input, mic, sendButton))
   /** In place of the field in a chat where she works alone. */
   const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This automated task is read-only. Open Activity to review requests.'))
   const archivedLink = h('a.button.plain', { href: botUrl(withHelper), data: { nav: '1' } }, 'Return to bot')

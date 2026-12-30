@@ -424,6 +424,6 @@ if (!app.requestSingleInstanceLock()) {
     const isQuiet = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
     if (!isQuiet) window.once('ready-to-show', () => show())
     void openNyx()
-    preparingComputer = openComputer({ settings, zh: app.getLocale().startsWith('zh'), window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened }, () => { console.error('Computer control failed to initialize.') })
+    preparingComputer = openComputer({ settings, zh: app.getLocale().startsWith('zh'), window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened; setTrayMenu() }, () => { console.error('Computer control failed to initialize.') })
   })
 }

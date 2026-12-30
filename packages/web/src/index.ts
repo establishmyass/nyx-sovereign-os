@@ -22,6 +22,7 @@ import { registerAppFiles } from './app-files.ts'
 import { registerAppRoutes } from './app-routes.ts'
 import { registerAutonomyRoutes } from './autonomy-routes.ts'
 import { registerBrowserRoutes } from './browser-routes.ts'
+import { registerDeveloper } from './developer.ts'
 import { registerComputerRoutes } from './computer-routes.ts'
 import { registerCrewRoutes } from './crew-routes.ts'
 import { registerChatAppRoutes } from './chat-app-routes.ts'
@@ -54,6 +55,8 @@ export { WebPushHub, createVapidAuthHeader, encryptWebPushPayload, getOrCreateVa
 export { MEANING_SETTING } from './memory-routes.ts'
 
 export interface NyxWebOptions {
+  readonly developerDb?: string
+  readonly buildId?: string
   readonly maxBodyBytes?: number
 }
 
@@ -142,6 +145,7 @@ export class NyxWebService extends BaseNyxService {
             ok: true,
             name: 'Nyx OS',
             version: NYX_VERSION,
+            ...(this.opts.buildId && this.opts.buildId !== 'local' ? { channel: 'developer', build: this.opts.buildId } : {}),
             uptimeSec: Math.floor(process.uptime()),
           })
         },
@@ -179,7 +183,9 @@ export class NyxWebService extends BaseNyxService {
 
     this.disposers.push(
       ...registerAppFiles(http),
-      ...registerRunRoutes(kernel, http, maxMediaBytes),
+      ...registerRunRoutes(kernel, http, maxMediaBytes, this.opts.developerDb
+        ? registerDeveloper(kernel, http, this.opts.developerDb, this.opts.buildId ?? 'local', this.disposers)
+        : undefined),
       ...registerHomeRoutes(kernel, http),
       ...registerChatAppRoutes(kernel, http),
       ...registerAppRoutes(kernel, http),

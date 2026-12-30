@@ -121,6 +121,15 @@ export class ConnectedComputers implements ComputerDriver {
     }
   }
 
+  /** A project is a separate local grant. No application-control session or arbitrary shell access. */
+  async developer(id: string, request: Fields): Promise<Fields> {
+    const peer = this.all.get(id)
+    if (!peer) throw new Error('Computer offline')
+    const { ok } = await peer.ask({ do: 'developer', request }, AbortSignal.timeout(8000))
+    if (peer !== this.all.get(id)) throw new Error('Computer changed')
+    return ok
+  }
+
   /** The owner removed it, and its key is gone. */
   drop(id: string): void { this.all.get(id)?.end(REMOVED, 'Removed.') }
 

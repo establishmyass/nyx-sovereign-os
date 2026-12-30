@@ -188,5 +188,19 @@ export function codingPage(isClosed) {
   }
   const off = live.on('coding:changed', () => { if (isClosed()) off(); else void refresh() })
   void refresh()
-  return wanted ? [receipt, top, signIn, below] : [top, signIn, below]
+  const projects = h('div')
+  void call('/api/developer').then(data => {
+    if (isClosed()) return
+    projects.replaceChildren(group('Nyx Developer',[
+      row({title:label('Computer and project','电脑和项目'),
+        sub:label('Pair Linux here. Allow the repository from the desktop tray, then select Project tasks in the main Bot.',
+          '先配对 Linux 电脑，再从电脑托盘选择“授权 Nyx 项目”。回到主 Bot 打开“项目任务”。'),
+        onclick:()=>go('/settings?page=computers')}),
+      row({title:label('Capabilities','能力开关'),value:data.enabled ? label('On','已开启') : label('Check','检查'),
+        sub:label('Computer control and coding agents must both be on. Turning either off stops project tasks. Device permissions also apply.',
+          '需开启电脑操作和编程助手。关闭任一项会停止项目任务。设备权限仍然生效。'),
+        onclick:()=>go('/settings?page=can')}),
+    ], { note:label('Server build ','服务端构建 ')+data.build+' · GPT-6.3 Astra · Medium' }))
+  }).catch(()=>undefined)
+  return wanted ? [receipt, top, signIn, projects, below] : [top, signIn, projects, below]
 }

@@ -219,7 +219,7 @@ function index() {
     if (restore) { view.el.scrollTop = restore.top; restore = undefined }
   }
   const version = h('small')
-  void call('/api/health').then((health) => { version.textContent = health.version }).catch(() => undefined)
+  void call('/api/health').then((health) => { version.textContent = health.channel === 'developer' ? health.version + ' · Developer ' + health.build : health.version }).catch(() => undefined)
   void load('/api/nyx', (data) => { if (!closed) show(data) }).catch(say)
   return { el: view.el, close() { closed = true; install.close() } }
 }

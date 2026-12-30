@@ -35,13 +35,13 @@ export async function pair(server, code, id, send = fetch) {
 }
 
 /**
- * @param {Pairing & Pick<Parameters<typeof openDesk>[0], 'driver' | 'show' | 'unseen' | 'platform'> & Pick<Parameters<typeof openLink>[0], 'server' | 'onState' | 'beatMs' | 'silenceMs' | 'waitMs'>} options
+ * @param {Pairing & { developer?: (q:Record<string, unknown>)=>Promise<object> } & Pick<Parameters<typeof openDesk>[0], 'driver' | 'show' | 'unseen' | 'platform'> & Pick<Parameters<typeof openLink>[0], 'server' | 'onState' | 'beatMs' | 'silenceMs' | 'waitMs'>} options
  */
-export function connectComputer({ driver, show, unseen, platform, id, key, ...line }) {
+export function connectComputer({ driver, show, unseen, platform, id, key, developer, ...line }) {
   /** @type {ReturnType<typeof openLink> | undefined} */
   let link
   const desk = openDesk({ driver, tell: event => link?.tell(event), ...(show === undefined ? {} : { show }), ...(unseen === undefined ? {} : { unseen }), ...(platform === undefined ? {} : { platform }) })
-  link = openLink({ ...line, id, key, missing: () => driver.missing(), answer: desk.answer, lost: () => desk.end() })
+  link = openLink({ ...line, id, key, missing: () => driver.missing(), answer: async (q, signal) => q.do === 'developer' && developer ? { ok: await developer(q.request) } : desk.answer(q, signal), lost: () => desk.end() })
   const { close } = link
   return { desk, get state() { return link.state }, close: async () => { close(); await driver.close() } }
 }

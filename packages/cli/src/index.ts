@@ -3,6 +3,7 @@
  * @module @nyx-os/cli
  */
 
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve as resolvePath } from 'node:path'
 import { NyxAgentService, NyxGoalsService } from '@nyx-os/agent'
@@ -46,6 +47,15 @@ import { openHerWorkspace } from './her-workspace.ts'
 
 export { exportSovereignBackup, importSovereignBackup } from './backup.ts'
 export const NYX_OS_VERSION = NYX_VERSION
+
+// The preview bundle has its own build ID. It cannot change protocol or release compatibility.
+function developerBuild(id?: string): string {
+  if (id === undefined) {
+    try { id = readFileSync(new URL('../DEVELOPER_BUILD',import.meta.url),'utf8').trim() }
+    catch { return 'local' }
+  }
+  return /^[a-f0-9]{7,40}$/.test(id) ? id : 'local'
+}
 
 export interface NyxOsBootOptions {
   readonly homeDir?: string
@@ -245,7 +255,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const payments = await kernel.mount(new NyxPaymentsService({ dbPath: join(dbDir, 'payments.sqlite') }))
   const voice = await kernel.mount(new NyxVoiceService())
   const computer = await kernel.mount(new NyxComputerService())
-  const web = await kernel.mount(new NyxWebService({}))
+  const web = await kernel.mount(new NyxWebService({ developerDb: join(dbDir, 'developer.sqlite'), buildId: developerBuild(env.NYX_BUILD_ID) }))
 
   // What fills the slots. Everything before this line works without knowing any of them.
   const fill = (slotId: string, makers: readonly SlotMaker[]): void => { for (const maker of makers) abilities.slot(slotId)?.fill(maker) }
@@ -258,6 +268,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   for (const way of PAYMENT_WAYS) payments.connect(way)
   // The owner's computers open a line to here, each with its own key.
   const computers = new ConnectedComputers((target) => { mesh.saw(target); kernel.emit('computer:changed', { target }) })
+  kernel.provide('developerPeers', computers)
   http.registerSocket({
     path: COMPUTER_PATH, protocol: COMPUTER_PROTOCOL, limits: { maxBytes: COMPUTER_LIMITS.fromComputerBytes, perSecond: COMPUTER_LIMITS.perSecond },
     signIn: req => mesh.computerBehind(req.headers),
