@@ -9,6 +9,7 @@ import type { Resolution } from './reviews.ts'
 import { BaseNyxService, offerAbility, type AbilityRegistry, type Disposer, type NyxKernel, type NyxService, type SystemPromptRegistry, type ToolRegistry } from '@nyx-os/kernel'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
+import { requestDigest } from '../receipt.ts'
 import { fileList } from './evidence.ts'
 import { withoutSources } from '../sources.ts'
 import { noteEnd, oldLessons, takeOver, type OldLesson } from './old-projects.ts'
@@ -135,6 +136,8 @@ export class NyxGoalsService extends BaseNyxService {
     }
   }
 
+  hasReceipt(key: string): boolean { return this.on.store.byClientKey(key) !== undefined }
+
   /** Something new begins now, and not at the next look. */
   private soon(): void { if (this.timer !== undefined) setTimeout(() => { this.workOn() }, 50).unref() }
 
@@ -144,13 +147,12 @@ export class NyxGoalsService extends BaseNyxService {
 
   begin({ clientKey, title, wish, files, doneWhen = '', notes = '', priority = 3, limitUsd, chat = '', helper = '', tools }: NewGoal, prepareChat?: () => void): Goal {
     const { store } = this.on
-    if (clientKey !== undefined) {
-      const existing = store.byClientKey(clientKey)
-      if (existing) {
-        if (existing.chat !== chat || existing.helper !== helper) throw new Error('This request belongs to a different bot.')
-        return existing
-      }
+    // Compare the original request, not mutable fields such as current notes, budget or tool permissions.
+    const receipt = clientKey === undefined ? undefined : {
+      clientKey, digest: requestDigest({ chat, helper, title, wish, files, doneWhen, notes, priority, limitUsd }),
     }
+    const existing = receipt && store.byClientKey(receipt.clientKey, receipt.digest)
+    if (existing) return existing
     if (limitUsd !== undefined && (!Number.isFinite(limitUsd) || limitUsd <= 0)) throw new Error('The limit must be above zero.')
     if (title.trim() === '' || wish.trim() === '') throw new Error('A goal needs a title and what the owner wants.')
     if (store.list().filter(isOpen).length >= MOST_OPEN) throw new Error(`There are ${MOST_OPEN} open goals already. Ask the owner which one can go.`)
@@ -158,7 +160,7 @@ export class NyxGoalsService extends BaseNyxService {
     // Redelivery of a receipt must not recreate a deleted conversation.
     prepareChat?.()
     const goal = store.add({
-      ...(clientKey === undefined ? {} : { clientKey }), files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
+      ...receipt, files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
       priority: Math.max(1, Math.min(5, Math.round(priority))),
       limitUsd: limitUsd ?? USUAL_LIMITS.limitUsd, limitTurns: USUAL_LIMITS.limitTurns,
       chat, helper, ...(tools === undefined ? {} : { tools }),

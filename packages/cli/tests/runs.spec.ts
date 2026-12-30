@@ -64,6 +64,27 @@ describe('runs', () => {
   const command = (text: string): StandinReply => ({ reasoning: 'Run it.', toolCalls: [{ name: 'bash_exec', arguments: { command: text } }] })
   const lines = (name: string): number => existsSync(join(folder, name)) ? readFileSync(join(folder, name), 'utf8').trim().split('\n').length : 0
 
+  it('binds each receipt to the original message, kind, attachments and target after restart', async () => {
+    await script([{ content: 'Ready' }])
+    const os = await boot(home, 30_000)
+    const body = { sessionId: 'app-main', clientKey: 'receipt', text: 'Check this', attachments: [{ kind: 'image', mimeType: 'image/png', dataBase64: 'YWJj' }] }
+    const receipt = await post(os, '/api/messages', body)
+    expect(receipt.runId).toMatch(/^run_/)
+    await until('first answer', () => os.agent.openRuns(body.sessionId).length === 0)
+    await os.shutdown()
+    open.pop()
+    const restarted = await boot(home, 30_000)
+    expect(await post(restarted, '/api/messages', { ...body, confirmedAt: Date.now() })).toEqual(receipt)
+    for (const change of [{ text: 'Different' }, { sessionId: 'app-other' }, { reasoningEffort: 'max' }, { attachments: [] }, { attachments: [{ ...body.attachments[0], dataBase64: 'YWJk' }] }]) {
+      expect(await post(restarted, '/api/messages', { ...body, ...change })).toMatchObject({ ok: false })
+    }
+    expect(await post(restarted, '/api/messages', { ...body, clientKey: 'x'.repeat(101) })).toMatchObject({ ok: false })
+    expect(await post(restarted, '/api/tasks', { ...body, attachments: [] })).toMatchObject({ ok: false })
+    expect(restarted.goals.list()).toHaveLength(0)
+    expect(restarted.agent.listSessions().some(row => row.id === 'app-other')).toBe(false)
+    expect(standin.requests).toHaveLength(1)
+  })
+
   it('starts an independent task during a blocked chat, accepts new chat during work and deduplicates the outbox across restarts', async () => {
     const chat = Promise.withResolvers<void>()
     const work = Promise.withResolvers<void>()
@@ -103,6 +124,9 @@ describe('runs', () => {
       open.pop()
       const restored = await boot(home, 30_000)
       expect(await post(restored, '/api/tasks', task)).toMatchObject({ goalId })
+      expect(await post(restored, '/api/tasks', { ...task, text: 'Changed scope' })).toMatchObject({ ok: false })
+      expect(await post(restored, '/api/tasks', { ...task, limitUsd: 15 })).toMatchObject({ ok: false })
+      expect(await post(restored, '/api/messages', task)).toMatchObject({ ok: false })
       expect(restored.goals.list()).toHaveLength(1)
       expect(restored.agent.deleteSession(sessionId)).toBe(true)
       expect(await post(restored, '/api/tasks', task)).toMatchObject({ goalId })

@@ -4,6 +4,7 @@
  * @module @nyx-os/agent/service
  */
 
+import { RECEIPT_CONFLICT } from './receipt.ts'
 import { randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { HerBrowser, LoginBook, type BrowserAddress } from '@nyx-os/browser'
@@ -219,7 +220,10 @@ export class NyxAgentService extends BaseNyxService {
     return result
   }
 
-  startRun(req: AgentChatRequest): ReturnType<LiveRuns['start']> { return this.on.live.start(req) }
+  startRun(req: AgentChatRequest): ReturnType<LiveRuns['start']> {
+    if (req.clientKey !== undefined && this.parts.kernel.get<NyxGoalsService>('goals')?.hasReceipt(req.clientKey)) throw new Error(RECEIPT_CONFLICT)
+    return this.on.live.start(req)
+  }
   /** Stop everything that runs or waits in a conversation. */
   abortSession(sessionId: string): boolean { return this.on.live.stopSession(sessionId) }
   stopRun(runId: string): boolean { return this.on.live.stop(runId) }
@@ -260,6 +264,7 @@ export class NyxAgentService extends BaseNyxService {
     const goals = kernel.get<NyxGoalsService>('goals')
     if (!goals?.canSchedule) throw new Error('Background tasks are off. Enable Goals to start a task.')
     if (!clientKey || clientKey.length > 100 || !wish || wish.length > 20_000) throw new Error('A task needs a request ID and up to 20,000 characters.')
+    if (this.parts.runs.byClientKey(clientKey)) throw new Error(RECEIPT_CONFLICT)
     const bot = chat === 'app-main' ? undefined : teammates.list().find(item => chat === `app-with-${item.id}--main`)
     if (chat !== 'app-main' && !bot) throw new Error('Open a current bot to start a task.')
     if (!bot && namedIn(wish, teammates.list())) throw new Error('Open the named bot to start its task.')

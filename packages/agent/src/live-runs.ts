@@ -20,6 +20,7 @@ import { withoutSources } from './sources.ts'
 import { namedIn } from './teammates.ts'
 import { WorkClock } from './turn/clock.ts'
 import type { OpenStep, Resumed, TurnContext, Words } from './turn/turn.ts'
+import { requestDigest } from './receipt.ts'
 import { TookTooLongError, storable, type AgentChatEvent, type AgentChatRequest, type AgentChatResult, type FinishedAnswer, type OpenRun, type StoredRequest } from './types.ts'
 
 interface Answer {
@@ -233,7 +234,11 @@ export class LiveRuns implements TurnContext {
    */
   start(req: AgentChatRequest): { readonly runId: string, readonly sessionId: string, readonly result: Promise<AgentChatResult> | undefined } {
     const { runs, store, teammates } = this.parts
-    const known = req.clientKey === undefined ? undefined : runs.byClientKey(req.clientKey)
+    const original = req.clientKey === undefined ? undefined : storable(req, { withFiles: true })
+    const receipt = original && req.clientKey !== undefined
+      ? { clientKey: req.clientKey, digest: requestDigest({ ...original, allowedTools: original.allowedTools?.slice().sort() }) }
+      : undefined
+    const known = receipt && runs.byClientKey(receipt.clientKey, receipt.digest)
     if (known !== undefined) return { runId: known.id, sessionId: known.sessionId, result: undefined }
 
     const appBot = req.sessionId?.startsWith('app-with-') && !MACHINE_CHATS.test(req.sessionId) ? helperOfChat(req.sessionId) : undefined
@@ -260,7 +265,7 @@ export class LiveRuns implements TurnContext {
     const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', waitedForBy: req.forRunId ?? req.parentRunId ?? '', durable: req.durable === true, req: full })
     runs.add({
       id: run.id,
-      ...(req.clientKey === undefined ? {} : { clientKey: req.clientKey }),
+      ...receipt,
       parentId: run.parentId,
       sessionId: session.id,
       actor,

@@ -74,7 +74,13 @@ function openMessages(parts: AgentParts, { sessionId, allowedTools, helperId }: 
   }
 }
 
-const abilityWords = (abilities: AbilityRegistry, name: string): string => { const ability = abilities.ofTool(name); return ability === undefined ? '' : `${ability.name} ${ability.about}` }
+function abilityWords(abilities: AbilityRegistry, name: string, query: string): string {
+  const ability = abilities.ofTool(name)
+  if (!ability) return ''
+  // Reuse the same localized hints used to select tools at the start of a turn.
+  const hint = ability.words?.exec(query)?.[0] ?? ''
+  return `${ability.name} ${ability.about} ${/\p{Script=Han}/u.test(hint) ? hint : ''}`
+}
 
 export function createFindTools(parts: AgentParts, registry: ToolRegistry, absent: readonly AbsentTool[]): NyxTool[] {
   const { abilities } = parts
@@ -90,7 +96,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         const usable = inFront(registry.list().filter(tool => callCtx.allowedTools?.has(tool.name) !== false))
         // A helper with a few tools of its own needn't hear what the others are.
         const others = callCtx.allowedTools === undefined ? absent : []
-        const query = String(args.query ?? '').trim()
+        const query = String(args.query ?? '').normalize('NFKC').trim().slice(0, 4000)
         if (query === '') return showAbilities(abilities, usable, others, callCtx)
         const off = callCtx.allowedTools === undefined ? registry.listAll().filter(({ name }) => abilities.offReason(name) !== undefined) : []
         const known = [...usable.filter(tool => tool.name !== 'tool_search'), ...others.map(({ tool, needs }) => ({ ...tool, missing: () => needs })), ...off.map(tool => ({ ...tool, missing: () => abilities.offReason(tool.name) }))]
@@ -99,7 +105,7 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
         const ability = abilityNamed(abilities, query)
         const its = ability === undefined ? [] : schemas.filter(({ name }) => abilities.ofTool(name)?.id === ability)
         // One with more tools than fit at once, such as many plugins, needs better words.
-        const found = its.length > 0 ? its.slice(0, Math.max(limit, 16)) : searchToolSchemas(schemas, query, limit, name => abilityWords(abilities, name))
+        const found = its.length > 0 ? its.slice(0, Math.max(limit, 16)) : searchToolSchemas(schemas, query, limit, name => abilityWords(abilities, name, query))
         parts.foundTools.add(callCtx.sessionId, found.map(({ name }) => name))
         const hits = await Promise.all(found.map(async ({ name, description }) => ({ name, description, ...await stateOf(known.find(tool => tool.name === name) ?? { name }, callCtx) })))
         return { found: hits, ...(its.length > found.length ? { more: `${its.length - found.length} more: ${its.slice(found.length).map(({ name }) => name).join(', ')}. Search for one by its name.` } : {}), note: hits.length === 0 ? 'Nothing fits. Try other words, or no query to see everything.' : `You can call these now${hits.some(hit => 'missing' in hit) ? ', except where something is missing' : ''}.` }

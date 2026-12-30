@@ -5,6 +5,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite'
+import { RECEIPT_CONFLICT } from './receipt.ts'
 import { openPrivateDatabase } from '@nyx-os/kernel'
 
 /** `waiting` means that the run needs the owner's answer to a question. */
@@ -81,6 +82,7 @@ export class RunStore {
       CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
     `)
     const columns = this.db.prepare('PRAGMA table_info(runs)').all()
+    if (!columns.some(({ name }) => name === 'request_digest')) this.db.exec('ALTER TABLE runs ADD COLUMN request_digest TEXT')
     if (!columns.some(({ name }) => name === 'waited')) this.db.exec('ALTER TABLE runs ADD COLUMN waited INTEGER NOT NULL DEFAULT 0')
   }
 
@@ -93,6 +95,7 @@ export class RunStore {
   add(input: {
     readonly id: string
     readonly clientKey?: string
+    readonly digest?: string
     readonly parentId?: string
     readonly sessionId: string
     readonly actor: string
@@ -102,10 +105,10 @@ export class RunStore {
     readonly now: number
   }): RunRecord {
     this.db.prepare(`
-      INSERT INTO runs (id, client_key, parent_id, session_id, actor, title, request_json, status, durable, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
+      INSERT INTO runs (id, client_key, request_digest, parent_id, session_id, actor, title, request_json, status, durable, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)
     `).run(
-      input.id, input.clientKey ?? null, input.parentId ?? '', input.sessionId, input.actor, input.title.slice(0, 200),
+      input.id, input.clientKey ?? null, input.digest ?? null, input.parentId ?? '', input.sessionId, input.actor, input.title.slice(0, 200),
       input.requestJson, input.durable ? 1 : 0, input.now, input.now,
     )
     const run = this.get(input.id)
@@ -119,9 +122,13 @@ export class RunStore {
   }
 
   /** The run that a device started with this key, so that sending a message twice starts one run. */
-  byClientKey(key: string): RunRecord | undefined {
-    const row = this.db.prepare(`SELECT ${COLUMNS} FROM runs WHERE client_key = ?`).get(key)
-    return row === undefined ? undefined : toRun(row)
+  byClientKey(key: string, expected?: string): RunRecord | undefined {
+    const row = this.db.prepare(`SELECT ${COLUMNS}, request_digest FROM runs WHERE client_key = ?`).get(key)
+    if (!row) return undefined
+    const { request_digest: digest, ...record } = row
+    // Older receipts have no proof of the original payload. Never silently repeat the action.
+    if (expected !== undefined && expected !== digest) throw new Error(RECEIPT_CONFLICT)
+    return toRun(record)
   }
 
   list(options: { readonly sessionId?: string, readonly open?: boolean, readonly before?: number, readonly limit?: number } = {}): RunRecord[] {
