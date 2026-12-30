@@ -196,7 +196,7 @@ public final class MainActivity extends Activity {
         unreachable.setVisibility(View.GONE);
         hasFailed = false;
         boolean talk = intent != null && intent.getComponent() != null
-            && (getPackageName() + ".TalkShortcut").equals(intent.getComponent().getClassName());
+            && "os.nyx.android.TalkShortcut".equals(intent.getComponent().getClassName());
         web.loadUrl(server + Address.path(intent == null ? null : intent.getStringExtra(OPEN), talk));
     }
 
