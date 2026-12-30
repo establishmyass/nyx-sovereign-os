@@ -6,7 +6,6 @@ import { isAbsolute, join } from 'node:path'
 
 const xdgHome = process.env.XDG_CONFIG_HOME
 const configRoot = typeof xdgHome === 'string' && xdgHome !== '' && isAbsolute(xdgHome) ? xdgHome : join(homedir(), '.config')
-const file = join(configRoot, 'autostart', 'nyx-desktop.desktop')
 
 /** @param {string} value Quote one part of an Exec line, as the desktop entry rules say. */
 export const quote = (value) => {
@@ -17,7 +16,8 @@ export const quote = (value) => {
 }
 
 /** @param {boolean} on @param {string[]} command */
-export function setAutostart(on, command) {
+export function setAutostart(on, command, developer = false) {
+  const file = join(configRoot, 'autostart', developer ? 'nyx-developer.desktop' : 'nyx-desktop.desktop')
   if (!on) {
     rmSync(file, { force: true })
     return
@@ -25,8 +25,8 @@ export function setAutostart(on, command) {
   mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
   writeFileSync(file, `[Desktop Entry]
 Type=Application
-Name=Nyx
-Comment=Start Nyx in the background
+Name=${developer ? 'Nyx Developer' : 'Nyx'}
+Comment=Start ${developer ? 'Nyx Developer' : 'Nyx'} in the background
 Exec=${[...command, '--hidden'].map(quote).join(' ')}
 Icon=nyx-desktop
 X-GNOME-Autostart-enabled=true

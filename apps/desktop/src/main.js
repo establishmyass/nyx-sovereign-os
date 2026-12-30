@@ -313,7 +313,7 @@ function registerCalls() {
     const before = settings.get()
     const wantsAutostart = typeof openAtLogin === 'boolean' && openAtLogin !== before.openAtLogin
     if (wantsAutostart) {
-      if (process.platform === 'linux') setAutostart(openAtLogin, command)
+      if (process.platform === 'linux') setAutostart(openAtLogin, command, developer)
       else app.setLoginItemSettings({ openAtLogin, path: process.execPath, args: [...command.slice(1), '--hidden'] })
     }
     const after = settings.set({ shortcut, openAtLogin })

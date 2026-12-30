@@ -1,8 +1,32 @@
 import { test } from 'node:test'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setImmediate as settle } from 'node:timers/promises'
 import { grantProject } from '../src/computer/developer.js'
+
+test('opening and closing Developer at login leaves the release startup item untouched', async t => {
+  const old = process.env.XDG_CONFIG_HOME
+  const dir = mkdtempSync(join(tmpdir(),'nyx-autostart-'))
+  t.after(()=>{
+    if (old === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = old
+    rmSync(dir,{recursive:true,force:true})
+  })
+  process.env.XDG_CONFIG_HOME = dir
+  const { setAutostart } = await import('../src/autostart.js?isolation')
+  setAutostart(true,['/apps/nyx'])
+  const release = join(dir,'autostart','nyx-desktop.desktop')
+  const before = readFileSync(release,'utf8')
+  setAutostart(true,['/apps/nyx-developer'],true)
+  const dev = join(dir,'autostart','nyx-developer.desktop')
+  assert.match(readFileSync(dev,'utf8'),/Name=Nyx Developer/)
+  setAutostart(false,[],true)
+  assert.equal(existsSync(dev),false)
+  assert.equal(readFileSync(release,'utf8'),before)
+})
 
 const project={name:'nyx',base:'a'.repeat(40)}
 const output={apk:Buffer.from('apk'),patch:Buffer.from('patch')}
