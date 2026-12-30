@@ -70,7 +70,9 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined || (!hasGo && process.
 
   beforeAll(async () => {
     for (const name of ['door', 'settings']) mkdirSync(join(folder, name), { recursive: true })
-    execFileSync('go', ['build', '-o', join(folder, 'nyx-egress'), '.'], { cwd: join(ROOT, 'sidecars/egress'), stdio: 'inherit' })
+    // This throwaway test binary doesn't need VCS metadata. A linked Git worktree
+    // can live underneath a parent managed by another tool.
+    execFileSync('go', ['build', '-buildvcs=false', '-o', join(folder, 'nyx-egress'), '.'], { cwd: join(ROOT, 'sidecars/egress'), stdio: 'inherit' })
     proxy = startProxy()
     await until('the proxy listens', () => proxy.server.listening)
     proxyPort = (proxy.server.address() as AddressInfo).port
