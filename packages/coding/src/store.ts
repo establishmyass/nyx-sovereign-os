@@ -88,12 +88,12 @@ export class CodingStore {
   }
 
   /** Atomically put the entire worst case aside before a request leaves. A lost receipt keeps the hold, even on restart. */
-  reserve(id: string, maximum: number, limit: number): ((actual: number) => void) | undefined {
-    if (!Number.isSafeInteger(maximum) || maximum <= 0 || !Number.isSafeInteger(limit) || maximum > limit) return undefined
+  reserve(id: string, maximum: number, limit: number | undefined): ((actual: number) => void) | undefined {
+    if (!Number.isSafeInteger(maximum) || maximum <= 0 || (limit !== undefined && (!Number.isSafeInteger(limit) || maximum > limit))) return undefined
     const held = this.db.prepare(`
       UPDATE coding_jobs SET held_micros = held_micros + ?
-      WHERE id = ? AND state = 'working' AND round(usd * 1000000) + held_micros + ? <= ?
-    `).run(maximum, id, maximum, limit)
+      WHERE id = ? AND state = 'working' AND (? IS NULL OR round(usd * 1000000) + held_micros + ? <= ?)
+    `).run(maximum, id, limit ?? null, maximum, limit ?? null)
     if (held.changes !== 1) return undefined
     let open = true
     return actual => {

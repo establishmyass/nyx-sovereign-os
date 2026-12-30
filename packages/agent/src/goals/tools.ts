@@ -37,7 +37,7 @@ const show = ({ id, title, status, why, result, waitUntil, usedUsd, limitUsd, tu
   ...(status === 'asking' ? { needsFromOwner: why } : {}),
   ...(status === 'waiting' ? { waitsFor: why, until: new Date(waitUntil).toISOString() } : {}),
   ...(result === '' ? {} : { result }),
-  used: `$${usedUsd.toFixed(2)} of $${limitUsd.toFixed(2)}, ${turns} ${turns === 1 ? 'turn' : 'turns'}`,
+  used: `${limitUsd > 0 ? `$${usedUsd.toFixed(2)} of $${limitUsd.toFixed(2)}, ` : ''}${turns} ${turns === 1 ? 'turn' : 'turns'}`,
 })
 
 export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
@@ -52,7 +52,7 @@ export const createGoalTools = (goals: NyxGoalsService): NyxTool[] => [
       doneWhen: { type: 'string', description: 'What is there or true when it is done. Somebody who only reads checks it at the end.' },
       notes: { type: 'string', description: 'What you know already that helps: files, addresses, a first plan.' },
       priority: { type: 'integer', description: 'From 1 (can wait) to 5 (first). 3 without it.' },
-      limitUsd: { type: 'number', description: 'Only when the owner named less than the usual sum for it.' },
+      limitUsd: { type: 'number', description: 'Omit unless the owner explicitly set a positive USD limit for the AI cost of this task. Never infer it from a purchase price or project budget.' },
     },
     execute: (args, ctx) => {
       needOwner(ctx)

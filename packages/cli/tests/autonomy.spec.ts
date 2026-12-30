@@ -71,6 +71,16 @@ describe('how much she may do without asking', () => {
     expect((await post('/api/nyx/policy', { id: 'own-requests', choice: '' })).ok).toBe(false)
   })
 
+  it('shows the actual payment rule even for an older always-allow choice', async () => {
+    settings().set('policy', { money: 'allow' })
+    expect(await choices()).toMatchObject({ money: 'ask' })
+    const offer = await get('/api/autonomy/presets')
+    expect(offer.groups.find(({ id }: { id: string }) => id === 'money')).toMatchObject({ mayAlways: false, choice: 'ask' })
+    expect((await post('/api/nyx/policy', { id: 'money', choice: 'allow' })).ok).toBe(false)
+    expect((await post('/api/nyx/policy', { id: 'money', choice: 'deny' })).ok).toBe(true)
+    expect(await choices()).toMatchObject({ money: 'deny' })
+  })
+
   it('leaves an owner from before the presets with what they chose, and calls it no preset', async () => {
     settings().set('outsideSteps', 'go')
     expect((await get('/api/autonomy/presets')).active).toBe('')
@@ -91,7 +101,7 @@ describe('how much she may do without asking', () => {
     }
     settings().set('policy', { commands: 'allow', files: 'allow' })
     expect(await choices()).toMatchObject({ commands: 'ask', files: 'ask' })
-    expect((await get('/api/nyx')).policy.filter((group: { mayAlways: boolean }) => !group.mayAlways).map((group: { id: string }) => group.id)).toEqual(['commands', 'files'])
+    expect((await get('/api/nyx')).policy.filter((group: { mayAlways: boolean }) => !group.mayAlways).map((group: { id: string }) => group.id)).toEqual(['commands', 'files', 'money'])
     expect(await asks()).toBe(true)
     await post('/api/nyx/policy', { id: 'commands', choice: 'deny' })
     expect(await choices()).toMatchObject({ commands: 'deny' })

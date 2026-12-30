@@ -77,6 +77,7 @@ const ICONS = {
   shield: 'M12 3.5l7 2.6v5.2c0 4.3-2.9 7.6-7 9.2-4.1-1.6-7-4.9-7-9.2V6.1zM9 11.8l2.2 2.2 4-4.2',
   save: 'M12 4v11M7 10.5l5 5 5-5M5 20h14',
   back: 'M14.5 6l-6 6 6 6',
+  forward: 'M9.5 6l6 6-6 6',
   again: 'M19 12a7 7 0 1 1-2.2-5.1M19 4v4.5h-4.5',
   differently: 'M8 14V5h7.6a2 2 0 0 1 2 1.6l1.2 5.6a1.8 1.8 0 0 1-1.8 2.3h-4.2v3a2 2 0 0 1-2 2zM8 5H5v9h3',
   more: 'M5.5 12h.01M12 12h.01M18.5 12h.01',
@@ -111,8 +112,10 @@ export function buzz() {
 
 /** @param {string} message */
 export function toast(message) {
+  const toasts = document.getElementById('toasts')
+  if (!toasts || toasts.lastElementChild?.textContent === t(message)) return
   const el = h('div', {}, t(message))
-  document.getElementById('toasts')?.append(el)
+  toasts.append(el)
   setTimeout(() => el.remove(), 4000)
 }
 

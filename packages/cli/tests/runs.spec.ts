@@ -21,9 +21,9 @@ describe('runs', () => {
   let standin: DeepSeekStandin
   let open: NyxOsInstance[]
 
-  async function boot(homeDir: string = home): Promise<NyxOsInstance> {
+  async function boot(homeDir: string = home, goalsEveryMs = 0): Promise<NyxOsInstance> {
     const os = await createNyxOs({
-      homeDir,
+      homeDir, goalsEveryMs,
       workspaceRoot: folder,
       port: 0,
       authToken: 'runs-token-0123456789',
@@ -63,6 +63,73 @@ describe('runs', () => {
   })
   const command = (text: string): StandinReply => ({ reasoning: 'Run it.', toolCalls: [{ name: 'bash_exec', arguments: { command: text } }] })
   const lines = (name: string): number => existsSync(join(folder, name)) ? readFileSync(join(folder, name), 'utf8').trim().split('\n').length : 0
+
+  it('starts an independent task during a blocked chat, accepts new chat during work and deduplicates the outbox across restarts', async () => {
+    const chat = Promise.withResolvers<void>()
+    const work = Promise.withResolvers<void>()
+    const seen: string[] = []
+    standin = await startDeepSeekStandin({ replies: async (request, index) => {
+      const body = JSON.stringify(request.messages)
+      seen.push(body)
+      if (index === 0) await chat.promise
+      if (body.includes('[Goal check]')) return { content: 'MET: answer verified' }
+      if (body.includes('[Goal]')) {
+        await work.promise
+        if (!request.messages.some(row => row.role === 'tool')) return { toolCalls: [{ name: 'goal_update', arguments: { state: 'done', text: 'Background result.' } }] }
+      }
+      return { content: 'Answer.' }
+    } })
+    const os = await boot(home, 30_000)
+    const sessionId = 'app-main'
+    const task = { clientKey: 'one-task', sessionId, text: 'Check INVENTORY-88', limitUsd: 7.5 }
+    try {
+      await post(os, '/api/messages', { sessionId, text: 'CHAT-73' })
+      await until('model received chat', () => seen.length > 0)
+      const { goalId } = await post(os, '/api/tasks', task)
+      expect(goalId).toMatch(/^goal_/)
+      await until('background request dispatched', () => seen.length > 1)
+      expect(seen[1]).toContain('INVENTORY-88')
+      expect(seen[1]).not.toContain('CHAT-73')
+      expect(os.goals.need(String(goalId))).toMatchObject({ chat: sessionId, limitUsd: 7.5 })
+      expect(await post(os, '/api/tasks', task)).toMatchObject({ goalId })
+      chat.resolve()
+      await until('first answer', () => os.agent.openRuns(sessionId).length === 0)
+      await post(os, '/api/messages', { sessionId, text: 'Now a different question.' })
+      await until('ordinary chat still works', () => seen.length >= 3 && os.agent.openRuns(sessionId).length === 0)
+      expect(seen[2]).not.toContain('INVENTORY-88')
+      work.resolve()
+      await until('delivered to same bot', () => os.agent.listMessages(sessionId).some(row => row.fromWork === goalId && row.content.includes('Background result.')))
+      await os.shutdown()
+      open.pop()
+      const restored = await boot(home, 30_000)
+      expect(await post(restored, '/api/tasks', task)).toMatchObject({ goalId })
+      expect(restored.goals.list()).toHaveLength(1)
+      expect(restored.agent.deleteSession(sessionId)).toBe(true)
+      expect(await post(restored, '/api/tasks', task)).toMatchObject({ goalId })
+      expect(restored.agent.listSessions().some(row => row.id === sessionId)).toBe(false)
+    } finally {
+      chat.resolve()
+      work.resolve()
+    }
+  })
+
+  it('rejects disabled, stale, mixed and non-bot tasks, and preserves the selected bot tool ceiling', async () => {
+    await script([{ content: 'ok' }])
+    const task = { clientKey: 'task', sessionId: 'app-main', text: 'Research this.' }
+    const off = await boot()
+    expect(await post(off, '/api/tasks', task)).toMatchObject({ ok: false })
+    await off.shutdown()
+    open.pop()
+    const os = await boot(home, 30_000)
+    for (const extra of [{ sessionId: 'goal:x:y' }, { sessionId: 'app-with-deleted--main' }, { attachments: [{}] }, { computerTask: {} }, { replaces: 1 }, { limitUsd: 0 }, { limitUsd: -3 }, { limitUsd: null }, { limitUsd: '2' }, { clientKey: '' }]) {
+      expect(await post(os, '/api/tasks', { ...task, ...extra })).toMatchObject({ ok: false })
+    }
+    expect(os.goals.list()).toHaveLength(0)
+    os.agent.upsertTeammate({ id: 'scout', name: 'Scout', role: 'companion', personaPrompt: 'Research.', allowedTools: ['web_search'] })
+    const { goalId } = await post(os, '/api/tasks', { ...task, sessionId: 'app-with-scout--main' })
+    expect(os.goals.need(String(goalId))).toMatchObject({ helper: 'scout', tools: 'web_search', limitUsd: 0 })
+    expect(await post(os, '/api/tasks', task)).toMatchObject({ ok: false })
+  })
 
   it.each([0, 2])('commits the answer and every run before publishing done (%i messages taken up)', async extra => {
     const gate = Promise.withResolvers<void>()

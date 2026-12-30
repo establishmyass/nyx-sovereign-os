@@ -5,6 +5,7 @@
  */
 
 import { findProviderPreset } from '../catalog.ts'
+import { cutOff } from './request.ts'
 import { splitRoute, type AnswerPart, type LlmMessage, type LlmStreamEvent, type LlmToolCall, type ResolvedEndpoint } from '../types.ts'
 
 type Own = Readonly<Record<string, unknown>>
@@ -26,6 +27,7 @@ function plainRoute(route: string): string {
 /** Notes the order of an answer while it comes in. */
 export class AnswerOrder {
   private readonly order: AnswerPart[] = []
+  private readonly calls: LlmToolCall[] = []
 
   words(words: string, own?: Own): void {
     const last = this.order.at(-1)
@@ -33,16 +35,24 @@ export class AnswerOrder {
     else if (words !== '' || own !== undefined) this.order.push({ text: words.length, ...(own === undefined ? {} : { own }) })
   }
 
-  call(id: string, own?: Own): void {
-    this.order.push({ call: id, ...(own === undefined ? {} : { own }) })
+  call(call: LlmToolCall, own?: Own): void {
+    this.calls.push(call)
+    this.order.push({ call: call.id, ...(own === undefined ? {} : { own }) })
   }
 
   block(own: Own): void {
     this.order.push({ own })
   }
 
-  /** Nothing, when the provider sealed nothing. */
+  /** Calls become actionable only once the entire provider message has ended successfully. */
   * events(endpoint: ResolvedEndpoint): Generator<LlmStreamEvent, void> {
+    const ids = new Set<string>()
+    for (const { id, name, arguments: args } of this.calls) {
+      if (typeof id !== 'string' || !id || typeof name !== 'string' || !name || ids.has(id)) throw cutOff(endpoint)
+      if (args === null || typeof args !== 'object' || Array.isArray(args)) throw cutOff(endpoint)
+      ids.add(id)
+    }
+    for (const call of this.calls) yield { type: 'tool-call', call }
     if (this.order.some(part => part.own !== undefined)) yield { type: 'provider-parts', parts: { route: routeOf(endpoint), order: this.order } }
   }
 }

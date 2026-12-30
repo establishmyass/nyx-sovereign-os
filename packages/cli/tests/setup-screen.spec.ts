@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SettingsStore } from '@nyx-os/kernel'
 import { STANDIN_TOKEN, startTelegramStandin } from '../../channels/tests/support/telegram-standin.ts'
 import { startDeepSeekStandin, type DeepSeekStandin, type StandinReply } from '../../llm/tests/support/deepseek-standin.ts'
+import { startClaude, startGemini } from '../../llm/tests/support/strict-standins.ts'
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 describe('setting her up in the app', () => {
@@ -103,6 +104,42 @@ describe('setting her up in the app', () => {
     expect(standin.requests).toHaveLength(1)
     expect((await os.llm.resolveEndpoint(result.route)).apiKey).toBe('standin-key')
     expect(os.vault.resolve('DEEPSEEK_API_KEY')).toBe('secret-that-must-stay')
+  })
+
+  it.each([
+    ['anthropic', startClaude, 'claude-sonnet-5-6', '/v1/messages', '/v1', '/v1/messages', 'x-api-key'],
+    ['gemini', startGemini, 'gemini-4-neon', '/v1beta/', '/v1beta', '/v1beta/models/gemini-4-neon:streamGenerateContent?alt=sse', 'x-goog-api-key'],
+  ] as const)('tests and retains the selected custom %s protocol after restart', async (protocol, start, model, input, base, path, header) => {
+    await boot()
+    const gateway = await start(() => ({ text: 'Ready.' }))
+    try {
+      const address = gateway.url + '/proxy' + input
+      const result = await post('/api/setup/connect', { provider: 'compatible', protocol, address, name: 'Personal API', key: 'local-test-token', model })
+      expect(result).toMatchObject({ ok: true })
+      expect(gateway.asked).toHaveLength(1)
+      expect(gateway.asked[0]).toMatchObject({ path: '/proxy' + path, headers: { [header]: 'local-test-token' } })
+      expect(gateway.refusals).toEqual([])
+      expect(os.router.listCustomProviders()[0]).toMatchObject({ name: 'Personal API', protocol, baseUrl: gateway.url + '/proxy' + base })
+      await os.shutdown()
+      await boot()
+      expect(await os.llm.resolveEndpoint(result.route)).toMatchObject({ model, protocol, apiKey: 'local-test-token' })
+      expect(os.router.resolveRolePlan('coordinator')).toMatchObject({ primaryRoute: result.route, fallbackRoute: result.route })
+      expect(gateway.asked).toHaveLength(1)
+    } finally { await gateway.close() }
+  })
+
+  it('rejects unsupported protocols and insecure custom credentials before any probe in setup and settings', async () => {
+    await boot()
+    const before = os.router.listRoleRoutes()
+    for (const path of ['/api/setup/connect', '/api/models/own']) {
+      const choice = { provider: 'compatible', name: 'Gateway', model: 'test', key: 'dummy-key' }
+      expect(await post(path, { ...choice, protocol: 'unknown', address: standin.baseUrl })).toMatchObject({ ok: false, error: expect.stringContaining('protocol') })
+      expect(await post(path, { ...choice, protocol: 'gemini', address: 'http://gateway.example/v1beta' })).toMatchObject({ ok: false, error: expect.stringContaining('HTTPS') })
+      expect(await post(path, { ...choice, model: 'bad?query', address: standin.baseUrl })).toMatchObject({ ok: false, error: expect.stringContaining('ID') })
+    }
+    expect(os.router.listCustomProviders()).toHaveLength(0)
+    expect(os.router.listRoleRoutes()).toEqual(before)
+    expect(standin.requests).toHaveLength(0)
   })
 
   it('rotates the saved key without changing any role or its thinking level', async () => {

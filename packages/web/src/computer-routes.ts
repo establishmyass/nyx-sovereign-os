@@ -4,8 +4,9 @@
  * @module @nyx-os/web/computer-routes
  */
 
-import type { AbilityRegistry, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
+import type { AbilityRegistry, Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
 import type { NyxMeshService } from '@nyx-os/mesh'
+import { readPolicy } from '@nyx-os/sentinel'
 import type { ComputerTarget } from '@nyx-os/slots'
 import { wants } from './ability-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
@@ -13,6 +14,7 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 /** What these pages need of the service in `@nyx-os/computer`. */
 interface Computers {
   connected(): Promise<readonly ComputerTarget[]>
+  targets(only?: string): Promise<readonly (ComputerTarget & { readonly apps: readonly string[] })[]>
   status(target: string): { readonly sessionId: string } | undefined
   takeOver(target: string, isTheirs: boolean): Promise<void>
   stopAt(target: string): Promise<boolean>
@@ -25,20 +27,25 @@ interface ServerDesktop {
 }
 const DESKTOP_ID = 'server-desktop'
 
-/** Recheck a paired computer for every spoken request. The picker can be stale. */
-export async function checkVoiceComputer(kernel: NyxKernel, sessionId: string, id: unknown): Promise<string> {
+function devicesDenied(kernel: NyxKernel): boolean {
+  const store = kernel.get<SettingsStore>('settings')
+  return store !== undefined && readPolicy(store).some(group => group.id === 'devices' && group.choice === 'deny')
+}
+
+/** Recheck a paired computer for every request. Drafts may survive a removal and re-pair. */
+export async function checkPairedComputer(kernel: NyxKernel, sessionId: string, id: unknown, pairedAt?: number): Promise<string> {
   if (sessionId === '' || typeof id !== 'string' || !/^[a-z0-9_-]{1,64}$/.test(id) || id === DESKTOP_ID) {
     throw new RequestError('Select a paired computer first.')
   }
   const service = kernel.get<Computers>('computer')
-  const pairing = () => kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') === true
+  const pairing = () => !devicesDenied(kernel) && kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') === true
     ? kernel.get<NyxMeshService>('mesh')?.listNodes().find(node => node.id === id) : undefined
   const before = pairing()
   const target = before ? (await service?.connected().catch(() => []))?.find(pc => pc.id === id) : undefined
   // A lookup can finish after the capability was disabled or this ID was paired anew.
   const after = pairing()
   const use = service?.status(id)
-  if (!before || !after || before.createdAt !== after.createdAt || before.secretRef !== after.secretRef ||
+  if (!before || !after || (pairedAt !== undefined && before.createdAt !== pairedAt) || before.createdAt !== after.createdAt || before.secretRef !== after.secretRef ||
     target === undefined || target.missing !== undefined || (use !== undefined && use.sessionId !== sessionId)) {
     throw new RequestError('The selected computer is offline or unavailable.', 409)
   }
@@ -69,13 +76,14 @@ export function registerComputerRoutes(kernel: NyxKernel, http: NyxHttpServer): 
         await sendJson(res, async () => {
           const there = new Map((await kernel.get<Computers>('computer')?.connected() ?? []).map(target => [target.id, target]))
           const own = there.get(DESKTOP_ID)
-          const isAllowed = kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') !== false
+          const denied = devicesDenied(kernel)
+          const isAllowed = !denied && kernel.get<AbilityRegistry>('abilities')?.isOn('computer-use') === true
           return {
-            isAllowed,
+            isAllowed, denied,
             desktop: own === undefined ? null : { id: own.id, name: own.name, isAllowed, missing: own.missing ?? '', use: kernel.get<Computers>('computer')?.status(own.id) ?? null },
-            computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt }) => {
+            computers: (kernel.get<NyxMeshService>('mesh')?.listNodes() ?? []).map(({ id, name, platform, lastSeenAt, createdAt }) => {
               const now = there.get(id)
-              return { id, name, platform, lastSeenAt, isOnline: now !== undefined, missing: now?.missing ?? '', use: kernel.get<Computers>('computer')?.status(id) ?? null }
+              return { id, name, platform, lastSeenAt, ...(now ? { pairedAt: createdAt } : {}), isOnline: now !== undefined, missing: now?.missing ?? '', use: kernel.get<Computers>('computer')?.status(id) ?? null }
             }),
           }
         })
@@ -92,6 +100,15 @@ export function registerComputerRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       },
     }),
     post('/api/computers/hand', async (body) => { await trying(400, () => desktop().input(body)); return {} }),
+    post('/api/computers/apps', async body => {
+      const { pairedAt, id } = body
+      if (typeof pairedAt !== 'number' || !Number.isSafeInteger(pairedAt)) throw new RequestError('Select a paired computer first.')
+      const target = await checkPairedComputer(kernel, 'app-main', id, pairedAt)
+      const [pc] = await trying(409, () => computers().targets(target))
+      await checkPairedComputer(kernel, 'app-main', target, pairedAt)
+      if (!pc || pc.id !== target || pc.missing) throw new RequestError('Could not load apps. Check the desktop and try again.', 409)
+      return { apps: pc.apps }
+    }),
     post('/api/computers/allow', () => { wants(kernel, 'computer-use'); return {} }),
     // Opening or cancelling a pairing dialog must not change the owner's permission settings.
     kernel.on('mesh:paired', () => wants(kernel, 'computer-use')),

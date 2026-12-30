@@ -71,8 +71,8 @@ export const AUTONOMY_PRESETS: readonly AutonomyPreset[] = [
   {
     id: 'full-access',
     label: 'Full access',
-    summary: 'Allow actions in your accounts and on other computers. Purchases still need approval.',
-    warning: 'Nyx can send messages, sign in and control your computers without approval.',
+    summary: 'Allow account actions and routine device controls. Approve each computer session and payment.',
+    warning: 'Nyx may send messages and sign in automatically. You still choose the apps and duration for each computer session and confirm each payment.',
     policy: {
       commands: 'allow',
       files: 'allow',
@@ -232,12 +232,12 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
     const hers = isSeparate ? whenSeparate : undefined
     const isOpen = hers !== undefined || (isOutside === true && mayGo)
     const presetChoice = isHidden === true ? undefined : preset?.policy[id]
-    const mayAlways = isHidden !== true && (isSeparate || needsWalls !== true)
+    const mayAlways = id !== 'money' && isHidden !== true && (isSeparate || needsWalls !== true)
     const wanted = own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction)
     return {
       id,
       label: typeof hers === 'object' ? hers.label : label,
-      choice: hers === 'hidden' ? 'allow' : wanted === 'allow' && !mayAlways && needsWalls === true ? 'ask' : wanted,
+      choice: hers === 'hidden' ? 'allow' : wanted === 'allow' && !mayAlways ? 'ask' : wanted,
       isOutside: isOutside === true,
       isOwn: own[id] !== undefined,
       isHidden: isHidden === true || hers === 'hidden',

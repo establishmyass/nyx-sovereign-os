@@ -5,6 +5,7 @@
 
 import type { LiveRun } from '../live-runs.ts'
 import { TookTooLongError, type AgentChatRequest, type AgentChatResult } from '../types.ts'
+import { driveTurn } from './driver.ts'
 import { followUp } from './after.ts'
 import { endBeside, hear, somethingNew } from './beside.ts'
 import { endOpenSteps, finishStep } from './finish.ts'
@@ -37,28 +38,26 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
   }
   let completed = false
   try {
-    let isComplete = resumed?.messageSaved === true && await endOpenSteps(ctx, turn)
-    let isNew = !isComplete
-    for (;;) {
-      while (!isComplete) {
+    await driveTurn({
+      signal: turn.signal,
+      restore: async () => resumed?.messageSaved === true && await endOpenSteps(ctx, turn),
+      prepare: async () => {
         if (turn.steps > 0 || resumed !== undefined) listen()
-        const request = await buildRequest(ctx.parts, turn)
-        const answer = await streamAnswer(ctx, turn, request)
-        isComplete = await finishStep(ctx, turn, answer) && !ctx.hasPassed(run)
-        isNew = true
-      }
-      for (const asked of turn.asked.splice(0)) followUp(ctx.parts, { ...turn, req: asked })
-      if (run.beside.size === 0) {
-        completed = true
-        return resultOf(turn)
-      }
-      // The chat is free, though something still goes on.
-      if (isNew) ctx.answered(run, req, resultOf(turn))
-      isNew = false
-      run.isIdle = true
-      await somethingNew(ctx, turn)
-      isComplete = !listen()
-    }
+        return buildRequest(ctx.parts, turn)
+      },
+      read: (request, received) => streamAnswer(ctx, turn, request, received),
+      commit: async answer => await finishStep(ctx, turn, answer) && !ctx.hasPassed(run),
+      settle: async fresh => {
+        for (const asked of turn.asked.splice(0)) followUp(ctx.parts, { ...turn, req: asked })
+        if (run.beside.size === 0) return 'done'
+        if (fresh) ctx.answered(run, req, resultOf(turn))
+        run.isIdle = true
+        await somethingNew(ctx, turn)
+        return listen() ? 'step' : 'settle'
+      },
+    })
+    completed = true
+    return resultOf(turn)
   } catch (error) {
     await endBeside(ctx, turn)
     throw error

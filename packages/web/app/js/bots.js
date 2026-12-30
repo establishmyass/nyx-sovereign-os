@@ -74,7 +74,7 @@ function create() {
   const button = h('button.primary.wide', { type: 'button', onclick: async () => {
     button.disabled = true
     try {
-      const { id } = await call('/api/crew/helper', { name: name.value, job: job.value, thinks, reach, budget: 1, look: draft })
+      const { id } = await call('/api/crew/helper', { name: name.value, job: job.value, thinks, reach, look: draft })
       buzz()
       await loadHome()
       history.replaceState(history.state, '', `/bots?id=${encodeURIComponent(id)}`)
@@ -88,7 +88,7 @@ function create() {
   check()
   return {
     el: h('div.scroll.create', {}, bar({ title: h('span', {}, 'Set up manually'), back: '/bots' }), h('div.page', {}, picker.preview, name, picker.shapes, picker.colors,
-      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), ideas, job, h('label.row', {}, h('span.main', {}, 'May use'), access), h('p.note', {}, 'File tools and all tools give access to the shared workspace.'), h('p.note', {}, 'The initial budget is $1 per day. Your approval rules apply to every bot.')),
+      h('section.group', {}, h('div.label', {}, h('h2', {}, 'Its job')), ideas, job, h('label.row', {}, h('span.main', {}, 'May use'), access), h('p.note', {}, 'File tools and all tools give access to the shared workspace.'), h('p.note', {}, 'Your approval rules apply to every bot.')),
       picker.more), h('div.foot', {}, button)),
     close() { /* Nothing goes on here. */ },
   }
@@ -105,7 +105,7 @@ function one(id) {
   function show(helper) {
     const save = async (/** @type {any} */ patch) => {
       const next = { ...helper, ...patch }
-      await call('/api/crew/helper', { id: helper.id, name: next.name, job: next.job, thinks: next.thinks, reach: next.reach, budget: String(next.budget).replace(',', '.'), ...(patch.look === undefined ? {} : { look: helper.look }) })
+      await call('/api/crew/helper', { id: helper.id, name: next.name, job: next.job, thinks: next.thinks, reach: next.reach, ...(patch.budget === undefined ? {} : { budget: patch.budget }), ...(patch.look === undefined ? {} : { look: helper.look }) })
       Object.assign(helper, patch)
       title.textContent = helper.name
       void loadHome()
@@ -116,6 +116,13 @@ function one(id) {
       const draft = { ...helper.look }
       const picker = lookPicker(draft)
       if (await ask({ title: 'Change its look', fields: [picker.preview, picker.shapes, picker.colors, picker.more], action: 'Save', submit: () => save({ look: draft }) })) show(helper)
+    }
+    const changeLimit = async () => {
+      const field = h('input', { type: 'number', min: '0', step: 'any', required: true, inputmode: 'decimal', value: helper.budget > 0 ? String(helper.budget) : '', 'aria-label': 'Daily limit in USD' })
+      if (await ask({
+        title: 'Daily spending limit', about: `Used today: $${helper.spent.toFixed(2)}. 0 means no limit of its own.`,
+        fields: [h('label', {}, 'Daily limit in USD', field)], action: 'Save', submit: () => save({ budget: field.valueAsNumber }),
+      })) show(helper)
     }
     const letGo = async () => {
       const done = await ask({ title: `Remove ${helper.name}?`, about: 'Messages and files will stay available.', action: 'Remove', danger: true, submit: () => call('/api/crew/helper/forget', { id: helper.id }) })
@@ -129,8 +136,8 @@ function one(id) {
         textRow({ title: 'Name', id: 'helper-name', value: helper.name, change: name => save({ name }) }),
         selectRow({ title: 'May use', label: 'What it may use', options: helper.reach === 'own' ? [...REACH, ['own', 'What it may use now']] : REACH, value: helper.reach, change: reach => save({ reach }) }),
         selectRow({ title: 'Thinks', label: 'How well it thinks', options: THINKS, value: helper.thinks, change: thinks => save({ thinks }) }),
-        textRow({ title: 'Limit for a day, in dollars', id: 'helper-budget', value: String(helper.budget), change: budget => save({ budget }) }),
-      ], { note: `Used today: $${helper.spent.toFixed(2)}. 0 means no limit of its own.` }),
+        row({ title: 'Daily spending limit', value: helper.budget > 0 ? `$${helper.budget}` : 'Off', onclick: changeLimit }),
+      ]),
       group('Browser', [
         row({ title: 'Open browser', lead: 'globe', href: `/settings?page=browser&bot=${encodeURIComponent(id)}` }),
         row({ title: 'Website sign-ins', href: `/settings?page=logins&bot=${encodeURIComponent(id)}` }),

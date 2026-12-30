@@ -76,7 +76,18 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   }
   let systemPrompt = prompt()
   // Skills that fit stand beside the message, and what they name is needed too.
-  const asked = parts.store.listMessages(session.id, 100).findLast(message => message.role === 'user')
+  const recent = parts.store.listMessages(session.id, 100)
+  const asked = recent.findLast(message => message.role === 'user')
+  // Keep calls used by the current and two previous requests for short follow-ups.
+  // Speculatively matched abilities (including all their schemas) expire here.
+  const used: string[] = []
+  let questions = 0
+  for (const row of recent.reverse()) {
+    if (row.role === 'user' && ++questions === 3) break
+    if (row.role === 'tool' && row.toolName && !row.toolFailure && !used.includes(row.toolName)) used.push(row.toolName)
+    if (used.length === 8) break
+  }
+  parts.foundTools.beginTurn(session.id, used.reverse())
   bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked === undefined ? '' : new MemoryView(parts.memory, reader ?? MAIN_BOT).question(asked).context ?? ''}`)
   const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
   const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
@@ -266,6 +277,6 @@ function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: Ses
     skills.length === 0 ? '' : `## Skills\nBefore a job that one of these is about, read it with skill_read, unless its steps stand beside the message already.\n${skills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
     `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with its number and the time it was sent, on their clock, and each result of a tool with its number. Don't write such a line yourself. The numbers are for you, so don't tell them to the owner.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',
-    req.toolTarget === undefined ? '' : `The owner selected only ${JSON.stringify(req.toolTarget.id)} for the \`${req.toolTarget.tool}\` tool during this request. Ask for approval as usual. Do not switch targets.`,
+    req.toolTarget === undefined ? '' : `The owner selected only ${JSON.stringify(req.toolTarget.id)} for the \`${req.toolTarget.tool}\` tool during this request. Do not switch targets. Follow the tool's approval policy and reuse an active authorized session when available.${req.toolTarget.app === undefined ? '' : ' Use op list to find the single selected app, then open only that app.'}`,
   ].filter(Boolean).join('\n\n')
 }

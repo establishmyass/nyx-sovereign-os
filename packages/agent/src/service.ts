@@ -12,6 +12,7 @@ import { privateTo } from '@nyx-os/memory'
 import { dayKey } from '@nyx-os/router'
 import type { PendingImApproval } from '@nyx-os/sentinel'
 import { changeIntent, changePath, type FileChange, type FileChangeState, LocalWorkspace, type OpenFile, type Workspace, type WorkspaceFile } from '@nyx-os/workspace'
+import type { NyxGoalsService } from './goals/index.ts'
 import { Helpers, type Handoff, type HandoffResult } from './helpers.ts'
 import { IdleWork, isKeyMissing } from './idle.ts'
 import { LibraryStore } from './library.ts'
@@ -25,7 +26,7 @@ import { AgentSessionStore, type ScheduledTaskRecord, type SessionRecord, type S
 import { SkillStore, type PendingSkillDiff, type SkillEntry } from './skills.ts'
 import { SourceBook } from './sources.ts'
 import { describeSurroundings } from './surroundings.ts'
-import { TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
+import { namedIn, toolsOfHelper, TeammateStore, type TeammateRecord, type UpsertTeammateInput } from './teammates.ts'
 import { MemoryView } from './turn/remembered.ts'
 import { runTurn } from './turn/index.ts'
 import type { AgentChatEvent, AgentChatRequest, AgentChatResult, NyxAgentOptions, OpenRun } from './types.ts'
@@ -248,6 +249,29 @@ export class NyxAgentService extends BaseNyxService {
   lookBack(now: number = Date.now(), options: { readonly isAsked?: boolean } = {}): Promise<number> { return this.on.idle.lookBack(now, options) }
 
   // Conversations.
+
+  /** A task started by the owner in a bot's composer, outside the turn inbox. */
+  get backgroundTasksEnabled(): boolean {
+    return this.parts.kernel.get<NyxGoalsService>('goals')?.canSchedule === true
+  }
+
+  startBackground(chat: string, clientKey: string, wish: string, limitUsd?: number): string {
+    const { store, teammates, kernel } = this.parts
+    const goals = kernel.get<NyxGoalsService>('goals')
+    if (!goals?.canSchedule) throw new Error('Background tasks are off. Enable Goals to start a task.')
+    if (!clientKey || clientKey.length > 100 || !wish || wish.length > 20_000) throw new Error('A task needs a request ID and up to 20,000 characters.')
+    const bot = chat === 'app-main' ? undefined : teammates.list().find(item => chat === `app-with-${item.id}--main`)
+    if (chat !== 'app-main' && !bot) throw new Error('Open a current bot to start a task.')
+    if (!bot && namedIn(wish, teammates.list())) throw new Error('Open the named bot to start its task.')
+    if ((store.getSession(chat)?.audience ?? 'private') !== 'private') throw new Error('Open a private conversation to start a task.')
+    // Freeze the selected bot's current tool ceiling. Its current permissions
+    // are checked again on each turn, including after a restart.
+    const tools = bot && toolsOfHelper(bot)
+    return goals.begin({
+      chat, clientKey, title: wish.split('\n')[0] || wish, wish, ...(limitUsd === undefined ? {} : { limitUsd }),
+      helper: bot?.id ?? '', ...(tools === undefined ? {} : { tools: new Set(tools) }),
+    }, () => { store.ensureSession({ id: chat, title: wish.slice(0, 60), role: bot?.role ?? 'coordinator' }) }).id
+  }
 
   listSessions(limit?: number): SessionRecord[] { return this.parts.store.listSessions(limit) }
   ownerChats(options?: Parameters<AgentSessionStore['ownerChats']>[0]): ReturnType<AgentSessionStore['ownerChats']> { return this.parts.store.ownerChats(options) }

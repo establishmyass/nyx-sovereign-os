@@ -1,49 +1,57 @@
 /**
- * Zero-dependency Web-Stream SSE data line iterator.
+ * Web-stream SSE framing. An event ends at a blank line, not at the end of a network chunk or a data field.
  * @module @nyx-os/llm/sse
  */
 
 export async function* iterateSseData(
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
-  /** Called for every piece that comes, also for the ones that only keep the connection open. */
+  /** Heartbeats count as signs of life, even though they don't produce an event. */
   onSign?: () => void,
 ): AsyncGenerator<string, void> {
   const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  let isOver = false
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const data: string[] = []
+  let partial = ''
+  let afterCR = false
+  let ended = false
+  // A custom transport may not wire the request signal to its response body.
+  const cancel = (): void => { void reader.cancel().catch(() => undefined) }
+  if (signal?.aborted) cancel()
+  else signal?.addEventListener('abort', cancel, { once: true })
   try {
-    while (true) {
-      if (signal?.aborted) {
-        throw new Error('LLM stream aborted.')
-      }
+    while (!ended) {
+      signal?.throwIfAborted()
       const { value, done } = await reader.read()
-      if (done) {
-        isOver = true
-        break
-      }
-      onSign?.()
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() ?? ''
+      signal?.throwIfAborted()
+      if (!done) onSign?.()
+      ended = done
+      let text = decoder.decode(value, { stream: !done })
+      if (!done && text === '') continue
+      if (afterCR && text.startsWith('\n')) text = text.slice(1)
+      afterCR = text.endsWith('\r')
+      const lines = text.split(/\r\n|\r|\n/)
+      lines[0] = partial + lines[0]
+      // Some compatible gateways omit the last blank line. The driver still checks the terminal event.
+      if (done) lines.push('')
+      else partial = lines.pop() ?? ''
       for (const line of lines) {
-        const trimmed = line.trim()
-        if (!trimmed.startsWith('data:')) continue
-        const payload = trimmed.slice(5).trim()
-        if (payload.length === 0) continue
-        if (payload === '[DONE]') isOver = true
-        yield payload
+        if (line === '') {
+          if (data.length === 0) continue
+          const event = data.join('\n').trim()
+          data.length = 0
+          if (event !== '') {
+            signal?.throwIfAborted()
+            yield event
+          }
+        } else if (line === 'data' || line.startsWith('data:')) {
+          data.push(line.slice(line[5] === ' ' ? 6 : 5))
+        }
       }
-    }
-    const tail = buffer.trim()
-    if (tail.startsWith('data:')) {
-      const payload = tail.slice(5).trim()
-      if (payload.length > 0) yield payload
     }
   } finally {
-    // Whoever stops reading in the middle doesn't want the rest, and the provider charges for it as long as it is sent.
-    if (!isOver) void reader.cancel().catch(() => undefined)
+    signal?.removeEventListener('abort', cancel)
+    if (!ended && !signal?.aborted) cancel()
     reader.releaseLock()
   }
 }

@@ -207,7 +207,13 @@ export function chooseParts(rows: readonly ContextRow[], goal: number, profile: 
   const steps = rows.flatMap((row, index) => index > current && row.role === 'assistant' && row.fromWork === undefined ? [index] : [])
   const ends = [...rows.flatMap((row, index) => index > 0 && isQuestion(row) ? [index] : []), ...steps.slice(1, Math.max(1, steps.length - WHOLE_STEPS + 1))]
   const counts = rows.map(row => countTokens(row, profile))
-  const goes = (index: number): boolean => index !== current && rows[index]?.note === undefined
+  // A text follow-up often refers to the preceding photo. A text-only note
+  // cannot stand in for it. Keep that question when both fit the target,
+  // splitting the note range on either side so it never covers the image.
+  const previous = rows.slice(0, current).findLastIndex(isQuestion)
+  const pictured = (index: number): boolean => rows[index]?.attachments?.some(item => item.kind === 'image') === true
+  const keep = !pictured(current) && pictured(previous) && (counts[previous] ?? 0) + (counts[current] ?? 0) <= goal ? previous : -1
+  const goes = (index: number): boolean => index !== current && index !== keep && rows[index]?.note === undefined
   let rest = counts.reduce((sum, count) => sum + count, NOTE_TOKENS)
   let read = 0
   let end = 0

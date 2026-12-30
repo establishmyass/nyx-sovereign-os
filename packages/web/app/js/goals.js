@@ -33,6 +33,7 @@ export function tellGoal(goal, decision = 'amend') {
       const saved = await decide(goal, checked ? 'resolve-receipt' : decision, { answer: form.get('answer'), ...(checked ? { resolution: form.get('resolution') } : {}) })
       if (saved.question === 'delivery') toast(label('Still paused. No retry authorized.', '仍在暂停，未授权重试。'))
       else if (held(saved)) toast(label('Saved. Work stays paused at the limit.', '已保存。额度受限，任务仍暂停。'))
+      else if (resume && saved.status === 'asking') toast(label('Instructions saved. The task changed. Review it before resuming.', '已保存补充要求。任务有变动，请核对后再继续。'))
       else if (checked) toast(label('Decision saved', '决定已保存'))
       else if (!resume) toast(label('Instructions saved', '已保存补充要求'))
     },
@@ -80,18 +81,23 @@ export function goalFold(goal, opened, refresh, inChat = false) {
     await refresh()
   }
   const then = action => async () => { if (await action()) await refresh() }
-  const setLimit = then(() => ask({
+  const setLimit = () => ask({
     title: goal.title,
-    about: label(`Set new totals for this goal (v${goal.revision}). Saving does not resume it.`, `单独调整此任务的总上限（第 ${goal.revision} 版）。保存后仍需手动继续。`),
-    action: 'Save', submit: form => decide(goal, 'limit', { limitUsd: form.get('limitUsd'), limitTurns: form.get('limitTurns') }),
+    about: label(`Set new totals for this goal (v${goal.revision}). Leave the AI cost blank to remove the spending limit. Saving does not resume the task.`, `单独调整此任务的总上限（第 ${goal.revision} 版）。金额留空即取消费用上限。保存后仍需手动继续。`),
+    action: 'Save', submit: async form => {
+      const usd = String(form.get('limitUsd') ?? '').trim()
+      await decide(goal, 'limit', { ...(usd ? { limitUsd: usd } : goal.limitUsd > 0 ? { removeLimit: true } : {}), limitTurns: form.get('limitTurns') })
+      // A subsequent Answer must use the saved revision, even on a fast double interaction.
+      await refresh()
+    },
     fields: [
-      h('div', {}, h('label', { for: 'goal-limit' }, 'Dollars for this goal'), h('input', { id: 'goal-limit', type: 'text', name: 'limitUsd', inputmode: 'decimal', value: String(goal.limitUsd), required: true })),
+      h('div', {}, h('label', { for: 'goal-limit' }, 'Dollars for this goal'), h('input', { id: 'goal-limit', type: 'text', name: 'limitUsd', inputmode: 'decimal', value: goal.limitUsd > 0 ? String(goal.limitUsd) : '' })),
       h('div', {}, h('label', { for: 'goal-turns' }, label('Total turns', '总轮数')), h('input', { id: 'goal-turns', type: 'number', min: 1, name: 'limitTurns', value: goal.limitTurns, required: true })),
     ],
-  }))
+  })
   const drop = then(() => ask({ title: 'Give this goal up?', about: `"${goal.title}" stops. What is done already stays.`, action: 'Give up', danger: true, submit: () => decide(goal, 'drop') }))
   const again = then(() => tellGoal(goal, 'revise'))
-  const budget = label(`${dollars(goal.usedUsd)} of ${dollars(goal.limitUsd)} used.`, `已用 ${dollars(goal.usedUsd)}，上限 ${dollars(goal.limitUsd)}。`)
+  const budget = goal.limitUsd > 0 ? label(`${dollars(goal.usedUsd)} of ${dollars(goal.limitUsd)} used.`, `已用 ${dollars(goal.usedUsd)}，上限 ${dollars(goal.limitUsd)}。`) : ''
   const pending = goal.heldUsd > 0 ? label(` · ${dollars(goal.heldUsd)} pending`, ` · ${dollars(goal.heldUsd)} 待结算`) : ''
   return h(`details.fold${inChat ? '.card' : ''}`, { data: { goal: goal.id }, open: opened.get(goal.id) ?? asking, ontoggle: event => { if (event.target.isConnected) opened.set(goal.id, event.target.open) } },
     h('summary.row', {}, h(`span.mark${asking ? '.bad' : goal.status === 'active' ? '.busy' : ''}`, {}, icon(asking ? 'alert' : goal.status === 'done' ? 'check' : goal.status === 'waiting' ? 'clock' : paused || ended ? 'stop' : 'spark')),
@@ -101,7 +107,7 @@ export function goalFold(goal, opened, refresh, inChat = false) {
       evidence(goal.receipt),
       goal.previousReceipts?.length ? h('details', {}, h('summary', {}, label('Earlier checks', '以前的核验记录')),
         ...goal.previousReceipts.map(previous => h('div', {}, h('b', {}, `v${previous.revision} · ${when(previous.at)}`), evidence(previous)))) : '',
-      h('p.note', {}, budget, pending, label(` · ${goal.turns}/${goal.limitTurns} turns`, ` · 已用 ${goal.turns}/${goal.limitTurns} 轮`)),
+      h('p.note', {}, budget, pending, budget || pending ? ' · ' : '', label(`${goal.turns}/${goal.limitTurns} turns`, `已用 ${goal.turns}/${goal.limitTurns} 轮`)),
       h('div.buttons', {},
         ended ? '' : [
           delivery ? button(label('Review interrupted steps', '核对中断的操作'), then(() => tellGoal(goal, 'checked')), true) : '',
@@ -127,7 +133,7 @@ export function goalFold(goal, opened, refresh, inChat = false) {
 }
 
 /** A stable card survives navigation. The actual goal, receipts and decisions always come from the server. */
-export function goalCards(sessionId) {
+export function goalCards(sessionId, onChange = () => {}) {
   const el = h('div.thread')
   const opened = new Map()
   let generation = 0
@@ -144,6 +150,7 @@ export function goalCards(sessionId) {
       const shown = [...data.goals, ...data.results.slice(0, 3)]
       el.replaceChildren(...shown.map(goal => goalFold(goal, opened, refresh, true)))
       if (data.otherResults || data.results.length > 3) el.append(link('/activity?results=1', label('Find earlier results', '找回以前的成果')))
+      onChange()
     } catch { /* Offline, keep what the owner was reading. The online event asks again. */ }
   }
   const offs = ['goals:changed', 'online', 'sentinel:approval-requested', 'sentinel:approval-resolved'].map(name => live.on(name, refresh))

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NotSignedInError, type AgentAtWork, type AgentEvent, type AgentStep, type ProgramCall, type ProgramLine } from '../../slots/src/index.ts'
 import { CODING_AGENTS, legacyGemini, openAcp, type AcpOptions } from '../src/index.ts'
-import { antigravity } from '../src/coding/agents.ts'
+import { antigravity, claudeCode } from '../src/coding/agents.ts'
 import { agy } from '../src/coding/antigravity.ts'
 import { freehandAcp } from '../src/coding/freehand.ts'
 
@@ -46,12 +46,63 @@ describe('the Agent Client Protocol', () => {
     programs.push(program)
     return program
   }
-  const open = (standin: object = {}, options: Partial<AcpOptions> = {}, key = ''): Promise<AgentAtWork> => openAcp(
+  const open = (standin: object = {}, options: Partial<AcpOptions> = {}, key = '', continuity = {}): Promise<AgentAtWork> => openAcp(
     { command: process.execPath, args: [STANDIN], env: { STANDIN: JSON.stringify(standin), ...(key === '' ? {} : { KEY: key }) }, ...options },
-    { folder, key, keyAddress: '', usd: 5, start, heard: (event) => { heard.push(event) }, mayI: (step) => { steps.push(step); return answer(step) } },
+    { folder, key, keyAddress: '', continuity, usd: 5, start, heard: (event) => { heard.push(event) }, mayI: (step) => { steps.push(step); return answer(step) } },
   )
   const said = (): string => heard.map(event => event.is === 'says' ? event.text : '').join('')
   const never = new AbortController().signal
+
+  it('continues a confirmed native session, checks mode again and drops any history replay', async () => {
+    const continuity = {}
+    const next = async (changes: object = {}) => open({ resume: true, ...changes }, { mode: 'default' }, '', continuity)
+    const first = await next()
+    expect(first.resumed).toBe(false)
+    await first.work(DO({ say: 'first' }), never)
+    await first.close()
+    told = ''
+    const again = await next()
+    expect(again.resumed).toBe(true)
+    expect(told).toContain('session/resume')
+    expect(told).toContain('session/set_mode')
+    expect(told).not.toContain('session/new')
+    await again.work(DO({ say: 'second' }), never)
+    await again.close()
+    expect(said()).toBe('firstsecond')
+    expect((await next({ build: '2' })).resumed).toBe(false)
+  })
+
+  it('never resumes without negotiation or after an unconfirmed finish', async () => {
+    const continuity = {}
+    for (const opts of [{ resume: false }, { resume: true }, { resume: true }]) {
+      const agent = await open(opts, {}, '', continuity)
+      expect(agent.resumed).toBe(false)
+      await expect(agent.work(DO({ end: 'unknown' }), never)).rejects.toThrow('did not confirm')
+      await agent.close()
+    }
+    expect(told).not.toContain('session/resume')
+  })
+
+  it('allows a new session only on definitive absence and never resends a task', async () => {
+    for (const options of [{ failedResume: -32002 }, { failedResume: -32000 }, { wrongSession: true }, { resume: false }]) {
+      const handle = {}
+      const first = await open({ resume: true }, {}, '', handle)
+      await first.work(DO(), never)
+      await first.close()
+      told = ''
+      const next = open({ resume: true, ...options }, {}, '', handle)
+      if (options.failedResume === -32002 || options.resume === false) {
+        const fresh = await next
+        expect(fresh.resumed).toBe(false)
+        expect(told).toContain('session/new')
+        await fresh.close()
+      } else {
+        await expect(next).rejects.toThrow()
+        expect(told).not.toContain('session/new')
+      }
+      expect(told).not.toContain('session/prompt')
+    }
+  })
 
   it('gives a task, hears what is said and done, and sets the mode in which the agent asks', async () => {
     const agent = await open({ echo: true }, { mode: 'default' })
@@ -264,6 +315,21 @@ describe('the Agent Client Protocol', () => {
         expect(JSON.stringify(calls[1]?.env)).not.toContain('KEY')
         expect(signIn.sites.length, id).toBeGreaterThan(0)
       }
+    }
+  })
+
+  it('passes Claude Code an ACP budget only for a paid job with an explicit limit', async () => {
+    for (const [key, cap] of [['test-token', undefined], ['test-token', 8.25], ['', 8.25]] as const) {
+      told = ''
+      const agent = await claudeCode.open({
+        folder, key, keyAddress: key ? 'http://127.0.0.1:3129' : '', ...(cap === undefined ? {} : { usd: cap }),
+        start: () => start({ command: process.execPath, args: [STANDIN], env: {} }),
+        heard: () => undefined, mayI: answer,
+      })
+      await agent.close()
+      expect(told).toContain('"ask":["Bash","WebFetch"]')
+      if (key && cap !== undefined) expect(told).toContain(`"maxBudgetUsd":${cap}`)
+      else expect(told).not.toContain('maxBudgetUsd')
     }
   })
 

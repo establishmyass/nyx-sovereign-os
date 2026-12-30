@@ -5,7 +5,7 @@
  */
 
 import { helperOfChat, isOwnerActor } from '@nyx-os/kernel'
-import { canSee, MAIN_BOT } from '@nyx-os/memory'
+import { canSee, MAIN_BOT, isCleanStyleLesson } from '@nyx-os/memory'
 import { MemoryView } from './turn/remembered.ts'
 import type { LiveRuns } from './live-runs.ts'
 import { LOOK_BACK_PROMPT, SKILL_PROMPT, holdsQuote, readLookBack, readSkill, renderLookBack, renderWork, type FinishedWork, type LookBackInput } from './learning.ts'
@@ -86,7 +86,16 @@ export class IdleWork {
     })
     const kept = readLookBack(text, input)
       .filter(item => item.kind !== 'offer' || !plans.some(plan => (item.quote ?? '').split(' / ').some(quote => holdsQuote(plan.title, quote) || holdsQuote(plan.prompt, quote))))
-      .filter(item => memory.learned.keep(item).outcome !== 'taken-back')
+      .filter(item => {
+        // A verbatim quote proves provenance, not that the owner agrees with a
+        // model's interpretation. Derived rules go through an owner-armed trial.
+        if (item.kind === 'offer') return memory.learned.keep(item).outcome !== 'taken-back'
+        if (!item.sessionId || !item.fits || !isCleanStyleLesson(item.rule, item.fits)
+          || sentinel?.hasOutsideText(item.sessionId)) return false
+        const before = memory.learned.list(-1)
+        const lesson = memory.learned.propose(item)
+        return !before.some(previous => previous.id === lesson.id)
+      })
     if (kept.length > 0) kernel.emit('agent:learned', { count: kept.length })
     return kept.length + await this.offerSkill(since, now)
   }

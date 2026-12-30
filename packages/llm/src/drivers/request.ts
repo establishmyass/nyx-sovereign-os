@@ -1,6 +1,5 @@
 /**
- * Sends a request to a provider and reads the answer line by line. It is the same for all drivers: how long she waits
- * for a provider that says nothing, and what she says when the connection fails.
+ * Shared request, timeout and stream framing for the native model protocols.
  * @module @nyx-os/llm/drivers/request
  */
 
@@ -36,10 +35,41 @@ export function answerLimit({ baseUrl }: ResolvedEndpoint, { maxTokens, maxBille
 
 const reasonOf = (error: unknown): string => error instanceof Error ? error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message : String(error)
 
+type Packet = Record<string, unknown> | '[DONE]'
+
+/** A broken amount, argument or verdict must never disappear behind a later successful finish. */
+function packet(source: string): Packet | undefined {
+  if (source === '[DONE]') return source
+  try {
+    const value: unknown = JSON.parse(source)
+    if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>
+  } catch {
+    // Never include provider data (which can contain private text) in a parse error.
+  }
+  return undefined
+}
+
+function* packets(source: string, endpoint: ResolvedEndpoint): Generator<Packet> {
+  const event = packet(source)
+  if (event !== undefined) {
+    yield event
+    return
+  }
+  // A few compatible servers skip blank separators. Accept that form only when every line is a
+  // complete object on its own and a terminator, if present, comes last.
+  if (source.includes('\n')) {
+    const lines = source.split('\n').map(line => packet(line.trim()))
+    if (lines.every((line, i) => line !== undefined && (line !== '[DONE]' || i === lines.length - 1))) {
+      yield* lines as Packet[]
+      return
+    }
+  }
+  throw new LlmHttpError(endpoint.provider, endpoint.model, 502, 'The stream broke off or contained an invalid event.')
+}
+
 export interface OpenStream {
   readonly response: Response
-  /** The data lines of the answer. */
-  lines(): AsyncGenerator<string, void>
+  events(): AsyncGenerator<Packet, void>
   /** The whole answer, when it isn't a stream. */
   text(): Promise<string>
 }
@@ -67,8 +97,13 @@ export async function openStream(endpoint: ResolvedEndpoint, req: LlmStreamReque
 
   waitFor(limits.first)
   let response: Response
+  let attempts = 0
+  const fetchFn: typeof fetch = (input, init) => {
+    attempts++
+    return (endpoint.fetchFn ?? fetch)(input, init)
+  }
   try {
-    response = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(payload), signal }, { maxRetries: req.maxRetries, signal, fetchFn: endpoint.fetchFn })
+    response = await fetchWithRetry(url, { method: 'POST', headers, body: JSON.stringify(payload), signal }, { maxRetries: req.maxRetries, signal, fetchFn })
     const elsewhere = movedTo(url, response)
     if (elsewhere !== undefined) throw new LlmHttpError(provider, model, response.status, `moved to ${elsewhere}`)
     if (!response.ok || response.body === null) throw new LlmHttpError(provider, model, response.status, await response.text().catch(() => ''))
@@ -80,14 +115,25 @@ export async function openStream(endpoint: ResolvedEndpoint, req: LlmStreamReque
   waitFor(limits.next)
   return {
     response,
-    async* lines() {
+    async* events() {
+      let received = false
       try {
-        yield* iterateSseData(body, signal, () => { waitFor(limits.next) })
+        for await (const data of iterateSseData(body, signal, () => { received = true; waitFor(limits.next) })) {
+          yield* packets(data, endpoint)
+        }
+        if (received) return
       } catch (error) {
-        throw explain(error, 502)
+        if (received || signal.aborted || error instanceof InferenceBlocked || error instanceof LlmHttpError) throw explain(error, 502)
       } finally {
         clearTimeout(timer)
       }
+      // A connection can die just after the HTTP headers. Reopen once only before the first
+      // byte, inside the original retry allowance and via the same checked transport.
+      if (attempts !== 1 || (req.maxRetries ?? 1) < 1 || req.maxBilledOutputTokens !== undefined ||
+        (req.fallbackRoute !== undefined && req.fallbackRoute !== req.route)) throw cutOff(endpoint)
+      signal.throwIfAborted()
+      const again = await openStream(endpoint, { ...req, maxRetries: 0 }, url, headers, payload)
+      yield* again.events()
     },
     async text() {
       try {

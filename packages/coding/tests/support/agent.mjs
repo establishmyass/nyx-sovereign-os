@@ -48,8 +48,16 @@ const acts = {
 
 const config = mode => ({ configOptions: [{ id: 'agent-mode', category: 'mode', type: 'select', currentValue: mode, options: options.config }] })
 const answers = {
-  initialize: async () => { if (options.starts === false) { writeFileSync(join(process.env.HOME, 'started'), ''); await wait(60_000) } return ({ protocolVersion: options.version ?? 1, agentCapabilities: {}, authMethods: options.needs === undefined ? [] : [{ id: options.needs, name: 'A key' }] }) },
+  initialize: async () => { if (options.starts === false) { writeFileSync(join(process.env.HOME, 'started'), ''); await wait(60_000) } return ({ protocolVersion: options.version ?? 1, agentCapabilities: options.resume ? { sessionCapabilities: { resume: {} } } : {}, agentInfo: { name: 'standin', version: options.build ?? '1' }, authMethods: options.needs === undefined ? [] : [{ id: options.needs, name: 'A key' }] }) },
   authenticate: ({ methodId }) => { if (methodId !== options.needs || !process.env.KEY) throw { code: -32000, message: 'No such key' }; isKnown = true; return {} },
+  'session/resume': params => {
+    if (!options.resume || params.sessionId !== sessionId) throw { code: -32601, message: 'unsupported' }
+    if (options.failedResume) throw { code: options.failedResume, message: 'resume failed' }
+    if (options.wrongSession) return { sessionId: 'another' }
+    acts.say('never deliver this replay')
+    const { sessionId: _ignored, ...resume } = answers['session/new'](params)
+    return resume
+  },
   'session/new': (params) => { if (!isKnown) throw { code: -32000, message: 'Please log in first' }; ({ cwd } = params); return { sessionId, ...(options.config ? config('auto') : {}), ...(options.hasNoModes ? {} : { modes: { currentModeId: 'auto', availableModes: [] } }) } },
   'session/set_config_option': ({ value }) => { acts.mode = options.ignoreSwitch ? 'auto' : value; return config(acts.mode) },
   'session/set_mode': ({ modeId }) => { update({ sessionUpdate: 'current_mode_update', currentModeId: modeId }); acts.mode = modeId; return {} },

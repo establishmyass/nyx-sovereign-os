@@ -396,15 +396,31 @@ export class NyxRouterService extends BaseNyxService {
   /** Count what something else cost that the owner pays for by use, such as a coding agent. False when no more may be spent today. */
   noteCost({ provider, model, sessionId, costUsd }: { readonly provider: string, readonly model: string, readonly sessionId: string, readonly costUsd: number }): boolean {
     const day = this.today()
-    this.ledger.recordUsage({ day, provider, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd })
+    this.ledger.recordUsage({ day, provider, model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd }, this.goalAllowance(sessionId) ?? undefined)
     this.kept?.book.addCost(sessionId, costUsd)
     this.kernelRef?.emit('router:usage', { sessionId, costUsd })
     this.warnOnce(day)
     return !this.isUsedUp()
   }
+
+  /** undefined for ordinary sessions, null for a task whose policy cannot be verified. */
+  private goalAllowance(sessionId = ''): GoalAllowance | undefined | null {
+    if (!sessionId.startsWith('goal:')) return undefined
+    const id = /^goal:([^:]+):/.exec(sessionId)?.[1]
+    if (!id) return null
+    try {
+      const goal = this.kernelRef?.get<BaseNyxService & { get(id: string): GoalAllowance | undefined }>('goals')?.get(id)
+      if (goal?.id !== id || !Number.isFinite(goal.limitUsd) || goal.limitUsd < 0 || !Number.isFinite(goal.usedUsd) || goal.usedUsd < 0) return null
+      return goal
+    } catch {
+      return null
+    }
+  }
+
   /** Programs outside the streaming gateway cannot promise a maximum per request. */
   hasHardLimit(sessionId: string): boolean {
-    return /^goal:[^:]+:/.test(sessionId) || (this.opts.hardStopOverBudget && this.opts.dailyBudgetUsd > 0)
+    const goal = this.goalAllowance(sessionId)
+    return goal === null || (goal !== undefined && goal.limitUsd > 0) || (this.opts.hardStopOverBudget && this.opts.dailyBudgetUsd > 0)
   }
 
   /** Whether nothing more may be spent today. */
@@ -468,12 +484,12 @@ export class NyxRouterService extends BaseNyxService {
 
     const isBackground = req.purpose === 'auxiliary' || req.purpose === 'transcription'
     const dailyLimit = this.opts.hardStopOverBudget || isBackground ? this.opts.dailyBudgetUsd : 0
-    const id = /^goal:([^:]+):/.exec(req.sessionId ?? '')?.[1]
-    const goal = id === undefined ? undefined : this.kernelRef?.get<BaseNyxService & { get(id: string): GoalAllowance | undefined }>('goals')?.get(id)
+    const goal = this.goalAllowance(req.sessionId)
+    if (goal === null) throw new NyxError("I couldn't verify this task's spending settings. Try resuming it.", 'GOAL_BUDGET_EXCEEDED')
     const ledger = this.ledger
     let hold: SpendHold | undefined
     let request = req
-    if (!isFree && (dailyLimit > 0 || goal !== undefined)) {
+    if (!isFree && (dailyLimit > 0 || (goal !== undefined && goal.limitUsd > 0))) {
       // An average token/character ratio is not an upper bound. A model's entire input window is.
       // Leave unknown paid routes out of limited work, even when a similarly named model has a price.
       const spec = findCatalogModel(provider, model)
@@ -504,7 +520,7 @@ export class NyxRouterService extends BaseNyxService {
       const wasFree = isLocalTrial || this.isFree(answered.provider, answered.model)
       const costUsd = wasFree ? 0 : estimateUsageCostUsd(this.priceOf(answered.provider, answered.model), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens)
       const usage = { day, ...answered, inputTokens, outputTokens, cacheReadTokens, costUsd }
-      if (hold === undefined) ledger.recordUsage(usage)
+      if (hold === undefined) ledger.recordUsage(usage, goal)
       else ledger.settle(hold, usage)
       book?.addCost(req.sessionId, costUsd)
       kernelRef?.emit('router:usage', { sessionId: req.sessionId, costUsd })

@@ -33,6 +33,7 @@ public final class SettingsActivity extends Activity {
         setContentView(R.layout.settings);
         Look.fit(this, findViewById(R.id.root));
         Look.color(this, findViewById(R.id.root), getColor(R.color.ground));
+        findViewById(R.id.close_settings).setOnClickListener(view -> finish());
         findViewById(R.id.alerts).setOnClickListener(view -> changeAlerts());
         findViewById(R.id.background).setOnClickListener(view -> Alerts.askForBackground(this));
         findViewById(R.id.test).setOnClickListener(view -> test());

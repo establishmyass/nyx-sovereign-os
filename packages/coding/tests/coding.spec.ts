@@ -11,6 +11,7 @@ import type { CodingAgent } from '@nyx-os/slots'
 import { DoorWorkspace } from '@nyx-os/workspace'
 import { startDoorStandin, type DoorStandin } from '../../workspace/tests/support/door-standin.ts'
 import { NyxCodingService } from '../src/index.ts'
+import { CodingDesk } from '../src/desk.ts'
 
 const STANDIN = fileURLToPath(new URL('./support/agent.mjs', import.meta.url))
 const DO = (...acts: object[]): string => `Do this. DO:${JSON.stringify(acts)}`
@@ -34,6 +35,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
   let standins: Record<string, object>
   let isAllowed: (request: ToolPreExecuteRequest) => boolean | Promise<boolean>
   let costs: number[]
+  let hardLimit: (sessionId: string) => boolean | undefined
 
   const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' } }).trim()
   const put = (path: string, text: string): void => { mkdirSync(join(work, path, '..'), { recursive: true }); writeFileSync(join(work, path), text) }
@@ -53,7 +55,7 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     tools = new ToolRegistry(kernel)
     kernel.provide('tools', tools)
     kernel.provide('sentinel', { hasYes: () => hasYes } as never)
-    kernel.provide('router', { isUsedUp: () => costs.includes(99), noteCost: ({ costUsd }: { costUsd: number }) => { costs.push(costUsd); return costs.reduce((sum, usd) => sum + usd, 0) < 100 } } as never)
+    kernel.provide('router', { isUsedUp: () => costs.includes(99), hasHardLimit: (id: string) => hardLimit(id), noteCost: ({ costUsd }: { costUsd: number }) => { costs.push(costUsd); return costs.reduce((sum, usd) => sum + usd, 0) < 100 } } as never)
     kernel.intercept<ToolPreExecuteRequest, ToolPreExecuteDecision>('tools:pre-execute', async (request, next) => {
       const tool = tools.get(request.toolName)
       asked.push({ toolName: request.toolName, args: request.args, question: tool?.needsYes?.(request.args) ?? (request.toolName === 'coding_agent_step' ? tool?.groupOf?.(request.args, { sessionId: '' })?.group : undefined), callId: request.ctx.callId ?? '', signal: request.ctx.signal })
@@ -74,6 +76,8 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     workspace = new DoorWorkspace({ root: work, door: standin.door })
     await workspace.look()
     ;[asked, costs, hasYes, standins] = [[], [], true, {}]
+    hardLimit = () => false
+    vi.stubEnv('NYX_CODING_JOB_BUDGET_USD', undefined)
     isAllowed = () => true
     put('site/index.js', 'one\n')
     put('site/.gitignore', 'dist\n.env\n')
@@ -440,6 +444,42 @@ describe('work for a coding agent', { timeout: 20_000 }, () => {
     setTimeout(() => { stop.abort() }, 200)
     expect(JSON.parse((await waits).output)).toMatchObject({ state: 'working' })
     expect(await coding.wait(id, 20_000, 'talk')).toMatchObject({ state: 'done' })
+  })
+
+  it('allows uncapped goals, keeps explicit job caps and refuses missing or limited parent tasks', async () => {
+    kernel.get<CredentialsVault>('vault')?.setSecret('CODING_HELPER_KEY', 'its-own')
+    const session = 'goal:uncapped:turn:1'
+    const started = vi.spyOn(CodingDesk.prototype, 'begin')
+    const continued = vi.spyOn(CodingDesk.prototype, 'goOn')
+    const args = { op: 'start', project: 'site', task: DO() }
+    hardLimit = id => id === session ? false : undefined
+    const job = await said(call(args, session))
+    expect(job.state).toBe('done')
+    expect(started.mock.calls[0]?.[2].usd).toBeUndefined()
+    const more = { op: 'go_on', id: job.id, task: DO() }
+    vi.stubEnv('NYX_CODING_JOB_BUDGET_USD', '8.25')
+    expect((await said(call(more, session))).state).toBe('done')
+    expect(continued.mock.calls[0]?.[4].usd).toBe(8.25)
+    kernel.get<SettingsStore>('settings')?.set('codingJobBudgetUsd', 0.5)
+    expect((await said(call(more, session))).state).toBe('done')
+    expect(continued.mock.calls[1]?.[4].usd).toBe(0.5)
+    for (const limit of [true, undefined]) {
+      hardLimit = () => limit
+      for (const action of [args, more]) {
+        expect(await call(action, session)).toMatchObject({ ok: false, output: expect.stringContaining('shared spending limit') })
+      }
+    }
+    expect(started).toHaveBeenCalledOnce()
+    expect(continued).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses a malformed cap for a paid key without affecting a subscription', async () => {
+    vi.stubEnv('NYX_CODING_JOB_BUDGET_USD', 'bad')
+    kernel.get<CredentialsVault>('vault')?.setSecret('CODING_HELPER_KEY', 'its-own')
+    expect(() => begin(DO())).toThrow('Invalid coding job budget')
+    expect(coding.list()).toEqual([])
+    kernel.get<CredentialsVault>('vault')?.deleteSecret('CODING_HELPER_KEY')
+    expect((await start([])).state).toBe('done')
   })
 
   it('begins nothing that costs money when the money for the day is gone', async () => {

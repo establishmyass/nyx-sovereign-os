@@ -44,14 +44,16 @@ export type AgentEvent =
 export type AgentEnd = 'done' | 'stopped' | 'refused' | 'ran-out'
 
 export interface AgentPlace {
+  /** Opaque, process-local identity for this one job and caller. Never supplied by a model. */
+  readonly continuity?: object
   /** The folder with the project, as the agent sees it. */
   readonly folder: string
   /** Empty when the owner signed in with the program's own sign-in. With an address, it counts only there and for this job. */
   readonly key: string
   /** Where the agent speaks with its provider instead of the usual address. The real key is put in there. Empty for sign-ins without a key. */
   readonly keyAddress: string
-  /** What the owner pays for this job at most, where they pay by use. */
-  readonly usd: number
+  /** Optional USD ceiling for a metered job. Omit when the owner has set no limit. */
+  readonly usd?: number
   readonly start: (program: ProgramCall) => Promise<ProgramLine>
   readonly heard: (event: AgentEvent) => void
   /** Whether it may do this. The agent waits for the answer. */
@@ -59,6 +61,8 @@ export interface AgentPlace {
 }
 
 export interface AgentAtWork {
+  /** True only after the native agent explicitly restored this job. */
+  readonly resumed?: boolean
   /** Give it a task, and wait until it stops by itself or is stopped. */
   work(task: string, signal: AbortSignal): Promise<AgentEnd>
   close(): Promise<void>

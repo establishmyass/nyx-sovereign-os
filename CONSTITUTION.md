@@ -2,9 +2,9 @@
 
 ## 1. Core Formula
 Nyx is built as three cleanly separated layers:
-- **Main Brain (Nyx's Own Core)**: Nyx is an independent, sovereign project. The core is small and owns five things: the turn, the conversation, memory, approvals with budgets, and time. It knows no capability by name. MIT-licensed code and patterns from `yetone/alma` may be absorbed where they are better than ours, with their notice.
+- **Main Brain (Nyx's Own Core)**: Nyx is an independent, sovereign project. The core is small and owns five things: the turn, the conversation, memory, approvals with optional spending limits, and time. It knows no capability by name. MIT-licensed code and patterns from `yetone/alma` may be absorbed where they are better than ours, with their notice.
 - **Super Exoskeleton (Fast-Moving Capabilities)**: Pluggable slots for what changes every few months (web search, reading pages, mail, coding agents, voice, computer use, payments), a dedicated browser, plugins over MCP, a Native Egress Router and the Sentinel security gate.
-- **Personalization (Nyx's Soul)**: Transparent, rollbackable personal memory & `SKILL.md` learning loop, a living face, voice calls that the owner can interrupt, bots (each with instructions, tools and a daily limit), plans and quiet hours, and chat apps (Telegram, Discord, Slack, WhatsApp, Feishu, QQ, SMS).
+- **Personalization (Nyx's Soul)**: Transparent, rollbackable personal memory & `SKILL.md` learning loop, a living face, voice calls that the owner can interrupt, bots (each with instructions, tools and an optional daily spending limit), plans and quiet hours, and chat apps (Telegram, Discord, Slack, WhatsApp, Feishu, QQ, SMS).
 
 ### One bot, one ongoing conversation
 
@@ -35,7 +35,7 @@ The frontier model itself is the primary source of intelligence. Tools and plugi
 Fast-moving verticals iterate monthly. Never hard-wire a single vendor or library into Nyx. Define thin, stable contracts and mount the best implementation as an adapter, over MCP or as a sidecar:
 - **Browser**: Nyx owns container isolation, Egress Router binding, credential hiding, and mobile Take over. The engine is an unchanged Chromium that she speaks to over its own protocol, so it can be updated or replaced without her noticing.
 - **Computer Use Slot**: Nyx owns the contract, Sentinel audit/recording and mobile Take over. The driver runs on the machine that it controls: a desktop container on the server, or the owner's own computer with Linux, macOS or Windows. The owner's hand always wins there, whatever the server says. Swap drivers freely.
-- **Coding Agent Slot**: Nyx owns the task, the budget and the approval. Agents such as Claude Code and Codex run in her workspace over an open protocol (ACP), on a copy of the project, and never see her memory or keys. Swap agents freely.
+- **Coding Agent Slot**: Nyx owns the task, any owner-set spending limit and the approval. Agents such as Claude Code and Codex run in her workspace over an open protocol (ACP), on a copy of the project, and never see her memory or keys. Swap agents freely.
 - **Search & Fetch Slot**: The owner's choice of services (Keenable, SearXNG, Brave, Tavily, Exa, Firecrawl), one after the other when one fails, with Egress routing.
 - **Payment Slot**: Sentinel enforces explicit approval of each payment (merchant + amount + purpose) and hard caps for one payment and for a day. Raw card/key material never enters model context. No way to pay fills it yet.
 
@@ -43,7 +43,7 @@ Fast-moving verticals iterate monthly. Never hard-wire a single vendor or librar
 - **Sentinel Security Gate**:
   - Isolation between execution/browser environments and memory/secrets: containers on a server, walls on a Linux computer. Where neither stands, she asks before each command.
   - Irreversible external actions (sending messages, payments, server mutations) follow the owner's `always / ask / never` policy, and ask as long as the owner said nothing else. No preset covers payments. Changes of the server itself need a yes that is signed on a device of the owner.
-  - Hard limits on the cost and the turns of each goal, on step loops, and on the day's spending where the owner sets one.
+  - Track usage without imposing a default monetary cap. Enforce spending limits only when the owner sets them. Keep independent safeguards for turn counts, repeated steps and purchase approvals.
   - Group-chat isolation: zero access to personal memory, files, or private tools in multi-user rooms.
   - Versioned snapshots & one-click rollback for memory edits and self-generated `SKILL.md`.
 - **Native Egress Router (Compute vs. IP Decoupling)**, off until the owner turns it on:

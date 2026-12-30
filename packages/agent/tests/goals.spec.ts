@@ -149,6 +149,25 @@ describe('goals', () => {
     expect(turns.at(-1)?.message).toContain('The owner added: Look at the other shop')
   })
 
+  it('keeps accounting without a default spending limit, independently of turn stops', async () => {
+    const id = begin({})
+    expect(goals.need(id)).toMatchObject({ limitUsd: 0, limitTurns: 40 })
+    let count = 0
+    work = async ({ sessionId, onStep }, update) => {
+      kernel.emit('router:usage', { sessionId, costUsd: 4 })
+      onStep(step(`wrote page ${++count}`))
+      await update({ state: 'working', text: 'More to do.' })
+      return ''
+    }
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect(goals.need(id)).toMatchObject({ usedUsd: 8, turns: 2 })
+    expect(turns.at(-1)?.message).not.toContain('So far it took')
+    goals.setLimit(id, null, goals.need(id).revision, 2)
+    expect((await goals.workOnce()).outcome).toBe('asks')
+    expect(goals.need(id).why).not.toContain('$')
+  })
+
   it('stops at the limit of money or turns before the next turn, and goes on only with the owner\'s word', async () => {
     const id = begin({ limitUsd: 0.5 })
     let count = 0
@@ -183,8 +202,7 @@ describe('goals', () => {
     expect(goals.need(id).limitUsd).toBe(1.5)
     expect(() => goals.setLimit(id, Number.NaN, goals.need(id).revision)).toThrow('number')
     expect(goals.need(begin({ limitUsd: 0.01 })).limitUsd).toBe(0.01)
-    // She can ask for less than usual, and never for more.
-    expect(goals.need(begin({ limitUsd: 500 })).limitUsd).toBe(3)
+    expect(goals.need(begin({ limitUsd: 500 })).limitUsd).toBe(500)
   })
 
   it('keeps missing evidence and the review after restart instead of declaring success', async () => {
@@ -908,7 +926,9 @@ describe('goals', () => {
     expect(await use('goal_answer', { id, decision: 'pause' }, 'talk')).toMatchObject({ ok: true })
     expect(statusOf(id)).toBe('paused')
     const started = JSON.parse((await use('goal_start', { title: 'New', wish: 'Do it', limitUsd: 99 }, 'talk')).output) as { id: string }
-    expect(goals.need(started.id)).toMatchObject({ wish: 'Do it', limitUsd: 3 })
+    expect(goals.need(started.id)).toMatchObject({ wish: 'Do it', limitUsd: 99 })
+    const uncapped = JSON.parse((await use('goal_start', { title: 'Market', wish: 'Find a $20 book' }, 'talk')).output) as { id: string }
+    expect(goals.need(uncapped.id).limitUsd).toBe(0)
   })
 
   it('keeps everything that happened, and only adds to it', () => {

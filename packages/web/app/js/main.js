@@ -53,6 +53,9 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) stopR
 /** How many screens lie under this one, so that "back" never leaves the app. */
 let depth = 0
 
+// Settings links can lead to setup, connections and other screens outside /settings.
+const inSettings = () => location.pathname === '/settings' || (location.pathname !== '/' && history.state?.settingsFlow === true)
+
 function show() {
   const moved = location.pathname === '/helpers' ? '/bots' + location.search : MOVED[location.pathname + location.search]
   if (moved !== undefined) history.replaceState(history.state, '', moved)
@@ -61,8 +64,8 @@ function show() {
   stopReading()
   screen?.close()
   const next = screen = create()
-  if (path === '/settings') {
-    next.el.classList.add('settings')
+  if (path === '/settings') next.el.classList.add('settings')
+  if (inSettings()) {
     next.el.querySelector('.bar-right')?.append(iconButton('close', 'Close settings', closeSettings, '.round'))
   }
   main.replaceChildren(next.el)
@@ -80,7 +83,7 @@ function go(url, replace = false) {
       return
     }
     const isRootTarget = url === '/' || url.startsWith('/?')
-    const inSettingsFlow = location.pathname === '/settings' || history.state?.settingsFlow === true
+    const inSettingsFlow = inSettings()
     const nextSettingsFlow = !isRootTarget && (inSettingsFlow || url === '/settings' || url.startsWith('/settings?'))
     if (replace) {
       history.replaceState({ ...history.state, depth, settingsFlow: nextSettingsFlow }, '', url)
@@ -101,8 +104,9 @@ function closeSettings() {
   depth = 0
   show()
 }
+addEventListener('nyx:close-settings', () => { if (inSettings()) closeSettings() })
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || location.pathname !== '/settings') return
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !inSettings()) return
   if (document.querySelector('dialog[open], .menu.open') || document.fullscreenElement) return
   if (event.target instanceof HTMLInputElement && event.target.type === 'search' && event.target.value) return
   if (event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]')) {

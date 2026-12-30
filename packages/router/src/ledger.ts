@@ -145,6 +145,7 @@ export interface SpendHold {
 export interface GoalAllowance {
   readonly id: string
   readonly usedUsd: number
+  /** Zero disables the task limit. Any daily limit still applies. */
   readonly limitUsd: number
 }
 
@@ -290,10 +291,10 @@ export class ModelUsageLedger {
       if (goal !== undefined) {
         const { chargedUsd, heldUsd } = this.goalSpend(goal.id)
         const spent = Math.max(chargedUsd, goal.usedUsd)
-        if (spent + heldUsd + usd > goal.limitUsd) {
+        if (goal.limitUsd !== 0 && spent + heldUsd + usd > goal.limitUsd) {
           throw new NyxError(`I paused before calling the model. Its maximum cost is $${usd} including the full context and answer. $${spent} spent, $${heldUsd} pending, $${goal.limitUsd} limit.`, 'GOAL_BUDGET_EXCEEDED')
         }
-        this.db.prepare('INSERT INTO goal_charges (id, usd) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET usd = excluded.usd').run(goal.id, spent)
+        this.saveGoalCharge(goal.id, spent)
       }
       const hold = { id: randomUUID(), day, goalId: goal?.id ?? '', usd }
       this.db.prepare('INSERT INTO spend_holds (id, day, goal_id, usd) VALUES (?, ?, ?, ?)').run(hold.id, day, hold.goalId, usd)
@@ -319,9 +320,14 @@ export class ModelUsageLedger {
     })
   }
 
+  private saveGoalCharge(id: string, usd: number): void {
+    this.db.prepare('INSERT INTO goal_charges (id, usd) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET usd = excluded.usd').run(id, usd)
+  }
+
   /**
    * Accumulate one model request's token usage, and what it cost.
    * @param entry - usage metrics to add.
+   * @param goal - task to charge when there was no reservation.
    */
   recordUsage(entry: {
     readonly day?: string
@@ -331,8 +337,18 @@ export class ModelUsageLedger {
     readonly outputTokens: number
     readonly cacheReadTokens: number
     readonly costUsd: number
-  }): void {
+  }, goal?: GoalAllowance): void {
     this.ensureOpen()
+    if (goal === undefined) return this.addDailyUsage(entry)
+    // Keep both totals durable even if the process stops before router:usage.
+    atOnce(this.db, () => {
+      this.addDailyUsage(entry)
+      const { chargedUsd } = this.goalSpend(goal.id)
+      this.saveGoalCharge(goal.id, Math.max(chargedUsd, goal.usedUsd) + entry.costUsd)
+    })
+  }
+
+  private addDailyUsage(entry: Parameters<ModelUsageLedger['recordUsage']>[0]): void {
     const day = entry.day ?? dayKey()
     this.db.prepare(`
       INSERT INTO usage_ledger (

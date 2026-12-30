@@ -6,6 +6,7 @@
 import { DEFAULT_BOT_TOOLS, guardSkillContent, parseSkillMd, readThinks, thinksOf, workFor, type NyxAgentService, type PendingSkillDiff, type TeammateRecord } from '@nyx-os/agent'
 import { writeJson, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
 import { AVATAR_COLORS, AVATAR_SHAPES, type BotAvatarPatch, type BotAvatarProfile, type NyxMemoryService } from '@nyx-os/memory'
+import { botBudget } from './bot-budget.ts'
 import { mailTemplate } from './mail-template.ts'
 import { SKILL_PICKS, takeSkill } from './ready-made.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
@@ -101,14 +102,12 @@ export function registerCrewRoutes(kernel: NyxKernel, http: NyxHttpServer): Disp
       const old = agent().listTeammates().find(helper => helper.id === id)
       if (id !== '' && old === undefined) throw new RequestError('This bot is no longer available.', 404)
       if (agent().listTeammates().some(helper => helper.id !== id && helper.name.toLowerCase() === name.toLowerCase())) throw new RequestError('A bot with this name already exists.')
-      const budget = Number(body.budget)
-      if (!Number.isFinite(budget) || budget < 0) throw new RequestError('Write the limit as a number, or 0 for none.')
       const choice = text(body.reach)
       if (choice && choice !== 'own' && !Object.hasOwn(REACH, choice)) throw new RequestError('Choose a tool set.')
       const reach = REACH[choice] ?? (old ? undefined : DEFAULT_BOT_TOOLS)
       const thinks = readThinks(body.thinks)
       const saved = agent().upsertTeammate({
-        ...(old === undefined ? {} : { id }), name, personaPrompt: job, dailyBudgetUsd: budget,
+        ...(old === undefined ? {} : { id }), name, personaPrompt: job, ...botBudget(body.budget),
         // One from before keeps its model until the owner chooses here.
         role: thinks === undefined || (old !== undefined && thinksOf(old.role) === thinks) ? old?.role ?? workFor('usual') : workFor(thinks),
         ...(reach === undefined ? {} : { allowedTools: reach }),

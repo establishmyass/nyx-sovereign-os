@@ -52,15 +52,33 @@ describe('one turn', () => {
     const { agent, requests, sentinel, tools } = await boot((request, index) => /as long as one answer may take/.test(lastWords(request)) ? say('This is how far I got.') : call(index === 0 ? 'ask' : 'work'), { maxWorkMs: 150 })
     tools.register(defineTool({ name: 'ask', description: '', parameters: {}, execute: async (_args, { sessionId, runId, signal }) => sentinel.askOwner({ sessionId, toolName: 'ask', reason: 'May I?', detail: '', waitMs: 5000, ...(runId === undefined ? {} : { runId }) }, signal) }))
     let worked = 0
-    tools.register(defineTool({ name: 'work', description: '', parameters: {}, execute: async () => { worked += 1; await new Promise(end => setTimeout(end, 60)); return worked } }))
-    const answer = agent.chat({ message: 'Work' })
-    await new Promise(end => setTimeout(end, 400))
-    const [question] = sentinel.pendingApprovals()
-    sentinel.decidePending(question?.code ?? '', 'approve')
-    expect((await answer).text).toBe('This is how far I got.')
-    // The owner took longer than the whole time, and she still got to work.
-    expect(worked).toBeGreaterThanOrEqual(2)
+    // Advance the work clock independently of SQLite, scheduling and CI load.
+    let elapsed = 0
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+    try {
+      tools.register(defineTool({ name: 'work', description: '', parameters: {}, execute: () => { elapsed += 60; return ++worked } }))
+      const answer = agent.chat({ message: 'Work' })
+      await vi.waitFor(() => expect(sentinel.pendingApprovals()).toHaveLength(1))
+      elapsed += 400
+      sentinel.decidePending(sentinel.pendingApprovals()[0]!.code, 'approve')
+      expect((await answer).text).toBe('This is how far I got.')
+    } finally { clock.mockRestore() }
+    expect(worked).toBe(3)
+    expect(requests.at(-1)?.tools).toBeUndefined()
     expect(requests.length).toBeLessThan(8)
+  })
+
+  it('does not ask again for an identical blocked call until another owner request', async () => {
+    const { agent, requests, tools } = await boot((_request, index) => index === 2 || index === 4
+      ? say('Finished.') : call('test_access', index === 1 ? { b: '2', a: '1' } : { a: '1', b: '2' }))
+    tools.register(defineTool({ name: 'test_access', description: '', parameters: { a: { type: 'string' }, b: { type: 'string' } }, execute: () => 'ok' }))
+    let decisions = 0
+    kernel!.intercept('tools:pre-execute', async () => { decisions++; return { allow: false, reason: 'Denied' } })
+    await agent.chat({ sessionId: 's', message: 'Try the operation.' })
+    expect(decisions).toBe(1)
+    expect(lastWords(requests[2]!)).toContain('already blocked')
+    await agent.chat({ sessionId: 's', message: 'Try again.' })
+    expect(decisions).toBe(2)
   })
 
   it('keeps a side effect warning after an edit without copying private tool arguments into the new request', async () => {

@@ -94,6 +94,17 @@ describe('the same call again and again', () => {
     expect(calls.stuckOn).toBe('look')
   })
 
+  it('ends repeated failures sooner without blocking a changed request or successful poll', () => {
+    const calls = new RepeatedCalls()
+    calls.note('open', { ids: [1, 2] }, 'blocked', 'blocked')
+    expect(calls.blocked('open', { ids: [1, 2] })).toBe(true)
+    expect(calls.blocked('open', { ids: [2, 1] })).toBe(false)
+    for (let i = 0; i < 4; i++) calls.note('look', {}, 'not ready')
+    expect(calls.stuckOn).toBeUndefined()
+    for (let i = 0; i < 4; i++) calls.note('look', {}, 'not found', 'failed')
+    expect(calls.stuckOn).toBe('look')
+  })
+
   it('counts from the start when something changed, or something else was done', () => {
     const calls = new RepeatedCalls()
     for (let i = 0; i < 3 * SAME_CALL_MAX; i += 1) calls.note('look', {}, `line ${i}`)

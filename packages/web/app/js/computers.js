@@ -2,14 +2,14 @@
 
 import { call } from './api.js'
 import { startChat } from './home.js'
-import { ask, chooseFrom, go, h, icon, say, toast, when } from './dom.js'
+import { ask, chooseFrom, go, h, icon, leaveDialog, say, toast, when } from './dom.js'
 import { isZh, t } from './i18n.js'
 import * as live from './live.js'
 import { row } from './parts.js'
 
 const dot = (/** @type {string} */ kind) => h(`span.dotted${kind}`)
 const DESKTOP_PAGE = '/settings?page=desktop'
-/** @returns {Promise<{ computers: any[], desktop: any, isAllowed: boolean }>} */
+/** @returns {Promise<{ computers: any[], desktop: any, isAllowed: boolean, denied: boolean }>} */
 const list = () => call('/api/computers')
 const stop = (/** @type {any} */ pc) => call('/api/computers/stop', { id: pc.id }).then(() => toast('Computer session ended.'), say)
 const give = (/** @type {any} */ pc, /** @type {'her' | 'owner'} */ to) => call('/api/computers/hands', { id: pc.id, to }).catch(say)
@@ -83,11 +83,48 @@ async function connectHere(withCode) {
   })
 }
 
-/** Only a draft or a voice target. No command is sent here. @param {string} id @param {boolean} [voice] */
-function startTask(id, voice = false) {
+/** Only a draft or a voice target. No command is sent here. @param {{ id: string, pairedAt: number }} pc @param {boolean} [voice] @param {string} [app] */
+function startTask({ id, pairedAt }, voice = false, app = '') {
   if (!/^[a-z0-9_-]{1,64}$/.test(id)) return toast('Computer unavailable.')
   if (voice) startChat('', { action: 'call', computerId: id })
-  else startChat(isZh() ? `请使用我的电脑（${id}），` : `On my computer (${id}), `)
+  else if (Number.isSafeInteger(pairedAt)) startChat(isZh() ? `请使用我的电脑（${id}）${app ? `上的「${app}」` : ''}，` : `On my computer (${id}), ${app ? `in ${app}, ` : ''}`, { computerId: id, pairedAt, app })
+  else toast('Computer unavailable.')
+}
+
+/** Fetch names only after an explicit request. Selecting an app only narrows the next draft.
+ * @param {{ id: string, pairedAt: number, name: string }} pc */
+async function chooseApp(pc) {
+  const status = h('p.note', { role: 'status' }, 'Loading apps…')
+  const options = h('div.card.options')
+  const search = h('input', { type: 'search', placeholder: 'Search apps', 'aria-label': 'Search apps', oninput: render,
+    onkeydown: (/** @type {KeyboardEvent} */ event) => {
+      if (event.key !== 'Enter' || event.isComposing) return
+      event.preventDefault()
+      options.querySelector('button')?.focus()
+    } })
+  /** @type {string[]} */
+  let apps = []
+  let selected = ''
+  function render() {
+    const term = search.value.trim().toLocaleLowerCase()
+    const found = apps.filter(name => name.toLocaleLowerCase().includes(term))
+    status.hidden = found.length > 0
+    status.textContent = t(apps.length ? 'No matching apps.' : 'No apps available. Check the desktop and try again.')
+    options.replaceChildren(...found.map(name => row({
+      title: h('span', { dir: 'auto' }, name), lead: 'devices',
+      onclick: (event) => { selected = name; leaveDialog(event) },
+    })))
+  }
+  const request = new AbortController()
+  const dialog = ask({ title: 'Choose an app', about: h('div', {}, h('p', { dir: 'auto' }, pc.name),
+    h('p.note', {}, 'Only the selected app can be used for this request. You can edit the message before sending.')), fields: [search, status, options], action: 'Close', cancel: null, dismissible: true, submit: () => undefined })
+  void call('/api/computers/apps', { id: pc.id, pairedAt: pc.pairedAt }, request.signal).then(data => {
+    apps = [...new Set(/** @type {string[]} */ (data.apps))].sort((a, b) => a.localeCompare(b))
+    render()
+  }).catch(error => { status.hidden = false; status.textContent = t(error.message) })
+  await dialog
+  request.abort()
+  if (selected) startTask(pc, false, selected)
 }
 
 export function computersGroup() {
@@ -127,38 +164,40 @@ export function computersGroup() {
     } finally { checking = false }
   }
 
-  /** @param {any} pc @param {boolean} isAllowed */
-  const open = (pc, isAllowed) => chooseFrom({ title: pc.name, about: pc.use !== null ? doing(pc) : pc.isOnline ? pc.missing || APPROVAL : 'Open Nyx on this computer to reconnect.', options: [
-    !isAllowed ? ['check', 'Enable computer use', allow] : undefined,
-    pc.use === null && pc.isOnline && !pc.missing && isAllowed ? ['compose', 'Start a task', () => startTask(pc.id)] : undefined,
-    pc.use === null && pc.isOnline && !pc.missing && isAllowed ? ['mic', 'Start voice task', () => startTask(pc.id, true)] : undefined,
+  const permission = () => go('/settings?page=permissions')
+  /** @param {any} pc @param {boolean} isAllowed @param {boolean} denied */
+  const open = (pc, isAllowed, denied) => chooseFrom({ title: pc.name, about: pc.use !== null ? doing(pc) : denied ? 'Computer control is blocked' : pc.isOnline ? pc.missing || APPROVAL : 'Open Nyx on this computer to reconnect.', options: [
+    denied ? ['shield', 'Review permissions', permission] : !isAllowed ? ['check', 'Enable computer use', allow] : undefined,
+    pc.use === null && pc.isOnline && !pc.missing && isAllowed ? ['compose', 'Start a task', () => startTask(pc)] : undefined,
+    pc.use === null && pc.isOnline && !pc.missing && isAllowed ? ['list', 'Choose an app', () => chooseApp(pc)] : undefined,
+    pc.use === null && pc.isOnline && !pc.missing && isAllowed ? ['mic', 'Start voice task', () => startTask(pc, true)] : undefined,
     pc.use === null ? undefined : pc.use.isWithOwner ? ['devices', 'Resume control', () => give(pc, 'her')] : ['devices', 'Take over', () => give(pc, 'owner')],
     pc.use === null ? undefined : ['stop', 'Stop session', () => stop(pc)],
     ['trash', 'Remove', async () => {
       if (await ask({ title: `Remove ${pc.name}?`, about: 'Nyx forgets its key at once. To use it again, connect it again.', action: 'Remove', danger: true, submit: () => call('/api/computers/remove', { id: pc.id }) })) refresh()
     }, { danger: true }],
   ] })
-  /** @param {any} desktop */
-  const openDesktop = desktop => chooseFrom({ title: 'Server desktop', about: desktop.use === null ? 'An isolated desktop with your workspace files. It has no internet.' : doing(desktop), options: [
+  /** @param {any} desktop @param {boolean} denied */
+  const openDesktop = (desktop, denied) => chooseFrom({ title: 'Server desktop', about: desktop.use === null ? 'An isolated desktop with your workspace files. It has no internet.' : doing(desktop), options: [
     ['devices', 'Open desktop', () => go(DESKTOP_PAGE)],
-    desktop.isAllowed ? undefined : ['check', 'Enable computer use', allow],
+    denied ? ['shield', 'Review permissions', permission] : desktop.isAllowed ? undefined : ['check', 'Enable computer use', allow],
     desktop.use === null ? undefined : ['stop', 'Stop session', () => stop(desktop)],
   ] })
   async function show() {
     const mine = ++generation
     try {
-      const { computers, desktop, isAllowed = true } = await list()
+      const { computers, desktop, isAllowed = true, denied } = await list()
       if (closed || mine !== generation) return
-      card.replaceChildren(desktop === null ? '' : row({
+      card.replaceChildren(denied ? row({ title: 'Computer control is blocked', sub: 'Review permissions', lead: 'shield', href: '/settings?page=permissions' }) : '', desktop === null ? '' : row({
         title: 'Server desktop', lead: 'devices',
         value: desktop.use !== null ? [dot('.busy'), desktop.use.isWithOwner ? 'Yours' : 'In use'] : desktop.missing !== '' ? [dot('.bad'), 'Needs you'] : desktop.isAllowed ? [dot('.good'), 'Ready'] : 'Off',
         sub: desktop.use !== null ? doing(desktop) : desktop.missing !== '' ? desktop.missing : 'On your server, without internet',
-        onclick: () => openDesktop(desktop),
+        onclick: () => openDesktop(desktop, denied),
       }), ...computers.map(pc => row({
         title: h('span', { dir: 'auto' }, pc.name), lead: 'devices', label: `More about ${pc.name}`,
         value: pc.use !== null ? [dot('.busy'), pc.use.isWithOwner ? 'Yours' : 'In use'] : !pc.isOnline ? 'Offline' : pc.missing ? [dot('.bad'), 'Needs you'] : isAllowed ? [dot('.good'), 'Connected'] : 'Off',
-        sub: pc.use !== null ? doing(pc) : !pc.isOnline ? t(`Last seen ${when(pc.lastSeenAt)}`) : pc.missing || (isAllowed ? 'Start a task' : 'Enable computer use'),
-        onclick: () => open(pc, isAllowed),
+        sub: pc.use !== null ? doing(pc) : !pc.isOnline ? t(`Last seen ${when(pc.lastSeenAt)}`) : pc.missing || (isAllowed ? 'Start a task' : denied ? 'Review permissions' : 'Enable computer use'),
+        onclick: () => open(pc, isAllowed, denied),
       })), row({ title: 'Connect a computer', lead: 'plus', sub: 'Get a six-digit code for the desktop app.', onclick: () => connectComputer().then(refresh, say) }))
     } catch (error) {
       if (!closed && mine === generation) card.replaceChildren(row({ title: 'Check again', sub: error instanceof Error ? error.message : String(error), onclick: refresh }))
@@ -178,9 +217,13 @@ export function computersGroup() {
 export function computerStrip(sessionId) {
   let closed = false
   const el = h('div.need', { role: 'region', 'aria-label': 'Active computer', hidden: true })
+  let generation = 0
   async function show() {
-    const { computers, desktop } = await list().catch(() => ({ computers: [], desktop: null }))
-    if (closed) return
+    const mine = ++generation
+    const view = await list().catch(() => undefined)
+    // Keep a visible stop button during transient network problems.
+    if (closed || mine !== generation || !view) return
+    const { computers, desktop } = view
     const pc = sessionId === undefined ? desktop?.use ? desktop : undefined : [...computers, ...(desktop === null ? [] : [desktop])].find(item => item.use?.sessionId === sessionId)
     el.hidden = pc === undefined
     if (pc === undefined) return

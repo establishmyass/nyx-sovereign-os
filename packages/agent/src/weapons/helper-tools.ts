@@ -15,7 +15,6 @@ import { THINKS, readThinks, thinksOf, workFor } from '../thinking.ts'
 
 const HOW_WELL = '"strong" for hard work, which costs more.'
 const BACKGROUND = 'True for work of more than a few minutes. It goes on after your answer, you get back at once, and what comes out stands in this chat later.'
-const USUAL_BUDGET = 5
 const words = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
 const botName = (value: unknown): string => words(value).replace(/\s+/g, ' ')
 type Caller = Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'helperId'>
@@ -24,19 +23,19 @@ type Caller = Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'helperId'>
 const describeHelper = (args: Readonly<Record<string, unknown>>, old: TeammateRecord | undefined): string => {
   const line = (value: string): string => value.replace(/\s+/g, ' ')
   const tools = Array.isArray(args.allowedTools) ? args.allowedTools.map(String) : old?.allowedTools ?? DEFAULT_BOT_TOOLS
-  const budget = typeof args.dailyBudgetUsd === 'number' ? args.dailyBudgetUsd : old?.dailyBudgetUsd ?? USUAL_BUDGET
+  const budget = typeof args.dailyBudgetUsd === 'number' ? args.dailyBudgetUsd : old?.dailyBudgetUsd ?? 0
   return [
     `Name: ${line(words(args.name) || old?.name || 'Helper')}`,
     `Job: ${line(words(args.personaPrompt) || old?.personaPrompt || 'none yet')}`,
     `May use: ${tools.length === 0 ? 'everything that Nyx may use' : line(tools.join(', '))}`,
-    `Limit for a day: ${budget === 0 ? 'none' : `$${budget.toFixed(2)}`}`,
+    ...(budget > 0 || args.dailyBudgetUsd !== undefined ? [`Limit for a day: ${budget === 0 ? 'none' : `$${budget.toFixed(2)}`}`] : []),
   ].join('\n')
 }
 
 const show = ({ role, ...helper }: TeammateRecord): object => ({ ...helper, thinks: thinksOf(role) })
 
 export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: LiveRuns['steer'], saveHelper: (input: UpsertTeammateInput) => TeammateRecord, deleteHelper: (id: string) => boolean): NyxTool[] {
-  /** Long work for somebody else is a goal of theirs: it has a limit, outlives a restart, and brings its result home. */
+  /** Background work survives a restart and reports its result to this conversation. */
   const beginBeside = (task: string, helper: TeammateRecord | undefined, ctx: NyxToolCallContext): object => {
     needOwner(ctx)
     const goals = parts.abilities.isOn('projects') ? parts.kernel.get<NyxGoalsService>('goals') : undefined
@@ -115,7 +114,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
         personaPrompt: { type: 'string', description: 'Its job, in full sentences to it. Nothing else says what it is.' },
         thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
         allowedTools: { type: 'array', items: { type: 'string' }, description: 'Tool names, e.g. ["web_search", "web_fetch"] for research. New bots default to web, their library and memory, without workspace access. An explicit empty list grants all tools including shared workspace access.' },
-        dailyBudgetUsd: { type: 'number', description: 'Dollars that it may use in a day. 5 without it, and 0 is no limit.' },
+        dailyBudgetUsd: { type: 'number', description: 'Omit unless the owner explicitly requests a daily USD cap or its removal (0). Omission keeps any existing cap. New bots have none.' },
         handoffTargets: { type: 'array', items: { type: 'string' }, description: 'Ids of the helpers to which it may hand work on. Without it, all.' },
       },
       missing: (args, ctx) => args && ctx ? invalid(args, ctx) : undefined,

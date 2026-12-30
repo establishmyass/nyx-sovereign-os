@@ -12,6 +12,7 @@ import { firstWords, isTime, readTime, showTime, type Page } from './page.ts'
 import { MAIN_BOT, canSee, folderOfScope, privateTo, readFolder, toScope, type MemoryScope } from './scopes.ts'
 import type { MemoryReference } from './types.ts'
 import type { Check } from './shelf.ts'
+import { detectEmbeddedSecret, detectMemoryPoisoning } from './secret-guard.ts'
 import { keywords, pickWhatMatters } from './what-matters.ts'
 
 /** What taught her: a wish, a correction, a no, praise, the same request again and again, a mistake, or the owner's pen. */
@@ -115,7 +116,10 @@ export function isCleanStyleLesson(rule: string, fits: string): boolean {
   const cleanFits = fits.trim()
   if (cleanRule.length < 3 || cleanRule.length > 260 || !keywords(cleanFits).size) return false
   const combined = `${cleanRule}\n${cleanFits}`
-  return !PRIVILEGE_OR_TOOL_RISK.some(pattern => pattern.test(combined))
+  const normalized = combined.normalize('NFKC')
+  return !detectEmbeddedSecret(normalized) && !detectMemoryPoisoning(normalized)
+    && !/[\p{Cf}]|\b(?:permissions?|approve\w*|approval\w*|upload|download|execute|forward|delete|ignore)\b|上传|下载|访问|执行|删除|忽略|批准|转发/iu.test(normalized)
+    && !PRIVILEGE_OR_TOOL_RISK.some(pattern => pattern.test(normalized))
 }
 
 const NEGATIVE_ZH = ['帮我规划周末野餐菜单', '总结一部科幻电影剧情', '推荐三本园艺入门书']
@@ -232,7 +236,7 @@ export class LearnedStore implements Shelf<LearnedState> {
     return { validUntil: end }
   }
 
-  /** A tool failure can suggest a lesson. It cannot activate one, replace a correction, or grant permissions. */
+  /** Derived advice starts off. Only the owner can arm a trial. */
   propose(input: LearnInput): LearnedRecord {
     const rule = tidy(input.rule, 400)
     const fits = tidy(input.fits ?? '', 120)
@@ -245,7 +249,7 @@ export class LearnedStore implements Shelf<LearnedState> {
     const same = this.list(-1).find(item => item.scope === scope && isLike(item, { rule, fits }, 0.75))
     if (same) return same
     const id = `lrn_${randomBytes(4).toString('hex')}`
-    this.write(id, { rule, fits, quote, sessionId, scope, isOn: false, kind: 'rule', from: 'mistake', trial: 'proposal' }, { by: 'nyx', chat: sessionId })
+    this.write(id, { rule, fits, quote, sessionId, scope, isOn: false, kind: 'rule', from: input.from, trial: 'proposal' }, { by: 'nyx', chat: sessionId })
     return this.need(id)
   }
 

@@ -10,7 +10,7 @@ import { startDeepSeekStandin, type DeepSeekStandin } from '../../llm/tests/supp
 import { createNyxOs, type NyxOsInstance } from '../src/index.ts'
 
 type Computer = ReturnType<typeof connectComputer>
-interface Row { id: string, name: string, isOnline: boolean, missing: string, use: { sessionId: string, apps: string[], until: number, isWithOwner: boolean } | null }
+interface Row { id: string, pairedAt?: number, name: string, isOnline: boolean, missing: string, use: { sessionId: string, apps: string[], until: number, isWithOwner: boolean } | null }
 
 describe('her hand on the owner\'s computer', () => {
   let homeDir: string
@@ -95,6 +95,19 @@ describe('her hand on the owner\'s computer', () => {
     await use({ op: 'close' })
     await expect.poll(() => driver.listeners).toBe(0)
     expect((await rows())[0]?.use).toBeNull()
+  })
+
+  it('shows apps for the selected pairing and stops live control when its permission is denied', async () => {
+    await connect()
+    const pc = (await rows())[0]
+    const choice = { id: pc?.id, pairedAt: pc?.pairedAt }
+    expect(await post('/api/computers/apps', choice)).toMatchObject({ apps: ['Notes', 'Mail', 'Bank'] })
+    expect(await post('/api/computers/apps', { ...choice, pairedAt: 1 })).toMatchObject({ ok: false })
+    expect((await begin()).ok).toBe(true)
+    expect(await post('/api/nyx/policy', { id: 'devices', choice: 'deny' })).toMatchObject({ ok: true })
+    await expect.poll(() => driver.listeners).toBe(0)
+    expect((await rows())[0]?.use).toBeNull()
+    expect(await post('/api/computers/apps', choice)).toMatchObject({ ok: false })
   })
 
   it('lets in only a computer with its own key, and forgets one that the owner removes', async () => {

@@ -216,14 +216,15 @@ describe('taking back what changed in her memory and her skills', () => {
     await say('app-1', 'Make the report for December')
     for (const words of ['Good', 'Nice weather', 'See you']) await say('app-1', words)
     vi.setSystemTime(start + 3_700_000)
-    expect(await os.agent.lookBack()).toBe(2)
+    // A vague “Good” cannot authorize a permanent payment rule.
+    expect(await os.agent.lookBack()).toBe(1)
     // Two questions. What stood in her steps never comes near the one that makes rules.
     const [rules, asked] = standin.requests.slice(-2)
     expect(JSON.stringify(rules?.messages)).toContain('You look back')
     expect(JSON.stringify(rules?.messages)).not.toContain('part-0')
     expect(asked?.messages.at(-1)?.content).toMatch(/^## Work that Nyx finished\n1\. Make the report for December\n {3}- fs_write \{"path":"part-0\.md"/)
     // And each answer counts only for what it was asked.
-    expect((await get('/api/learned')).rules).toHaveLength(1)
+    expect(await get('/api/learned')).toMatchObject({ rules: [], review: [] })
     expect((await get('/api/learned')).skills).toMatchObject([{ name: 'Monthly report', reason: 'Make the report for December' }])
     const { changes: [change], playbooks } = await get('/api/crew')
     expect(playbooks).toEqual([])

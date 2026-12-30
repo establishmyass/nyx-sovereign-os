@@ -123,6 +123,85 @@ describe('@nyx-os/router', () => {
     expect(router.dailySummary().heldUsd).toBe(heldAtSend)
   })
 
+  it('tracks uncapped tasks without requiring a known price, reserving money or changing retries', async () => {
+    kernel = new NyxKernel()
+    const goal = { id: 'one', limitUsd: 0, usedUsd: 0 }
+    kernel.provide('goals', { name: 'goals', get: () => goal } as never)
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+    const sessionId = 'goal:one:turn:1'
+    const usage = vi.fn()
+    kernel.on('router:usage', usage)
+    expect(router.hasHardLimit(sessionId)).toBe(false)
+    llm.setDriver('deepseek', async function* (_endpoint, req) {
+      expect(req.maxRetries).toBe(2)
+      expect(req.maxBilledOutputTokens).toBeUndefined()
+      expect(router.dailySummary().heldUsd).toBe(0)
+      yield { type: 'text-delta', delta: 'Hi' }
+      yield { type: 'usage', usage: { inputTokens: 500, outputTokens: 50, cacheReadTokens: 0 } }
+      yield { type: 'done', routeUsed: req.route, stopReason: 'end_turn' }
+    })
+    const ask = { route: 'deepseek/unknown', messages: [], sessionId, maxRetries: 2 }
+    await llm.complete(ask)
+    await llm.complete({ ...ask, route: 'deepseek/deepseek-flash' })
+    router.noteCost({ provider: 'coding', model: 'custom', sessionId, costUsd: 0.25 })
+    const total = router.dailySummary()
+    expect(total.totalCalls).toBe(3)
+    expect(total.totalCostUsd).toBeGreaterThan(0.25)
+    expect(usage).toHaveBeenCalledTimes(3)
+    expect(router.goalSpend(goal.id).chargedUsd).toBeCloseTo(total.totalCostUsd, 10)
+    goal.limitUsd = 0.1
+    expect(router.hasHardLimit(sessionId)).toBe(true)
+    await expect(llm.complete(ask)).rejects.toMatchObject({ code: 'MODEL_PRICE_UNKNOWN' })
+    await expect(llm.complete({ ...ask, route: 'deepseek/deepseek-flash' })).rejects.toMatchObject({ code: 'GOAL_BUDGET_EXCEEDED' })
+  })
+
+  it('enforces the daily limit independently of an uncapped task', async () => {
+    kernel = new NyxKernel()
+    kernel.provide('goals', { name: 'goals', get: (id: string) => ({ id, limitUsd: 0, usedUsd: 0 }) } as never)
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:', dailyBudgetUsd: 1 }))
+    const ask = { route: 'deepseek/deepseek-flash', messages: [], sessionId: 'goal:one:turn:1:sub:two' }
+    expect(router.hasHardLimit(ask.sessionId)).toBe(true)
+    llm.setDriver('deepseek', async function* () {
+      expect(router.dailySummary().heldUsd).toBeGreaterThan(0)
+      yield { type: 'text-delta', delta: 'Hi' }
+      yield { type: 'usage', usage: { inputTokens: 500, outputTokens: 50, cacheReadTokens: 0 } }
+      yield { type: 'done', routeUsed: ask.route, stopReason: 'end_turn' }
+    })
+    await expect(llm.complete({ ...ask, route: 'deepseek/unknown' })).rejects.toMatchObject({ code: 'MODEL_PRICE_UNKNOWN' })
+    await llm.complete(ask)
+    const { chargedUsd, heldUsd } = router.goalSpend('one')
+    expect(heldUsd).toBe(0)
+    expect(chargedUsd).toBeGreaterThan(0)
+    expect(chargedUsd).toBeCloseTo(router.dailySummary().totalCostUsd, 10)
+    router.setDailyBudget(chargedUsd)
+    await expect(llm.complete(ask)).rejects.toMatchObject({ code: 'MODEL_BUDGET_EXCEEDED' })
+    expect(router.dailySummary().totalCalls).toBe(1)
+    router.setDailyBudget(0)
+    expect(router.hasHardLimit(ask.sessionId)).toBe(false)
+  })
+
+  it('does not mistake an unavailable task policy for an uncapped task', async () => {
+    kernel = new NyxKernel()
+    const llm = await kernel.mount(new NyxLlmService())
+    const router = await kernel.mount(new NyxRouterService({ dbPath: ':memory:' }))
+    const ask = { route: 'deepseek/deepseek-flash', messages: [], sessionId: 'goal:missing:turn:1' }
+    const denied = async (): Promise<void> => {
+      expect(router.hasHardLimit(ask.sessionId)).toBe(true)
+      await expect(llm.complete(ask)).rejects.toMatchObject({ code: 'GOAL_BUDGET_EXCEEDED' })
+      expect(router.dailySummary().totalCalls).toBe(0)
+    }
+    await denied()
+    const get = vi.fn()
+    kernel.provide('goals', { name: 'goals', get } as never)
+    await denied()
+    get.mockImplementation(() => { throw new Error('Unavailable') })
+    await denied()
+    get.mockReturnValue({ id: 'missing', usedUsd: 0, limitUsd: Number.NaN })
+    await denied()
+  })
+
   it('shares one allowance across a goal turn, its helpers, checks and retries before any answer arrives', async () => {
     kernel = new NyxKernel()
     kernel.provide('goals', { name: 'goals', get: (id: string) => ({ id, limitUsd: 0.5, usedUsd: 0 }) } as never)

@@ -9,7 +9,7 @@
  */
 
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { totpCode } from '../../packages/auth/src/totp.ts'
@@ -17,8 +17,16 @@ import { startTelegramStandin } from '../../packages/channels/tests/support/tele
 import { startDeepSeekStandin } from '../../packages/llm/tests/support/deepseek-standin.ts'
 import { makeOwner } from '../make-owner.mjs'
 
+// This harness uses only local stand-ins. Never let a developer's credentials or a
+// provider override select a live destination during a simulated connection.
+for (const key of Object.keys(process.env)) {
+  if (/(?:_API_KEY|_ACCESS_TOKEN|_AUTH_TOKEN|_BOT_TOKEN|_SECRET_KEY|_CLIENT_SECRET|_BASE_URL)$/.test(key) ||
+    ['NYX_MASTER_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'GITHUB_TOKEN', 'GH_TOKEN', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'].includes(key)) delete process.env[key]
+}
+
 const [chromeProgram = 'google-chrome', pictures = mkdtempSync(join(tmpdir(), 'nyx-screens-')), only = ''] = process.argv.slice(2)
-const PORT = 3090
+const PORT = Number(process.env.NYX_SCREEN_PORT ?? 3090)
+const CHROME_PORT = Number(process.env.NYX_SCREEN_CHROME_PORT ?? 9334)
 const HOME = `http://localhost:${PORT}`
 const PASSWORD = 'quiet moon over water'
 const SIZES = {
@@ -85,11 +93,11 @@ async function restart(meanwhile = async () => undefined) {
   try { await meanwhile() } finally { server = startServer() }
   await isUp()
 }
-const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', '--remote-debugging-port=9334', `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
+const chrome = start(chromeProgram, ['--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--hide-scrollbars', `--remote-debugging-port=${CHROME_PORT}`, `--user-data-dir=${join(folder, 'chrome')}`, 'about:blank'], { TZ: 'America/Chicago' })
 
 /** One tab, driven the way a person uses it: by what stands on the screen. */
 async function openTab() {
-  const target = await until('Chrome\'s start', async () => (await (await fetch('http://127.0.0.1:9334/json/list')).json()).find(item => item.type === 'page'), 30)
+  const target = await until('Chrome\'s start', async () => (await (await fetch(`http://127.0.0.1:${CHROME_PORT}/json/list`)).json()).find(item => item.type === 'page'), 30)
   const socket = new WebSocket(target.webSocketDebuggerUrl)
   await new Promise((done, fail) => { socket.onopen = done; socket.onerror = fail })
   const waiting = new Map()
@@ -248,10 +256,16 @@ try {
   console.log(said.join('').slice(-3000))
   throw error
 } finally {
-  chrome.kill()
-  server.kill()
-  await model.close()
-  await telegram.close()
+  // Dispose of this run's stand-in account and browser profile only after
+  // both writers stop. Screenshots are in a separate output directory.
+  const stop = child => new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null || !child.pid) { resolve(); return }
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+    child.once('exit', () => { clearTimeout(timer); resolve() })
+    child.kill()
+  })
+  await Promise.all([stop(chrome), stop(server), model.close(), telegram.close()])
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
 }
 console.log(failed === 0 ? `\nEverything works. Pictures: ${pictures}` : `\n${failed} didn't work.`)
 process.exit(failed === 0 ? 0 : 1)

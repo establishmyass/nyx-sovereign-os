@@ -128,22 +128,40 @@ function withoutTimes(output: string): string {
   return output.replace(/("(?:[A-Za-z]\w*(?:Ms|At)|ms|at|durationMs)":\s*)(?:-?\d+(?:\.\d+)?|"[^"]*")/g, '$1_')
 }
 
+// Equivalent JSON object keys can arrive in any order. Array order matters.
+function callKey(tool: string, args: unknown): string {
+  return JSON.stringify([tool, args], (_key, value: unknown) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : value)
+}
+
 /** Counts how often one call brought the same result in this turn. Something that changes while she waits for it is a new result. */
 export class RepeatedCalls {
   private readonly counts = new Map<string, number>()
+  // Only negative decisions are remembered, for this request. A new owner
+  // instruction resets the guard. No positive grant is cached here.
+  private readonly denied = new Set<string>()
+  blocked(tool: string, args: unknown): boolean {
+    return this.denied.size > 0 && this.denied.has(callKey(tool, args))
+  }
+
   private last = ''
   private inARow = 0
   /** The tool whose call was made so often that the turn has to end. */
   stuckOn: string | undefined
 
   /** @returns what she should read with the result. */
-  note(tool: string, args: unknown, output: string): string {
-    const key = JSON.stringify([tool, args, withoutTimes(output)])
+  note(tool: string, args: unknown, output: string, outcome: 'ok' | 'blocked' | 'failed' = 'ok'): string {
+    const input = callKey(tool, args)
+    if (outcome === 'blocked') this.denied.add(input)
+    const key = JSON.stringify([input, outcome, withoutTimes(output)])
     const count = (this.counts.get(key) ?? 0) + 1
     this.counts.set(key, count)
     this.inARow = key === this.last ? this.inARow + 1 : 1
     this.last = key
-    if (this.inARow >= SAME_CALL_MAX) this.stuckOn = tool
+    // Give failures a chance to recover, then one chance to heed the
+    // warning. A successful poll keeps its longer allowance.
+    if (this.inARow >= (outcome === 'ok' ? SAME_CALL_MAX : SAY_SO_AT + 1)) this.stuckOn = tool
     return count < SAY_SO_AT ? '' : `\n[This call has brought the same result ${count} times now. Try something else, or tell the owner what is in the way.]`
   }
 }

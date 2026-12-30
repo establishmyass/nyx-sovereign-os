@@ -24,6 +24,7 @@ export default async function ({ page, api, answer, until, telegram, model }) {
     await page.press('AI model', 'main')
     await page.sees('Verify and start')
     if (model.requests.length !== probes) throw new Error('Opening the screen should never charge for a probe.')
+    await page.fill('Provider', 'deepseek')
     await page.shot('03-model')
     await page.fill('API key', 'a-key-from-last-year')
     await page.press('Verify and start')

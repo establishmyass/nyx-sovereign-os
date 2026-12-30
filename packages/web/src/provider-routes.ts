@@ -8,8 +8,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { randomBytes } from 'node:crypto'
 import type { NyxCodingService } from '@nyx-os/coding'
 import type { SettingsStore, CredentialsVault, Disposer, NyxHttpServer, NyxKernel } from '@nyx-os/kernel'
-import { readInferencePolicy, saveInferencePolicy, PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ProviderProtocol, type ResolvedEndpoint } from '@nyx-os/llm'
+import { readInferencePolicy, saveInferencePolicy, PROVIDER_PRESETS, findCatalogModel, findProviderPreset, splitRoute, type CatalogModelSpec, type NyxLlmService, type ProviderPresetSpec, type ResolvedEndpoint } from '@nyx-os/llm'
 import { DEFAULT_ROLE_ROUTES, EFFORTS, MODEL_ROLE_IDS, type ModelRoleId, type NyxRouterService, type WorkKind } from '@nyx-os/router'
+import { checkModelId, customEndpoint } from './first-model.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 import { CHOICE_IDS, PROVIDER_TIERS, WORKING_ROLES, everyPair, providerName, routeForChoice, selectionEffort, settleOldRoutes } from './model-choice.ts'
 
@@ -220,17 +221,15 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
     /** A provider of the owner's own: any server that speaks one of the three usual ways. */
     post('/api/models/own', async (body) => {
       const name = text(body.name).replace(/\s+/g, ' ').slice(0, 40)
-      const baseUrl = text(body.address).replace(/\/+$/, '').replace(/\/chat\/completions$/, '')
       const key = text(body.key)
       const old = router().listCustomProviders().find(item => item.id === text(body.id))
       if (text(body.id) !== '' && old === undefined) throw new RequestError('This provider is gone.', 404)
+      const { baseUrl, protocol } = customEndpoint(body, Boolean(old?.apiKeyEnv || old?.headers))
       if (name === '') throw new RequestError('Give it a name.')
-      checkAddress(baseUrl)
       checkKey(key)
       const isTaken = (wanted: string): boolean => findProviderPreset(wanted) !== undefined || router().listCustomProviders().some(item => item.id === wanted) || vault().has(ownId(wanted))
       const slug = `own-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 30) || randomBytes(2).toString('hex')}`
       const id = old?.id ?? (isTaken(slug) ? `${slug}-${randomBytes(2).toString('hex')}` : slug)
-      const protocol: ProviderProtocol = body.protocol === 'anthropic' || body.protocol === 'gemini' ? body.protocol : 'openai'
       const changed = old !== undefined && (old.baseUrl.replace(/\/+$/, '') !== baseUrl || old.protocol !== protocol)
       if (changed && !key && (old?.apiKeyEnv || old?.headers)) needFreshKey()
       const keyName = old?.apiKeyEnv ?? ownId(id)
@@ -238,6 +237,7 @@ export function registerProviderRoutes(kernel: NyxKernel, http: NyxHttpServer): 
       const apiKey = key || (!changed && old?.apiKeyEnv ? vault().resolve(old.apiKeyEnv) : undefined)
       const headers = changed ? undefined : old?.headers
       const wanted = text(body.model)
+      if (wanted) checkModelId(wanted)
       const endpoint: ResolvedEndpoint = {
         provider: id, model: wanted, protocol, baseUrl,
         ...(apiKey ? { apiKey } : {}), ...(headers ? { extraHeaders: headers } : {}),

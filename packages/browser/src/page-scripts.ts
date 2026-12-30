@@ -40,6 +40,7 @@ export interface Mark {
 
 export interface PageText {
   readonly busy: boolean
+  readonly waitingForMain: boolean
   readonly title: string
   readonly url: string
   readonly text: string
@@ -210,6 +211,9 @@ ${HELP}
   let showsSecret = false
   const line = () => { if (text !== '' && !text.endsWith('\n')) text += '\n' }
   const isHere = box => box.width > 1 && box.height > 1 && (!isScreen || (box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth))
+  // A permanent navigation bar doesn't make a still-loading main panel usable.
+  const main = document.querySelector('main,[role=main]')
+  let waitingForMain = main?.getAttribute('aria-busy') === 'true' && isShown(main) && isHere(main.getBoundingClientRect())
   const stateOf = (el, what) => {
     const state = []
     if (what === 'field' || what === 'password field') {
@@ -228,6 +232,7 @@ ${HELP}
     if (el.getAttribute('aria-expanded') !== null) state.push(el.getAttribute('aria-expanded') === 'true' ? 'open' : 'closed')
     if (el.getAttribute('aria-selected') === 'true' || (el.getAttribute('aria-current') ?? 'false') !== 'false') state.push('chosen')
     if (el.disabled === true || el.getAttribute('aria-disabled') === 'true') state.push('off limits now')
+    if (el.readOnly === true || el.getAttribute('aria-readonly') === 'true') state.push('read only')
     if (el.required === true && !el.value) state.push('needed')
     if (el === el.getRootNode().activeElement && what.includes('field')) state.push('typing goes here')
     return state
@@ -235,6 +240,7 @@ ${HELP}
   const add = (el) => {
     const mark = markOf(el)
     if (isSecret(el) && el.type !== 'password') showsSecret = true
+    if (waitingForMain && (main.contains(el) || !el.closest('nav,header,footer,[role=navigation],[role=banner]'))) waitingForMain = false
     marks.push(mark)
     const place = el.href && !isScreen && /^https?:/.test(el.href) ? ' ' + tidy(new URL(el.href).origin === location.origin ? new URL(el.href).pathname + new URL(el.href).search : el.href, 90) : ''
     text += '[' + mark.number + ' ' + mark.what + ' "' + mark.name + '"' + place + stateOf(el, mark.what).map(part => ', ' + part).join('') + ']'
@@ -300,9 +306,9 @@ ${HELP}
   text = text.replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{2,}/g, '\n').trim()
   const safe = without(text)
   if (safe !== text) showsSecret = true
-  const busy = document.readyState === 'loading' || [document.documentElement, document.body, document.querySelector('main')].some(el => el?.getAttribute('aria-busy') === 'true') ||
+  const busy = document.readyState === 'loading' || [document.documentElement, document.body, main].some(el => el?.getAttribute('aria-busy') === 'true') ||
     [...document.querySelectorAll('progress:not([value]),[role=progressbar]:not([aria-valuenow])')].some(el => isShown(el) && isHere(el.getBoundingClientRect()))
-  return { busy, title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, sum: without(sumOf()), isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
+  return { busy, waitingForMain, title: without(document.title), url: location.href, text: safe, marks: safe === text ? marks : marks.map(mark => ({ ...mark, name: without(mark.name) })), showsSecret, sum: without(sumOf()), isNew: !isBook, keyboard: keyboard(), next: book.next, view: { width: innerWidth, height: innerHeight, top: Math.round(scrollY), full: Math.round(document.documentElement.scrollHeight) } }
 })`
 
 /** Only where the keyboard is, for a page inside the page that isn't on the screen. */
@@ -340,7 +346,7 @@ ${HELP}
 }`
 
 /** Where a press on this element lands, or what lies over it. Called on the element. */
-export const POINT = String.raw`function () {
+export const POINT = String.raw`function (measurePane) {
 ${HELP}
   if (!this.isConnected) return { isGone: true }
   this.scrollIntoViewIfNeeded(true)
@@ -348,7 +354,15 @@ ${HELP}
   // A box that the page draws itself: its label takes the press.
   if (/^(?:checkbox|radio)$/.test(el.type) && freePoint(el) === undefined) el = [...el.labels ?? []].find(label => freePoint(label) !== undefined) ?? el
   const point = freePoint(el)
-  if (point !== undefined) return point
+  if (point !== undefined) {
+    if (!measurePane) return point
+    for (let pane = el; pane; pane = pane.assignedSlot ?? pane.parentElement ?? pane.getRootNode().host) {
+      if (pane.clientHeight > 0 && pane.scrollHeight > pane.clientHeight && /^(auto|scroll|overlay)$/.test(getComputedStyle(pane).overflowY)) {
+        return { ...point, height: Math.min(innerHeight, pane.clientHeight) }
+      }
+    }
+    return { ...point, height: innerHeight }
+  }
   const box = el.getBoundingClientRect()
   const over = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
   return { over: over === null ? '' : tidy(over.innerText || nameOf(over) || over.localName, 120) }
@@ -372,7 +386,11 @@ export const CHOOSE = String.raw`function (wanted) {
 /** Get a field ready for typing. Says whether something is in it. */
 export const FIELD = String.raw`function () {
   const isText = this.isContentEditable || this.localName === 'textarea' || (this.localName === 'input' && !/^(?:button|submit|reset|checkbox|radio|file|image|range|color)$/.test(this.type)) || /^(?:textbox|searchbox|combobox)$/.test(this.getAttribute('role') ?? '')
-  return { isText, isRich: this.isContentEditable, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
+  const disabled = this.matches(':disabled,[aria-disabled=true]')
+  const readOnly = this.matches('[aria-readonly=true]') || this.readOnly === true
+  const active = this.getRootNode().activeElement
+  const focused = this.isConnected && document.hasFocus() && (active === this || this.contains(active))
+  return { isText, disabled, readOnly, focused, isRich: this.isContentEditable, isPassword: this.type === 'password' || globalThis.__nyxFilled?.has(this) === true, isEmpty: !(this.isContentEditable && this.value === undefined ? this.innerText : this.value), isDate: /^(?:date|time|month|week|datetime-local|color|range)$/.test(this.type) }
 }`
 
 /** Dates, times and sliders have parts of their own for typing, so they are set as a whole. */

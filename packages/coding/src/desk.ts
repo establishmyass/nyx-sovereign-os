@@ -4,8 +4,8 @@
  * @module @nyx-os/coding/desk
  */
 
-import { randomBytes } from 'node:crypto'
-import { scopedEgressPort, type SettingsStore, type ToolOutcome } from '@nyx-os/kernel'
+import { createHmac, randomBytes } from 'node:crypto'
+import { scopeOf, scopedEgressPort, type SettingsStore, type ToolOutcome } from '@nyx-os/kernel'
 import { NotSignedInError, type AgentStep, type CodingAgent, type ProgramCall, type ProgramLine } from '@nyx-os/slots'
 import type { Workspace } from '@nyx-os/workspace'
 import type { Pass, Reserve } from './key-door.ts'
@@ -26,8 +26,8 @@ const ON_AGAIN = 'Nyx was started again in the middle of it. With op: go_on it g
 
 export interface JobLimits {
   readonly minutes: number
-  /** Only what a key pays for counts. */
-  readonly usd: number
+  /** Optional ceiling across all rounds of this paid job. */
+  readonly usd: number | undefined
 }
 
 export interface DeskDoors {
@@ -39,6 +39,8 @@ export interface DeskDoors {
   readonly keyOf: (agent: CodingAgent) => string
   /** Put a token in the place of the key for one job. Undefined only for a sign-in without a key. */
   readonly lend: (agent: CodingAgent, key: string, reserve: Reserve) => Pass | undefined
+  /** Recheck the parent task before each paid request, even if its status changed during the job. */
+  readonly sharedLimit: (sessionId: string) => string | undefined
   /** The agent didn't know them, so whatever was noted about a sign-in is over. */
   readonly signedOut: (agent: CodingAgent) => void
   /** Hold one step of an agent against the owner's rules, and ask them where those say so. */
@@ -80,6 +82,12 @@ const FRAME = 'You work in a copy of the project, in the folder where you start.
 
 export class CodingDesk {
   private readonly doors: DeskDoors
+  // One recent job per harness. Opening a different job or changing the
+  // credential, route, caller or project discards the previous identity.
+  private readonly salt = randomBytes(32)
+  private readonly recent = new Map<string, { scope: string, handle: object }>()
+  forgetSession(agentId: string): void { this.recent.delete(agentId) }
+
   private readonly running = new Map<string, Running>()
   /** She shuts down. What the agents made stays in their copies, because there is no time to fetch it. */
   private isClosing = false
@@ -104,7 +112,7 @@ export class CodingDesk {
     if (this.doors.store.held(job.id) > 0) throw new Error('An earlier request has no verified receipt. Its reservation is still held. Start a new job.')
     if (job.given === '') throw new Error('This job never got as far as the project. Start a new one.')
     const again = this.doors.store.change(job.id, { state: 'working', sessionId, report: '', note: '', endedAt: 0 })
-    this.set(agent, again, `You worked on this copy before. The task was: ${job.task}\n\nWhat you said at the end: ${job.report || 'nothing'}\n\nNow: ${task}`, limits, false)
+    this.set(agent, again, task, limits, false, job.report || 'nothing')
     return again
   }
 
@@ -140,7 +148,7 @@ export class CodingDesk {
   }
 
   /** For the end of the program. It ends theirs at once, and fetches nothing. */
-  async close(): Promise<void> { this.isClosing = true; await this.stopAll() }
+  async close(): Promise<void> { this.isClosing = true; await this.stopAll(); this.recent.clear() }
   stopPaid(): void { for (const job of this.running.values()) job.stopPaid?.() }
   async stopAll(): Promise<void> { await Promise.all([...this.running.keys()].map(async id => this.stop(id))) }
 
@@ -149,10 +157,11 @@ export class CodingDesk {
     if (now !== undefined) throw new Error(`${agent.name} still works on ${now.id} (${now.project}). It does one thing at a time.`)
   }
 
-  private set(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean): void {
+  private set(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, previous = ''): void {
     const stop = new AbortController()
     const running: Running = { job, stop, waiting: 0, now: 'It starts.', over: Promise.resolve(job) }
-    const over = this.work(agent, job, task, limits, isNew, running).then((change) => {
+    const over = this.work(agent, job, task, limits, isNew, running, previous).then((change) => {
+      if (change.state !== 'done') this.forgetSession(agent.id)
       const ended = this.doors.store.change(job.id, { ...change, endedAt: Date.now() })
       const wasAwaited = running.waiting > 0
       this.running.delete(job.id)
@@ -162,7 +171,7 @@ export class CodingDesk {
     this.running.set(job.id, Object.assign(running, { over }))
   }
 
-  private async work(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, running: Running): Promise<Pick<CodingJob, 'state' | 'report' | 'branch' | 'commit' | 'changed' | 'note'>> {
+  private async work(agent: CodingAgent, job: CodingJob, task: string, limits: JobLimits, isNew: boolean, running: Running, previous: string): Promise<Pick<CodingJob, 'state' | 'report' | 'branch' | 'commit' | 'changed' | 'note'>> {
     const { store, workspace, keyOf, lend, ask, spend, signedOut } = this.doors
     const { signal } = running.stop
     const key = keyOf(agent)
@@ -235,9 +244,12 @@ export class CodingDesk {
         if (folder === undefined) throw new Error('Its copy of the project is gone, because it is too old or was removed. Start a new job.')
       }
       signal.throwIfAborted()
+      const limit = limits.usd === undefined ? undefined : Math.floor(limits.usd * 1_000_000)
       pass = lend(agent, key, maximum => {
         if (signal.aborted) return undefined
-        const settle = store.reserve(job.id, maximum, Math.floor(limits.usd * 1_000_000))
+        const failure = this.doors.sharedLimit(job.sessionId)
+        if (failure) { halt(failure); return undefined }
+        const settle = store.reserve(job.id, maximum, limit)
         if (!settle) return undefined
         return actual => {
           settle(actual)
@@ -246,8 +258,13 @@ export class CodingDesk {
       })
       if (key !== '' && pass === undefined) throw new Error('A paid key requires a metered provider.')
       token = pass?.token ?? ''
+      const route = this.doors.settings?.get(`scopedEgress.${scopeOf('workspace', agent.id)}`)
+      const scope = createHmac('sha256', this.salt).update(JSON.stringify([job.id, job.sessionId, job.project, folder, route, key])).digest('hex')
+      const prior = this.recent.get(agent.id)
+      const continuity = !isNew && job.sessionId && prior?.scope === scope ? prior.handle : {}
+      this.recent.set(agent.id, { scope, handle: continuity })
       const session = await agent.open({
-        folder, key: token, keyAddress: pass?.address ?? '', start, usd: limits.usd,
+        continuity, folder, key: token, keyAddress: pass?.address ?? '', start, ...(limits.usd === undefined ? {} : { usd: limits.usd }),
         heard: (event) => {
           isBusy = true
           if (event.is === 'says') {
@@ -281,7 +298,8 @@ export class CodingDesk {
       isAtWork = true
       if (signal.aborted) onStop()
       try {
-        const end = await session.work(`${FRAME}\n\n${task}`, signal)
+        const reminder = isNew || session.resumed ? '' : `You worked on this copy before. The task was: ${job.task}\n\nWhat you said at the end: ${previous}\n\nNow: `
+        const end = await session.work(`${FRAME}\n\n${reminder}${task}`, signal)
         state = end === 'done' ? 'done' : end === 'stopped' ? 'stopped' : 'failed'
         if (end === 'stopped') notes.unshift(why || 'It was stopped.')
         if (end === 'refused') notes.unshift('It refused to do this.')

@@ -28,6 +28,12 @@ export default async function ({ page, api, answer, until }) {
     await page.shot('58-limit')
     await page.press('Save')
     await page.sees('of $5.00 used')
+    await page.press('Limit')
+    await page.fill('Dollars for this goal', '')
+    await page.press('Save')
+    await until('Removing an explicit cap', async () => (await goals()).some(goal => goal.title === 'Popup on January 21' && goal.limitUsd === 0))
+    await until('Limit dialog closed', () => page.run('!document.querySelector("dialog[open]")'))
+    if ((await page.text()).includes('of $5.00 used')) throw new Error('Activity still has the old revision.')
     await isNow('Popup on January 21', 'asking')
 
     answer(/\[Goal\] "Popup on January 21", turn 2\./, use('goal_update', { state: 'waiting', text: 'the city to confirm the permit', waitMinutes: 600 }), { content: 'I wait.' })

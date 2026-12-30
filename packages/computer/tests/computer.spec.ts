@@ -107,6 +107,49 @@ describe('a hand on a whole computer', () => {
   const read = async (answer: Promise<ToolOutcome>): Promise<Record<string, string>> => JSON.parse(await inside(answer)) as Record<string, string>
   const begin = async (more: object = {}, sessionId = 'talk'): Promise<ToolOutcome> => { await use({ op: 'list' }, sessionId); return use({ op: 'open', computer: 'desk', apps: ['Notes', 'Mail'], minutes: 10, reason: 'Write the list', ...more }, sessionId) }
 
+  it('limits a typed app task to the selected app and pairing, even if another computer reuses the ID', async () => {
+    let createdAt = 10
+    kernel.provide('mesh', { listNodes: () => [{ id: 'desk', createdAt }] })
+    const selected = (args: Record<string, unknown>): Promise<ToolOutcome> => tools.invoke('computer', args, {
+      sessionId: 'talk', actor: 'nyx', runId: 'typed', callId: `typed-${++calls}`, toolTarget: { tool: 'computer', id: 'desk', app: 'Notes', pairedAt: 10 },
+    })
+    const list = await inside(selected({ op: 'list' }))
+    expect(list).toContain('Notes')
+    expect(list).not.toMatch(/Mail|Bank|Old Mac/)
+    expect((await selected({ op: 'open', computer: 'desk', apps: ['Notes', 'Bank'] })).ok).toBe(false)
+    expect(asked).toHaveLength(0)
+    expect((await selected({ op: 'open', computer: 'desk', apps: ['Notes'] })).ok).toBe(true)
+    expect((await selected({ op: 'open_app', app: 'Mail', screen: 1 })).ok).toBe(false)
+    createdAt += 1
+    expect((await selected({ op: 'look' })).output).toContain('pairing changed')
+    expect(driver.looks).toHaveLength(1)
+    expect(driver.did).toHaveLength(0)
+    expect(asked).toHaveLength(1)
+  })
+
+  it('brings an explicitly selected app to the front once, only after approval', async () => {
+    driver.front = 'Mail'
+    const open = (): Promise<ToolOutcome> => tools.invoke('computer', { op: 'open', computer: 'desk', apps: ['Notes'] }, {
+      sessionId: 'talk', actor: 'nyx', runId: 'typed', callId: `typed-${++calls}`, toolTarget: { tool: 'computer', id: 'desk', app: 'Notes' },
+    })
+    decide = () => 'deny'
+    expect((await open()).ok).toBe(false)
+    expect(driver.did).toHaveLength(0)
+    decide = () => 'approve'
+    expect(await read(open())).toMatchObject({ screen: expect.stringContaining('Screen 2, Notes') })
+    driver.front = 'Mail'
+    expect(await read(open())).toMatchObject({ resumed: true })
+    expect(driver.did).toEqual([{ do: 'open', app: 'Notes' }])
+    expect(asked).toHaveLength(2)
+  })
+
+  it('invalidates a pending approval when the owner disables access', async () => {
+    decide = () => { kernel.emit('computer:disabled', {}); return 'approve' }
+    expect((await begin()).ok).toBe(false)
+    expect(asked).toHaveLength(1)
+    expect(driver.opened).toHaveLength(0)
+  })
+
   it('limits voice tasks to one device before approval, including existing sessions', async () => {
     const voice = (id: string, args: Record<string, unknown>): Promise<ToolOutcome> => tools.invoke('computer', args, {
       sessionId: 'talk', actor: 'nyx', runId: 'voice', callId: `voice-${++calls}`, toolTarget: { tool: 'computer', id },
@@ -138,7 +181,7 @@ describe('a hand on a whole computer', () => {
     expect(tools.list().map(({ name }) => name)).toContain('computer')
   })
 
-  it('begins only with the owner\'s yes to the computer, the apps and the time, each time anew', async () => {
+  it('begins only with the owner\'s yes to the computer, the apps and the time, without extending a live grant', async () => {
     settings.set('policy', { devices: 'allow' })
     decide = () => 'trust'
     const { ok, output } = await begin()
@@ -148,14 +191,42 @@ describe('a hand on a whole computer', () => {
     expect(asked[0]).toMatchObject({ reason: 'Nyx wants to use Notes, Mail on Work laptop.', detail: 'On: Work laptop\nApps: Notes, Mail\nFor: 10 minutes\nTo do: Write the list' })
     expect(driver.opened[0]).toMatchObject({ target: 'desk', apps: ['Notes', 'Mail'] })
     expect((driver.opened[0]?.until ?? 0) - Date.now()).toBeLessThanOrEqual(600_000)
+    const expiration = computer.status('desk')?.until
+    const repeated = await read(begin({ apps: ['Mail', 'Notes'], minutes: 60 }))
+    expect(repeated).toMatchObject({ resumed: true, screen: expect.stringContaining('Screen 2, Notes') })
+    expect(computer.status('desk')?.until).toBe(expiration)
+    expect(driver.opened).toHaveLength(1)
+    expect(asked).toHaveLength(1)
+    await use({ op: 'close' })
     await begin()
     expect(asked).toHaveLength(2)
     decide = () => 'deny'
-    expect(await begin()).toMatchObject({ ok: false, blocked: true })
+    expect(await begin({ apps: ['Bank'] })).toMatchObject({ ok: false, blocked: true })
     expect(driver.opened).toHaveLength(2)
     settings.set('policy', { devices: 'deny' })
     expect((await begin()).output).toContain('Sentinel denied')
     expect(asked).toHaveLength(3)
+  })
+
+  it('keeps a live grant narrow and never takes control back by reopening', async () => {
+    await begin()
+    const original = computer.peek('talk')
+    decide = () => 'deny'
+    expect(await begin({ reason: 'Different job' })).toMatchObject({ blocked: true })
+    expect(await begin({ apps: ['Notes', 'Mail', 'Bank'] })).toMatchObject({ blocked: true })
+    expect(computer.peek('talk')).toBe(original)
+    await computer.takeOver('desk', true)
+    expect((await begin()).output).toContain('The owner has mouse')
+    expect((await begin({ apps: ['Bank'] })).output).toContain('The owner has mouse')
+    expect(asked).toHaveLength(3)
+    expect(driver.opened).toHaveLength(1)
+    expect(computer.status('desk')?.isWithOwner).toBe(true)
+  })
+
+  it('lists working machines even when a different app list cannot be read', async () => {
+    driver.apps = async (id?: string) => { if (id === 'other') throw new Error('away'); return ['Notes'] }
+    const result = await read(use({ op: 'list' }))
+    expect(result.computers).toMatchObject([{ id: 'desk', apps: ['Notes'] }, { id: 'other', apps: [], missing: expect.stringContaining('list again') }])
   })
 
   it('knows only computers and apps that are really there', async () => {
@@ -164,6 +235,7 @@ describe('a hand on a whole computer', () => {
     expect((await begin({ apps: [] })).output).toContain('Name the apps that you need')
     expect((await use({ op: 'press', target: 'b1' })).output).toContain('No computer is open in this chat')
     expect(driver.opened).toEqual([])
+    expect(asked).toEqual([])
   })
 
   it('works by itself inside of that, and asks about what sends, signs in or costs money, and about what nobody can read', async () => {

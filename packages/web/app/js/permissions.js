@@ -15,12 +15,20 @@ export function permissionsPage(isClosed) {
 
   /** @param {any} data */
   function show({ active, presets, groups }) {
+    // Keep explicit denials in place and make exceptions visible when the mode changes.
+    const overrides = h('p.note')
+    function describeOverrides() {
+      const labels = groups.filter((/** @type {any} */ item) => item.isOwn).map((/** @type {any} */ item) => t(item.label))
+      overrides.hidden = labels.length === 0
+      overrides.textContent = [t('Custom rules take priority'), ...labels].join(' · ')
+    }
+    describeOverrides()
     const choose = async (/** @type {any} */ preset) => {
       if (preset.id === active) return
       const take = () => call('/api/autonomy/preset', { id: preset.id })
       try {
         if (preset.id === 'full-access') {
-          if (!await ask({ title: 'Allow full access?', about: 'Nyx then writes to people, signs in to websites and controls your other computers without asking. Something that Nyx read could lead Nyx to a mistake that can\'t be undone.', action: 'Full access', danger: true, submit: take })) return
+          if (!await ask({ title: 'Allow full access?', about: preset.warning, action: 'Full access', danger: true, submit: take })) return
         } else await take()
         buzz()
         toast('Saved')
@@ -32,13 +40,18 @@ export function permissionsPage(isClosed) {
     body.replaceChildren(
       h('section.group', {}, h('div.card', { role: 'radiogroup', 'aria-label': 'Approval mode' }, presets.map((/** @type {any} */ preset) =>
         h('button.row', { type: 'button', role: 'radio', 'aria-checked': String(preset.id === active), onclick: () => choose(preset) }, h('span.main', {}, h('b', {}, preset.label), h('small', {}, preset.summary)), h('span.pickmark')))),
-      active === '' ? h('p.note', {}, 'You chose none of these yet, so what stands below counts.') : '', h('p.note', {}, 'A few dangerous commands stay blocked either way.')),
+      active === '' ? h('p.note', {}, 'You chose none of these yet, so what stands below counts.') : '', h('p.note', {}, 'A few dangerous commands stay blocked either way.'), overrides),
       group('Your own choice for each kind of step', groups.map((/** @type {any} */ item) => selectRow({
         title: item.label,
+        sub: item.id === 'devices' ? 'Approve apps and time once per session. Reusing the same session does not extend it.' : item.id === 'money' ? 'Each payment needs your approval.' : !item.mayAlways ? 'Workspace isolation is off' : '',
         options: [['', `${t(active === '' ? 'As usual' : 'As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
         value: item.isOwn ? item.choice : '',
-        change: value => call('/api/nyx/policy', { id: item.id, choice: value }),
-      })), { note: 'What you choose here stays when you take another preset. Always: Nyx does it without asking. Ask: Nyx shows you the exact step first. Never: Nyx can\'t do it.' }),
+        change: async value => {
+          await call('/api/nyx/policy', { id: item.id, choice: value })
+          item.isOwn = value !== ''
+          describeOverrides()
+        },
+      })), { note: 'Individual rules survive mode changes. Choose the first option to follow the mode again. Sensitive actions can still require confirmation.' }),
     )
   }
   async function refresh() {

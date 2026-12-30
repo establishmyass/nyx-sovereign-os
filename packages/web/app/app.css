@@ -439,7 +439,7 @@ p.day, .planned { justify-self: center; color: var(--faint); font-size: .85rem; 
 .planned { display: flex; gap: .5rem; align-items: center; }
 .planned svg.i, .editing > svg.i { width: 1rem; height: 1rem; flex: none; }
 .editing { display: flex; align-items: center; gap: .5rem; padding: .3rem .4rem 0 .9rem; color: var(--soft); font-size: .9rem; }
-.editing span { flex: 1; }
+.editing span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .editing .icon { position: relative; width: 2.6rem; height: 2.1rem; }
 .hers { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; min-width: 0; }
 .hers > .tools { display: flex; margin: -.5rem 0 -.7rem -.75rem; }
@@ -506,6 +506,12 @@ dialog .code pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: 
 .composer { position: relative; max-width: 47rem; width: 100%; margin: 0 auto; padding: .25rem .75rem calc(.75rem + env(safe-area-inset-bottom)); }
 .composer .box { border-radius: 1.75rem; background: var(--group); padding: .35rem; }
 .composer .box:focus-within { box-shadow: 0 0 0 1px var(--line); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent); }
+.task-mode { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; padding: .2rem .5rem; }
+.task-mode button { min-height: 2rem; padding: .25rem .7rem; background: transparent; color: var(--soft); }
+.task-mode button[aria-pressed=true] { background: var(--raise); color: var(--text); }
+.task-mode svg.i { width: 1rem; height: 1rem; }
+.task-note { display: flex; align-items: center; gap: .25rem; margin-left: auto; font-size: .83rem; color: var(--soft); }
+.task-note input[type=number] { width: 4.7rem; min-height: 2rem; padding: .2rem .45rem; }
 .composer .line { display: flex; align-items: flex-end; gap: .1rem; }
 .composer textarea { flex: 1; min-width: 0; background: none; outline: none; min-height: 2.75rem; max-height: 38vh; padding: .6rem .35rem; field-sizing: fixed; }
 .send { background: var(--text); color: var(--bg); }
@@ -713,7 +719,13 @@ progress::-moz-progress-bar { background: var(--good); border-radius: .25rem; }
 
 
 /* The first model is a single, reviewable decision. */
+.connect-model .model-source { display: grid; grid-template-columns: 1fr 1fr; gap: .25rem; padding: .25rem; border-radius: 1rem; background: var(--field); }
+.connect-model .model-source button { border-radius: .8rem; background: transparent; color: var(--soft); white-space: normal; min-height: 2.8rem; padding-inline: .5rem; }
+.connect-model .model-source [aria-pressed=true] { color: var(--text); background: var(--group); box-shadow: 0 1px 4px var(--line); }
 .connect-model .page { width: min(100%, 31rem); margin: 0 auto; padding: clamp(.3rem, 4vh, 3rem) 1.35rem 3rem; }
+.connect-model.custom-api .page { width: min(100%, 41rem); }
+.connect-model .api-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 0 1rem; align-items: end; }
+.connect-model .api-pair > div { min-width: 0; }
 .connect-model .intro { text-align: center; margin: 0 0 1.65rem; }
 .connect-model .intro .face { margin: auto; }
 .connect-model .intro h1 { font-size: 1.65rem; font-weight: 600; letter-spacing: -.03em; margin: .75rem 0 .5rem; }
@@ -730,14 +742,17 @@ progress::-moz-progress-bar { background: var(--good); border-radius: .25rem; }
 .connect-model [role=status].bad { color: var(--bad); }
 @media (max-height: 610px) { .connect-model .intro .face { display: none; } }
 
-.settings .page { max-width: 57rem; }
+.settings:not(.connect-model) .page { max-width: 57rem; }
 .settings-layout, .settings-index, .settings-nav { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+.settings-jump { width: 100%; min-height: 2.8rem; padding: .5rem .8rem; border-radius: .85rem; }
+.settings-jump, .connect-model select { appearance: auto; cursor: pointer; }
 .settings-index input { min-width: 0; width: 100%; border-radius: .85rem; }
 .settings .filtered-out, .settings-nav { display: none; }
 .settings .group { scroll-margin-top: 4rem; }
 .settings .group h2 { color: var(--soft); }
 @media (min-width: 1180px) {
   .settings-layout { grid-template-columns: 13rem minmax(0, 1fr); gap: 2rem; }
+  .settings-jump { display: none; }
   .settings-index { position: sticky; top: 4rem; }
   .settings-nav:not([hidden]) { display: grid; gap: .15rem; }
   .settings-nav button { gap: .65rem; background: transparent; border-radius: .75rem; justify-content: start; text-align: start; padding: .7rem .85rem; font-weight: 500; white-space: normal; }
@@ -759,6 +774,10 @@ progress::-moz-progress-bar { background: var(--good); border-radius: .25rem; }
   .connect-model .intro h1 { margin-top: .25rem; }
   .connect-model label, .connect-model .key-label { margin-top: .7rem; }
   .connect-model input, .connect-model select { padding: .65rem .9rem; }
+  .custom-api .intro .face, .custom-api .intro p { display: none; }
+  .custom-api label, .custom-api .key-label { margin: .45rem .15rem .25rem; }
+  .custom-api p.note { margin-block: .3rem; }
+  .custom-api button.primary { margin-top: .35rem; }
 }
 
 .chat-details header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.25rem; }

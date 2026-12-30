@@ -22,6 +22,8 @@ export interface OpenComputer {
   readonly until: number
   /** The chat that it was opened in. No other one gets a hand on it. */
   readonly sessionId: string
+  /** The specific task approved for this live session. Never used to extend the deadline. */
+  readonly reason?: string
 }
 
 /** What the service hears of a session: that it is over, that hands changed, or that the owner stopped her at the computer itself. */
@@ -91,6 +93,7 @@ export class ComputerGuard {
     const screen = await answered(this.session.look({ withPicture, ...(whole ? { whole } : {}) }, limit), limit)
     // The owner may have taken over while the picture was on its way, and what they do there is not for her.
     if (hands !== this.hands || this.isClosed) throw new Error('The owner took over in the meantime, so there is nothing to see.')
+    this.needHands()
     this.count += 1
     // Of an app that the owner didn't allow she sees that it is there, and nothing else.
     const { state, app } = screen

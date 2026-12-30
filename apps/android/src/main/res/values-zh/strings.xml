@@ -2,6 +2,7 @@
 <resources>
     <string name="talk">语音通话</string>
     <string name="settings_title">应用设置</string>
+    <string name="close_settings">关闭</string>
     <string name="connect_title">连接 Nyx</string>
     <string name="connect_about">请输入下载页上的公开服务器地址。首次登录时，核对域名后即可使用私密链接。</string>
     <string name="connect_private">这里只保留了公开地址。请在下一页核对域名，再粘贴私密链接。</string>

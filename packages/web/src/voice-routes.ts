@@ -5,7 +5,7 @@ import { writeJson, type CredentialsVault, type Disposer, type NyxHttpServer, ty
 import { acceptsSpeechKey, OWN_SERVER, SPEECH_KEY, SPEECH_MODEL, SPEECH_VOICE, type NyxVoiceService } from '@nyx-os/voice'
 import { realtimeStatus, registerRealtimeRoutes } from './realtime-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
-import { checkVoiceComputer } from './computer-routes.ts'
+import { checkPairedComputer } from './computer-routes.ts'
 import { voiceRevisions, waitForChange, type Revision } from './voice-revision.ts'
 
 const MAX_RECORDING_BYTES = 8_388_608
@@ -146,7 +146,7 @@ export function registerVoiceRoutes(kernel: NyxKernel, http: NyxHttpServer): Dis
           try {
             if (body.watch === true) await waitForChange(AbortSignal.any([closed, current.revoke.signal]))
             if (!closed.aborted && !current.revoke.signal.aborted && body.computerId !== undefined) {
-              await checkVoiceComputer(kernel, text(body.sessionId), body.computerId)
+              await checkPairedComputer(kernel, text(body.sessionId), body.computerId)
             }
             if (closed.aborted) throw new RequestError('Call ended.', 409)
             checkSpokenRequest(kernel, http, req, body)

@@ -5,7 +5,7 @@
  */
 
 import { defineTool, helperOfChat, type NyxTool } from '@nyx-os/kernel'
-import { LEARNED_FROM, MAIN_BOT, membersOf, privateTo, type LearnInput, type LearnedFrom, type LearnedRecord, type LearnedStore } from '@nyx-os/memory'
+import { LEARNED_FROM, MAIN_BOT, isCleanStyleLesson, membersOf, privateTo, type LearnInput, type LearnedFrom, type LearnedRecord, type LearnedStore } from '@nyx-os/memory'
 
 const plain = (text: string): string => text.normalize('NFKC').toLowerCase().replace(/["'`´‘’“”„«»…]+/g, '').replace(/\s+/g, ' ').trim()
 
@@ -117,6 +117,16 @@ export function createLearningTool({ learned, wordsOf, answersOf, hasOutsideText
         if (old) throw new Error('Propose a separate lesson after a mistake.')
         const proposal = store.propose(input)
         return { kept: false, proposed: proposal.trial === 'proposal', note: 'Only the owner can test and adopt a lesson in Memory. Do not repeat this request.' }
+      }
+      // A quotation such as "Good" proves that a message exists, not a
+      // standing instruction to act. Keep action policy in owner settings.
+      if (!isCleanStyleLesson(rule, fits || 'owner preferences')) {
+        return { kept: false, note: 'Use owner settings for access or actions. Do not ask to save this again.' }
+      }
+      if (from === 'praised' && !holdsQuote(shows, rule)) {
+        if (!fits || old) return { kept: false, needsConfirmation: true }
+        const proposal = store.propose(input)
+        return { kept: false, proposed: proposal.trial === 'proposal' }
       }
       const note = isShortened ? { note: 'You read text from outside in this chat, so their own words are kept as the rule. That is enough, so don\'t send it again.' } : {}
       if (old !== undefined) return { ...show(store.change(old.id, input)), ...note }

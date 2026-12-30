@@ -58,11 +58,11 @@ export function turnMessage({ goal, events, unsaid, cutOff }: TurnWords): string
     happened.length === 0 ? '' : `Since then:\n${happened.map(line => `- ${line}`).join('\n')}`,
     'Get on with it as far as you can in this turn, in whatever order makes sense. The next turn begins with these lines and nothing else, so what isn\'t in your notes is lost: what is done and where it is, what you found out, what comes next. Before a step that somebody else will see, make sure that you didn\'t do it already.',
     'End with goal_update, once: "done" with what came out, "waiting" when only time helps, "stuck" when only the owner can say how it goes on, or "working" for another turn. The owner is told by itself when it ends or needs them, so send them no message about it.',
-    `So far it took ${money(goal.usedUsd)} of ${money(goal.limitUsd)}.`,
+    goal.limitUsd > 0 ? `So far it took ${money(goal.usedUsd)} of ${money(goal.limitUsd)}.` : '',
   ].filter(Boolean).join('\n\n')
 }
 
-/** What the turn is about, for whoever chooses the model. The limit in dollars and the rules in the message are the same for every goal. */
+/** Describe the work to the router without injecting spending settings or worker instructions. */
 export const aboutTurn = ({ goal, events, unsaid, cutOff }: TurnWords): string =>
   [goal.title, goal.wish, goal.doneWhen, goal.notes, ...news(events), ...[...unsaid, ...(cutOff ?? [])].map(step => step.input)].filter(Boolean).join('\n')
 
