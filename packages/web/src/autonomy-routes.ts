@@ -4,14 +4,14 @@
  */
 
 import type { Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
-import { AUTONOMY_PRESETS, DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, resolveAutonomyPreset, type AutonomyPreset, type NyxSentinelService } from '@nyx-os/sentinel'
+import { AUTONOMY_PRESETS, readPolicy, resolveAutonomyPreset, type AutonomyPreset, type NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text } from './json-route.ts'
 
 /** What would count without the owner's own choices. */
 const usual = (settings: SettingsStore, isSeparate: boolean): ReturnType<typeof readPolicy> => readPolicy({ get: name => name === 'policy' ? {} : settings.get(name) }, isSeparate)
 
 /** The chosen preset. An owner from before the presets has one only when it is exactly what counts for them. */
-function activePreset(settings: SettingsStore, isSeparate: boolean): AutonomyPreset | undefined {
+export function activePreset(settings: SettingsStore, isSeparate: boolean): AutonomyPreset | undefined {
   const chosen = resolveAutonomyPreset(text(settings.get('autonomyPreset')))
   if (chosen !== undefined) return chosen
   const now = usual(settings, isSeparate).filter(group => !group.isHidden)
@@ -35,7 +35,7 @@ export function registerAutonomyRoutes(kernel: NyxKernel, http: NyxHttpServer, m
           return {
             active: activePreset(settings(), isSeparate)?.id ?? '',
             presets: AUTONOMY_PRESETS,
-            groups: readPolicy(settings(), isSeparate).filter(group => !group.isHidden).map(({ id, label, choice, isOwn, mayAlways }) => ({ id, label, choice, isOwn, mayAlways, usual: without.get(id) })),
+            groups: readPolicy(settings(), isSeparate).filter(group => !group.isHidden).map(({ id, label, choice, isOwn, mayAlways, workspaceEdits }) => ({ id, label, choice, isOwn, mayAlways, workspaceEdits, usual: without.get(id) })),
           }
         })
       },
@@ -49,8 +49,9 @@ export function registerAutonomyRoutes(kernel: NyxKernel, http: NyxHttpServer, m
           settings().set('autonomyPreset', preset.id)
           kernel.get<NyxSentinelService>('sentinel')?.endTrust()
           // What the owner chose for one kind of step goes on, whatever preset they take.
-          const own = readOwnChoices(settings().get('policy'))
-          return { active: preset.id, preset, kept: DEFAULT_POLICY_GROUPS.filter(({ id }) => own[id] !== undefined).map(({ id, label }) => ({ id, label, choice: own[id] })) }
+          const separate = kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true
+          const kept = readPolicy(settings(), separate).filter(group => group.isOwn).map(({ id, label, choice }) => ({ id, label, choice }))
+          return { active: preset.id, preset, kept }
         })
       },
     }),

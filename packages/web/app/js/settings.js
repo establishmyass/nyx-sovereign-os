@@ -135,7 +135,8 @@ function index() {
   function show(data) {
     const { persona, models, policy, quietHours, accounts, connections } = data
     setLook(data.avatar, persona.agentName)
-    const asks = policy.filter((/** @type {any} */ item) => item.choice === 'ask').length
+    const custom = policy.some((/** @type {any} */ item) => item.isOwn)
+    const mode = [data.approvalMode, custom ? 'Custom rules' : ''].filter(Boolean).map(label => t(label)).join(' · ')
     const count = accounts.length + connections.filter((/** @type {any} */ item) => item.connected).length
     body.replaceChildren(
       h('div.card', {}, h('a.row.person', { href: '/settings?page=her', data: { nav: '1' } }, face(56), h('span.main', {}, h('b', { dir: 'auto' }, persona.agentName), h('small', {}, 'Name, avatar and instructions')), h('span.value', {}, 'Edit'))),
@@ -179,7 +180,7 @@ function index() {
       group('Permissions and security', [
         row({ title: 'Privacy center', sub: 'Model privacy', href: '/settings?page=privacy' }),
         switchRow({ title: 'Keep chats offline on this device', sub: 'Turn off to remove local reading copies. Unsent messages stay queued until sent or removed.', on: keepsChats(), change: keepChats }),
-        row({ title: 'Permissions', value: asks === 0 ? 'Never asks' : asks === policy.length ? 'Always asks' : 'Asks for some', href: '/settings?page=permissions' }),
+        row({ title: 'Permissions', value: mode || 'Review rules', href: '/settings?page=permissions' }),
         row({ title: 'Password and codes', href: '/settings?page=sign-in' }),
         row({ title: 'Cards and profiles', sub: 'Payment cards, shipping addresses and contact info', href: '/settings?page=vault' }),
         row({ title: 'Saved keys', href: '/settings?page=keys' }),
@@ -273,15 +274,21 @@ const PAGES = {
   quiet: { title: 'Quiet hours', build: ({ refresh }) => ({ quietHours }) => {
     const hours = /** @type {[string, string][]} */ (Array.from({ length: 24 }, (_hour, hour) => [String(hour), showHour(hour)]))
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    let pending = Promise.resolve()
     const save = (/** @type {object} */ patch) => {
-      Object.assign(quietHours, patch, { timeZone: zone })
-      return call('/api/nyx/quiet-hours', quietHours)
+      const write = async () => {
+        const next = { ...quietHours, ...patch }
+        await call('/api/nyx/quiet-hours', next)
+        Object.assign(quietHours, next)
+      }
+      pending = pending.then(write, write)
+      return pending
     }
     return [group('', [
       selectRow({ title: 'Start', label: 'Quiet from', options: hours, value: String(quietHours.startHour), change: value => save({ startHour: Number(value) }) }),
       selectRow({ title: 'End', label: 'Quiet until', options: hours, value: String(quietHours.endHour), change: value => save({ endHour: Number(value) }) }),
       row({ title: 'Time zone', value: quietHours.timeZone }),
-      quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({}).then(refresh, say) }),
+      quietHours.timeZone === zone ? '' : row({ title: `Use the time zone of this device, ${zone}`, onclick: () => save({ timeZone: zone }).then(refresh, say) }),
     ], { note: 'Defer non-urgent notifications during these hours.' })]
   } },
   coding: { title: 'Coding agents', about: 'Connect external coding tools for project work.', build: ({ isClosed }) => codingPage(isClosed) },

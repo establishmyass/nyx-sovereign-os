@@ -50,6 +50,7 @@ export interface CompiledSentinelRule {
   readonly argRegex?: RegExp
   readonly argEquals?: Readonly<Record<string, readonly (string | number | boolean)[]>>
   readonly argPresent?: readonly string[]
+  readonly pathInsideWorkspace?: string
   readonly pathOutsideWorkspace?: string
   readonly gitMetadata?: string
   readonly readsOutside?: string
@@ -100,6 +101,7 @@ export function compileSentinelRules(rules: readonly SentinelRule[]): CompiledSe
       ...(argRegex === undefined ? {} : { argRegex }),
       ...(rule.argEquals === undefined ? {} : { argEquals: rule.argEquals }),
       ...(rule.argPresent === undefined ? {} : { argPresent: rule.argPresent }),
+      ...(rule.pathInsideWorkspace === undefined ? {} : { pathInsideWorkspace: rule.pathInsideWorkspace }),
       ...(rule.pathOutsideWorkspace === undefined ? {} : { pathOutsideWorkspace: rule.pathOutsideWorkspace }),
       ...(rule.gitMetadata === undefined ? {} : { gitMetadata: rule.gitMetadata }),
       ...(rule.readsOutside === undefined ? {} : { readsOutside: rule.readsOutside }),
@@ -291,6 +293,7 @@ export function evaluatePolicyRules(
     if (rule.gitMetadata !== undefined && !isGitMetadata(args[rule.gitMetadata])) continue
     if (rule.sendsOut !== undefined && !sendsOut(String(args[rule.sendsOut] ?? ''))) continue
     if (rule.readsOutside !== undefined && !isPathOutsideWorkspace(args[rule.readsOutside] ?? '.', facts.workspaceRoot, true)) continue
+    if (rule.pathInsideWorkspace !== undefined && isPathOutsideWorkspace(args[rule.pathInsideWorkspace], facts.workspaceRoot)) continue
     if (rule.pathOutsideWorkspace !== undefined
       && !isPathOutsideWorkspace(args[rule.pathOutsideWorkspace], facts.workspaceRoot)) continue
     done.add(rule.group)

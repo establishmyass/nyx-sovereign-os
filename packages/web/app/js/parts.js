@@ -48,13 +48,33 @@ export function row({ title, sub, value, href, out = false, onclick, lead, end, 
     end ?? (isLink || (onclick !== undefined && !danger) ? icon(out ? 'out' : 'arrow') : ''))
 }
 
+/** One pending edit per control. Only acknowledge changes accepted by the server.
+ * @param {HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement} field
+ * @param {() => unknown} save @param {() => void} rollback @param {boolean} [quiet] */
+export async function saveField(field, save, rollback, quiet = false) {
+  if (field.disabled) return
+  field.disabled = true
+  field.setAttribute('aria-busy', 'true')
+  try {
+    await save()
+    if (!quiet) toast('Saved')
+  } catch (error) {
+    rollback()
+    say(error)
+  } finally {
+    field.removeAttribute('aria-busy')
+    field.disabled = false
+  }
+}
+
 /** A line with a switch. @param {{ title: string, sub?: string, on: boolean, change: (on: boolean) => unknown }} options */
 export function switchRow({ title, sub, on, change }) {
   const input = h('input', {
     type: 'checkbox', role: 'switch', checked: on, 'aria-label': title,
     onchange: async () => {
       buzz()
-      try { await change(input.checked) } catch (error) { input.checked = !input.checked; say(error) }
+      const next = input.checked
+      await saveField(input, async () => { await change(next); on = next }, () => { input.checked = on })
     },
   })
   return h('label.row', {}, h('span.main', {}, h('b', {}, title), sub === undefined ? '' : h('small', {}, sub)), h('span.switch', {}, input, h('i')))
@@ -70,7 +90,8 @@ export function selectRow({ title, sub, label = title, options, value, change, q
   const select = h('select', { 'aria-label': label, onchange: async () => {
     buzz()
     show()
-    try { await change(select.value); before = select.value; if (!quiet) toast('Saved') } catch (error) { select.value = before; show(); say(error) }
+    const next = select.value
+    await saveField(select, async () => { await change(next); before = next }, () => { select.value = before; show() }, quiet)
   } }, all.map(([id, name]) => h('option', { value: id, selected: id === value }, name)))
   const show = () => { shown.textContent = select.selectedOptions[0]?.textContent ?? '' }
   let before = select.value
@@ -80,7 +101,11 @@ export function selectRow({ title, sub, label = title, options, value, change, q
 
 /** A line with a short text to write. It is saved when the owner leaves it. @param {{ title: string, id: string, value: string, maxlength?: number, placeholder?: string, change: (value: string) => unknown }} options */
 export function textRow({ title, id, value, maxlength = 40, placeholder, change }) {
-  const input = h('input', { id, type: 'text', maxlength, placeholder, value, autocomplete: 'off', onchange: async () => { try { await change(input.value.trim()); toast('Saved') } catch (error) { say(error) } } })
+  const input = h('input', { id, type: 'text', maxlength, placeholder, value, autocomplete: 'off', onchange: () => saveField(input, async () => {
+    const next = input.value.trim()
+    await change(next)
+    value = input.value = next
+  }, () => { input.value = value }) })
   return h('label.row.write', { for: id }, h('span.main', {}, h('b', {}, title)), input)
 }
 

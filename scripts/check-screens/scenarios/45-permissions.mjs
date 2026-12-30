@@ -29,6 +29,8 @@ export default async function ({ page, api, until }) {
       await page.fill('Send mail, messages and posts in your name', '')
       await until('The preset counts again', async () => (await groupOf('messages')).choice === 'allow')
       await page.shot('49-own-choices')
+      await page.open('/settings')
+      await page.sees('Full access')
     }
   } finally {
     await api('/api/autonomy/preset', { id: 'ask-first' })

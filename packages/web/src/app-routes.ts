@@ -28,6 +28,7 @@ import type { NyxPulseService } from '@nyx-os/pulse'
 import type { NyxRouterService } from '@nyx-os/router'
 import { DEFAULT_POLICY_GROUPS, readOwnChoices, readPolicy, type NyxSentinelService } from '@nyx-os/sentinel'
 import { SEARCH_SLOT, type SearchMaker } from '@nyx-os/slots'
+import { activePreset } from './autonomy-routes.ts'
 import { registerVoiceRoutes, voiceStatus } from './voice-routes.ts'
 import { completedWork, decideGoal, goalRows } from './goal-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
@@ -164,12 +165,14 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const vault = kernel.require<CredentialsVault>('vault')
       const channels = kernel.get<NyxChannelsService>('channels')
       const llm = kernel.get<NyxLlmService>('llm')
+      const isSeparate = kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true
       const active = activePair(router(), llm)
       const currentProvider = splitRoute(router().resolveRolePlan('coordinator').primaryRoute).provider
       return {
         persona: memory().getPersona(),
         avatar: memory().getBotAvatar('primary'),
-        policy: readPolicy(settings(), kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true).filter(group => !group.isHidden),
+        approvalMode: activePreset(settings(), isSeparate)?.label ?? '',
+        policy: readPolicy(settings(), isSeparate).filter(group => !group.isHidden),
         quietHours: pulse().quietHours,
         needsTimeZone: !isTimeZone(settings().get('timeZone')) || isBareZone(settings().get('timeZone') as string),
         models: {

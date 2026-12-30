@@ -21,6 +21,8 @@ export interface SentinelMatcher {
   argPresent?: readonly string[] | undefined
   /** Name of a path argument. Matches when it points outside the workspace or into a `.git` folder. */
   pathOutsideWorkspace?: string | undefined
+  /** An ordinary file in the workspace, excluding Git metadata and links outside it. */
+  pathInsideWorkspace?: string | undefined
   /** Writes to Git metadata can configure programs even inside an isolated workspace. */
   gitMetadata?: string | undefined
   /** Name of a path argument. Matches when it points outside the workspace. Without it, the step stays in there. */
@@ -66,6 +68,8 @@ export interface PolicyChoice {
   readonly id: string
   readonly label: string
   readonly choice: SentinelAction
+  /** File edits in the workspace follow the selected mode without granting shell access. */
+  readonly workspaceEdits?: SentinelAction
   readonly isOutside: boolean
   /** The owner chose something for this group itself. */
   readonly isOwn: boolean
