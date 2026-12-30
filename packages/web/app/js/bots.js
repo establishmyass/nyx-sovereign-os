@@ -2,13 +2,13 @@
 
 import { OfflineError, call, load } from './api.js'
 import { botSession, botUrl, home, loadHome, onHome, plain } from './chats.js'
-import { ask, buzz, go, h, icon, say, shortWhen, toast } from './dom.js'
+import { ask, buzz, go, h, icon, say, shortWhen } from './dom.js'
 import { face } from './face.js'
 import { startChat } from './home.js'
 import { t } from './i18n.js'
 import { JOBS, jobLine } from './jobs.js'
 import { freshLook, lookPicker } from './look.js'
-import { bar, group, nothing, page, row, selectRow, textRow } from './parts.js'
+import { bar, group, nothing, page, row, saveField, selectRow, textRow } from './parts.js'
 import { stepName } from './turn.js'
 
 /** @type {[string, string][]} */
@@ -103,15 +103,21 @@ function one(id) {
 
   /** @param {any} helper */
   function show(helper) {
-    const save = async (/** @type {any} */ patch) => {
+    let pending = Promise.resolve()
+    const save = (/** @type {any} */ patch) => {
+      const write = () => persist(patch)
+      pending = pending.then(write, write)
+      return pending
+    }
+    const persist = async (/** @type {any} */ patch) => {
       const next = { ...helper, ...patch }
-      await call('/api/crew/helper', { id: helper.id, name: next.name, job: next.job, thinks: next.thinks, reach: next.reach, ...(patch.budget === undefined ? {} : { budget: patch.budget }), ...(patch.look === undefined ? {} : { look: helper.look }) })
+      await call('/api/crew/helper', { id: helper.id, name: next.name, job: next.job, thinks: next.thinks, reach: next.reach, ...(patch.budget === undefined ? {} : { budget: patch.budget }), ...(patch.look === undefined ? {} : { look: next.look }) })
       Object.assign(helper, patch)
       title.textContent = helper.name
       void loadHome()
     }
     const title = h('h1', { dir: 'auto' }, helper.name)
-    const job = h('textarea', { rows: 5, maxlength: 8000, 'aria-label': 'Its job', onchange: () => save({ job: job.value.trim() }).then(() => toast('Saved'), say), value: helper.job })
+    const job = h('textarea', { rows: 5, maxlength: 8000, 'aria-label': 'Its job', onchange: () => saveField(job, () => save({ job: job.value.trim() }), () => { job.value = helper.job }), value: helper.job })
     const changeLook = async () => {
       const draft = { ...helper.look }
       const picker = lookPicker(draft)

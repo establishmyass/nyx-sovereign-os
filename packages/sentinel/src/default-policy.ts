@@ -236,6 +236,9 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
     const wanted = own[id] ?? presetChoice ?? (isOpen ? 'allow' : defaultAction)
     return {
       id,
+      // Without a selection, ordinary edits retain the historical workspace
+      // default. Asking about host commands alone must not add a prompt to every edit.
+      ...(id === 'commands' ? { workspaceEdits: own[id] ?? presetChoice ?? 'allow' } : {}),
       label: typeof hers === 'object' ? hers.label : label,
       choice: hers === 'hidden' ? 'allow' : wanted === 'allow' && !mayAlways ? 'ask' : wanted,
       isOutside: isOutside === true,
@@ -246,7 +249,12 @@ export function readPolicy(settings: { get(name: string): unknown }, isSeparate:
   })
 }
 
-export const policyActions = (choices: readonly PolicyChoice[]): Record<string, SentinelAction> => Object.fromEntries(choices.map(({ id, choice }) => [id, choice]))
+export function policyActions(choices: readonly PolicyChoice[]): Record<string, SentinelAction> {
+  const actions = Object.fromEntries(choices.map(({ id, choice }) => [id, choice]))
+  const edits = choices.find(group => group.id === 'commands')?.workspaceEdits
+  if (edits) actions.workspaceEdits = edits
+  return actions
+}
 
 /**
  * Turn the groups into ordered rules.
@@ -257,10 +265,16 @@ export function buildPolicyRules(
   groups: readonly PolicyGroup[] = DEFAULT_POLICY_GROUPS,
 ): SentinelRule[] {
   // "Never" also covers the harmless steps that otherwise need no question.
-  return groups.flatMap(group => group.rules.filter(rule => rule.exempt !== true || (overrides[group.id] ?? group.defaultAction) !== 'deny').map(({ exempt, ...matcher }) => ({
+  const rules: SentinelRule[] = groups.flatMap(group => group.rules.filter(rule => rule.exempt !== true || (overrides[group.id] ?? group.defaultAction) !== 'deny').map(({ exempt, ...matcher }) => ({
     ...matcher,
     action: exempt === true ? 'allow' as const : (overrides[group.id] ?? group.defaultAction),
     reason: group.reason,
     group: group.id,
   })))
+  const action = overrides.workspaceEdits ?? overrides.commands
+  if (action && action !== 'allow' && groups.some(group => group.id === 'commands')) {
+    rules.push({ group: 'commands', toolPattern: '^fs_(?:write|edit)$', pathInsideWorkspace: 'path',
+      action, reason: 'Nyx wants to change a file in the workspace.' })
+  }
+  return rules
 }

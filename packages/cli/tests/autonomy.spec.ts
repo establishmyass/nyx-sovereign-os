@@ -39,6 +39,26 @@ describe('how much she may do without asking', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it.each([true, false])('applies the selected mode to ordinary workspace edits, isolated=%s', async separate => {
+    if (!separate) {
+      await os.shutdown()
+      await boot({ workspaceRoot: join(folder, 'work') })
+    }
+    const write = () => os.tools.invoke('fs_write', { path: 'note.txt', content: 'ready' }, { actor: 'owner', sessionId: 'editing' })
+    for (const id of ['ask-first', 'approve-for-me', 'turbo', 'full-access']) {
+      await post('/api/autonomy/preset', { id })
+      const before = asked
+      expect((await write()).ok, id).toBe(true)
+      expect(asked - before, id).toBe(id === 'ask-first' ? 1 : 0)
+    }
+    await post('/api/nyx/policy', { id: 'commands', choice: 'deny' })
+    expect((await write()).ok).toBe(false)
+    expect((await get('/api/nyx')).approvalMode).toBe('Full access')
+    const kept = (await post('/api/autonomy/preset', { id: 'turbo' })).kept
+    expect(kept.find((item: { id: string }) => item.id === 'commands')).toMatchObject({ choice: 'deny' })
+    expect((await write()).ok).toBe(false)
+  })
+
   it('offers four presets, and each one counts at once', async () => {
     const offer = await get('/api/autonomy/presets')
     // Nobody chose one, and in a dedicated workspace she may do more than with any that asks first.
@@ -76,6 +96,8 @@ describe('how much she may do without asking', () => {
     expect(await choices()).toMatchObject({ money: 'ask' })
     const offer = await get('/api/autonomy/presets')
     expect(offer.groups.find(({ id }: { id: string }) => id === 'money')).toMatchObject({ mayAlways: false, choice: 'ask' })
+    const { kept } = await post('/api/autonomy/preset', { id: 'turbo' })
+    expect(kept).toMatchObject([{ id: 'money', choice: 'ask' }])
     expect((await post('/api/nyx/policy', { id: 'money', choice: 'allow' })).ok).toBe(false)
     expect((await post('/api/nyx/policy', { id: 'money', choice: 'deny' })).ok).toBe(true)
     expect(await choices()).toMatchObject({ money: 'deny' })

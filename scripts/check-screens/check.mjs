@@ -183,6 +183,7 @@ async function openTab() {
       const root = [...document.querySelectorAll('dialog[open]')].at(-1) ?? document
       const field = [...root.querySelectorAll('input, textarea, select')].find(item => [item.getAttribute('aria-label'), item.name, item.labels?.[0]?.innerText.trim(), item.placeholder].includes(${JSON.stringify(label)}))
       if (field === undefined) throw new Error('No such field.')
+      if (field.disabled || field.closest('[inert]')) return false
       field.scrollIntoView({ block: 'center' })
       field.focus()
       field.value = ${JSON.stringify(value)}

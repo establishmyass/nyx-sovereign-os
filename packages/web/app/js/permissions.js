@@ -23,8 +23,13 @@ export function permissionsPage(isClosed) {
       overrides.textContent = [t('Custom rules take priority'), ...labels].join(' · ')
     }
     describeOverrides()
+    let saving = false
     const choose = async (/** @type {any} */ preset) => {
-      if (preset.id === active) return
+      if (saving || preset.id === active) return
+      saving = true
+      const controls = /** @type {Array<HTMLSelectElement|HTMLButtonElement>} */ (Array.from(body.querySelectorAll('button:enabled, select:enabled')))
+      for (const control of controls) control.disabled = true
+      body.setAttribute('aria-busy', 'true')
       const take = () => call('/api/autonomy/preset', { id: preset.id })
       try {
         if (preset.id === 'full-access') {
@@ -35,7 +40,11 @@ export function permissionsPage(isClosed) {
         await refresh()
         const chosen = /** @type {any} */ (body.querySelector('[aria-checked=true]'))
         chosen?.focus()
-      } catch (error) { say(error) }
+      } catch (error) { say(error) } finally {
+        saving = false
+        for (const control of controls) control.disabled = false
+        body.removeAttribute('aria-busy')
+      }
     }
     body.replaceChildren(
       h('section.group', {}, h('div.card', { role: 'radiogroup', 'aria-label': 'Approval mode' }, presets.map((/** @type {any} */ preset) =>
@@ -43,13 +52,16 @@ export function permissionsPage(isClosed) {
       active === '' ? h('p.note', {}, 'You chose none of these yet, so what stands below counts.') : '', h('p.note', {}, 'A few dangerous commands stay blocked either way.'), overrides),
       group('Your own choice for each kind of step', groups.map((/** @type {any} */ item) => selectRow({
         title: item.label,
-        sub: item.id === 'devices' ? 'Approve apps and time once per session. Reusing the same session does not extend it.' : item.id === 'money' ? 'Each payment needs your approval.' : !item.mayAlways ? 'Workspace isolation is off' : '',
+        sub: item.id === 'commands' && !item.mayAlways
+          ? [t('Workspace isolation is off'), t('Workspace file edits'), t(CHOICES[item.workspaceEdits] ?? 'Ask')].join(' · ')
+          : item.id === 'devices' ? 'Approve apps and time once per session. Reusing the same session does not extend it.' : item.id === 'money' ? 'Each payment needs your approval.' : !item.mayAlways ? 'Workspace isolation is off' : '',
         options: [['', `${t(active === '' ? 'As usual' : 'As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
         value: item.isOwn ? item.choice : '',
         change: async value => {
           await call('/api/nyx/policy', { id: item.id, choice: value })
           item.isOwn = value !== ''
           describeOverrides()
+          if (item.id === 'commands') await refresh()
         },
       })), { note: 'Individual rules survive mode changes. Choose the first option to follow the mode again. Sensitive actions can still require confirmation.' }),
     )

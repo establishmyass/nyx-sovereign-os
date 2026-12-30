@@ -47,6 +47,18 @@ export default async function ({ page, api, until }) {
     await page.size('desktop')
     await page.open(profile)
     strictEqual(await budget(), 0)
+    const color = async () => (await api('/api/crew')).helpers.find(bot => bot.id === id).look.color
+    const oldColor = await color()
+    await page.press('Change its look')
+    await until('Choose a new color', () => page.run(`(() => {
+      const other = document.querySelector('dialog[open] .moons button[aria-checked=false]')
+      if (!other) return false
+      other.click()
+      return true
+    })()`))
+    await page.press('Save')
+    await until('Bot color persisted', async () => await color() !== oldColor)
+    await page.open(profile)
     for (const amount of [1.25, 0]) {
       await page.press('Daily spending limit', 'main')
       await page.fill('Daily limit in USD', String(amount))

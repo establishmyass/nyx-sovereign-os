@@ -113,7 +113,8 @@ describe('what Nyx asks about first', () => {
       })?.action
       expect(write('project/.git/config')).toBe(commands)
       expect(write('.git/hooks/pre-commit')).toBe(commands)
-      expect(write('project/.gitignore')).toBeUndefined()
+      expect(write('project/.gitignore')).toBe(commands === 'allow' ? undefined : commands)
+      expect(write('project/notes.txt')).toBe(commands === 'allow' ? undefined : commands)
     }
   })
 

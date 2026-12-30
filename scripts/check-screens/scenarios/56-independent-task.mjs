@@ -41,7 +41,10 @@ export default async function ({ page, api, answer, until }) {
     await page.shot('56-desktop')
   } finally {
     const goal = await find()
-    if (goal) await api('/api/activity/goal', { id: goal.id, decision: 'drop' })
+    if (goal) {
+      const { revision } = await api('/api/activity/goal', { id: goal.id, decision: 'drop' })
+      await api('/api/activity/goal', { id: goal.id, revision, decision: 'archive' })
+    }
     await page.clearTestMain()
     await page.open('/?lang=en')
   }
