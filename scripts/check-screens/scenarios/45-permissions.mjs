@@ -18,6 +18,11 @@ export default async function ({ page, api, until }) {
       // Nothing keeps her programs apart in this check, so no preset lets commands go without a question.
       if ((await groupOf('commands')).choice !== 'ask') throw new Error('Commands go without a question where nothing keeps them apart.')
       await page.sees('Workspace isolation is off')
+      await until('Choices distinguish a preset from a manual block', () => page.run(`(() => {
+        const current = label => document.querySelector('select[aria-label="' + label + '"]')?.selectedOptions[0]?.textContent
+        return current('Run commands on the server') === 'Preset · Ask first' &&
+          current('Send mail, messages and posts in your name') === 'Block'
+      })()`))
       await page.press('Full access', 'main')
       await page.sees('Allow full access?')
       await page.shot('49-full-access')

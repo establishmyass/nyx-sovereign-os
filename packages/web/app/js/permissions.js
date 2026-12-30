@@ -7,7 +7,7 @@ import { group, nothing, selectRow } from './parts.js'
 import { workspacePart } from './workspace.js'
 
 /** @type {Record<string, string>} */
-const CHOICES = { allow: 'Always', ask: 'Ask', deny: 'Never' }
+const CHOICES = { allow: 'Allow', ask: 'Ask first', deny: 'Block' }
 
 /** @param {() => boolean} isClosed */
 export function permissionsPage(isClosed) {
@@ -52,10 +52,10 @@ export function permissionsPage(isClosed) {
       active === '' ? h('p.note', {}, 'You chose none of these yet, so what stands below counts.') : '', h('p.note', {}, 'A few dangerous commands stay blocked either way.'), overrides),
       group('Your own choice for each kind of step', groups.map((/** @type {any} */ item) => selectRow({
         title: item.label,
-        sub: item.id === 'commands' && !item.mayAlways
-          ? [t('Workspace isolation is off'), t('Workspace file edits'), t(CHOICES[item.workspaceEdits] ?? 'Ask')].join(' · ')
-          : item.id === 'devices' ? 'Approve apps and time once per session. Reusing the same session does not extend it.' : item.id === 'money' ? 'Each payment needs your approval.' : !item.mayAlways ? 'Workspace isolation is off' : '',
-        options: [['', `${t(active === '' ? 'As usual' : 'As above')}: ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
+        sub: item.id === 'commands'
+          ? [item.mayAlways ? '' : t('Workspace isolation is off'), t('Workspace file edits'), t(CHOICES[item.workspaceEdits] ?? 'Ask first')].filter(Boolean).join(' · ')
+          : item.id === 'devices' ? 'Approve apps and time once per session. Reusing the same session does not extend it.' : item.id === 'money' ? 'Payments always require approval unless you block them.' : !item.mayAlways ? 'Workspace isolation is off' : '',
+        options: [['', `${t(active === '' ? 'Default' : 'Preset')} · ${t(CHOICES[item.usual] ?? '')}`], ...Object.entries(CHOICES).filter(([id]) => id !== 'allow' || item.mayAlways)],
         value: item.isOwn ? item.choice : '',
         change: async value => {
           await call('/api/nyx/policy', { id: item.id, choice: value })
