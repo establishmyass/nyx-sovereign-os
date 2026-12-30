@@ -28,13 +28,21 @@ final class Address {
 
     private Address() {}
 
+    private static boolean isPadding(char c) {
+        return c <= ' ' || c == '\u3000';
+    }
+
     /**
      * Turn what the owner typed into the address of their server.
      *
      * @return the origin, such as {@code https://nyx.example.com}, without a slash at the end
      */
     static String read(String typed) throws WrongAddress {
-        String words = typed.trim();
+        int start = 0;
+        int end = typed.length();
+        while (start < end && isPadding(typed.charAt(start))) start++;
+        while (end > start && isPadding(typed.charAt(end - 1))) end--;
+        String words = typed.substring(start, end);
         if (words.isEmpty()) throw new WrongAddress(Problem.EMPTY);
         if (UNSAFE.matcher(words).find()) throw new WrongAddress(Problem.NO_ADDRESS);
         boolean hasScheme = SCHEME.matcher(words).matches();
@@ -71,7 +79,9 @@ final class Address {
 
     /** The download page opens in the browser so it does not displace an active pairing or settings flow. */
     static boolean isDownloadPage(String url, String server) {
-        return isOnServer(url, server) && (url.equals(server + "/download") || url.startsWith(server + "/download?"));
+        if (!isOnServer(url, server)) return false;
+        String path = url.substring(server.length()).split("[?#]", 2)[0];
+        return path.equals("/download") || path.equals("/download/");
     }
 
     /** May this open in another app? Anything else could start something that the owner doesn't expect. */

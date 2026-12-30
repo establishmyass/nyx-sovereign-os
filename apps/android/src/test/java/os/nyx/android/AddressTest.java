@@ -13,6 +13,7 @@ public final class AddressTest {
     @Test
     public void readsWhatTheOwnerTypes() throws Exception {
         assertEquals(NYX, Address.read("nyx.example.com"));
+        assertEquals(NYX, Address.read("\u3000nyx.example.com\u3000"));
         assertEquals(NYX, Address.read(NYX + "/#claim=sample"));
         assertFalse(Address.mayOpenOutside(NYX + "/#claim=sample"));
         assertEquals(NYX, Address.read("  HTTPS://Nyx.Example.com/sign-in?next=/#x "));
@@ -50,6 +51,12 @@ public final class AddressTest {
         assertTrue(Address.isShareLink(NYX + "/share/abc?exp=1&sig=2", NYX));
         assertFalse(Address.isShareLink(NYX + "/library", NYX));
         assertTrue(Address.isDownloadPage(NYX + "/download", NYX));
+        assertTrue(Address.isDownloadPage(NYX + "/download#android", NYX));
+        assertTrue(Address.isDownloadPage(NYX + "/download/", NYX));
+        assertTrue(Address.isDownloadPage(NYX + "/download/?platform=android", NYX));
+        assertTrue(Address.isDownloadPage(NYX + "/download/#apk", NYX));
+        assertFalse(Address.isDownloadPage(NYX + "/download/sub", NYX));
+        assertFalse(Address.isDownloadPage(NYX + "/download//", NYX));
         assertTrue(Address.isDownloadPage(NYX + "/download?platform=android", NYX));
         assertFalse(Address.isDownloadPage(NYX + "/downloads", NYX));
         assertFalse(Address.isDownloadPage("https://evil.test/download", NYX));
