@@ -45,7 +45,7 @@ export function keepStreamAlive(res: ServerResponse, sse: { send(event: string, 
   res.once('close', () => { clearInterval(timer) })
 }
 
-export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number): Disposer[] {
+export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number, developer?: (body: JsonBody, req: IncomingMessage) => Promise<object>): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const sentinel = (): NyxSentinelService => kernel.require<NyxSentinelService>('sentinel')
 
@@ -90,10 +90,14 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
     }),
     // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
     // joins the first run and never starts a second one.
-    post('/api/tasks', (body) => {
+    post('/api/tasks', (body, req) => {
       if (body.computerTask !== undefined || body.computerId !== undefined || body.spoken !== undefined ||
         body.replaces !== undefined || (body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.length))) {
         throw new RequestError('Send attachments, edits and device requests in the conversation.')
+      }
+      if (body.project !== undefined) {
+        if (!developer || body.limitUsd !== undefined) throw new RequestError('Project tasks require the Developer channel and use your Codex subscription.', 409)
+        return developer(body, req)
       }
       if (body.limitUsd !== undefined && (typeof body.limitUsd !== 'number' || !Number.isFinite(body.limitUsd) || body.limitUsd <= 0)) throw new RequestError('Set a positive task budget.')
       try {
@@ -104,7 +108,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       }
     }),
     post('/api/messages', async (body, req) => {
-      if (body.background === true) throw new RequestError('Use the independent task endpoint.')
+      if (body.background === true || body.project !== undefined) throw new RequestError('Use the independent task endpoint.')
       const message = text(body.text)
       const attachments = readAttachments(body.attachments)
       if (message === '' && attachments.length === 0) throw new RequestError('Write something first.')

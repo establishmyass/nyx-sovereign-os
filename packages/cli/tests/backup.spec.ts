@@ -42,6 +42,7 @@ describe('backups', { timeout: 20_000 }, () => {
     expect((await boot(home)).mesh.removeNode(pc.id)).toBe(true)
     await stop()
     await importSovereignBackup({ homeDir: home, inPath: file, passphrase: PHRASE })
+    expect(existsSync(join(home,'state','developer.sqlite'))).toBe(false)
     const restored = await boot(home)
     expect(restored.mesh.listNodes()).toEqual([])
     expect(restored.vault.has(key)).toBe(false)

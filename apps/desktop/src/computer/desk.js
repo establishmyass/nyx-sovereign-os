@@ -401,6 +401,7 @@ export function openDesk({ driver, tell, show = () => undefined, unseen = work =
   /** @param {Question} question @param {AbortSignal} signal @returns {Promise<{ ok: object, picture?: Buffer }>} */
   async function answer(question, signal) {
     switch (question.do) {
+      case 'developer': throw new Error('No project has been granted.')
       case 'apps': return { ok: { apps: await driver.apps() } }
       case 'open': await inLine(() => open(question, signal)); return { ok: {} }
       case 'look': return inLine(() => look(question, signal))

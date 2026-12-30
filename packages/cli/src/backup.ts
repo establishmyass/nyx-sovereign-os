@@ -281,6 +281,8 @@ export async function exportSovereignBackup(options: { readonly homeDir: string,
       for (const name of ['state', 'memory', 'skills', 'artifacts']) yield* filesIn(join(homeDir, name))
     }
     for (const path of own()) {
+      // Short-lived development copies and pending dispatches must never follow a restored server.
+      if (path === join(homeDir, 'state', 'developer.sqlite')) continue
       if (path.endsWith('.sqlite')) {
         copyDatabase(path)
         if (path === join(homeDir, 'state', 'agent.sqlite')) pages = sealedPages(copy)

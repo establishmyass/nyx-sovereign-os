@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import tls from 'node:tls'
 import { dialog, net, powerMonitor, safeStorage } from 'electron'
 import { connectComputer, pair } from './computer.js'
+import { grantProject, projectOf } from './developer.js'
 import { openDriver } from './driver.js'
 import { openOverlay } from './overlay.js'
 
@@ -70,6 +71,38 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
   let waits
   let missing = ''
   let revision = 0
+  /** @type {ReturnType<typeof grantProject> | undefined} */
+  let project
+  /** @type {NodeJS.Timeout | undefined} */
+  let expiry
+  function revoke() {
+    clearTimeout(expiry)
+    project?.revoke()
+    project = undefined
+    changed()
+  }
+  async function chooseProject() {
+    const server = settings.get().server
+    const before = revision
+    const same = () => !!computer && before === revision && server === settings.get().server && !project
+    if (!same()) return
+    try {
+      const picked = await dialog.showOpenDialog({ title: zh ? '选择 Nyx 项目根目录' : 'Choose the Nyx repository', properties:['openDirectory'] })
+      if (!same() || picked.canceled || !picked.filePaths[0]) return
+      const repo = projectOf(picked.filePaths[0])
+      const { response } = await dialog.showMessageBox({
+        type:'question',defaultId:1,cancelId:1,buttons: zh ? ['授权 30 分钟','取消'] : ['Allow for 30 minutes','Cancel'],
+        message: zh ? '允许此服务器在本机发起 Android 开发任务？' : 'Allow this server to start Android development tasks here?',
+        detail: [server,repo.root,repo.base.slice(0,12),'Codex · GPT-6.3 Astra · Medium',zh
+          ? '仅授权你信任的服务器和项目。任务使用本机 ChatGPT 额度，Codex 可读取项目内容。每次从该提交的副本开始，测试包和补丁在服务器保留 24 小时。不会自动合并。在托盘菜单中可随时撤销并停止任务。'
+          : 'Only approve a trusted server and project. Codex can read project content and uses your local ChatGPT account. Each task starts from this commit. The server keeps test APKs and patches for 24 hours. No automatic merge. Revoke from the tray to stop work.'].join('\\n\\n')
+      })
+      if (response !== 0 || !same()) return
+      project = grantProject(repo)
+      expiry = setTimeout(revoke, Math.max(0, project.until-Date.now()))
+      changed()
+    } catch { dialog.showErrorBox('Nyx Developer', zh ? '请选择包含 apps/android 的 Nyx Git 根目录，提交中不能包含密钥、链接或子模块。' : 'Select a Nyx Git root with apps/android and no committed keys, links or submodules.') }
+  }
 
   async function replace(next = { id: '', key: '' }) {
     // Commit before dropping a previous connection, also when a replacement fails.
@@ -80,6 +113,7 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
     missing = ''
     const old = computer
     computer = undefined
+    revoke()
     await old?.close()
   }
   /** @param {string} why */
@@ -111,6 +145,7 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
       try { settings.set({ computer: { id, key: protectedKey } }) } catch { return waitForKey(SAVE_FAILED) }
     }
     computer = connectComputer({
+      developer: request => project?.answer(request) ?? Promise.resolve({state:'unknown'}),
       driver, server, id, key: mine, unseen: overlay.unseen,
       show: (shown) => {
         overlay.show(shown)
@@ -121,6 +156,7 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
       // The owner removed this computer in Nyx.
       onState: (state) => { if (state === 'removed') void replace() },
     })
+    changed()
   }
   start()
   // Behind a locked screen nobody sees what she does.
@@ -156,14 +192,22 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
     async disconnect() { const { id } = settings.get().computer; await replace(); return id },
     /** What the menu of the app shows while she is at it. @returns {Electron.MenuItemConstructorOptions[]} */
     menu() {
-      if (hands === 'none') return []
+      /** @type {Electron.MenuItemConstructorOptions[]} */
+      const actions = process.platform === 'linux' && computer ? [
+        project
+          ? {label: zh ? '撤销项目授权并停止任务' : 'Revoke project and stop work', click: revoke}
+          : {label: zh ? '授权 Nyx 项目…' : 'Allow Nyx project…', click: () => { void chooseProject() }},
+        {type:'separator'},
+      ] : []
+      if (hands === 'none') return actions
       return [
+        ...actions,
         { label: hands === 'owner' ? (zh ? '鼠标和键盘由你控制' : 'Mouse and keyboard are yours') : zh ? `Nyx 正在使用 ${apps}` : `Nyx is using ${apps}`, enabled: false },
         ...(hands === 'owner' ? [{ label: zh ? '让 Nyx 继续操作' : 'Resume control', click: () => computer?.desk.giveBack() }] : []),
         { label: zh ? '停止会话' : 'Stop session', click: () => computer?.desk.stop() },
         { type: 'separator' },
       ]
     },
-    close: async () => { clearTimeout(waits); const old = computer; computer = undefined; await old?.close() },
+    close: async () => { clearTimeout(waits); clearTimeout(expiry); project?.revoke(); const old = computer; computer = undefined; await old?.close() },
   }
 }
