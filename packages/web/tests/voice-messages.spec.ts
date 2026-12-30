@@ -81,6 +81,33 @@ describe('spoken turn admission', () => {
     expect(decidePending).not.toHaveBeenCalled()
   })
 
+  it('pins a typed task to the selected computer even when the text names a different one', async () => {
+    const draft = { sessionId: 'app-main', text: 'Open Notes on another computer', computerTask: { id: 'desk', pairedAt: pairing, app: 'Notes' } }
+    expect((await send(draft)).status).toBe(200)
+    expect(startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: draft.sessionId, durable: false, allowedTools: new Set(['computer']), exactTools: true,
+      toolTarget: { tool: 'computer', id: 'desk', app: 'Notes', pairedAt: pairing },
+    }))
+    expect((await send({ ...draft, spoken: true, revision })).status).toBe(400)
+    expect((await send({ ...draft, computerTask: { id: 'desk' } })).status).toBe(400)
+    expect((await send({ ...draft, computerTask: { id: 'server-desktop', pairedAt: pairing } })).status).toBe(400)
+    pairing++
+    expect((await send(draft)).status).toBe(409)
+    expect(startRun).toHaveBeenCalledTimes(1)
+    expect(decidePending).not.toHaveBeenCalled()
+  })
+
+  it('rejects a typed task if the login expires while looking up a computer', async () => {
+    const pending = Promise.withResolvers<{ id: string }[]>()
+    connected.mockReturnValueOnce(pending.promise)
+    const response = send({ sessionId: 'app-main', text: 'Check my notes', computerTask: { id: 'desk', pairedAt: pairing } })
+    await vi.waitFor(() => { expect(connected).toHaveBeenCalledOnce() })
+    loggedIn = false
+    pending.resolve([{ id: 'desk' }])
+    expect((await response).status).toBe(401)
+    expect(startRun).not.toHaveBeenCalled()
+  })
+
   it('limits a spoken yes to the selected bot and device without answering an approval', async () => {
     expect((await send({ ...message, revision, computerId: 'desk' })).status).toBe(200)
     expect(startRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({

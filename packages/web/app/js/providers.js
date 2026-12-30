@@ -93,20 +93,20 @@ export function providersPage(isClosed, privacyOnly = false) {
     })
     if (done) await refresh()
   }
-  /** @param {any} [provider] */
+  /** @param {any} provider */
   async function editOwn(provider) {
     const done = await ask({
-      title: provider === undefined ? 'An address of your own' : provider.name,
-      about: 'Any program or service that answers like one of the big providers, for example a model on a computer of yours. Nyx tries it first.',
+      title: provider.name,
+      about: 'Editing this connection affects tasks that use it. Changing the URL or protocol requires a fresh key for protected services.',
       fields: [
-        field('own-name', 'Name', { type: 'text', name: 'name', maxlength: 40, required: true, value: provider?.name ?? '' }),
-        field('own-address', 'Address', { type: 'text', name: 'address', inputmode: 'url', required: true, placeholder: 'http://192.168.1.20:8000/v1', value: provider?.address ?? '' }),
-        field('own-key', provider === undefined ? 'Key, if it needs one' : 'New key, or empty to keep the one from before', { type: 'password', name: 'key' }),
-        field('own-model', 'Model ID (optional)', { type: 'text', name: 'model' }),
-        choice('protocol', 'It answers like', [['openai', 'OpenAI, as most do'], ['anthropic', 'Anthropic'], ['gemini', 'Google Gemini']], provider?.protocol),
+        field('own-name', 'Name', { type: 'text', name: 'name', maxlength: 40, required: true, value: provider.name }),
+        choice('protocol', 'API protocol', [['openai', 'OpenAI Chat Completions'], ['anthropic', 'Anthropic Messages'], ['gemini', 'Google Gemini']], provider.protocol),
+        field('own-address', 'Base URL', { type: 'url', name: 'address', inputmode: 'url', required: true, value: provider.address }),
+        field('own-model', 'Model ID (optional)', { type: 'text', name: 'model', maxlength: 200, value: provider.models[0]?.id ?? '' }),
+        field('own-key', 'New key, or empty to keep the one from before', { type: 'password', name: 'key', autocomplete: 'new-password' }),
       ],
-      action: 'Save',
-      submit: async form => { toast((await call('/api/models/own', { id: provider?.id, ...Object.fromEntries(form) })).words) },
+      action: 'Verify and save',
+      submit: async form => { toast((await call('/api/models/own', { id: provider.id, ...Object.fromEntries(form) })).words) },
     })
     if (done) await refresh()
   }
@@ -192,13 +192,20 @@ export function providersPage(isClosed, privacyOnly = false) {
     }
     const added = data.providers.filter((/** @type {any} */ item) => item.configured && !item.isUsual)
     body.replaceChildren(
+      group('Providers', [
+        row({ title: 'Add a provider', lead: 'plus', sub: 'Mistral, Kimi, GLM, Qwen, Groq and others', onclick: addKnown }),
+        row({ title: 'Custom API provider', lead: 'plus', sub: 'OpenAI, Anthropic or Gemini APIs on your server or a gateway', href: '/settings?page=custom' }),
+        ...added.map((/** @type {any} */ item) => row({ title: named(item.name),
+          sub: item.isOwn ? named(item.protocol + ' · ' + item.address) : undefined,
+          value: data.work.some((/** @type {any} */ task) => task.route.startsWith(item.id + '/')) ? 'In use' : 'Saved', onclick: () => openProvider(item) })),
+      ]),
       data.resting.length === 0 ? '' : group('Resting', data.resting.map((/** @type {any} */ item) => row({ title: named(item.name), sub: `Until ${when(item.until)}`, value: 'Use it now', onclick: () => then(() => call('/api/models/resume', { id: item.id })) })), { note: 'Only automatic routes can switch providers during a cooldown.' }),
       group('A model for each kind of work', [
         ...data.work.map(assignment),
         row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
       ], { note: 'Choosing one model for everything includes pictures and background work. A backup provider can receive the same conversation if the first provider fails.' }),
       group('Model privacy', [row({ title:'Privacy center', href:'/settings?page=privacy' })]),
-      group('Which model is enough', [
+      group('Routing and cost', [
         data.activity?.models.length ? h('details.model-audit', {}, h('summary', {}, 'Estimated cost per successful run'), h('p.note', {}, 'Includes failed attempts. Success is inferred from reviews and user feedback over 30 days.'), data.activity.models.map(modelStats)) : '',
         data.insights?.length ? h('details.model-audit', {}, h('summary', {}, 'Long-term route evaluation'), h('p.note', {}, 'Evaluates configured models by success rate, cost and latency after 40 judged runs.'), data.insights.map((/** @type {any} */ item) => row({
           title: item.work,
@@ -208,11 +215,6 @@ export function providersPage(isClosed, privacyOnly = false) {
         switchRow({ title: 'Automatic routing', on: data.learns, change: on => call('/api/models/learns', { on }) }),
         ...data.lately.map((/** @type {any} */ item) => row({ title: item.work, sub: h('small', {}, named(item.model), ' · ', THINKS[item.effort] ?? item.effort, ' · ', when(item.at), h('br'), item.why) })),
       ], { note: 'Nyx sees how often a second look was content with the work. When a cheaper model or shorter thinking is good enough, Nyx uses that, and when one falls short, the strong model steps in. Nyx rarely tries something out, never with money, messages or a deadline, and never where you chose the model yourself.' }),
-      group('More providers', [
-        ...added.map((/** @type {any} */ item) => row({ title: named(item.name), value: 'Saved', onclick: () => openProvider(item) })),
-        row({ title: 'Add a provider', sub: 'Mistral, Kimi, GLM, Qwen, Groq and others', onclick: addKnown }),
-        row({ title: 'Add an address of your own', sub: 'A model at home, or a service that isn\'t in the list', onclick: () => editOwn() }),
-      ], { note: 'Nyx uses them only for the work that you choose above. For an address of your own Nyx counts an estimated price toward the daily limit.' }),
     )
   }
   body.append(nothing('Looking…'))

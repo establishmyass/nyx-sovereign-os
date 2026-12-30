@@ -125,37 +125,55 @@ export async function* streamResponses(endpoint: ResolvedEndpoint, req: LlmStrea
   const fail = (failure: Failure): LlmHttpError => new LlmHttpError(provider, model, statusOf(failure.code ?? ''), JSON.stringify({ error: { code: failure.code, message: failure.message ?? 'nothing more' } }))
 
   const order = new AnswerOrder()
-  const open = new Map<number, { readonly id: string, readonly name: string }>()
+  const open = new Map<number, { readonly id: string, readonly name: string, args: string }>()
+  const textParts = new Map<string, string>()
   let stopReason = 'end_turn'
   let end: FinishedResponse | undefined
 
-  for await (const raw of answer.lines()) {
-    if (raw === '[DONE]') break
-    let event: { readonly type?: string, readonly delta?: string, readonly output_index?: number, readonly item?: OutputItem, readonly response?: FinishedResponse } & Failure
-    try {
-      event = JSON.parse(raw) as typeof event
-    } catch {
-      continue
-    }
+  for await (const packet of answer.events()) {
+    if (packet === '[DONE]') break
+    const event = packet as {
+      readonly type?: string, readonly delta?: string, readonly output_index?: number, readonly content_index?: number,
+      readonly text?: string, readonly item?: OutputItem, readonly response?: FinishedResponse
+    } & Failure
     const { type, delta = '', output_index: index = 0, item } = event
-    if (type === 'response.output_text.delta' && delta !== '') {
-      order.words(delta)
-      yield { type: 'text-delta', delta }
+    if (type === 'response.output_text.delta' || type === 'response.output_text.done') {
+      const key = `${index}:${event.content_index ?? 0}`
+      const seen = textParts.get(key) ?? ''
+      const piece = type === 'response.output_text.done' ? event.text : event.delta
+      if (typeof piece !== 'string') throw cutOff(endpoint)
+      // A gateway can omit a delta. Only append a missing suffix if the provider's final text agrees
+      // with everything already shown. A discrepancy in the middle cannot be repaired by appending.
+      const full = type === 'response.output_text.done' ? piece : seen + piece
+      if (type === 'response.output_text.done' && !full.startsWith(seen)) throw cutOff(endpoint)
+      textParts.set(key, full)
+      const more = type === 'response.output_text.done' ? piece.slice(seen.length) : piece
+      if (more) {
+        order.words(more)
+        yield { type: 'text-delta', delta: more }
+      }
     } else if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') && delta !== '') {
       yield { type: 'thinking-delta', delta }
     } else if (type === 'response.refusal.delta') {
       stopReason = 'refusal'
     } else if (type === 'response.output_item.added' && item?.type === 'function_call') {
       const call = { id: item.call_id ?? `call_${index}`, name: item.name ?? '' }
-      open.set(index, call)
+      open.set(index, { ...call, args: '' })
       yield { type: 'tool-input-delta', ...call, delta: '' }
     } else if (type === 'response.function_call_arguments.delta') {
       const call = open.get(index)
-      if (call !== undefined) yield { type: 'tool-input-delta', ...call, delta }
+      if (call !== undefined) {
+        if (typeof event.delta !== 'string') throw cutOff(endpoint)
+        call.args += delta
+        yield { type: 'tool-input-delta', id: call.id, name: call.name, delta }
+      }
     } else if (type === 'response.output_item.done' && item?.type === 'function_call') {
-      const id = item.call_id ?? `call_${index}`
-      order.call(id)
-      yield { type: 'tool-call', call: { id, name: item.name ?? '', ...readArguments(item.arguments ?? '') } }
+      const added = open.get(index)
+      open.delete(index)
+      const id = item.call_id ?? added?.id ?? `call_${index}`
+      const args = item.arguments || added?.args
+      if (!args || typeof args !== 'string') throw cutOff(endpoint)
+      order.call({ id, name: item.name ?? added?.name ?? '', ...readArguments(args) })
       if (stopReason === 'end_turn') stopReason = 'tool_use'
     } else if (type === 'response.output_item.done' && item?.type === 'reasoning') {
       if (item.encrypted_content) order.block(item)
@@ -171,7 +189,7 @@ export async function* streamResponses(endpoint: ResolvedEndpoint, req: LlmStrea
     }
     if (end !== undefined) break
   }
-  if (end === undefined) throw cutOff(endpoint)
+  if (end === undefined || open.size > 0) throw cutOff(endpoint)
 
   yield* order.events(endpoint)
   const { input_tokens: read = 0, output_tokens: outputTokens = 0, input_tokens_details: details } = end.usage ?? {}

@@ -225,18 +225,13 @@ export async function* streamOpenAiCompatible(
   let stopReason: string | undefined
   let sawEnd = false
   const details: Record<string, unknown>[] = []
+  const order = new AnswerOrder()
   const toolBufs = new Map<number, { id: string; name: string; args: string }>()
 
-  for await (const raw of answer.lines()) {
-    if (raw === '[DONE]') {
+  for await (const chunk of answer.events()) {
+    if (chunk === '[DONE]') {
       sawEnd = true
       break
-    }
-    let chunk: Record<string, unknown>
-    try {
-      chunk = JSON.parse(raw) as Record<string, unknown>
-    } catch {
-      continue
     }
     // Relays such as OpenRouter answer with 200 first, and say here that the model behind them failed.
     if (typeof chunk.error === 'object' && chunk.error !== null) {
@@ -255,15 +250,20 @@ export async function* streamOpenAiCompatible(
       }
     } | undefined
     if (typeof choice?.finish_reason === 'string') stopReason = choice.finish_reason
+    if (stopReason === 'error') throw cutOff(endpoint)
     const delta = choice?.delta
+    if (delta?.content != null && typeof delta.content !== 'string') throw cutOff(endpoint)
+    if (delta?.tool_calls != null && !Array.isArray(delta.tool_calls)) throw cutOff(endpoint)
     const thinking = delta?.reasoning_content ?? delta?.reasoning
     if (typeof thinking === 'string' && thinking.length > 0) yield { type: 'thinking-delta', delta: thinking }
     if (Array.isArray(delta?.reasoning_details)) for (const piece of delta.reasoning_details) addDetail(details, piece)
     if (typeof delta?.content === 'string' && delta.content.length > 0) {
+      order.words(delta.content)
       yield { type: 'text-delta', delta: delta.content }
     }
     if (Array.isArray(delta?.tool_calls)) {
       for (const tc of delta.tool_calls) {
+        if (tc?.function?.arguments != null && typeof tc.function.arguments !== 'string') throw cutOff(endpoint)
         const idx = typeof tc.index === 'number' ? tc.index : 0
         const current = toolBufs.get(idx) ?? { id: tc.id ?? `call_${idx}`, name: '', args: '' }
         if (typeof tc.id === 'string' && tc.id.length > 0) current.id = tc.id
@@ -288,14 +288,12 @@ export async function* streamOpenAiCompatible(
   }
 
   if (!sawEnd && stopReason === undefined) throw cutOff(endpoint)
+  if (stopReason === 'tool_calls' && toolBufs.size === 0) throw cutOff(endpoint)
 
-  for (const [, slot] of [...toolBufs.entries()].sort((a, b) => a[0] - b[0])) {
-    if (slot.name.length === 0) continue
-    yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.args) } }
-  }
-
-  const order = new AnswerOrder()
   for (const detail of details) order.block(detail)
+  for (const [, slot] of [...toolBufs.entries()].sort((a, b) => a[0] - b[0])) {
+    order.call({ id: slot.id, name: slot.name, ...readArguments(slot.args) })
+  }
   yield* order.events(endpoint)
   yield { type: 'usage', usage: splitUsage(inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens) }
   yield { type: 'done', stopReason: stopReason ?? 'stop', routeUsed: `${endpoint.provider}/${endpoint.model}` }

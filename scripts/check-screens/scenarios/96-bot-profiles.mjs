@@ -32,7 +32,8 @@ function routerFixture(id, name) {
 
 export default async function ({ page, api, until }) {
   const name = 'Meridian'
-  const { id } = await api('/api/crew/helper', { name, job: 'Organize travel notes.', reach: 'web', budget: 1 })
+  const { id } = await api('/api/crew/helper', { name, job: 'Organize travel notes.', reach: 'web' })
+  const budget = async () => (await api('/api/crew')).helpers.find(bot => bot.id === id).budget
   const profile = `/bots?id=${encodeURIComponent(id)}`
   const route = (key, bot) => `/settings?page=${key}&bot=${encodeURIComponent(bot)}`
   const at = path => until(`Opening ${path}`, async () => await page.run('location.pathname + location.search') === path)
@@ -45,6 +46,14 @@ export default async function ({ page, api, until }) {
     await api('/api/logins/save', { site, user: mainUser, password: 'fixture-main-password' })
     await page.size('desktop')
     await page.open(profile)
+    strictEqual(await budget(), 0)
+    for (const amount of [1.25, 0]) {
+      await page.press('Daily spending limit', 'main')
+      await page.fill('Daily limit in USD', String(amount))
+      await page.press('Save')
+      await until('Saving the optional daily limit', async () => await budget() === amount)
+      await page.sees(amount ? '$1.25' : 'Off')
+    }
     await page.press('Website sign-ins', 'main')
     await at(route('logins', id))
     await page.sees('None yet.')

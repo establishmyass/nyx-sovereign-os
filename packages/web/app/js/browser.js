@@ -2,7 +2,7 @@
 
 import { OfflineError, call } from './api.js'
 import { computerStrip } from './computers.js'
-import { helperOf } from './chats.js'
+import { botUrl, helperOf } from './chats.js'
 import { ask, buzz, chooseFrom, go, h, icon, iconButton, say, siteOf, toast } from './dom.js'
 import { t } from './i18n.js'
 import * as live from './live.js'
@@ -14,8 +14,6 @@ const PICTURE_EVERY = 500
 /** How far a finger may slip, in pixels, before a tap becomes a move. */
 const SLIP = 8
 const pause = (/** @type {number} */ ms) => new Promise((done) => { setTimeout(done, ms) })
-/** A phone that was asleep may wait forever for an old answer. @param {Promise<any>} answer @returns {Promise<any>} */
-const inTime = answer => Promise.race([answer, pause(20_000).then(() => { throw new OfflineError() })])
 
 export const browserScreen = () => liveScreen(false)
 export const desktopScreen = () => liveScreen(true)
@@ -28,6 +26,27 @@ function liveScreen(isDesktop) {
   let bot = requested ?? ''
   const target = () => `&bot=${encodeURIComponent(bot)}`
   let closed = false
+  const requests = new Set()
+  /** @type {AbortController | undefined} */
+  let frame
+  // Stop the fetch itself. Leaving a viewer must not accumulate frames,
+  // expired timeouts, or input waiting to be sent after the next login.
+  /** @param {string} path @param {object} [body] @param {boolean} [picture] */
+  async function request(path, body, picture = false) {
+    const controller = new AbortController()
+    if (picture) frame = controller
+    requests.add(controller)
+    const timeout = setTimeout(() => controller.abort(new OfflineError()), body && 'kind' in body && body.kind === 'navigate' ? 50_000 : 20_000)
+    try {
+      return await call(path, body, controller.signal)
+    } catch (error) {
+      throw controller.signal.reason ?? error
+    } finally {
+      clearTimeout(timeout)
+      requests.delete(controller)
+      if (frame === controller) frame = undefined
+    }
+  }
   let isThere = false
   /** Whether a finger holds what it touches, instead of moving the page. */
   let isDragging = false
@@ -57,7 +76,7 @@ function liveScreen(isDesktop) {
   const key = (/** @type {string} */ name) => h('button', { type: 'button', onclick: () => send({ kind: 'key', key: name === 'Delete' ? 'Backspace' : name }) }, name)
   const hands = h('div.hands', {},
     h('form.inline', { autocomplete: 'off', onsubmit: write }, lineField, h('button.icon.round.strong', { type: 'submit', 'aria-label': 'Send', title: 'Send' }, icon('send'))),
-    h('div.keys', {}, ...(isDesktop ? [key('Escape')] : [iconButton('back', 'Back to the page before', () => send({ kind: 'navigate', navAction: 'back' })), iconButton('again', 'Reload', () => send({ kind: 'navigate', navAction: 'reload' }))]), key('Enter'), key('Delete'), key('Tab'), drag))
+    h('div.keys', {}, ...(isDesktop ? [key('Escape')] : [iconButton('back', 'Back to the page before', () => send({ kind: 'navigate', navAction: 'back' })), iconButton('forward', 'Go forward', () => send({ kind: 'navigate', navAction: 'forward' })), iconButton('again', 'Reload', () => send({ kind: 'navigate', navAction: 'reload' })), key('Escape')]), key('Enter'), key('Delete'), key('Tab'), drag))
   const strip = isDesktop ? computerStrip() : undefined
   const address = iconButton('globe', 'Go to an address', goTo, '.round')
   address.disabled = true
@@ -70,7 +89,7 @@ function liveScreen(isDesktop) {
     ],
   }), '.round')
   const el = h('div.her-browser', {},
-    bar({ title: h('span.main', {}, caption, isDesktop ? '' : h('small', {}, where)), back: isDesktop ? '/settings?page=computers' : '/settings', right: isDesktop ? '' : [address, options] }),
+    bar({ title: h('span.main', {}, caption, isDesktop ? '' : h('small', {}, where)), back: isDesktop ? '/settings?page=computers' : requested !== null ? botUrl(requested) : '/settings', right: isDesktop ? '' : [address, options] }),
     strip?.el ?? need, place, hands)
   // The phone's keyboard stays open while the owner taps from field to field.
   for (const part of [place, hands]) part.addEventListener('mousedown', (/** @type {MouseEvent} */ event) => { if (event.target !== line) event.preventDefault() })
@@ -90,11 +109,13 @@ function liveScreen(isDesktop) {
       picture.removeAttribute('src')
       address.disabled = true
     }
+    clearInput()
     waiting = next
     const answer = async (/** @type {'approve' | 'deny'} */ decision) => {
       for (const button of need.querySelectorAll('button')) button.disabled = true
       try {
-        showEnd(await decide(next, decision))
+        const status = await decide(next, decision)
+        if (!closed && waiting?.code === next.code) showEnd(status)
       } catch (error) {
         for (const button of need.querySelectorAll('button')) button.disabled = false
         say(error)
@@ -114,6 +135,7 @@ function liveScreen(isDesktop) {
     need.className = 'need over'
     need.replaceChildren(h('p', { role: 'status' }, endingOf(waiting, status)),
       h('a.button.small', { href: `/?chat=${encodeURIComponent(waiting.sessionId)}`, data: { nav: '1' } }, 'To the chat'))
+    clearInput()
     waiting = undefined
     if (handoff !== null) {
       finished = true
@@ -123,12 +145,14 @@ function liveScreen(isDesktop) {
       message.hidden = true
     }
   }
+  let checking = 0
   async function findNeed() {
     if (isDesktop) return
-    const { pending, recent } = await call('/api/approvals').catch(() => ({}))
-    if (closed || finished || pending === undefined) return
+    const revision = ++checking
+    const { pending, recent } = await request('/api/approvals').catch(() => ({}))
+    if (revision !== checking || closed || finished || pending === undefined) return
     const next = pending.find((/** @type {any} */ item) => isHandOver(item) && typeof item.bot === 'string' &&
-      (handoff === null || handoff === item.sessionId) && (requested === null || requested === item.bot))
+      (handoff === null ? item.bot === bot : handoff === item.sessionId && (requested === null || requested === item.bot)))
     if (next === undefined) {
       if (handoff !== null && !waiting) {
         need.hidden = false
@@ -156,17 +180,18 @@ function liveScreen(isDesktop) {
     if (closed || document.visibilityState !== 'visible' || (handoff !== null && !waiting)) return
     isAsking = true
     isWanted = false
+    const scope = generation
     const began = Date.now()
     if (document.activeElement !== line || place.clientWidth !== room.width) room = { width: place.clientWidth, height: place.clientHeight }
     try {
-      const profile = bot
-      const shot = await inTime(call(isDesktop ? `/api/computers/screen?mark=${encodeURIComponent(mark)}` : `/api/browser/frame?width=${room.width}&height=${room.height}${target()}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`))
-      if (profile === bot && !closed && (handoff === null || waiting)) show(shot)
+      const shot = await request(isDesktop ? `/api/computers/screen?mark=${encodeURIComponent(mark)}` : `/api/browser/frame?width=${room.width}&height=${room.height}${target()}${waiting === undefined ? '' : `&chat=${encodeURIComponent(waiting.sessionId)}`}`, undefined, true)
+      if (scope === generation && !closed && document.visibilityState === 'visible' && (handoff === null || waiting)) show(shot)
       misses = 0
     } catch (error) {
-      misses += 1
-      // One picture may fail while a page loads.
-      if (!isThere || misses > 2) showNone(error)
+      if (!closed && scope === generation && !(error instanceof DOMException && error.name === 'AbortError')) {
+        misses += 1
+        if (!isThere || misses > 2) showNone(error)
+      }
     }
     isAsking = false
     if (!closed) timer = setTimeout(look, isWanted ? 0 : misses > 0 ? Math.min(30_000, misses * 2000) : Math.max(0, PICTURE_EVERY - (Date.now() - began)))
@@ -185,6 +210,7 @@ function liveScreen(isDesktop) {
   /** @param {any} shot */
   function show(shot) {
     if (isDesktop) { mark = shot.mark; if (shot.dataBase64 !== undefined) showPicture(shot); setThere(true); return }
+    if (tab !== shot.tab || page !== shot.url) clearInput()
     tab = shot.tab
     page = shot.url
     if (shot.dialog !== undefined) { showQuestion(shot.dialog, siteOf(shot.url)); setThere(true); return }
@@ -208,7 +234,8 @@ function liveScreen(isDesktop) {
   }
   /** @param {unknown} error */
   function showNone(error) {
-    words.textContent = t(error instanceof OfflineError ? 'This needs a connection.'
+    words.textContent = t(error instanceof Error && ['This Bot is no longer available.', 'This handoff is no longer active for this Bot.'].includes(error.message) ? error.message
+      : error instanceof OfflineError ? 'This needs a connection.'
       : isDesktop ? 'Server desktop unavailable. Run nyx desktop on in the server terminal.'
       : error instanceof Error && error.message.includes("browser isn't there") ? error.message.includes('--remote-debugging-port')
         ? 'Start a dedicated local Chrome profile with --remote-debugging-port=9222 and a separate --user-data-dir.'
@@ -246,8 +273,17 @@ function liveScreen(isDesktop) {
   let sent = Promise.resolve(true)
   /** A move that hasn't left yet takes the next one along. @type {any} */
   let unsent
+  let generation = 0
+  function clearInput() {
+    generation++
+    unsent = undefined
+    line.value = ''
+    hand = undefined
+    question.hidden = true
+  }
   /** For the page that the owner sees now, also when another one comes up before it leaves. @param {any} input @returns {Promise<boolean>} whether it arrived */
   function send(input, on = { tab, page }) {
+    const scope = generation
     if (unsent !== undefined && unsent.kind === input.kind) {
       if (input.kind === 'wheel') { input.deltaX += unsent.deltaX; input.deltaY += unsent.deltaY }
       Object.assign(unsent, input)
@@ -259,9 +295,11 @@ function liveScreen(isDesktop) {
     sent = sent.then(async () => {
       if (unsent === input) unsent = undefined
       try {
-        await inTime(isDesktop ? call('/api/computers/hand', input) : call('/api/browser/input', { ...input, ...on, ...owner }))
+        if (closed || scope !== generation || on.tab !== tab || on.page !== page || !isThere) return false
+        if (isDesktop) await request('/api/computers/hand', input)
+        else await request('/api/browser/input', { ...input, ...on, ...owner })
       } catch (error) {
-        if (!isMove) say(error)
+        if (!closed && scope === generation && !isMove) say(error)
         return false
       }
       void look()
@@ -350,11 +388,12 @@ function liveScreen(isDesktop) {
     const text = line.value
     if (text === '') return
     line.value = ''
-    if (!(await send({ kind: 'text', text })) && line.value === '' && !closed) line.value = text
+    const scope = generation
+    if (!(await send({ kind: 'text', text })) && scope === generation && line.value === '' && !closed) line.value = text
   }
   function goTo() {
     if (!tab || !isThere) return
-    const on = tab
+    const scope = generation
     void ask({
       title: 'Go to an address',
       fields: [h('input', { type: 'text', name: 'url', inputmode: 'url', placeholder: 'example.com', 'aria-label': 'Address', required: true, autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false' })],
@@ -364,20 +403,26 @@ function liveScreen(isDesktop) {
         let url
         try { url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`) } catch { /* invalid */ }
         if (!url || /\s/.test(value) || url.username || url.password || /^(?!https?:)[a-z][a-z\d+.-]*:\/\//i.test(value)) throw new Error('Enter a valid web address without credentials.')
-        await inTime(call('/api/browser/input', { tab: on, bot, ...(waiting ? { chat: waiting.sessionId } : {}), kind: 'navigate', url: url.href }))
+        if (closed || scope !== generation || !isThere) throw new Error('Another page came up. Look again.')
+        await request('/api/browser/input', { tab, page, bot, ...(waiting ? { chat: waiting.sessionId } : {}), kind: 'navigate', url: url.href })
         void look()
       },
     })
   }
 
-  const offs = ['sentinel:approval-requested', 'sentinel:approval-resolved', 'online'].map(name => live.on(name, () => { void findNeed() }))
-  const seen = () => { if (document.visibilityState === 'visible') { void findNeed(); void look() } }
+  const seen = () => {
+    clearTimeout(timer)
+    if (document.visibilityState === 'visible') void findNeed().then(look)
+    else frame?.abort()
+  }
+  const offs = ['sentinel:approval-requested', 'sentinel:approval-resolved', 'online'].map(name => live.on(name, seen))
   document.addEventListener('visibilitychange', seen)
   // Her page takes the size of the room that is left, so what she needs has to stand there first.
   void findNeed().then(look)
   return { el, close() {
     closed = true
-    line.value = ''
+    clearInput()
+    for (const controller of requests) controller.abort()
     clearTimeout(timer)
     strip?.close()
     resized.disconnect()

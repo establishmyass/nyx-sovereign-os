@@ -7,7 +7,7 @@
 import { stricter, type Effect } from '@nyx-os/browser'
 import { defineTool, type NyxTool, type NyxToolCallContext } from '@nyx-os/kernel'
 import type { ComputerAct, ScreenThing, Spot } from '@nyx-os/slots'
-import type { SeenScreen } from './guard.ts'
+import type { ComputerGuard, SeenScreen } from './guard.ts'
 import type { NyxComputerService } from './index.ts'
 import { effectHere, isField, isQuietKey, saysNothing } from './words.ts'
 
@@ -20,7 +20,7 @@ const ACTS = ['press', 'type', 'keys', 'scroll', 'drag', 'open_app'] as const
 const isAct = (op: string): boolean => (ACTS as readonly string[]).includes(op)
 const MOST_MINUTES = 60
 const minutesIn = (args: Args): number => Math.max(1, Math.min(MOST_MINUTES, Math.round(Number(args.minutes) || 15)))
-const appsIn = (args: Args): readonly string[] => Array.isArray(args.apps) ? args.apps.map(String) : []
+const appsIn = (args: Args): readonly string[] => Array.isArray(args.apps) ? [...new Set(args.apps.map(String))] : []
 
 function spotIn(value: unknown): Spot | undefined {
   const said = words(value)
@@ -55,11 +55,27 @@ interface Judged {
 }
 
 export function createComputerTools(computer: NyxComputerService): NyxTool[] {
+  // Pin the exact live session through the policy check. A stop while we wait
+  // must never turn a refresh into a newly opened, unapproved session.
+  const opening = new WeakMap<Args, { readonly revision: number, readonly prior: ComputerGuard | undefined }>()
+  const sameScope = (guard: ComputerGuard, args: Args, sessionId: string): boolean => {
+    const apps = appsIn(args)
+    const scope = guard.about
+    return scope.sessionId === sessionId && scope.target.id === words(args.computer)
+      && scope.reason === words(args.reason) && scope.apps.length === apps.length && apps.every(app => scope.apps.includes(app))
+  }
   const wrongTarget = (args: Args, { sessionId, toolTarget }: Pick<NyxToolCallContext, 'sessionId' | 'toolTarget'>): string | undefined => {
     if (toolTarget?.tool !== 'computer') return undefined
-    const current = computer.peek(sessionId)?.about.target.id
+    const live = computer.peek(sessionId)
+    if (toolTarget.pairedAt !== undefined && !computer.stillPaired(toolTarget.id, toolTarget.pairedAt)) return 'The computer pairing changed. Select it again.'
+    const current = live?.about.target.id
     if ((words(args.op) === 'open' && words(args.computer) !== toolTarget.id) || (current !== undefined && current !== toolTarget.id)) {
       return 'Only the computer selected for this call is available.'
+    }
+    if (toolTarget.app !== undefined && words(args.op) !== 'list') {
+      const apps = words(args.op) === 'open' ? appsIn(args) : live?.about.apps
+      if ((apps && (apps.length !== 1 || apps[0] !== toolTarget.app)) ||
+        (words(args.op) === 'open_app' && words(args.app) !== toolTarget.app)) return 'Only the selected app is available. Use op: list for its exact name.'
     }
     return undefined
   }
@@ -86,7 +102,7 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
   return [
     defineTool({
       name: 'computer',
-      description: 'Use the apps on a computer that the owner connected, with mouse and keyboard. Only where nothing else reaches: a tool or the browser is faster and safer. Begin with `open`: the owner says yes to the computer, the apps and the time. Each answer shows the screen as text, with a number for the screen and an id at each thing, such as [b4 button "Save"]. The id is the `target`. A point such as "640,300" works too, after a `look` with `picture`. One step for each screen.',
+      description: 'Use the apps on a computer that the owner connected, with mouse and keyboard. Only where nothing else reaches: a tool or the browser is faster and safer. Use `list` to find exact app names. `open` asks for a computer, apps and time. While open, use `look` to resume. Repeating the same open reuses its remaining time. Each answer shows the screen as text, with a number for the screen and an id at each thing, such as [b4 button "Save"]. The id is the `target`. A point such as "640,300" works too, after a `look` with `picture`. One step for each screen.',
       parameters: {
         op: { type: 'string', required: true, enum: ['list', 'open', 'look', ...ACTS, 'hand_over', 'close'], description: 'list: the computers and their apps. hand_over: the owner does something there, such as a password. close: when you are done.' },
         computer: { type: 'string', description: 'For open: its id.' },
@@ -107,17 +123,30 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
       },
       touches: ['outside-text', 'private-data'],
       isOneByOne: true,
-      missing: (args = {}, about) => {
+      // Distinct identity even when two callers submit the same argument object.
+      stepOf: args => words(args.op) === 'open' ? { name: 'computer', args: { ...args, apps: appsIn(args) } } : undefined,
+      missing: async (args = {}, about) => {
         const none = (about === undefined ? undefined : wrongTarget(args, about)) ?? computer.missing()
-        if (none !== undefined || about === undefined || !isAct(words(args.op))) return none
+        if (none !== undefined || about === undefined) return none
+        if (words(args.op) === 'open') {
+          try {
+            const { revision } = computer
+            const blocked = await computer.preflight(words(args.computer), appsIn(args), about.sessionId)
+            if (blocked !== undefined) return blocked
+            const current = computer.peek(about.sessionId)
+            opening.set(args, { revision, prior: current && sameScope(current, args, about.sessionId) ? current : undefined })
+            return undefined
+          } catch (error) { return error instanceof Error ? error.message : String(error) }
+        }
+        if (!isAct(words(args.op))) return undefined
         const guard = computer.peek(about.sessionId)
-        if (guard === undefined) return undefined
+        if (guard === undefined) return 'No computer is open in this chat. Begin with op: open.'
         // A step that can't work anyway is no question for the owner.
         try { return guard.whyNot(actIn(args), Number(args.screen)) } catch (error) { return error instanceof Error ? error.message : String(error) }
       },
       groupOf: (args, { sessionId }) => {
         const op = words(args.op)
-        if (op === 'open') return { group: 'devices', site: words(args.computer), isOnce: true }
+        if (op === 'open') return opening.get(args)?.prior ? undefined : { group: 'devices', site: words(args.computer), isOnce: true }
         if (!isAct(op)) return undefined
         const guard = computer.peek(sessionId)
         // A yes for half an hour counts for the app that it was given in. Enter in a terminal is something else than Enter in a letter.
@@ -130,7 +159,7 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
       },
       // What she writes there leaves this server, also one sign at a time.
       handsTo: (args, { sessionId }) => args.op === 'type' || (args.op === 'keys' && !isQuietKey(words(args.text))) ? { site: computer.peek(sessionId)?.about.target.id ?? 'computer', text: String(args.text ?? '') } : undefined,
-      needsYes: args => args.op === 'open' ? `Nyx wants to use ${oneLine(appsIn(args).join(', '))} on ${oneLine(computer.nameOf(words(args.computer)), 80)}.` : undefined,
+      needsYes: args => words(args.op) === 'open' && !opening.get(args)?.prior ? `Nyx wants to use ${oneLine(appsIn(args).join(', '))} on ${oneLine(computer.nameOf(words(args.computer)), 80)}.` : undefined,
       describe: (args, about) => {
         const op = words(args.op)
         const sessionId = about?.sessionId ?? ''
@@ -157,11 +186,33 @@ export function createComputerTools(computer: NyxComputerService): NyxTool[] {
         if (blocked !== undefined) throw new Error(blocked)
         const { sessionId, signal, toolTarget } = ctx
         const op = words(args.op)
-        if (op === 'list') return { computers: await computer.targets(toolTarget?.tool === 'computer' ? toolTarget.id : undefined) }
+        if (op === 'list') {
+          const selected = toolTarget?.tool === 'computer' ? toolTarget : undefined
+          const targets = await computer.targets(selected?.id)
+          const changed = wrongTarget(args, ctx)
+          if (changed !== undefined) throw new Error(changed)
+          if (selected?.app === undefined) return { computers: targets }
+          return { computers: targets.map(pc => ({ ...pc, apps: pc.apps.filter(app => app === selected.app) })) }
+        }
         if (op === 'close') { await computer.close(sessionId); return { closed: true } }
         if (op === 'open') {
-          const guard = await computer.begin(words(args.computer), appsIn(args), minutesIn(args), sessionId)
-          return { until: new Date(guard.about.until).toISOString(), screen: screenFor(sessionId, await guard.look(false, signal)) }
+          const request = opening.get(args)
+          const prior = request?.prior
+          opening.delete(args)
+          if (request?.revision !== computer.revision || (prior && (computer.peek(sessionId) !== prior || !sameScope(prior, args, sessionId)))) throw new Error('The computer session changed. List the computer again.')
+          const guard = prior ?? await computer.begin(words(args.computer), appsIn(args), minutesIn(args), sessionId, words(args.reason), toolTarget?.pairedAt)
+          const opened = { ...(prior ? { resumed: true } : {}), until: new Date(guard.about.until).toISOString() }
+          const first = await guard.look(false, signal)
+          // A person picked this app in the client and approved opening it.
+          // Bring it forward without requiring a second model call. Never do so
+          // on a retry, on an inferred app, or after a change of hands.
+          if (!prior && toolTarget?.app && first.app !== toolTarget.app) {
+            const changed = wrongTarget(args, ctx)
+            if (changed !== undefined) throw new Error(changed)
+            const { result, note, screen } = await guard.act({ do: 'open', app: toolTarget.app }, first.n, signal)
+            return { ...opened, result, note, screen: screenFor(sessionId, screen) }
+          }
+          return { ...opened, screen: screenFor(sessionId, first) }
         }
         const guard = computer.of(sessionId)
         if (op === 'hand_over') {

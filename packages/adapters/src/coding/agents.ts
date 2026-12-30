@@ -31,20 +31,20 @@ const anthropic: NonNullable<CodingAgent['provider']> = {
 
 export const claudeCode: CodingAgent = {
   id: 'claude', name: 'Claude Code', company: 'Anthropic',
-  key: { name: 'CODING_CLAUDE_KEY', label: 'Claude Code (key of the Anthropic API)', about: 'Standard text requests to listed Claude models only. Each request must fit the remaining $5 job budget.', page: 'https://platform.claude.com/settings/keys' },
+  key: { name: 'CODING_CLAUDE_KEY', label: 'Claude Code (key of the Anthropic API)', about: 'Standard text requests to listed Claude models only. Nyx meters each request and enforces any job limit you set.', page: 'https://platform.claude.com/settings/keys' },
   signIn: { plan: 'Claude plan', sites: ['claude.ai', 'claude.com', 'anthropic.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched(CLAUDE, '--cli', 'auth', 'login')) },
   provider: anthropic,
   open: place => start({
     ...fetched(CLAUDE), env: place.key === '' ? {} : { ANTHROPIC_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { ANTHROPIC_BASE_URL: place.keyAddress }) }, mode: 'default',
     // Keep the CLI's own limit in addition to the independent reservation in Nyx.
     // "Ask" overrides permissions from the project's settings.
-    more: { claudeCode: { options: { settings: { permissions: { ask: ['Bash', 'WebFetch'] } }, ...(place.key === '' ? {} : { maxBudgetUsd: place.usd }) } } },
+    more: { claudeCode: { options: { settings: { permissions: { ask: ['Bash', 'WebFetch'] } }, ...(place.key === '' || place.usd === undefined ? {} : { maxBudgetUsd: place.usd }) } } },
   }, place),
 }
 
 export const codex: CodingAgent = {
   id: 'codex', name: 'Codex', company: 'OpenAI',
-  key: { name: 'CODING_CODEX_KEY', label: 'Codex (key of the OpenAI API)', about: 'Standard Responses API text requests only. Choose a listed model such as GPT-6 Luna that fits the $5 job budget.', page: 'https://platform.openai.com/api-keys' },
+  key: { name: 'CODING_CODEX_KEY', label: 'Codex (key of the OpenAI API)', about: 'Standard Responses API text requests to listed models only. Nyx meters each request and enforces any job limit you set.', page: 'https://platform.openai.com/api-keys' },
   signIn: { plan: 'ChatGPT plan', sites: ['openai.com', 'chatgpt.com'], env: { NO_BROWSER: '1' }, ...atTerminal(fetched(CODEX_CLI, 'login', '--device-auth')) },
   provider: {
     origin: 'https://api.openai.com', header: 'authorization',
@@ -67,7 +67,7 @@ const google: NonNullable<CodingAgent['provider']> = {
 /** https://antigravity.google/docs/ide/extensions/acp/ documents the stdio command and authentication methods. */
 export const antigravity: CodingAgent = {
   id: 'antigravity', name: 'Antigravity', company: 'Google',
-  key: { name: 'CODING_ANTIGRAVITY_KEY', label: 'Antigravity (key of the Gemini API)', about: 'Standard text requests to listed Gemini models only. Each request must fit the remaining $5 job budget.', page: 'https://aistudio.google.com/apikey' },
+  key: { name: 'CODING_ANTIGRAVITY_KEY', label: 'Antigravity (key of the Gemini API)', about: 'Standard text requests to listed Gemini models only. Nyx meters each request and enforces any job limit you set.', page: 'https://aistudio.google.com/apikey' },
   signIn: { plan: 'Google account', sites: ['accounts.google.com', 'antigravity.google'], ...agy('login') },
   provider: google,
   open: place => start({
@@ -79,7 +79,7 @@ export const antigravity: CodingAgent = {
 /** Microsoft FreeHand ACP harness (MIT), sandboxed by Nyx's isolated workspace UID, parcel review, and metered proxy. */
 export const freehand: CodingAgent = {
   id: 'freehand', name: 'FreeHand', company: 'Anthropic',
-  key: { name: 'CODING_FREEHAND_KEY', label: 'FreeHand (key of the Anthropic API)', about: 'Microsoft FreeHand ACP harness using standard Anthropic Claude requests within the $5 job budget.', page: 'https://platform.claude.com/settings/keys' },
+  key: { name: 'CODING_FREEHAND_KEY', label: 'FreeHand (key of the Anthropic API)', about: 'Microsoft FreeHand ACP harness using standard Anthropic Claude requests. Nyx meters each request and enforces any job limit you set.', page: 'https://platform.claude.com/settings/keys' },
   provider: anthropic,
   open: place => start({
     ...freehandAcp(),
@@ -91,7 +91,7 @@ export const freehand: CodingAgent = {
 /** Retain old credentials, project approvals and jobs on their original adapter. */
 export const legacyGemini: CodingAgent = {
   id: 'gemini', name: 'Gemini CLI', company: 'Google',
-  key: { name: 'CODING_GEMINI_KEY', label: 'Gemini CLI (key of the Gemini API)', about: 'Standard text requests to listed Gemini models only. Each request must fit the remaining $5 job budget.', page: 'https://aistudio.google.com/apikey' },
+  key: { name: 'CODING_GEMINI_KEY', label: 'Gemini CLI (key of the Gemini API)', about: 'Standard text requests to listed Gemini models only. Nyx meters each request and enforces any job limit you set.', page: 'https://aistudio.google.com/apikey' },
   provider: google,
   open: place => start({ ...fetched(GEMINI, '--acp'), env: { GEMINI_API_KEY: place.key, ...(place.keyAddress === '' ? {} : { GOOGLE_GEMINI_BASE_URL: place.keyAddress }) }, keyMethod: 'gemini-api-key', mode: 'default' }, place),
 }

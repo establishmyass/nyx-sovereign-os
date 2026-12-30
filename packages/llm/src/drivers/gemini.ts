@@ -147,14 +147,8 @@ export async function* streamGemini(
   let stopReason: string | undefined
   const order = new AnswerOrder()
 
-  for await (const raw of answer.lines()) {
-    if (raw === '[DONE]') break
-    let chunk: Record<string, unknown>
-    try {
-      chunk = JSON.parse(raw) as Record<string, unknown>
-    } catch {
-      continue
-    }
+  for await (const chunk of answer.events()) {
+    if (chunk === '[DONE]') break
     if (typeof chunk.error === 'object' && chunk.error !== null) {
       const { code } = chunk.error as { code?: unknown }
       throw new LlmHttpError(endpoint.provider, endpoint.model, typeof code === 'number' ? code : 500, JSON.stringify(chunk.error))
@@ -170,11 +164,12 @@ export async function* streamGemini(
     if (typeof first?.finishReason === 'string') stopReason = first.finishReason
     const parts = first?.content?.parts ?? []
     for (const part of parts) {
+      if (part.text != null && typeof part.text !== 'string') throw cutOff(endpoint)
+      if (part.functionCall != null && !part.functionCall.name) throw cutOff(endpoint)
       const signature = part.thoughtSignature === undefined ? undefined : { thoughtSignature: part.thoughtSignature }
       if (part.functionCall?.name !== undefined) {
         const id = part.functionCall.id ?? `gem_${randomUUID().slice(0, 8)}`
-        order.call(id, signature)
-        yield { type: 'tool-call', call: { id, name: part.functionCall.name, arguments: part.functionCall.args ?? {} } }
+        order.call({ id, name: part.functionCall.name, arguments: part.functionCall.args ?? {} }, signature)
       } else if (part.thought === true) {
         if (part.text) yield { type: 'thinking-delta', delta: part.text }
       } else {

@@ -14,13 +14,18 @@ const BROKEN = { model: 'Model unavailable', search: 'Your search service doesn\
 
 /**
  * Reuse the bot's conversation. Keep drafts separate from text supplied by a shortcut.
- * @param {string} [words] @param {{ send?: boolean, helper?: string, action?: 'call', computerId?: string }} [options]
+ * @param {string} [words] @param {{ send?: boolean, helper?: string, action?: 'call', computerId?: string, pairedAt?: number, app?: string }} [options]
  */
-export function startChat(words = '', { send = false, helper = '', action, computerId } = {}) {
+export function startChat(words = '', { send = false, helper = '', action, computerId, pairedAt, app } = {}) {
   const id = botSession(helper)
   if (words) sessionStorage.setItem(`nyx.${send ? 'submit' : 'prefill'}.${id}`, words)
   if (action) sessionStorage.setItem('nyx.' + action, id)
-  if (computerId) sessionStorage.setItem(`nyx.voiceComputer.${id}`, computerId)
+  if (computerId && action === 'call') sessionStorage.setItem(`nyx.voiceComputer.${id}`, computerId)
+  if (words && !send) {
+    const target = `nyx.target.nyx.prefill.${id}`
+    if (computerId) sessionStorage.setItem(target, `${computerId}@${pairedAt}@${app ?? ''}`)
+    else sessionStorage.removeItem(target)
+  }
   go(botUrl(helper))
 }
 

@@ -19,7 +19,7 @@ import type { LlmAttachment } from '@nyx-os/llm'
 import type { NyxRouterService } from '@nyx-os/router'
 import type { NyxPulseService } from '@nyx-os/pulse'
 import type { ApprovalDecisionAction, NyxSentinelService, PendingImApproval } from '@nyx-os/sentinel'
-import { checkVoiceComputer } from './computer-routes.ts'
+import { checkPairedComputer } from './computer-routes.ts'
 import { checkSpokenRequest } from './voice-routes.ts'
 import { RequestError, readJson, sendJson, text, type JsonBody } from './json-route.ts'
 
@@ -89,7 +89,21 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
     }),
     // `clientKey` comes from the device. Sending the same message again, for example after a lost connection,
     // joins the first run and never starts a second one.
+    post('/api/tasks', (body) => {
+      if (body.computerTask !== undefined || body.computerId !== undefined || body.spoken !== undefined ||
+        body.replaces !== undefined || (body.attachments !== undefined && (!Array.isArray(body.attachments) || body.attachments.length))) {
+        throw new RequestError('Send attachments, edits and device requests in the conversation.')
+      }
+      if (body.limitUsd !== undefined && (typeof body.limitUsd !== 'number' || !Number.isFinite(body.limitUsd) || body.limitUsd <= 0)) throw new RequestError('Set a positive task budget.')
+      try {
+        const goalId = agent().startBackground(text(body.sessionId), text(body.clientKey), text(body.text), body.limitUsd)
+        return { goalId }
+      } catch (error) {
+        throw new RequestError(error instanceof Error ? error.message : String(error), 409)
+      }
+    }),
     post('/api/messages', async (body, req) => {
+      if (body.background === true) throw new RequestError('Use the independent task endpoint.')
       const message = text(body.text)
       const attachments = readAttachments(body.attachments)
       if (message === '' && attachments.length === 0) throw new RequestError('Write something first.')
@@ -98,8 +112,22 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       if (MACHINE_CHATS.test(sessionId)) throw new RequestError('Nobody reads along here. Open Activity to view goals and respond.')
       if (body.computerId !== undefined && body.spoken !== true) throw new RequestError('Start a voice task first.')
       if (body.spoken === true) checkSpokenRequest(kernel, http, req, body)
-      const computerId = body.computerId === undefined ? undefined : await checkVoiceComputer(kernel, sessionId, body.computerId)
-      if (computerId !== undefined) checkSpokenRequest(kernel, http, req, body)
+      let computerId: string | undefined
+      let selected: { pairedAt: number, app?: string } | undefined
+      if (body.computerTask !== undefined) {
+        const task = body.computerTask as { id?: unknown, pairedAt?: unknown, app?: unknown } | null
+        if (body.spoken === true || body.computerId !== undefined || typeof task?.pairedAt !== 'number' || !Number.isSafeInteger(task.pairedAt)) {
+          throw new RequestError('Select a paired computer first.')
+        }
+        if (task.app !== undefined && (typeof task.app !== 'string' || !task.app.trim() || task.app.length > 200 || /[\p{Cc}\p{Cf}]/u.test(task.app))) throw new RequestError('Select an app again.')
+        selected = { pairedAt: task.pairedAt, ...(task.app === undefined ? {} : { app: task.app }) }
+        computerId = await checkPairedComputer(kernel, sessionId, task.id, task.pairedAt)
+        const principal = http.principalOf(req)
+        if (!principal || req.socket.destroyed || http.authenticate(req)?.id !== principal.id) throw new RequestError('Sign in again.', 401)
+      } else if (body.computerId !== undefined) {
+        computerId = await checkPairedComputer(kernel, sessionId, body.computerId)
+        checkSpokenRequest(kernel, http, req, body)
+      }
       const clientKey = text(body.clientKey)
       const helper = helperOf(sessionId)
       // A stale shortcut or queued message must never fall through to the main bot with broader permissions.
@@ -118,7 +146,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         actor: `web-app:${http.principalOf(req)?.name ?? 'owner'}`,
         // Device selection applies to this request only. No delegation or replay after a restart.
         ...(computerId === undefined ? { durable: true } : {
-          toolTarget: { tool: 'computer', id: computerId },
+          toolTarget: { tool: 'computer', id: computerId, ...selected },
           allowedTools: new Set(['computer']),
           exactTools: true,
           durable: false,
@@ -219,6 +247,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         })),
         hasMore: messages.length === 100,
         openRuns,
+        backgroundTasksEnabled: agent().backgroundTasksEnabled,
         questions: questionsFor(sessionId),
         problem,
         learned: (kernel.get<NyxMemoryService>('memory')?.learned.list() ?? []).filter(item => item.sessionId === sessionId && item.kind === 'rule' && !item.trial && (item.validUntil === undefined || item.validUntil > Date.now())).map(({ id, rule, isOn, updatedAt }) => ({ id, rule, isOn, at: updatedAt })),

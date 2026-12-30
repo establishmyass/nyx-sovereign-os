@@ -4,15 +4,38 @@
  * @module @nyx-os/agent/turn/stream
  */
 
-import { readArguments, type LlmStreamRequest, type LlmToolCall, type ProviderParts } from '@nyx-os/llm'
+import { readArguments, type LlmStreamRequest, type LlmStreamEvent, type LlmToolCall, type ProviderParts } from '@nyx-os/llm'
 import { AnswerWatch, quotePiece, type Stuck } from './guards.ts'
 import type { Answer, Turn, TurnContext } from './turn.ts'
 
 /** What she reads instead of a result, so that she writes the call again and knows why. */
 const ranAway = (piece: string): string => `Its arguments turned into ${quotePiece(piece)}, repeated without end, so it was stopped.`
 
-export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStreamRequest): Promise<Answer> {
+export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStreamRequest, received?: () => void): Promise<Answer> {
   const { run, req } = turn
+  let text = ''
+  let thinking = ''
+  try {
+    return await collectAnswer(ctx.parts.llm.stream(request), turn.signal, event => {
+      received?.()
+      if (event.type === 'text-delta' || event.type === 'thinking-delta') {
+        if (event.type === 'text-delta') text += event.delta
+        else thinking += event.delta
+        ctx.publish(run, req, event)
+      } else if (event.type === 'usage') {
+        turn.meter.inputTokens += event.usage.inputTokens
+        turn.meter.outputTokens += event.usage.outputTokens
+        turn.meter.cacheReadTokens += event.usage.cacheReadTokens
+        turn.meter.lastCacheTokens = event.usage.cacheReadTokens + (event.usage.cacheWriteTokens ?? 0)
+      } else if (event.type === 'done') turn.routeUsed = event.routeUsed
+    })
+  } catch (error) {
+    keepWhatWasRead(ctx, turn, text, thinking)
+    throw error
+  }
+}
+
+export async function collectAnswer(stream: AsyncIterable<LlmStreamEvent>, signal: AbortSignal, observe: (event: LlmStreamEvent) => void): Promise<Answer> {
   const watch = new AnswerWatch()
   const calls: LlmToolCall[] = []
   /** What has come of each call. Some providers send whole calls only at the end of the answer. */
@@ -20,44 +43,38 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
   let text = ''
   let thinking = ''
   let stopReason = ''
+  let ended = false
   let providerParts: ProviderParts | undefined
   let stuck: Stuck | undefined
-  try {
-    for await (const event of ctx.parts.llm.stream(request)) {
-      if (event.type === 'text-delta') {
-        text += event.delta
-        ctx.publish(run, req, event)
-        stuck = watch.words(event.delta)
-      } else if (event.type === 'thinking-delta') {
-        thinking += event.delta
-        ctx.publish(run, req, event)
-        stuck = watch.thought(event.delta)
-      } else if (event.type === 'tool-input-delta') {
-        begun.set(event.id, { name: event.name, input: (begun.get(event.id)?.input ?? '') + event.delta })
-        stuck = watch.call(event.id, event.name, event.delta)
-      } else if (event.type === 'tool-call') {
-        calls.push(event.call)
-      } else if (event.type === 'provider-parts') {
-        providerParts = event.parts
-      } else if (event.type === 'usage') {
-        turn.meter.inputTokens += event.usage.inputTokens
-        turn.meter.outputTokens += event.usage.outputTokens
-        turn.meter.cacheReadTokens += event.usage.cacheReadTokens
-        turn.meter.lastCacheTokens = event.usage.cacheReadTokens + (event.usage.cacheWriteTokens ?? 0)
-      } else if (event.type === 'done') {
-        turn.routeUsed = event.routeUsed
-        stopReason = event.stopReason
-      }
-      if (stuck !== undefined) break
+  for await (const event of stream) {
+    signal.throwIfAborted()
+    observe(event)
+    if (event.type === 'text-delta') {
+      text += event.delta
+      stuck = watch.words(event.delta)
+    } else if (event.type === 'thinking-delta') {
+      thinking += event.delta
+      stuck = watch.thought(event.delta)
+    } else if (event.type === 'tool-input-delta') {
+      begun.set(event.id, { name: event.name, input: (begun.get(event.id)?.input ?? '') + event.delta })
+      stuck = watch.call(event.id, event.name, event.delta)
+    } else if (event.type === 'tool-call') {
+      calls.push(event.call)
+    } else if (event.type === 'provider-parts') {
+      providerParts = event.parts
+    } else if (event.type === 'done') {
+      ended = true
+      stopReason = event.stopReason
     }
-  } catch (error) {
-    keepWhatWasRead(ctx, turn, text, thinking)
-    throw error
+    if (stuck !== undefined) break
   }
-  // A provider that was told to stop may end quietly, as if the answer were complete.
-  if (turn.signal.aborted) {
-    keepWhatWasRead(ctx, turn, text, thinking)
-    turn.signal.throwIfAborted()
+  signal.throwIfAborted()
+  if (calls.length > 0 && !stuck) {
+    // Validate the whole batch before any adapter dispatches a side effect.
+    const ids = new Set(calls.map(call => call.id))
+    if (!ended || ids.has('') || ids.size !== calls.length
+      || /^(length|max_tokens|model_context_window_exceeded|content_filter|safety|refusal)$/i.test(stopReason))
+      throw new Error('Incomplete or ambiguous tool batch. No actions dispatched.')
   }
   if (stuck?.at === 'call') {
     // The calls before it are as good as in any other answer.

@@ -18,7 +18,7 @@ const next = async () => (await db.outbox()).find((/** @type {any} */ message) =
 async function sendAll() {
   for (let message = await next(); message !== undefined; message = await next()) {
     try {
-      await call('/api/messages', message)
+      await call(message.background ? '/api/tasks' : '/api/messages', message)
       await db.dropFromOutbox(message.clientKey)
     } catch (error) {
       if (error instanceof SignedOutError) return

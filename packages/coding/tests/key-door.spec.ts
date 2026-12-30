@@ -250,6 +250,26 @@ describe('the door for the keys of coding agents', () => {
     unmetered.close()
   })
 
+  it('meters a request over $5 without a job cap and still requires verified receipts and prices', async () => {
+    const pass = door.open(agent(), KEY, maximum => store.reserve(id, maximum, undefined))!
+    const costly = { ...request, model: 'claude-opus-5-6' }
+    const bill = quote(agent().provider, '/v1/messages', costly)!
+    expect(bill.maximum).toBeGreaterThan(5_000_000)
+    const receipt = JSON.stringify({ ...message, model: costly.model })
+    answer.parts = [receipt]
+    expect((await send(pass, { ...costly, model: 'unknown' })).status).toBe(403)
+    expect(await (await send(pass, costly)).text()).toBe(receipt)
+    expect(store.need(id).usd).toBe(bill.receipt(receipt)! / 1_000_000)
+    expect(store.need(id).usd).toBeGreaterThan(0)
+    expect(store.held(id)).toBe(0)
+    answer.parts = ['{}']
+    await (await send(pass, costly)).text()
+    expect(store.held(id)).toBe(bill.maximum)
+    expect((await send(pass, costly)).status).toBe(403)
+    expect(heard).toHaveLength(2)
+    pass.close()
+  })
+
   it('cannot spend the same balance in parallel, even with an unfinished response', async () => {
     const pass = door.open(agent(), KEY, reserve)!
     answer = { status: 299, headers: {}, parts: ['not done'] }

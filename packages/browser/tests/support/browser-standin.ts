@@ -96,7 +96,7 @@ export async function startBrowserStandin(door?: string, pages: Readonly<Record<
   const onElement = ({ objectId, functionDeclaration: code, arguments: args }: Said): unknown => {
     const mark = marks().find(({ number }) => number === Number(objectId))
     if (code === AGAIN) return mark === undefined ? undefined : { ...mark, isUnder: pages[url()]?.covered !== mark.number }
-    if (code === FIELD) return { isText: mark?.what === 'field', isRich: false, isPassword: false, isEmpty: true, isDate: false }
+    if (code === FIELD) return { focused: true, disabled: false, readOnly: false, isText: mark?.what === 'field', isRich: false, isPassword: false, isEmpty: true, isDate: false }
     if (code === POINT && mark === undefined) return { isGone: true }
     if (code === POINT && mark !== undefined) return { x: mark.x + mark.width / 2, y: mark.y + mark.height / 2 }
     if (code === CLEAR) cleared.push(String(objectId))

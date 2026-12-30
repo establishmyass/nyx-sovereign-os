@@ -24,8 +24,6 @@ export type * from './types.ts'
 const ABILITY = 'coding-agents'
 /** The agents that the owner signed in with their own program. */
 const SIGNED_IN = 'codingSignedIn'
-/** What one job may cost, when the owner pays by use. */
-const USD_FOR_ONE = 5
 const NOT_APART = 'Coding agents work only where your programs are kept apart: in a container, as on a server that was set up with the install script, or behind walls on a Linux computer. There they get nothing of the owner\'s but the project.'
 
 export interface NyxCodingOptions {
@@ -68,6 +66,7 @@ export class NyxCodingService extends BaseNyxService {
       store, workspace: this.options.workspace, settings: this.settings,
       redact: value => kernel.get<CredentialsVault>('vault')?.redact(value) ?? value,
       lend: (agent, key, reserve) => keys.open(agent, key, reserve),
+      sharedLimit: sessionId => this.sharedLimit(sessionId),
       keyOf: agent => this.secret(agent.key.name)?.trim() ?? '',
       signedOut: (agent) => { this.noteSignIn(agent, false) },
       ask: async (job, agent, step, callId, signal) => {
@@ -167,22 +166,16 @@ export class NyxCodingService extends BaseNyxService {
     } catch { return undefined }
   }
 
-  private jobBudgetUsd(): number {
-    const raw = this.settings?.get('codingJobBudgetUsd') ?? process.env.NYX_CODING_JOB_BUDGET_USD
-    const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN
-    return Number.isFinite(parsed) && parsed >= 1 ? Math.min(50, parsed) : USD_FOR_ONE
-  }
-
   // The jobs.
 
   begin({ agent: asked, project: folder, task, minutes }: { readonly agent: string, readonly project: string, readonly task: string, readonly minutes: number }, step: Pick<NyxToolCallContext, 'sessionId' | 'runId' | 'callId'>): CodingJob {
     if (!this.isPossible) throw new Error(NOT_APART)
     const [agent, project] = [this.agentFor(asked), this.projectAt(folder)]
     this.needNoSignIn(agent)
-    this.needMoney(agent, step.sessionId)
+    const usd = this.jobBudgetUsd(agent, step.sessionId)
     // The question belongs to the shield. This only makes sure that it was asked, and about this very agent.
     if (!this.on.store.mayHave(agent.id, project) && !(this.askedAbout.get(project) === agent.id && this.kernelRef?.get<NyxSentinelService>('sentinel')?.hasYes(step, 'coding_agent') === true)) throw new Error(`The owner hasn't said yet that ${agent.name} may see "${project}". Start it again, and they are asked.`)
-    const job = this.on.desk.begin(agent, { project, task: task.slice(0, 50_000), sessionId: step.sessionId }, { minutes, usd: this.jobBudgetUsd() })
+    const job = this.on.desk.begin(agent, { project, task: task.slice(0, 50_000), sessionId: step.sessionId }, { minutes, usd })
     this.askedAbout.delete(project)
     this.on.store.letHave(agent.id, project, Date.now())
     this.changed()
@@ -197,8 +190,8 @@ export class NyxCodingService extends BaseNyxService {
     // The owner can have signed out in the meantime, and with that taken back what they allowed.
     if (!this.on.store.mayHave(agent.id, job.project)) throw new Error(`${agent.name} may not have this project any more. Start a new job, and the owner is asked again.`)
     this.needNoSignIn(agent)
-    this.needMoney(agent, sessionId)
-    const again = this.on.desk.goOn(agent, job, task.slice(0, 50_000), sessionId, { minutes, usd: this.jobBudgetUsd() })
+    const usd = this.jobBudgetUsd(agent, sessionId)
+    const again = this.on.desk.goOn(agent, job, task.slice(0, 50_000), sessionId, { minutes, usd })
     this.changed()
     return again
   }
@@ -211,15 +204,27 @@ export class NyxCodingService extends BaseNyxService {
   /** Whether an agent waits for the answer to this step. She can't give herself one. */
   isAsking(callId: string): boolean { return this.asking.has(callId) }
 
-  /** Job reservations are separate from the shared daily and goal budgets. */
-  private needMoney(agent: CodingAgent, sessionId: string): void {
-    if (!this.secret(agent.key.name)?.trim()) return
-    if (!canMeter(agent.provider)) throw new Error(`${agent.name} has no verified per-request spending limit. Use a flat-rate sign-in or work here with Nyx.`)
+  /** Paid CLIs cannot reserve against a shared limit. Only the router knows whether one applies. */
+  private sharedLimit(sessionId: string): string | undefined {
     const router = this.kernelRef?.get<NyxRouterService>('router')
-    if (router?.isUsedUp() === true) throw new Error(`What may be spent on one day is used up, and ${agent.name} is paid by use. It can work again tomorrow.`)
-    if (router?.hasHardLimit?.(sessionId) === true || sessionId.startsWith('goal:')) {
-      throw new Error(`${agent.name} has a separate job budget. A paid key cannot guarantee this limit. Use a flat-rate sign-in or work here with Nyx.`)
-    }
+    if (router?.isUsedUp() === true) return 'What may be spent on one day is used up. Paid coding agents can work again tomorrow.'
+    const limited = router?.hasHardLimit?.(sessionId)
+    if (limited === false) return undefined
+    return limited === true ? 'A paid key cannot guarantee the shared spending limit. Use a flat-rate sign-in or work here with Nyx.' : 'Nyx could not verify the shared spending limit. Paid coding agents cannot start.'
+  }
+
+  /** A missing job cap disables only the ceiling. Every paid request still needs a price and a receipt. */
+  private jobBudgetUsd(agent: CodingAgent, sessionId: string): number | undefined {
+    if (!this.secret(agent.key.name)?.trim()) return undefined
+    if (!canMeter(agent.provider)) throw new Error(`${agent.name} has no verified per-request spending limit. Use a flat-rate sign-in or work here with Nyx.`)
+    const problem = this.sharedLimit(sessionId)
+    if (problem) throw new Error(problem)
+    const raw = this.settings?.get('codingJobBudgetUsd') ?? process.env.NYX_CODING_JOB_BUDGET_USD
+    if (raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return undefined
+    const parsed = typeof raw === 'number' || typeof raw === 'string' ? Number(raw) : Number.NaN
+    if (parsed === 0) return undefined
+    if (!Number.isFinite(parsed) || parsed < 0.000001) throw new Error('Invalid coding job budget. Use a positive USD amount or remove the setting.')
+    return Math.min(50, parsed)
   }
 
   /** Render the committed changes only on request. A moved or deleted branch cannot change the preview. */
@@ -269,6 +274,7 @@ export class NyxCodingService extends BaseNyxService {
     return startAs(this.options.workspace, agent, this.settings)(program)
   }
   private noteSignIn(agent: CodingAgent, isIn: boolean): void {
+    this.kept?.desk.forgetSession(agent.id)
     this.settings?.set(SIGNED_IN, [...this.signedIn().filter(id => id !== agent.id), ...(isIn ? [agent.id] : [])])
     this.changed()
   }
@@ -283,6 +289,7 @@ export class NyxCodingService extends BaseNyxService {
     if (!this.isPossible) throw new Error(NOT_APART)
     const agent = this.needAgent(id)
     if (this.on.desk.workOf(id) !== undefined) throw new Error(`${agent.name} is at work. Wait until it is done, or stop it.`)
+    this.on.desk.forgetSession(agent.id)
     await this.signIns.begin(agent, this.settings)
   }
   saySignIn(words: string): void { this.signIns.say(words) }

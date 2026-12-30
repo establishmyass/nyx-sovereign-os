@@ -74,7 +74,12 @@ export function decideGoal(goals: NyxGoalsService, body: JsonBody): object {
         return saved(goals.checked(id, revision, words, result))
       }
       case 'limit': {
-        const usd = typeof body.limitUsd === 'number' ? body.limitUsd : Number(text(body.limitUsd).replace(',', '.'))
+        // No amount means leave the current limit alone. Only an explicit
+        // removal on this revision may lift an existing cap.
+        if (body.removeLimit === true && body.limitUsd !== undefined) throw new RequestError('Choose either a spending limit or removal.')
+        const usd = body.removeLimit === true ? null
+          : body.limitUsd === undefined ? goal.limitUsd || null
+            : typeof body.limitUsd === 'number' ? body.limitUsd : Number(text(body.limitUsd).replace(',', '.'))
         const turns = body.limitTurns === undefined ? undefined : Number(body.limitTurns)
         return saved(goals.setLimit(id, usd, revision, turns))
       }

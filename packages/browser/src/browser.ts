@@ -70,6 +70,7 @@ export interface Frame { readonly mimeType: string, readonly dataBase64: string,
 
 interface FrameAt { readonly session: string, readonly frameId: string, readonly url: string, readonly parents: readonly string[] }
 interface FoundMark extends Mark { readonly frame: FrameAt, readonly host: string }
+interface FieldState { readonly isText: boolean, readonly isRich: boolean, readonly disabled: boolean, readonly readOnly: boolean, readonly focused: boolean, readonly isEmpty: boolean, readonly isDate: boolean }
 interface Dialog { readonly type: string, readonly message: string }
 interface Tab {
   readonly targetId: string
@@ -484,7 +485,7 @@ export class HerBrowser {
     return (result as Answer).value
   }
 
-  private async read(tab: Tab, isScreen: boolean): Promise<{ readonly text: string, readonly view: PageText['view'], readonly showsSecret: boolean, readonly busy: boolean }> {
+  private async read(tab: Tab, isScreen: boolean): Promise<{ readonly text: string, readonly view: PageText['view'], readonly showsSecret: boolean, readonly busy: boolean, readonly interactive: boolean }> {
     const marks: FoundMark[] = []
     const texts: string[] = []
     const keyboards: { on: FoundMark, isHere: boolean }[] = []
@@ -492,6 +493,7 @@ export class HerBrowser {
     let view: PageText['view'] = { width: 0, height: 0, top: 0, full: 0 }
     let showsSecret = false
     let busy = false
+    let interactive = false
     let sum = ''
     for (const frame of await this.framesOf(tab)) {
       const isMain = frame.frameId === tab.targetId
@@ -514,6 +516,7 @@ export class HerBrowser {
       if (answer === undefined) continue
       const page = answer.value as PageText
       if (isMain) { busy = page.busy; view = page.view; tab.url = page.url; tab.title = page.title; if (page.isNew) { tab.things.clear(); tab.showsPrice = false } }
+      interactive ||= page.marks.length > 0 && !(isMain && page.waitingForMain)
       showsSecret ||= page.showsSecret
       sum = page.sum || sum
       note(page)
@@ -524,7 +527,7 @@ export class HerBrowser {
     Object.assign(tab, { marks, takesCard, hasDraft, showsSecret, total: sum, showsPrice: tab.showsPrice || texts.some(showsPrice), keyboard: keyboards.some(({ isHere }) => isHere) ? keyboards.filter(({ isHere }) => isHere) : keyboards })
     for (const mark of [...marks, ...keyboards.map(({ on }) => on)]) tab.things.set(mark.number, mark)
     this.nextNumbers.set(tab.targetId, tab.next)
-    return { text: texts.join('\n'), view, showsSecret, busy }
+    return { text: texts.join('\n'), view, showsSecret, busy, interactive }
   }
 
   private mask(tab: Tab, text: string, filled: readonly string[] = []): string {
@@ -555,7 +558,7 @@ export class HerBrowser {
     const tabs = this.tabsOf(tab.owner)
     const most = isScreen ? MOST_TEXT : 9000
     const part = text.slice(from, from + most)
-    const pending = isTransition(text, page.busy || tab.isLoading, tab.marks.length > 0 || tab.dialog !== undefined || tab.chooser !== undefined)
+    const pending = isTransition(text, page.busy || tab.isLoading, page.interactive || tab.dialog !== undefined || tab.chooser !== undefined)
     tab.lastScreen = { digest: digestOf(tab, text), pending, isScreen }
     const news = tab.news.splice(0).map(hide)
     const head = [
@@ -663,18 +666,26 @@ export class HerBrowser {
     return { mark, objectId }
   }
 
-  private async pointOf(tab: Tab, target: Target): Promise<{ readonly x: number, readonly y: number, readonly name: string }> {
+  private async pointOf(tab: Tab, target: Target, measurePane = false): Promise<{ readonly x: number, readonly y: number, readonly name: string, readonly height?: number }> {
     if (typeof target !== 'number') return { ...target, name: `the point ${Math.round(target.x)},${Math.round(target.y)}` }
     const { mark, objectId } = await this.elementOf(tab, target)
-    const before = await this.onElement(mark.frame.session, objectId, POINT) as { x?: number, y?: number, over?: string, isGone?: boolean }
-    if (before.isGone === true) throw new PageError(`The page changed, and number ${target} is gone. Look again.`)
-    // The page around a frame may still be moving to it.
-    await pause(80)
-    const point = before.x === undefined ? await this.onElement(mark.frame.session, objectId, POINT) as typeof before : before
+    const measure = async () => {
+      const point = await this.onElement(mark.frame.session, objectId, POINT, [measurePane]) as { x?: number, y?: number, height?: number, over?: string, isGone?: boolean }
+      if (point.isGone === true) throw new PageError(`The page changed, and number ${target} is gone. Look again.`)
+      return point
+    }
+    // Scrolling can trigger layout or move a frame. Re-measure the same element, never repeat a press.
+    let point = await measure()
+    for (let i = 0; i < 3; i += 1) {
+      await pause(80)
+      const previous = point
+      point = await measure()
+      if (point.x === previous.x && point.y === previous.y) break
+    }
     if (point.x === undefined || point.y === undefined) throw new PageError(`Something lies over "${mark.name}"${point.over === undefined || point.over === '' ? '' : `: "${point.over}"`}. Close that first, or press at a point with x and y.`)
     const corner = await this.cornerOf(tab, mark.frame.session, mark.frame.frameId)
     if (corner === undefined) throw new PageError(`Number ${target} isn't shown any more. Look again.`)
-    return { x: corner.x + point.x, y: corner.y + point.y, name: `the ${mark.what} "${mark.name}"` }
+    return { x: corner.x + point.x, y: corner.y + point.y, ...(point.height === undefined ? {} : { height: point.height }), name: `the ${mark.what} "${mark.name}"` }
   }
 
   private async mouse(tab: Tab, type: string, at: { readonly x: number, readonly y: number }, more: Answer = {}): Promise<void> {
@@ -705,10 +716,16 @@ export class HerBrowser {
   }
 
   /** A new line in a text sends nothing: only Enter as a key of its own does. */
-  private async typeText(tab: Tab, text: string, isRich = false, isOver = (): boolean => false): Promise<void> {
+  private async typeText(tab: Tab, text: string, isRich = false, isOver = (): boolean => false, check?: () => Promise<void>): Promise<void> {
     // Key by key, as many pages expect it. A long text goes in as if it was pasted.
-    if (text.length > 400) { await this.send('Input.insertText', { text }, tab.session); return }
+    if (text.length > 400) {
+      await check?.()
+      if (!isOver()) await this.send('Input.insertText', { text }, tab.session)
+      return
+    }
     for (const sign of text.replace(/\r\n?/g, '\n')) {
+      if (isOver()) return
+      await check?.()
       if (isOver()) return
       if (sign === '\n' && isRich) await this.keys(tab, 'Shift+Enter')
       else if (/^[\x20-\x7e]$/.test(sign)) await this.keys(tab, sign === ' ' ? 'Space' : sign)
@@ -832,9 +849,13 @@ export class HerBrowser {
       this.mustBe(tab, before)
       if (how.into === undefined) await this.isStill(tab, step, before)
       let [name, isRich] = ['what has the cursor', false]
+      let submit = step
+      let check: (() => Promise<void>) | undefined
       if (how.into !== undefined) {
         const found = typeof how.into === 'number' ? await this.elementOf(tab, how.into) : undefined
-        const field = found === undefined ? undefined : await this.onElement(found.mark.frame.session, found.objectId, FIELD) as { isText: boolean, isRich: boolean, isPassword: boolean, isEmpty: boolean, isDate: boolean }
+        let field = found === undefined ? undefined : await this.onElement(found.mark.frame.session, found.objectId, FIELD) as FieldState
+        const opensSearch = field?.readOnly === true && field.isText && !field.isDate && found?.mark.isSearch === true && found.mark.what === 'field'
+        if (field?.disabled === true || (field?.readOnly === true && !opensSearch)) throw new PageError(`"${found?.mark.name ?? ''}" cannot be edited right now.`)
         if (field?.isDate === true && found !== undefined) {
           const value = await this.onElement(found.mark.frame.session, found.objectId, SET, [text])
           return this.after(tab, value === '' ? `"${found.mark.name}" didn't take "${text}". Write a date as 2026-12-31, and a time as 18:30.` : `Set "${found.mark.name}" to ${String(value)}.`)
@@ -844,7 +865,6 @@ export class HerBrowser {
         if (field?.isText === false || (thing !== undefined && !isField(thing))) throw new PageError(`"${thing?.name ?? found?.mark.name ?? ''}" is no field for text.`)
         const at = await this.pointOf(tab, how.into)
         name = at.name
-        isRich = field?.isRich === true
         await this.press(tab, at, 'left', 1, 0, () => this.isStill(tab, step, before, at))
         // The page may have put the keyboard somewhere else in that moment.
         await this.read(tab, true)
@@ -852,9 +872,44 @@ export class HerBrowser {
         if (tab.keyboard.length > 0 && strays.length === tab.keyboard.length) throw new PageError(`The page took the cursor away to ${strays[0]?.on.what ?? ''} "${strays[0]?.on.name ?? ''}". Look again.`)
         const { effect } = this.effectOfStep(owner, { ...step, target: undefined })
         if (tab.keyboard.length > 0 && stricter(before.effect, effect) !== before.effect) throw new PageError('The page put the cursor into another field. Look again.')
-        if (how.isAdded !== true && field?.isEmpty !== true) { await this.keys(tab, 'Control+A'); if (text === '') await this.keys(tab, 'Delete') }
+        // Some shops use a read-only search launcher. Only follow it to a visible search
+        // field in the same frame, and pin that destination before sending any input.
+        let destination = found
+        if (opensSearch && found !== undefined) {
+          const active = tab.keyboard.find(item => item.isHere)?.on
+          if (active?.isSearch !== true || active.what !== 'field' || active.isSecret === true || active.frame.frameId !== found.mark.frame.frameId || !tab.marks.some(item => item.number === active.number)) {
+            throw new PageError('The search box did not receive the cursor. Look again.')
+          }
+          submit = { ...step, target: active.number }
+          this.compare(before, this.effectOfStep(owner, submit))
+          destination = await this.elementOf(tab, active.number)
+          field = await this.onElement(destination.mark.frame.session, destination.objectId, FIELD) as FieldState
+        }
+        isRich = field?.isRich === true
+        // A same-origin field can steal focus on click or in response to a single character.
+        if (destination !== undefined) {
+          const { mark, objectId } = destination
+          check = async () => {
+            const now = await this.onElement(mark.frame.session, objectId, FIELD) as FieldState
+            if (!now.focused || !now.isText || now.disabled || now.readOnly) throw new PageError('The page moved the cursor or locked the selected field. Look again before typing.')
+          }
+        }
+        if (how.isAdded !== true && field?.isEmpty !== true) {
+          await check?.()
+          await this.keys(tab, 'Control+A')
+          if (text === '') { await check?.(); await this.keys(tab, 'Delete') }
+        }
       }
-      await this.act(tab, async (isOver) => { await this.typeText(tab, text, isRich, isOver); if (how.withEnter === true && !isOver()) await this.keys(tab, 'Enter') })
+      await this.act(tab, async (isOver) => {
+        await this.typeText(tab, text, isRich, isOver, check)
+        if (how.withEnter === true && !isOver()) {
+          // The input handler can change the submit action while the cursor stays in this field.
+          await this.isStill(tab, submit, before)
+          if (isOver()) return
+          await check?.()
+          if (!isOver()) await this.keys(tab, 'Enter')
+        }
+      })
       return this.after(tab, `Typed into ${name}${how.withEnter === true ? ' and pressed Enter' : ''}.`)
     })
   }
@@ -885,9 +940,9 @@ export class HerBrowser {
       const tab = this.tabFor(owner)
       const { cssLayoutViewport: port = {} } = await this.send('Page.getLayoutMetrics', {}, tab.session)
       const [width, height] = [Number(port.clientWidth) || 1280, Number(port.clientHeight) || 800]
-      const point = at === undefined ? { x: width / 2, y: height / 2 } : await this.pointOf(tab, at)
+      const point = at === undefined ? { x: width / 2, y: height / 2, height } : await this.pointOf(tab, at, true)
       await this.mouse(tab, 'mouseMoved', point)
-      await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX: 0, deltaY: Math.max(-50, Math.min(50, screens)) * height * 0.85 }, tab.session)
+      await this.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX: 0, deltaY: Math.max(-50, Math.min(50, screens)) * Math.min(height, point.height ?? height) * 0.85 }, tab.session)
       await pause(350)
       return this.viewOf(tab, true)
     })
@@ -1374,7 +1429,7 @@ export class HerBrowser {
       // A restored tab has no in-memory snapshot. Sentinel resumes the pending question by run and call.
       const page = await this.read(tab, last?.isScreen ?? true)
       const text = this.mask(tab, page.text)
-      return (last !== undefined && last.digest !== digestOf(tab, text)) || isTransition(text, page.busy || tab.isLoading, tab.marks.length > 0 || tab.chooser !== undefined)
+      return (last !== undefined && last.digest !== digestOf(tab, text)) || isTransition(text, page.busy || tab.isLoading, page.interactive || tab.chooser !== undefined)
     } catch (error) {
       if (lostDocument(error)) return true
       throw error

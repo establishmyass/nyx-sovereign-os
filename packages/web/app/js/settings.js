@@ -9,6 +9,7 @@ import { desktopRows } from './desktop.js'
 import { alertRows, installRow } from './device.js'
 import { ask, buzz, h, hasOwn, icon, say, toast } from './dom.js'
 import { face, herName, setLook } from './face.js'
+import { firstModelScreen } from './first-model.js'
 import { getLangMode, locale, setLangMode, t } from './i18n.js'
 import { keysPage } from './keys.js'
 import { logPage } from './log.js'
@@ -49,6 +50,7 @@ function dress(what, value) {
 
 export function settingsScreen() {
   const wanted = new URLSearchParams(location.search).get('page') ?? ''
+  if (wanted === 'custom') return firstModelScreen(true)
   if (wanted === 'browser') return browserScreen()
   if (wanted === 'desktop') return desktopScreen()
   if (wanted === 'computers') {
@@ -60,13 +62,30 @@ export function settingsScreen() {
   return known === undefined ? index() : below(known)
 }
 
+// Remember the last visited row only while this page lives. Never put the
+// search text in the URL, history state or persistent device storage.
+/** @type {{ id: number, top: number, query: string } | undefined} */
+let lastIndex
+
 function index() {
   let closed = false
   const body = h('div.stack')
   const filter = h('input', { type: 'search', placeholder: 'Search settings', 'aria-label': 'Search settings', oninput: narrow })
+  let restore = lastIndex?.id === history.state?.settingsIndex ? lastIndex : undefined
+  if (restore) filter.value = restore.query
   const empty = h('p.none', { hidden: true, role: 'status' }, 'Nothing found.')
   const shortcuts = h('nav.settings-nav', { 'aria-label': 'Settings' })
-  const view = page({ title: 'Settings', back: '/' }, h('div.settings-layout', {}, h('div.settings-index', {}, filter, shortcuts), h('div', {}, body, empty)))
+  const jump = h('select.settings-jump', { 'aria-label': 'Jump to section', onchange: () => {
+    const button = shortcuts.children[jump.selectedIndex - 1]
+    jump.selectedIndex = 0
+    button?.click()
+  } })
+  const view = page({ title: 'Settings', back: '/' }, h('div.settings-layout', {}, h('div.settings-index', {}, filter, jump, shortcuts), h('div', {}, body, empty)))
+  view.el.addEventListener('click', event => {
+    if (!(event.target instanceof Element) || !event.target.closest('a[data-nav]')) return
+    lastIndex = { id: (lastIndex?.id ?? 0) + 1, top: view.el.scrollTop, query: filter.value }
+    history.replaceState({ ...history.state, settingsIndex: lastIndex.id }, '')
+  })
   function markSection() {
     if (!shortcuts.offsetWidth) return
     const groups = [...body.querySelectorAll('section.group')].filter(group => group.querySelector('h2'))
@@ -105,7 +124,7 @@ function index() {
       if (any) count++
     }
     empty.hidden = count > 0
-    shortcuts.hidden = term !== ''
+    jump.hidden = shortcuts.hidden = term !== ''
     markSection()
   }
   view.el.classList.add('settings')
@@ -134,6 +153,7 @@ function index() {
       ]),
       group('Models and usage', [
         row({ title: 'AI model', value: models.thinksWith ? h('span', { dir: 'auto' }, models.thinksWith) : 'No key yet', href: '/settings?page=model' }),
+        row({ title: 'Custom API provider', lead: 'plus', sub: 'OpenAI, Anthropic or Gemini APIs on your server or a gateway', href: '/settings?page=custom' }),
         row({ title: 'All providers and models', sub: 'Choose a model by task', href: '/settings?page=providers' }),
         row({ title: 'What works', sub: 'Check your model and connected services', href: '/what-works' }),
       ]),
@@ -179,7 +199,7 @@ function index() {
       group('', [row({ title: 'Sign out', danger: true, onclick: signOut })]),
       h('footer.sign', {}, face(64), h('b', {}, herName()), version),
     )
-    const aliases = { '/settings?page=voice': 'tts stt speech voice audio 语音 朗读 听写', '/settings?page=way-out': 'egress ip proxy socks5 出口 代理', '/settings?page=computers': 'pair desktop pc local 电脑 本地 配对', '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api', '/settings?page=vault': 'vault cards credit billing shipping address contact 银行卡 信用卡 地址 联系人 保险箱', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
+    const aliases = { '/settings?page=voice': 'tts stt speech voice audio 语音 朗读 听写', '/settings?page=way-out': 'egress ip proxy socks5 出口 代理', '/settings?page=computers': 'pair desktop pc local 电脑 本地 配对', '/connections': 'telegram whatsapp discord slack qq feishu chat apps 飞书', '/settings?page=model': 'deepseek google gemini anthropic openai api key api密钥 模型 供应商', '/settings?page=custom': 'custom api base url endpoint compatible gateway local ollama openai anthropic gemini 自定义 自建 接口 服务商 供应商 网关 本地 地址', '/settings?page=providers': 'deepseek google gemini anthropic openai ollama api routing 模型路由', '/settings?page=vault': 'vault cards credit billing shipping address contact 银行卡 信用卡 地址 联系人 保险箱', '/settings?page=keys': 'vault 保险库 密钥', '/connections?part=skills': 'skills 技能' }
     for (const [path, words] of Object.entries(aliases)) {
       const item = body.querySelector(`a[href="${path}"]`)
       if (item) item.dataset.search = words
@@ -192,7 +212,10 @@ function index() {
       section.tabIndex = -1
       return [h('button', { type: 'button', onclick: () => { section.focus({ preventScroll: true }); section.scrollIntoView({ block: 'start' }) } }, icon(images[index] ?? 'list'), label)]
     }))
+    jump.replaceChildren(h('option', { value: '' }, 'Jump to section'),
+      ...[...shortcuts.children].map(button => h('option', {}, button.textContent)))
     narrow()
+    if (restore) { view.el.scrollTop = restore.top; restore = undefined }
   }
   const version = h('small')
   void call('/api/health').then((health) => { version.textContent = health.version }).catch(() => undefined)
@@ -271,7 +294,7 @@ const PAGES = {
   'way-out': { title: 'Network and proxies', about: 'Route model, workspace and browser traffic independently.', build: ({ isClosed }) => wayOutPage(isClosed) },
   backups: { title: 'Backups', build: ({ isClosed }) => backupPage(isClosed) },
   privacy: { title: 'Privacy center', about: 'Choose where model requests can go and review recent attempts.', build: ({ isClosed }) => providersPage(isClosed, true) },
-  providers: { title: 'Other providers', about: 'More places to think with, and a model for each kind of work.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
+  providers: { title: 'All providers and models', about: 'Connect a provider and choose a model for each task.', back: '/settings?page=model', build: ({ isClosed }) => providersPage(isClosed) },
   keys: { title: 'Saved keys', about: 'API keys for models, chat apps, plugins and tools.', build: ({ isClosed }) => keysPage(isClosed) },
   log: { title: 'Log', about: 'Review actions, permissions and results.', build: ({ isClosed }) => logPage(isClosed) },
 }

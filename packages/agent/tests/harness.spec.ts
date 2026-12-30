@@ -118,6 +118,48 @@ describe('FreeHand-inspired harness mechanisms', () => {
       } finally { store.close() }
     })
 
+    it('keeps a photo and its surrounding text when only the unavailable text fallback has a tiny window', async () => {
+      const store = new AgentSessionStore()
+      try {
+        const turn = makeTurn(store, { route: { route: 'vision', fallbackRoute: 'text' } })
+        const parts = makeParts(store, {
+          llm: {
+            profile: (id: string) => profileOf(id, id === 'text' ? 4096 : 128_000),
+            seesPictures: (id: string) => id === 'vision',
+          } as unknown as AgentParts['llm'],
+        })
+        const long = 'Detailed report '.repeat(1700)
+        store.appendMessage('s', { role: 'user', content: long, attachments: [{ kind: 'image', mimeType: 'image/png', dataBase64: 'AA==' }] })
+        const req = await buildRequest(parts, turn)
+        expect(req.fallbackRoute).toBeUndefined()
+        expect(req.messages.at(-1)?.content).toContain(long)
+      } finally { store.close() }
+    })
+
+    it('fits earlier photos to the selected vision window before dispatch and avoids replaying the same fallback', async () => {
+      const store = new AgentSessionStore()
+      try {
+        const turn = makeTurn(store, { route: { route: 'text', fallbackRoute: 'vision' } })
+        const parts = makeParts(store, {
+          llm: {
+            profile: (route: string) => profileOf(route, route === 'vision' ? 8192 : 128_000),
+            seesPictures: (route: string) => route === 'vision',
+            complete: async () => ({ text: 'Earlier request.' }),
+          } as unknown as AgentParts['llm'],
+        })
+        store.appendMessage('s', { role: 'user', content: 'Read my chart.', attachments: [{ kind: 'image', mimeType: 'image/png', dataBase64: 'AA==' }] })
+        store.appendMessage('s', { role: 'assistant', content: 'Data '.repeat(3200) })
+        store.appendMessage('s', { role: 'user', content: 'What does the label mean?' })
+        const req = await buildRequest(parts, turn)
+        expect(req.route).toBe('vision')
+        expect(req.fallbackRoute).toBeUndefined()
+        expect(turn.meter.lastContextRoom).toBe(4096)
+        expect(turn.meter.lastContextTokens).toBeLessThanOrEqual(4096)
+        expect(req.messages.at(-1)?.content).toContain('label')
+        expect(req.messages.some(row => row.attachments?.length)).toBe(true)
+      } finally { store.close() }
+    })
+
     it('persists the compact meter inside context_told checkpoints so subsequent steps keep an identical prefix', async () => {
       const store = new AgentSessionStore()
       try {

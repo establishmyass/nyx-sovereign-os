@@ -157,6 +157,11 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
   if (parts.tools === undefined) return undefined
   ctx.publish(run, req, { type: 'tool-start', call })
   const unseen = !readReceipt && call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
+  const guard = turn.repeated
+  if (!readReceipt && call.argumentsError === undefined && guard.blocked(call.name, call.arguments)) {
+    const output = 'This exact call was already blocked for this request. It was not retried. Respect that decision and continue with permitted work.'
+    return { ok: false, isBlocked: true, output: output + guard.note(call.name, call.arguments, output, 'blocked'), files: [] }
+  }
   const result = call.argumentsError !== undefined || unseen !== undefined
     ? { ok: false, output: unseen ?? `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
     : await parts.tools.invoke(readReceipt ? 'server_look' : call.name, readReceipt ? { what: 'changes' } : call.arguments, {
@@ -184,7 +189,7 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
     }
     return { ok: job.state === 'done', isBlocked: false, output: result.output, files: [] }
   }
-  const output = result.output + turn.repeated.note(call.name, call.arguments, result.output)
+  const output = result.output + guard.note(call.name, call.arguments, result.output, result.ok ? 'ok' : result.blocked ? 'blocked' : 'failed')
   return { ok: result.ok, isBlocked: result.blocked === true, output, files: filesOf(result.raw) }
 }
 

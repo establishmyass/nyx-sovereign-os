@@ -206,9 +206,14 @@ export function registerAppRoutes(kernel: NyxKernel, http: NyxHttpServer): Dispo
       const group = HIDDEN_GROUPS.has(id) ? undefined : DEFAULT_POLICY_GROUPS.find(item => item.id === id)
       // An empty choice follows the preset.
       if (group === undefined || !['allow', 'ask', 'deny', ''].includes(choice)) throw new RequestError('Choose always, ask or never for one of the groups.')
+      if (id === 'money' && choice === 'allow') throw new RequestError('Each payment needs your approval.')
       const { [id]: _old, ...others } = readOwnChoices(settings().get('policy'))
       settings().set('policy', choice === '' ? others : { ...others, [id]: choice })
       if (choice !== 'allow') kernel.get<NyxSentinelService>('sentinel')?.endTrust()
+      if (id === 'devices') {
+        if (choice === 'deny') kernel.emit('computer:disabled', {})
+        kernel.emit('computer:changed', { target: '' })
+      }
       return {}
     }),
     post('/api/nyx/quiet-hours', (body) => {

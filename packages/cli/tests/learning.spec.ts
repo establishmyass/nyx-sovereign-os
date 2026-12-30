@@ -249,7 +249,7 @@ describe('learning from real work', { timeout: 15_000 }, () => {
     vi.setSystemTime(start + 2 * 86_400_000 + 3_700_000)
     expect(await os.agent.lookBack()).toBe(2)
     expect(await os.agent.lookBack()).toBe(0)
-    expect(await get('/api/learned')).toMatchObject({ rules: [{ rule: 'With the weather, say whether to take an umbrella.' }], offers: [{ from: 'repeated' }] })
+    expect(await get('/api/learned')).toMatchObject({ rules: [], review: [{ rule: 'With the weather, say whether to take an umbrella.' }], offers: [{ from: 'repeated' }] })
     await say('app-9', 'Good morning')
     expect(last(5)).toContain('ask them one thing: Shall I tell you the weather every morning at 7?')
     await say('app-9', 'No thanks')

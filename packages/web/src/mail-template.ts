@@ -7,6 +7,7 @@ import { computeNextCronRunMs, workFor, type NyxAgentService } from '@nyx-os/age
 import type { FoundMail, NyxForgeService } from '@nyx-os/forge'
 import type { NyxKernel, ToolRegistry } from '@nyx-os/kernel'
 import type { NyxRouterService } from '@nyx-os/router'
+import { botBudget } from './bot-budget.ts'
 import { RequestError, text, type JsonBody } from './json-route.ts'
 import { dayCost } from './model-choice.ts'
 import { SKILL_PICKS, takeSkill } from './ready-made.ts'
@@ -80,9 +81,7 @@ export function mailTemplate(kernel: NyxKernel) {
       id = agent().scheduleTask({ sessionId, title: TITLE, prompt: pick.steps, scheduleKind: 'cron', cronExpr: WEEKDAYS, timezone: now.timezone, allowedTools: READ_ONLY }).id
       agent().openChat(sessionId, TITLE)
     } else if (action === 'helper' && !now.delegated) {
-      const budget = Number(body.budget)
-      if (!Number.isFinite(budget) || budget <= 0) throw new RequestError('Choose a daily limit above zero.')
-      id = agent().upsertTeammate({ name: HELPER, role: workFor('usual'), personaPrompt: pick.steps, dailyBudgetUsd: budget, allowedTools: READ_ONLY }).id
+      id = agent().upsertTeammate({ name: HELPER, role: workFor('usual'), personaPrompt: pick.steps, ...botBudget(body.budget), allowedTools: READ_ONLY }).id
     } else throw new RequestError(CHANGED, 409)
     trial.used.add(action)
     return { id }

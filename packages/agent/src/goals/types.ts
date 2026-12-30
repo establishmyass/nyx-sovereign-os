@@ -57,6 +57,7 @@ export interface Goal {
   readonly notes: string
   /** What came out, for the owner. */
   readonly result: string
+  /** Zero means no task-level spending cap. Daily and bot limits still apply. */
   readonly limitUsd: number
   readonly limitTurns: number
   readonly usedUsd: number
@@ -90,13 +91,15 @@ export interface GoalEvent {
 }
 
 export interface NewGoal {
+  /** Originating app outbox ID, for owner-submitted background work only. */
+  readonly clientKey?: string
   readonly files?: readonly string[]
   readonly title: string
   readonly wish: string
   readonly doneWhen?: string
   readonly notes?: string
   readonly priority?: number
-  /** Less than the usual limit. More is only the owner's to give. */
+  /** Optional spending cap in USD explicitly requested by the owner. */
   readonly limitUsd?: number
   readonly chat?: string
   readonly helper?: string

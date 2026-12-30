@@ -41,7 +41,7 @@ vi.mock('../app/js/chats.js', () => ({
   placeOf: vi.fn(), botUrl: vi.fn(), home: { chats: [] }, isLoaded: true,
 }))
 vi.mock('../app/js/voice-call.js', () => ({}))
-vi.mock('../app/js/goals.js', () => ({ goalCards: () => ({ close: vi.fn() }) }))
+vi.mock('../app/js/goals.js', () => ({ goalCards: () => ({ el: { childElementCount: 0 }, close: vi.fn() }) }))
 vi.mock('../app/js/home.js', () => ({}))
 vi.mock('../app/js/jobs.js', () => ({}))
 vi.mock('../app/js/learned.js', () => ({}))
@@ -94,7 +94,7 @@ describe('dictation is not a decision', () => {
     pending = canListen = true
     transcription = Promise.withResolvers()
     const store = new Map<string, string>()
-    vi.stubGlobal('sessionStorage', { getItem: (key: string) => store.get(key), setItem: (key: string, value: string) => store.set(key, value), removeItem: (key: string) => store.delete(key) })
+    vi.stubGlobal('sessionStorage', { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => store.set(key, value), removeItem: (key: string) => store.delete(key) })
     vi.stubGlobal('document', new EventTarget())
     vi.stubGlobal('window', globalThis)
     vi.stubGlobal('dispatchEvent', vi.fn())
@@ -133,6 +133,18 @@ describe('dictation is not a decision', () => {
     send()
     await settle()
     expect(card.answer).toHaveBeenCalledWith('approve')
+  })
+
+  it('never reinterprets a restored background task as a decision when limits are unavailable', async () => {
+    sessionStorage.setItem('nyx.draft.two', 'yes')
+    sessionStorage.setItem('nyx.task.nyx.draft.two', '0.40')
+    open('two')
+    send()
+    await settle()
+    expect(field.value).toBe('yes')
+    expect(card.answer).not.toHaveBeenCalled()
+    expect(enqueue).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledWith('Background tasks need a connection and background work enabled.')
   })
 
   it('cancels interim recognition and ignores a late update', async () => {

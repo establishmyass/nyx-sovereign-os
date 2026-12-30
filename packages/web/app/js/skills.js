@@ -77,9 +77,8 @@ async function preview(pick) {
         h('p.as-written', { dir: 'auto' }, pick.steps),
         action === 'skill' ? '' : h('small', {}, estimate),
         action === 'plan' ? [h('p', {}, planTime), h('small', {}, 'Review results in Activity. Pause or delete under Plans.')] : '',
-        action === 'helper' ? h('label', {}, 'Daily limit in USD', h('input', { type: 'number', min: '0.01', step: '0.01', required: true, name: 'budget' })) : '',
       ],
-      action: title, submit: form => call('/api/crew/mail/reuse', { receipt, action, budget: form.get('budget') }),
+      action: title, submit: () => call('/api/crew/mail/reuse', { receipt, action }),
     })
     if (saved) toast(action === 'skill' ? 'Skill saved' : action === 'plan' ? 'Plan scheduled' : 'Bot created')
   }

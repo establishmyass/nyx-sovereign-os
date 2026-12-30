@@ -74,6 +74,10 @@ export class GoalStore {
       CREATE TRIGGER IF NOT EXISTS goal_events_never_go BEFORE DELETE ON goal_events BEGIN SELECT RAISE(ABORT, 'What happened stays as it was.'); END;
     `)
     const known = new Set((this.db.prepare('PRAGMA table_info(goals)').all() as { name: string }[]).map(({ name }) => name))
+    // Older goals have no outbox key. Keep the key on the goal itself so a crash
+    // cannot separate accepting the request from recording its identity.
+    if (!known.has('client_key')) this.db.exec('ALTER TABLE goals ADD COLUMN client_key TEXT')
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS goal_outbox ON goals(client_key) WHERE client_key IS NOT NULL')
     if (!known.has('revision')) this.db.exec('ALTER TABLE goals ADD COLUMN revision INTEGER NOT NULL DEFAULT 1')
     for (const column of ['accepted_at', 'archived_at']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`)
     for (const column of ['chat', 'helper', 'tools', 'files', 'receipt']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
@@ -103,10 +107,15 @@ export class GoalStore {
     const id = old?.id ?? `goal_${randomUUID()}`
     // One from before comes with how it stood, or not yet. Without that she would begin again with what is long done.
     return atOnce(this.db, () => {
-      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at, files) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now, JSON.stringify(goal.files ?? []))
+      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at, files, client_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now, JSON.stringify(goal.files ?? []), goal.clientKey ?? null)
       return old === undefined ? this.need(id) : this.change(id, old.change, now)
     })
+  }
+
+  byClientKey(key: string): Goal | undefined {
+    const row = this.db.prepare('SELECT * FROM goals WHERE client_key = ?').get(key)
+    return row === undefined ? undefined : read(row)
   }
 
   get(id: string): Goal | undefined {
@@ -121,8 +130,8 @@ export class GoalStore {
   }
 
   /** Open ones first, the most important on top, and then what is over, the newest first. */
-  list(): Goal[] {
-    return this.db.prepare(`SELECT * FROM goals ORDER BY status IN ('done', 'dropped'), CASE WHEN status IN ('done', 'dropped') THEN 0 ELSE priority END DESC, updated_at DESC LIMIT 200`).all().map(read)
+  list(forPrompt = false): Goal[] {
+    return this.db.prepare(`SELECT * FROM goals ${forPrompt ? 'WHERE client_key IS NULL' : ''} ORDER BY status IN ('done', 'dropped'), CASE WHEN status IN ('done', 'dropped') THEN 0 ELSE priority END DESC, updated_at DESC LIMIT 200`).all().map(read)
   }
 
   /** The archive includes completed work beyond the activity feed. Search the actual

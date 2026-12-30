@@ -15,7 +15,7 @@ import { ATTACHED_FILE } from '../received-files.ts'
 import { repairToolTranscript, type StoredMessageRecord } from '../session-store.ts'
 import { selectTools } from '../tool-router.ts'
 import { sourcesOf } from './remembered.ts'
-import { readConversation } from './conversation.ts'
+import { readConversation, standingFor } from './conversation.ts'
 import { formatTurnMeter, type Turn } from './turn.ts'
 
 export { formatTurnMeter }
@@ -32,23 +32,31 @@ export async function buildRequest(parts: AgentParts, turn: Turn): Promise<LlmSt
   turn.steps += 1
   turn.lastStepNote = whyLast(turn)
   const { route, fallbackRoute } = turn.route
-  const tools = toolsFor(parts, turn)
+  // A wrap-up can no longer execute calls. Omit schemas to free room for the
+  // result and keep models from returning calls that would only be discarded.
+  const tools = turn.lastStepNote === undefined ? toolsFor(parts, turn) : []
   turn.shownTools = new Set(tools.map(({ name }) => name))
-  const around = countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(route))
-  const rows = await readConversation(parts, turn, around)
+  // A previous photo or a fresh screenshot can change the actual model even
+  // when this turn began with text. Choose its window before fitting history.
+  const initial = standingFor(parts, turn)
+  const pictures = hasPicture(initial)
+  const seeing = pictures ? findSeeingRoute(parts, turn.route) : route
+  const dispatch: Route = {
+    route: seeing,
+    ...(fallbackRoute && fallbackRoute !== seeing && (!pictures || parts.llm.seesPictures(fallbackRoute)) ? { fallbackRoute } : {}),
+  }
+  const around = countText(`${turn.systemPrompt}${JSON.stringify(tools)}`, parts.llm.profile(seeing))
+  const rows = await readConversation(parts, turn, around, initial, dispatch)
   const systemPrompt = turn.systemPrompt
   const trial = turn.reading.trial
   const refs = trial?.advice() ? [...turn.reading.fixed, trial.reference] : turn.reading.fixed
   turn.reading.sent = sourcesOf([...rows, { contextRefs: refs }])
   turn.reading.sentKinds = sourceKindsOf(rows)
-  const seeing = hasPicture(rows) ? findSeeingRoute(parts, turn.route) : route
   const effort = seeing === route ? turn.route.effort : parts.router?.effortOf('picture')
   const request: LlmStreamRequest = {
-    // Only the first request of a turn with pictures needs a model that sees them. The others follow by themselves.
-    route: seeing,
+    ...dispatch,
     ...(turn.route.mayDispatch === undefined ? {} : { mayDispatch: turn.route.mayDispatch }),
     sourceKinds: turn.reading.sentKinds,
-    ...(fallbackRoute === undefined ? {} : { fallbackRoute }),
     ...(effort === undefined ? {} : { reasoningEffort: effort }),
     messages: withTrailingNotes(parts, turn, repairToolTranscript(toLlmMessages(rows, turn, whoWrote(parts, turn), parts.store.notes.told(turn.session.id).at))),
     systemPrompt,

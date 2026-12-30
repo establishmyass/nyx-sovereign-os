@@ -89,7 +89,7 @@ class Line {
     this.waiting.delete(id)
     if (!isSaid(said.error)) { waiting?.done(said.result); return }
     const why = text(said.error.message).slice(0, 500) || 'It refused this.'
-    waiting?.failed(said.error.code === NOT_SIGNED_IN ? new NotSignedInError(why) : new Error(why))
+    waiting?.failed(said.error.code === NOT_SIGNED_IN ? new NotSignedInError(why) : said.error.code === -32_002 ? new MissingSession(why) : new Error(why))
   }
 
   private end(error: Error): void {
@@ -184,7 +184,16 @@ export interface AcpOptions extends ProgramCall {
   readonly more?: Said
 }
 
-export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { folder, key, start, heard, mayI }: AgentPlace): Promise<AgentAtWork> {
+// Session references are memory-only and consumed once. No process, messages,
+// approvals or provider keys are retained between delegated tasks.
+const sessions = new WeakMap<object, { id: string, scope: string, expires: number }>()
+class MissingSession extends Error {}
+
+export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { folder, key, start, heard, mayI, continuity }: AgentPlace): Promise<AgentAtWork> {
+  const prior = continuity && sessions.get(continuity)
+  if (continuity) sessions.delete(continuity)
+  let resumed = false
+  let scope = ''
   const program = await start(call)
   let sessionId = ''
   /** The steps that wait for an answer. */
@@ -237,8 +246,29 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
     const hello = await line.ask('initialize', { protocolVersion: VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'nyx-os', title: 'Nyx', version: NYX_VERSION } }, TO_START_MS)
     if (!isSaid(hello) || hello.protocolVersion !== VERSION) throw new Error('It speaks another version of the protocol.')
     if (keyMethod !== undefined && key !== '' && list(hello.authMethods).some(method => isSaid(method) && method.id === keyMethod)) await line.ask('authenticate', { methodId: keyMethod }, TO_ANSWER_MS)
-    const session = await line.ask('session/new', { cwd: folder, mcpServers: [], ...(more === undefined ? {} : { _meta: more }) }, TO_START_MS)
-    sessionId = text(isSaid(session) ? session.sessionId : '')
+    const options = { cwd: folder, mcpServers: [], ...(more === undefined ? {} : { _meta: more }) }
+    const canResume = isSaid(part(part(hello, 'agentCapabilities'), 'sessionCapabilities').resume)
+    const info = part(hello, 'agentInfo')
+    if (continuity && canResume && text(info.name) && text(info.version)) {
+      scope = JSON.stringify([folder, info.name, info.version, mode, more])
+    }
+    let session: unknown
+    if (scope && prior?.scope === scope && Date.now() < prior.expires) {
+      try {
+        session = await line.ask('session/resume', { ...options, sessionId: prior.id }, TO_START_MS)
+        if (!isSaid(session) || (session.sessionId !== undefined && session.sessionId !== prior.id)) throw new Error('The agent did not confirm the same session.')
+        sessionId = prior.id
+        resumed = true
+      } catch (error) {
+        // Only a definitive "resource not found" permits a fresh session.
+        // Authentication, mode, timeout and transport errors stop the round.
+        if (!(error instanceof MissingSession)) throw error
+      }
+    }
+    if (!resumed) {
+      session = await line.ask('session/new', options, TO_START_MS)
+      sessionId = text(isSaid(session) ? session.sessionId : '')
+    }
     if (sessionId === '') throw new Error('It opened no session.')
     if (mode !== undefined) await setMode(line, sessionId, session, mode)
   } catch (error) {
@@ -247,6 +277,7 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
   }
 
   return {
+    resumed,
     async work(task, signal) {
       const stop = (): void => {
         isStopping = true
@@ -258,11 +289,19 @@ export async function openAcp({ keyMethod, mode, more, ...call }: AcpOptions, { 
       let killer: NodeJS.Timeout | undefined
       if (signal.aborted || isStopping) return 'stopped'
       if (active) throw new Error('An ACP prompt is already active.')
+      if (continuity) sessions.delete(continuity)
       active = true
       signal.addEventListener('abort', stop, { once: true })
       try {
         const end = await line.ask('session/prompt', { sessionId, prompt: [{ type: 'text', text: task }] }, 0)
-        return signal.aborted ? 'stopped' : ENDS[text(isSaid(end) ? end.stopReason : '')] ?? 'done'
+        if (signal.aborted) return 'stopped'
+        const reason = text(isSaid(end) ? end.stopReason : '')
+        const result = Object.hasOwn(ENDS, reason) ? ENDS[reason] : undefined
+        if (!result) throw new Error('The agent did not confirm how the turn ended.')
+        if (result === 'done' && continuity && scope && /^[a-zA-Z0-9_:-]{1,160}$/.test(sessionId)) {
+          sessions.set(continuity, { id: sessionId, scope, expires: Date.now() + 15 * 60_000 })
+        }
+        return result
       } catch (error) {
         if (signal.aborted) return 'stopped'
         throw error

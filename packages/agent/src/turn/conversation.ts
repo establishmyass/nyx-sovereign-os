@@ -85,17 +85,20 @@ export function readStanding({ store, memory }: AgentParts, sessionId: string, o
   return trimOldTurns(shorten(woven, store.notes.shortUpTo(sessionId), canOpen), canOpen)
 }
 
-const look = ({ parts, turn: { session, opener, reading, reader } }: Reader): ContextRow[] => readStanding(parts, session.id, opener, reading, reader)
+export const standingFor = (parts: AgentParts, { session, opener, reading, reader }: Turn): ContextRow[] =>
+  readStanding(parts, session.id, opener, reading, reader)
+
+const look = ({ parts, turn }: Reader): ContextRow[] => standingFor(parts, turn)
 
 /** @param around how many tokens the request holds beside the conversation */
-export async function readConversation(parts: AgentParts, turn: Turn, around: number): Promise<ContextRow[]> {
+export async function readConversation(parts: AgentParts, turn: Turn, around: number, initial = standingFor(parts, turn), dispatch = turn.route): Promise<ContextRow[]> {
   const { llm } = parts
-  const { route, fallbackRoute } = turn.route
+  const { route, fallbackRoute } = dispatch
   const profile = llm.profile(route)
   // The model that steps in gets the same request.
   const room = Math.min(roomFor(profile, around), fallbackRoute === undefined ? Infinity : roomFor({ window: llm.profile(fallbackRoute).window, history: Infinity }, around))
   const reader = { parts, turn, profile, room }
-  let rows = look(reader)
+  let rows = initial
   if (sumTokens(rows, profile) > room) rows = await makeRoom(reader)
   if (turn.meter !== undefined) {
     turn.meter.lastContextTokens = sumTokens(rows, profile)

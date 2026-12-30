@@ -4,7 +4,7 @@
  * @module @nyx-os/agent/turn/after
  */
 
-import { privateTo } from '@nyx-os/memory'
+import { isCleanStyleLesson, privateTo } from '@nyx-os/memory'
 import { extractCompanionSignals } from '../companion-extractor.ts'
 import { wishesIn } from '../learning.ts'
 import type { AgentParts } from '../parts.ts'
@@ -17,8 +17,9 @@ export function followUp({ memory, options }: AgentParts, { req, session, reader
       try { memory.remember({ ...item, scope: privateTo(reader), trustTier: 'owner-verified', source: 'companion-autocapture', tags: ['auto', 'companion'] }) } catch { /* It is too long, or holds a password. */ }
     }
   }
-  if (!hasLearned) {
+  if (!hasLearned && options.autoCaptureMemory !== false) {
     for (const wish of wishesIn(req.message)) {
+      if (!isCleanStyleLesson(wish, 'owner preferences')) continue
       try { memory.learned.keep({ rule: wish, scope: privateTo(reader), from: 'said', quote: wish, sessionId: session.id }) } catch { /* It holds a password, or it is no rule. */ }
     }
   }

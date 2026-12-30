@@ -268,11 +268,20 @@ describe('playbooks and helpers', () => {
     sayYes()
     expect((await manage({ op: 'create', name: 'Money', personaPrompt: 'Find ways to earn money.', allowedTools: ['web_search'] })).ok).toBe(true)
     expect(os.sentinel.recentApprovals()).toHaveLength(2)
+    expect(os.sentinel.recentApprovals()[0]?.detail).toBe('Name: Money\nJob: Find ways to earn money.\nMay use: web_search')
+    expect(os.agent.listTeammates()).toMatchObject([{ dailyBudgetUsd: 0 }])
     // More tools or money are a question again, and a new wording of its job isn't.
     await manage({ op: 'update', id: 'money', personaPrompt: 'Earn money.' })
     expect(os.sentinel.recentApprovals()).toHaveLength(2)
     await manage({ op: 'update', id: 'money', allowedTools: [] })
     expect(os.sentinel.recentApprovals()[0]).toMatchObject({ detail: expect.stringContaining('May use: everything that Nyx may use') as string })
+    await manage({ op: 'update', id: 'money', dailyBudgetUsd: 5 })
+    await manage({ op: 'update', id: 'money', personaPrompt: 'Check rates.' })
+    expect(os.agent.listTeammates()).toMatchObject([{ dailyBudgetUsd: 5 }])
+    await manage({ op: 'update', id: 'money', dailyBudgetUsd: 0 })
+    expect(os.sentinel.recentApprovals()).toHaveLength(5)
+    expect(os.sentinel.recentApprovals()[0]?.detail).toContain('Limit for a day: none')
+    expect(os.agent.listTeammates()).toMatchObject([{ dailyBudgetUsd: 0 }])
   })
 
   it('asks about a helper in four lines, whatever stands in its job', async () => {
@@ -419,6 +428,24 @@ describe('playbooks and helpers', () => {
       expect((await post('/api/crew/helper', { name, job: 'Read schedules.', budget: 1, reach: 'web' })).ok).toBe(false)
     }
     expect((await get('/api/home')).helpers).toEqual([])
+  })
+
+  it('tracks spend without a default bot cap and only clears a configured cap on explicit zero', async () => {
+    const bot = { name: 'Scout', job: 'Compare trains.', reach: 'web' }
+    const { id } = await post('/api/crew/helper', bot)
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id, budget: 0 }])
+    expect((await talk(`app-with-${id}--abc`, 'Hello')).status).toBe('done')
+    const spent = (await get('/api/crew')).helpers[0].spent
+    expect(spent).toBeGreaterThan(0)
+    const update = { ...bot, id }
+    expect((await post('/api/crew/helper', { ...update, budget: '1.25' })).ok).toBe(true)
+    expect((await post('/api/crew/helper', { ...update, job: 'Compare trains and buses.' })).ok).toBe(true)
+    for (const budget of [null, '', ' ', false, [], {}, '-1', -1, 'abc']) {
+      expect((await post('/api/crew/helper', { ...update, budget })).ok).toBe(false)
+    }
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id, budget: 1.25, spent, reach: 'web' }])
+    expect((await post('/api/crew/helper', { ...update, budget: 0 })).ok).toBe(true)
+    expect((await get('/api/crew')).helpers).toMatchObject([{ id, budget: 0, spent, reach: 'web' }])
   })
 
   it('keeps a bot’s job, conversation, tools and budget together', async () => {

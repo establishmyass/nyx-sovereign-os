@@ -640,6 +640,15 @@ describe('goals among everything else that she does', () => {
     expect((await act(approve)).status).toBe(200)
     expect((await act(approve)).status).toBe(409)
     expect(os.goals.need(id)).toMatchObject({ status: 'asking', limitUsd: 2, limitTurns: 44 })
+    const change = { decision: 'limit', revision: os.goals.need(id).revision }
+    for (const invalid of [{ limitUsd: null }, { limitUsd: '' }, { limitUsd: 0 }, { removeLimit: true, limitUsd: 1 }]) {
+      expect((await act({ ...change, ...invalid })).ok).toBe(false)
+    }
+    expect((await act({ ...change, limitTurns: 46 })).ok).toBe(true)
+    expect(os.goals.need(id)).toMatchObject({ limitUsd: 2, limitTurns: 46 })
+    expect((await act({ ...change, removeLimit: true })).status).toBe(409)
+    expect((await act({ ...change, revision: os.goals.need(id).revision, removeLimit: true })).ok).toBe(true)
+    expect(os.goals.need(id)).toMatchObject({ status: 'asking', limitUsd: 0, limitTurns: 46 })
   })
 
   it('withdraws a pending action when an amendment changes the instructions', async () => {

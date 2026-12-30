@@ -68,7 +68,7 @@ self.addEventListener('sync', (event) => {
 async function sendOutbox() {
   for (const message of await NyxDb.outbox()) {
     if (message.problem !== undefined) continue
-    const response = await post('/api/messages', message)
+    const response = await post(message.background ? '/api/tasks' : '/api/messages', message)
     if (response.status === 401) {
       const pages = await self.clients.matchAll({ type: 'window' })
       for (const page of pages) page.postMessage({ type: 'signed-out' })

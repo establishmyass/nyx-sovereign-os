@@ -81,6 +81,7 @@ export function modelPage({ models }, refresh) {
         sub: h('small', {}, h('bdi', {}, models.backupProviders.join(', ')), h('br'),
           'A backup can receive earlier messages and memories. Select one model for everything to remove backups.') }) : '',
       row({ title: 'Connect a model', href: '/what-works?step=model', sub: 'Choose a single model for all work' }),
+      row({ title: 'Custom API provider', lead: 'plus', sub: 'OpenAI, Anthropic or Gemini APIs on your server or a gateway', href: '/settings?page=custom' }),
       providers.length > 1 && !pinned ? selectRow({ title: 'Provider', options: providers.map(item => [item.id, item.label]), value: active, change: async (value) => { await call('/api/nyx/model', { provider: value }); await refresh() } }) : '',
       // Without a key nothing is chosen yet.
       models.thinksWith === '' || pinned ? '' : selectRow({ title: 'Reasoning', options: [['fast', 'Fast'], ['mixed', 'Mixed'], ['best', 'Best'], ...models.choice === 'custom' ? [/** @type {[string, string]} */ (['custom', 'My own mix'])] : []], value: models.choice, change: value => value === 'custom' ? undefined : call('/api/nyx/model', { choice: value, provider: active }) }),

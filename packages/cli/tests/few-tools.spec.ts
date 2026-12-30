@@ -138,6 +138,18 @@ describe('the few tools that are always there, and the way to the others', () =>
     expect(seen(-1)).toEqual([...ALWAYS_THERE, 'draft_list'])
   })
 
+  it('expires speculative tools after a topic switch, but can rediscover them on demand', async () => {
+    await boot()
+    await say('2 + 2')
+    const original = seen(-1)
+    await say('Open the browser and check the email inbox')
+    expect(seen(-1).length).toBeGreaterThan(original.length)
+    await say('2 + 2')
+    expect(seen(-1)).toEqual(original)
+    await say('Open the browser')
+    expect(seen(-1)).toContain('browser')
+  })
+
   it('has every tool that a skill or a rule of the owner names', async () => {
     await boot()
     os.agent.saveSkill(undefined, { name: 'Weekly look', description: 'How the week is closed', stepsMarkdown: 'Look at router_status, then at library_look.', triggers: ['weekly look'] })

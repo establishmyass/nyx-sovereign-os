@@ -3,6 +3,7 @@
     <string name="app_name" translatable="false">Nyx</string>
     <string name="talk">Talk</string>
     <string name="settings_title">App settings</string>
+    <string name="close_settings">Close</string>
     <string name="connect_title">Connect to Nyx</string>
     <string name="connect_about">Enter the public server address from the download page. You can use a private first sign-in link after checking the domain.</string>
     <string name="connect_private">Only the public address was kept. Check the domain before using your private link on the next screen.</string>

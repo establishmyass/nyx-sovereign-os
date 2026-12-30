@@ -23,6 +23,8 @@ export class NyxComputerService extends BaseNyxService {
   private readonly leave: Disposer[] = []
   /** What the computers are called, as they said last. */
   private readonly names = new Map<string, string>()
+  /** The last app list shown to a caller. Never used to grant access. */
+  private readonly catalog = new Map<string, readonly string[]>()
   /** What is open, by the target. */
   private readonly open = new Map<string, ComputerGuard>()
   /** The ones that somebody opens right now. */
@@ -31,6 +33,9 @@ export class NyxComputerService extends BaseNyxService {
   private turn = 0
 
   constructor() { super('computer') }
+
+  /** Also invalidates requests still waiting for approval when the owner switches access off. */
+  get revision(): number { return this.turn }
 
   /** Connect a driver. With the first one, she gets the tool, and the owner the switch for it. */
   connect(driver: ComputerDriver): Disposer {
@@ -60,8 +65,9 @@ export class NyxComputerService extends BaseNyxService {
     // What the owner switches off, stops.
     this.leave.push(
       // The question to the owner names a computer as they know it, also when she never listed them.
-      kernel.on('computer:changed', () => { void this.connected().catch(() => undefined) }),
-      kernel.on('abilities:changed', () => { if (this.open.size + this.opening.size > 0 && kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void this.closeAll() }),
+      kernel.on<{ target: string }>('computer:changed', ({ target }) => { this.catalog.delete(target); void this.connected().catch(() => undefined) }),
+      kernel.on('computer:disabled', () => { void this.closeAll() }),
+      kernel.on('abilities:changed', () => { if (kernel.get<AbilityRegistry>('abilities')?.isOn(ABILITY) === false) void this.closeAll() }),
       // Whoever stops her answer wants her hands off the computer too.
       kernel.on<{ readonly sessionId: string, readonly status: string }>('agent:run', ({ sessionId, status }) => { if (status === 'stopped') void this.close(sessionId) }),
     )
@@ -89,7 +95,18 @@ export class NyxComputerService extends BaseNyxService {
     const limit = AbortSignal.timeout(TO_ANSWER_MS)
     const found = await answered(driver.targets(), limit)
     for (const { id, name } of found) this.names.set(id, name)
-    return Promise.all(found.filter(({ id }) => only === undefined || only === id).map(async ({ id, name, missing }) => missing === undefined ? { id, name, apps: await answered(driver.apps(id), limit) } : { id, name, apps: [], missing }))
+    return Promise.all(found.filter(({ id }) => only === undefined || only === id).map(async ({ id, name, missing }) => {
+      this.catalog.delete(id)
+      if (missing !== undefined) return { id, name, apps: [], missing }
+      try {
+        const apps = await answered(driver.apps(id), limit)
+        this.catalog.set(id, apps)
+        return { id, name, apps }
+      } catch {
+        // One laptop going to sleep must not hide every other computer.
+        return { id, name, apps: [], missing: 'Could not get the app list. Check the connection and list again.' }
+      }
+    }))
   }
 
   /** The ones that are there now, also those that still need something of the owner. */
@@ -100,7 +117,27 @@ export class NyxComputerService extends BaseNyxService {
     return found
   }
 
+  /** The same short ID can be paired again after removing a device. */
+  stillPaired(targetId: string, pairedAt: number): boolean {
+    return this.kernelRef?.get<{ listNodes(): { id: string, createdAt: number }[] }>('mesh')?.listNodes()
+      .some(node => node.id === targetId && node.createdAt === pairedAt) === true
+  }
+
   nameOf(targetId: string): string { return this.names.get(targetId) ?? targetId }
+
+  /** Reject stale selections before prompting. A positive match is always checked again at execution. */
+  async preflight(targetId: string, apps: readonly string[], sessionId: string): Promise<string | undefined> {
+    if (apps.length === 0) return 'Name the apps that you need.'
+    const target = (await this.connected()).find(({ id }) => id === targetId)
+    if (target === undefined) return `There is no computer "${targetId}" that answers now. See op: list.`
+    if (target.missing !== undefined) return `${target.name}: ${target.missing}`
+    const prior = this.open.get(targetId)
+    if (this.opening.has(targetId) || (prior !== undefined && prior.about.sessionId !== sessionId && !prior.isIdle)) return `${target.name} is in use in another chat.`
+    if (this.peek(sessionId)?.isWithOwner) return 'The owner has mouse and keyboard right now. Wait until they give them back.'
+    const known = this.catalog.get(targetId)
+    const unknown = known === undefined ? [] : apps.filter(app => !known.includes(app))
+    return unknown.length === 0 ? undefined : `${target.name} has no app called ${unknown.join(', ')}. See op: list.`
+  }
 
   /** The names for the question to the owner. What the driver doesn't know can't be allowed. */
   async check(targetId: string, apps: readonly string[]): Promise<ComputerTarget> {
@@ -116,21 +153,25 @@ export class NyxComputerService extends BaseNyxService {
   }
 
   /** Begin. The shield asked the owner before this, with the same names. */
-  async begin(targetId: string, apps: readonly string[], minutes: number, sessionId: string): Promise<ComputerGuard> {
+  async begin(targetId: string, apps: readonly string[], minutes: number, sessionId: string, reason = '', pairedAt?: number): Promise<ComputerGuard> {
+    const { turn, driver } = this
     const target = await this.check(targetId, apps)
+    if (turn !== this.turn) throw new Error('It was stopped before it was open.')
+    if (this.peek(sessionId)?.isWithOwner) throw new Error('The owner has mouse and keyboard right now. Wait until they give them back.')
     const before = this.open.get(targetId)
     // One that a chat left open isn't lost for the others until its time is over.
     if (this.opening.has(targetId) || (before !== undefined && before.about.sessionId !== sessionId && !before.isIdle)) throw new Error(`${target.name} is in use in another chat.`)
     this.opening.add(targetId)
-    const { turn, driver } = this
     try {
       // One chat has one computer at a time, so that no step can end up on another one.
       await Promise.all(this.list().filter(({ about }) => about.target.id === targetId || about.sessionId === sessionId).map(async guard => guard.close()))
+      if (turn !== this.turn) throw new Error('It was stopped before it was open.')
+      if (pairedAt !== undefined && !this.stillPaired(targetId, pairedAt)) throw new Error('The computer pairing changed. Select it again.')
       const until = Date.now() + minutes * 60_000
       const session = await answered(driver.open({ target: targetId, apps, until }), AbortSignal.timeout(TO_ANSWER_MS), (late) => { void late.close().catch(() => undefined) })
       let isOver = false
       let mine: ComputerGuard | undefined
-      const guard = mine = new ComputerGuard(session, { target, apps, until, sessionId }, (news) => {
+      const guard = mine = new ComputerGuard(session, { target, apps, until, sessionId, reason }, (news) => {
         if (news === 'stopped') { this.stopped(sessionId); return }
         if (news === 'over') { isOver = true; if (mine !== undefined && this.open.get(targetId) === mine) this.open.delete(targetId) }
         this.changed(targetId)

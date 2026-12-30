@@ -38,6 +38,7 @@ export interface UpsertTeammateInput {
   readonly personaPrompt: string
   readonly workspaceSubdir?: string
   readonly allowedTools?: readonly string[]
+  /** Omit to keep an existing cap. New bots and explicit zero have no bot-level cap. */
   readonly dailyBudgetUsd?: number
   readonly handoffTargets?: readonly string[]
 }
@@ -105,7 +106,7 @@ export class TeammateStore {
         workspace_subdir TEXT NOT NULL,
         browser_profile_dir TEXT NOT NULL,
         allowed_tools_json TEXT NOT NULL DEFAULT '[]',
-        daily_budget_usd REAL NOT NULL DEFAULT 5.0,
+        daily_budget_usd REAL NOT NULL DEFAULT 0,
         spent_today_usd REAL NOT NULL DEFAULT 0.0,
         spent_day_key TEXT NOT NULL,
         handoff_targets_json TEXT NOT NULL DEFAULT '[]',
@@ -185,7 +186,8 @@ export class TeammateStore {
     const ws = input.workspaceSubdir ?? existing?.workspaceSubdir ?? `teammates/${id}`
     const allowedTools = input.allowedTools ?? existing?.allowedTools ?? []
     const handoffTargets = input.handoffTargets ?? existing?.handoffTargets ?? []
-    const dailyBudgetUsd = input.dailyBudgetUsd ?? existing?.dailyBudgetUsd ?? 5.0
+    const dailyBudgetUsd = input.dailyBudgetUsd === undefined ? existing?.dailyBudgetUsd ?? 0 : input.dailyBudgetUsd
+    if (!Number.isFinite(dailyBudgetUsd) || dailyBudgetUsd < 0) throw new Error('Enter a nonnegative daily budget in dollars.')
     this.db.prepare(`
       INSERT INTO teammates (
         id, name, role, persona_prompt, workspace_subdir, browser_profile_dir,

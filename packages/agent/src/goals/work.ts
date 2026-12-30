@@ -44,8 +44,8 @@ const VERIFIED = {
 
 export type GoalOutcome = 'went-on' | 'waits' | 'asks' | 'done' | 'broke-off' | 'cut-off' | 'let-go'
 
-/** What a goal may use unless the owner explicitly chooses another limit. */
-export const USUAL_LIMITS = { limitUsd: 3, limitTurns: 40 } as const
+/** No implicit spending cap. Keep the independent execution checkpoint. */
+export const USUAL_LIMITS = { limitUsd: 0, limitTurns: 40 } as const
 
 export interface GoalNews {
   readonly goal: Goal
@@ -603,18 +603,18 @@ export class GoalWork {
   }
 
   /** Updating a limit and continuing are two different owner actions. */
-  setLimit(goalId: string, limitUsd: number, revision: number, limitTurns?: number, heldUsd = 0): Goal {
-    if (!Number.isFinite(limitUsd) || limitUsd <= 0) throw new Error('Write the limit as a number above 0.')
+  setLimit(goalId: string, limitUsd: number | null, revision: number, limitTurns?: number, heldUsd = 0): Goal {
+    if (limitUsd !== null && (!Number.isFinite(limitUsd) || limitUsd <= 0)) throw new Error('Write the limit as a number above 0.')
     if (limitTurns !== undefined && (!Number.isSafeInteger(limitTurns) || limitTurns < 1)) throw new Error('Write a positive whole number of turns.')
     return this.store.decide(goalId, revision, goal => {
       if (goal.status === 'done' || goal.status === 'dropped') throw new Error('This goal has ended.')
-      const limits = { limitUsd, limitTurns: limitTurns ?? goal.limitTurns }
-      if (limitUsd < goal.usedUsd + heldUsd || limits.limitTurns < goal.turns) {
+      const limits = { limitUsd: limitUsd ?? 0, limitTurns: limitTurns ?? goal.limitTurns }
+      if ((limitUsd !== null && limitUsd < goal.usedUsd + heldUsd) || limits.limitTurns < goal.turns) {
         throw new Error(/\p{Script=Han}/u.test(goal.wish)
           ? '新上限不能低于已使用和待结算的金额或已开始的轮数。可先暂停任务。'
           : 'The new limits must cover the amount spent and pending, and the turns already started. You can pause the goal.')
       }
-      this.store.note(goalId, 'limits', `v${revision}: $${limitUsd}, ${limits.limitTurns} turns`)
+      this.store.note(goalId, 'limits', `v${revision}: ${limitUsd === null ? 'no spending cap' : `$${limitUsd}`}, ${limits.limitTurns} turns`)
       const why = goal.question !== 'limit' ? goal.why : isOver({ ...goal, ...limits }) ? overWords({ ...goal, ...limits }) : /\p{Script=Han}/u.test(goal.wish) ? '已保存新上限。需要继续时，请选择继续。' : 'New limits saved. Choose Go on when you are ready.'
       return this.store.change(goalId, { ...limits, why })
     })
@@ -668,8 +668,11 @@ const limitOf = ({ tools }: Goal): { readonly tools?: ReadonlySet<string> } => t
 /** Which goal a conversation belongs to: a turn, a second look, or a helper of one. */
 export const goalOf = (sessionId: string): string | undefined => /^goal:([^:]+):/.exec(sessionId)?.[1]
 
-const isOver = (goal: Goal, onlyMoney = false): boolean => goal.usedUsd >= goal.limitUsd || (!onlyMoney && goal.turns >= goal.limitTurns)
+const isOver = (goal: Goal, onlyMoney = false): boolean => (goal.limitUsd > 0 && goal.usedUsd >= goal.limitUsd) || (!onlyMoney && goal.turns >= goal.limitTurns)
 function overWords(goal: Goal): string {
+  if (!goal.limitUsd) return /\p{Script=Han}/u.test(goal.wish)
+    ? `任务已运行 ${goal.turns} 轮。请调整轮数上限后再继续。${goal.notes.slice(0, 600)}`
+    : `This task reached its turn limit (${goal.turns} turns). Raise the turn limit before continuing. ${goal.notes.slice(0, 600)}`
   const spent = `$${goal.usedUsd.toFixed(4)} of $${goal.limitUsd}, ${goal.turns} of ${goal.limitTurns} turns`
   if (/\p{Script=Han}/u.test(goal.wish)) return `任务已达上限。已用 $${goal.usedUsd.toFixed(4)}/$${goal.limitUsd}，${goal.turns}/${goal.limitTurns} 轮。请单独调整上限后再继续。${goal.notes.slice(0, 600)}`
   return `This goal reached its limit (${spent}). Change the limit separately before continuing. ${goal.notes.slice(0, 600)}`

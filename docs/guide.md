@@ -71,11 +71,11 @@ Run `nyx setup` to configure a server from a trusted terminal. Ctrl-C stops setu
 
 ## The app
 
-- Open **Nyx** for the main conversation. To start a different kind of work, describe the bot you want. For example, “Create a bot named Atlas to plan walking routes using public web search.” The **+** button starts an editable request to Nyx. Review the proposed job, tools and daily budget before approving it. Select **Open bot** in the reply to continue with the new bot.
+- Open **Nyx** for the main conversation. To start a different kind of work, describe the bot you want. For example, “Create a bot named Atlas to plan walking routes using public web search.” The **+** button starts an editable request to Nyx. Review the proposed job, tools and any requested daily limit before approving it. Select **Open bot** in the reply to continue with the new bot.
 - Select a **bot** to open its one ongoing conversation. Switching devices, using voice or reopening the app continues the same conversation. Use **Conversation options → History** to review earlier records from before the upgrade. They stay separate from the current context. Search can also find older messages.
 - Open **Activity** to check ongoing work and answer pending requests. Use **Memory** for saved facts and **Library** for generated pages, trackers and files. **Connections** manages external services.
 - On a phone, tap the attachment button and select **File manager** for a document or **Photos or camera** for an image. Review the attachment before sending.
-- Open **Settings** and search by name. For model and service checks, use **What works**. Choose **Back** to go up a level or **Close** to leave settings.
+- Open **Settings** and search by name or select a category. On a phone, use **Jump to section**. **Back** returns to your last section or search results. Use **Close settings** to leave all settings pages at once. For model and service checks, use **What works**.
 - Open the profile at the top of Settings to edit the name, avatar and instructions. Under **General**, change language, appearance, text size, alerts, voice and quiet hours.
 
 Offline reading keeps a local plaintext copy of recent conversation text. On a shared computer, turn this off under **Settings → Permissions and security**. Pending messages remain on the device until sent or cleared. Messages composed offline wait for a connection. Ordinary chat runs continue on the server if the app closes or you change devices. After an interruption, Nyx flags uncertain steps for review. Check whether an external action completed before repeating it. Editing a message or regenerating a reply cannot undo earlier actions.
@@ -88,7 +88,7 @@ Offline reading keeps a local plaintext copy of recent conversation text. On a s
 
 **Settings → Capabilities** determines which tools a model can see. Computer control, commands on other computers and coding agents start disabled and can be enabled during connection. **Settings → Permissions** determines which actions require approval. Read the preset description before choosing **Ask me first**, **Approve for me**, **Turbo** or **Full access**.
 
-- Set each action category to always allow, ask or never allow. Explicit choices survive a preset change. Changing the preset or tightening a category clears temporary trust. Some dangerous commands stay blocked under every preset.
+- Choose a rule for each action category. Individual rules override the preset until you select the first option again. Each payment requires approval unless payments are blocked altogether. Changing the preset or tightening a category clears temporary trust. Some dangerous commands stay blocked under every preset.
 - Under Turbo and Full access, Nyx can send messages to recipients you named or previously contacted. After reading outside content, Nyx can still request confirmation for a new recipient, a URL assembled from private information or a command that transmits private data.
 - Check the destination, command, message and requested scope on the approval card. Deny an unwanted step. In a chat, a typed yes or no applies only to one visible question. Voice input cannot approve a request. **Settings → Log** shows previous actions and approvals.
 - Ordinary private chat and background goal approvals can wait up to a day. Scheduled plans expire unanswered requests after five minutes. Computer and server actions have additional limits.
@@ -139,13 +139,15 @@ Open **Memory** to inspect, edit, add or remove facts. Check which bots have acc
 
 **Plans** run on a schedule, on matching mail or when a service calls a private webhook. You can edit, pause or run them manually. Reminders can arrive during quiet hours. Treat a webhook address like a secret. Nyx processes webhook input without access to private memory, files or accounts. A model without tools extracts relevant details from incoming mail before a plan decides whether to open the message.
 
-**Bots** have their own name, avatar, instructions, conversation, daily budget and tool choices. Open **Settings → Bots** to manage them. Type `@` and a bot name at the beginning of a message to bring a bot into a conversation. Each bot has its own library entries, browser profile and conversation history. As the owner you can search all of them. The default tool set for a new bot includes web research, private library and memory. File access and full tool access open the shared workspace. Existing tool grants remain in effect. A handoff sends the supplied task and context to another bot and brings the answer back.
+**Bots** have their own name, avatar, instructions, conversation and tool choices. Daily spending limits are optional. Retain or remove an existing limit in bot settings. Open **Settings → Bots** to manage them. Type `@` and a bot name at the beginning of a message to bring a bot into a conversation. Each bot has its own library entries, browser profile and conversation history. As the owner you can search all of them. The default tool set for a new bot includes web research, private library and memory. File access and full tool access open the shared workspace. Existing tool grants remain in effect. A handoff sends the supplied task and context to another bot and brings the answer back.
 
 Goal, schedule and draft tools show each bot its own work. Switching bots or mentioning a different bot changes whose work is available to the model. You can still review work across bots in the app. Older drafts without a recorded bot stay available for your own review. Granting two bots access to the same email service can still give both access to the underlying mailbox.
 
-**Goals** keep longer tasks running in the background. The original conversation shows progress, questions and results. Use **Activity** to redirect, pause or stop work and inspect costs. Nyx can run up to three goals concurrently. Default review points include $3, 40 turns or three turns without progress. A separate read-only check reviews a result before completion.
+**Background task** appears when you type in a bot. Choose it for a self-contained request and send. To limit the cost of AI calls for this task, open **Task options** (⋯) and enter a USD amount before sending. Leave it blank for no task cap. The task has its own working context. Include the details it needs in the message. You can keep talking in the same bot while the task runs. Open its progress card to add instructions, pause, or stop it. **Follow up** sends a correction to the current foreground run. Attachments, edits and paired-computer requests use the ordinary conversation.
 
-Changing a request does not raise the approved amount. Changing the spending limit leaves a paused goal paused. Review the current version before resuming. If an external action lost its receipt, check what happened before asking for another attempt.
+**Goals** keep longer tasks running in the background. The original conversation shows progress, questions and results. Use **Activity** to redirect, pause or stop work and inspect costs. Nyx can run up to three goals concurrently. Nyx tracks usage without assigning a dollar amount. Work pauses after 40 turns or three turns without progress. A daily spending limit you set still applies. A separate read-only check reviews a result before completion.
+
+To remove an existing task cap, open **Activity → Limit**, clear the dollar amount and save. Existing limits from earlier versions remain in place until changed. Changing a request does not raise the approved amount. Changing the spending limit leaves a paused goal paused. Review the current version before resuming. If an external action lost its receipt, check what happened before asking for another attempt.
 
 If a supported Sent search (Gmail, Outlook, Yahoo or AgentMail) finds no copy yet, Activity shows when Nyx will check again. There are up to two further read-only checks. No message is sent during a check. A local acceptance record or a copy in Sent cannot prove the recipient received the email.
 
@@ -190,7 +192,7 @@ Command-based plugins run in the workspace when isolated. They receive the keys 
 
 **Skills** describe how to complete a task. Choose **Browse templates**, preview the instructions and save only what you need. You can write your own instructions or import a `SKILL.md`. Review proposed changes before accepting them. Earlier versions and deleted skills can be restored. Upgrades preserve existing skills and leave deleted templates removed.
 
-To test email review, choose **Go through my mail → Try once**. This local check examines up to ten recent unread messages and lists likely questions first. It leaves mail unread and uses no model. You can then save the skill, schedule a weekday review at 8 AM in your time zone, or create a bot with a daily budget. The scheduled review and bot use a model with mail search. **Preview a copy** shows the template without private messages or mailbox details.
+To test email review, choose **Go through my mail → Try once**. This local check examines up to ten recent unread messages and lists likely questions first. It leaves mail unread and uses no model. You can then save the skill, schedule a weekday review at 8 AM in your time zone, or create a bot with an optional daily limit. The scheduled review and bot use a model with mail search. **Preview a copy** shows the template without private messages or mailbox details.
 
 ## Library
 
@@ -219,7 +221,11 @@ For **GitHub and custom incoming webhooks**, Nyx records an identical body only 
 
 ## AI models
 
-**Connect a model** shows the destination and listed rates. Choose a provider or an OpenAI-compatible address reachable from the Nyx server. Paste a key when needed. **Verify and start** sends one small test with no private history. It can cost money. After a reply, Nyx saves the credentials, assigns that model to every role and opens a conversation. **Later** leaves you free to explore. Return through **Settings → AI model**.
+In **Connect a model**, choose **Providers** for a listed service or **Custom API** for your own server or gateway. Enter the model ID and a key if required. **Verify and start** sends a short test without chat history or memories. It can cost money. After a reply, Nyx saves the credentials, assigns that model to every role and opens a conversation. During setup you can choose **Later** and return through **Settings → AI model**.
+
+For a custom service, select the protocol it accepts, **OpenAI Chat Completions**, **Anthropic Messages** or **Google Gemini**. Use a base URL that the Nyx server can reach, such as `https://gateway.example/v1` or `https://gateway.example/v1beta`. Enter the key in **API key**. Nyx requires HTTPS for keys outside the server's loopback interface. Switching between a listed provider and a custom API clears the key field.
+
+To add a second service without changing existing assignments, open **Settings → Custom API provider** and leave **Save only, keep current models** selected. You can leave the model ID blank if the service lists its available models. **Verify and save** tests the service and opens **All providers and models**. Select a task to assign the new model, or choose **Use for all work** before verification to switch every role.
 
 A single-model choice has no fallback. DeepSeek Flash starts at Max. Gemini 4 Neon uses its native extra-high setting. If you change providers, future requests can include earlier chat turns, relevant memories and attachments. Use a fresh conversation and review memory access before switching to a service with different privacy terms. Providers can retain data under their own policies.
 
@@ -239,7 +245,7 @@ Use an API key for direct provider calls, **or** connect an official CLI subscri
 
 Open **Settings → Coding agents** and select Claude Code, Codex, Antigravity or FreeHand. Sign in with a supported [Claude account](https://code.claude.com/docs/en/cli-reference), [ChatGPT account](https://developers.openai.com/codex/auth/) or [Google account](https://antigravity.google/docs/install/). Complete sign-in on the provider’s page. The first launch downloads the tool in the workspace. Antigravity requires Linux x64 or arm64 and access to `storage.googleapis.com`. FreeHand runs over ACP with a metered Anthropic API key using `freehand` or `uvx` inside the isolated workspace.
 
-For pay-as-you-go use, create a dedicated API key for the agent. Nyx gives the agent a single-job token and substitutes the provider key when forwarding supported model requests. Requests without a verifiable spending limit are blocked. Existing Gemini CLI keys stay with that tool. To switch, connect Antigravity separately.
+For pay-as-you-go use, create a dedicated API key for the agent. Nyx gives the agent a single-job token and substitutes the provider key when forwarding supported model requests. Nyx meters requests and requires a known price and verifiable usage. No per-job dollar cap applies by default. Set `NYX_CODING_JOB_BUDGET_USD` to cap a paid job and its continuations. Paid jobs cannot start under a shared spending limit that the coding proxy cannot enforce. Existing Gemini CLI keys stay with that tool. To switch, connect Antigravity separately.
 
 On a VPS with the network router enabled, finish any active sign-in or job, then open **Settings → Coding agents → your agent → Network and proxies**. Choose a saved proxy or add one. The selection applies to new connections from sign-in and ACP processes launched by Nyx in the workspace, and to their metered provider requests. Each client determines whether it honors standard proxy variables. [Claude Code documents its proxy support](https://code.claude.com/docs/en/network-config). Independently opened desktop apps keep their own network settings.
 
@@ -302,10 +308,12 @@ Run `nyx egress` to inspect routes and test public addresses. `nyx egress off` k
 
 **Use apps on your computer.** Install [the desktop app](../apps/desktop/README.md#pair-a-computer) and sign in to the same server as your phone. On your phone open **Settings → Computers → Connect a computer**. Keep the code visible and choose **Enter pairing code** in the same settings on the computer. Enter the six digits and confirm in the desktop client. You can also choose **Connect this computer** there to pair directly.
 
-- After the computer connects, select it on your phone and choose **Start a task** for an editable draft or **Start voice task** for a call. Each session asks you to approve specific apps and a time limit of up to an hour.
+- After the computer connects, select it on your phone. Choose **Start a task** for an editable draft, **Choose an app** to restrict that request to one app, or **Start voice task** for a call.
+- Check the computer or app above the message field. Replacing the suggested text keeps the selection. Use **Clear computer selection** to return to a regular message. If you remove and pair the computer again, select it again before sending.
+- Approve the apps and duration for each new session, up to an hour. After approval, Nyx can bring the selected app to the foreground. Repeating the same request for the same computer, apps and purpose in that conversation reuses the remaining time. Sensitive steps can still require confirmation.
 - A frame or a desktop notification shows when control is active. Move the mouse or press a key to take over. Choose **Resume control** when ready.
 - Press Escape twice at the computer or choose **Stop session** in chat to stop immediately. The session also ends if the connection breaks.
-- To revoke access select **Disconnect this computer** locally, or **Remove** on your phone.
+- To end all computer sessions and block new ones, open **Settings → Permissions** and choose **Never** for computer and device control. To remove the pairing, choose **Disconnect this computer** locally or **Remove** on your phone.
 
 **Linux requirements.** Unlock the system keyring and install `at-spi2-core`. X11 requires a window manager, XTEST and XInput 2. GNOME on Wayland supports keyboard and accessibility actions only. Mouse input and screenshots are unavailable there. If Nyx cannot detect local input for immediate takeover, computer control stays off. See [desktop setup and permissions](../apps/desktop/README.md#pair-a-computer) for platform details.
 

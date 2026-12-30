@@ -1,7 +1,7 @@
 /**
  * Which tools she sees. A few that nearly every job needs are always there. The others stand behind one line for each
  * ability, and come when she asks for them, when the message is about them, or when a text in front of her names them.
- * What she got once stays for the conversation. A short list costs less, and leads to better choices.
+ * Discoveries stay for a turn. Only recent actual calls carry over to follow-ups.
  * @module @nyx-os/agent/tool-router
  */
 
@@ -40,14 +40,20 @@ export class FoundTools {
   /** @param usedBefore the names of the tools that a conversation used, for one from before a restart */
   constructor(private readonly usedBefore: (sessionId: string) => readonly string[]) {}
 
-  in(sessionId: string): ReadonlySet<string> {
+  /** A topic match is a hint for this turn, not permanent demand. */
+  beginTurn(sessionId: string, used: readonly string[]): void {
+    this.all.delete(sessionId)
+    this.in(sessionId, used)
+  }
+
+  in(sessionId: string, recent?: readonly string[]): ReadonlySet<string> {
     const known = this.all.get(sessionId)
     if (known !== undefined) return known
     const oldest = this.all.size >= MOST_CONVERSATIONS ? this.all.keys().next().value : undefined
     if (oldest !== undefined) this.all.delete(oldest)
     const found = new Set<string>()
     this.all.set(sessionId, found)
-    this.add(sessionId, this.usedBefore(sessionId))
+    this.add(sessionId, recent ?? this.usedBefore(sessionId))
     return found
   }
 
@@ -150,4 +156,4 @@ export function searchToolSchemas(
 }
 
 const spaced = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `
-const FILLER = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'as', 'is', 'it', 'me', 'my', 'we', 'do', 'if', 'for', 'with', 'from', 'that', 'this', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner'])
+const FILLER = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'as', 'is', 'it', 'me', 'my', 'we', 'do', 'if', 'for', 'with', 'from', 'that', 'this', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner', 'something', 'anything', 'everything', 'someone', 'somebody', 'please'])

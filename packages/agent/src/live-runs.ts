@@ -369,7 +369,8 @@ export class LiveRuns implements TurnContext {
     // A mention can address a different bot in the same chat. Keep its permissions and device scope separate.
     const end = others.findIndex(({ status, baseMessageId, controller, req }) =>
       status !== 'queued' || baseMessageId !== undefined || controller.signal.aborted || req.replaces !== undefined ||
-      req.teammateId !== run.req.teammateId || req.toolTarget?.tool !== run.req.toolTarget?.tool || req.toolTarget?.id !== run.req.toolTarget?.id || !isOwnerActor(req.actor ?? ''))
+      req.teammateId !== run.req.teammateId || req.toolTarget?.tool !== run.req.toolTarget?.tool || req.toolTarget?.id !== run.req.toolTarget?.id ||
+      req.toolTarget?.app !== run.req.toolTarget?.app || req.toolTarget?.pairedAt !== run.req.toolTarget?.pairedAt || !isOwnerActor(req.actor ?? ''))
     return end < 0 ? others : others.slice(0, end)
   }
 

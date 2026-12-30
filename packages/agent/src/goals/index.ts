@@ -138,15 +138,29 @@ export class NyxGoalsService extends BaseNyxService {
   /** Something new begins now, and not at the next look. */
   private soon(): void { if (this.timer !== undefined) setTimeout(() => { this.workOn() }, 50).unref() }
 
-  begin({ title, wish, files, doneWhen = '', notes = '', priority = 3, limitUsd = USUAL_LIMITS.limitUsd, chat = '', helper = '', tools }: NewGoal): Goal {
+  get canSchedule(): boolean {
+    return this.timer !== undefined && this.on.work.worker !== undefined && this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('projects') !== false
+  }
+
+  begin({ clientKey, title, wish, files, doneWhen = '', notes = '', priority = 3, limitUsd, chat = '', helper = '', tools }: NewGoal, prepareChat?: () => void): Goal {
     const { store } = this.on
-    if (!Number.isFinite(limitUsd) || limitUsd <= 0) throw new Error('The limit must be above zero.')
+    if (clientKey !== undefined) {
+      const existing = store.byClientKey(clientKey)
+      if (existing) {
+        if (existing.chat !== chat || existing.helper !== helper) throw new Error('This request belongs to a different bot.')
+        return existing
+      }
+    }
+    if (limitUsd !== undefined && (!Number.isFinite(limitUsd) || limitUsd <= 0)) throw new Error('The limit must be above zero.')
     if (title.trim() === '' || wish.trim() === '') throw new Error('A goal needs a title and what the owner wants.')
     if (store.list().filter(isOpen).length >= MOST_OPEN) throw new Error(`There are ${MOST_OPEN} open goals already. Ask the owner which one can go.`)
+    // Validate and deduplicate before creating any conversation metadata.
+    // Redelivery of a receipt must not recreate a deleted conversation.
+    prepareChat?.()
     const goal = store.add({
-      files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
+      ...(clientKey === undefined ? {} : { clientKey }), files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
       priority: Math.max(1, Math.min(5, Math.round(priority))),
-      limitUsd: Math.min(USUAL_LIMITS.limitUsd, limitUsd), limitTurns: USUAL_LIMITS.limitTurns,
+      limitUsd: limitUsd ?? USUAL_LIMITS.limitUsd, limitTurns: USUAL_LIMITS.limitTurns,
       chat, helper, ...(tools === undefined ? {} : { tools }),
     }, Date.now())
     this.kernelRef?.emit('goals:changed', { id: goal.id })
@@ -172,7 +186,7 @@ export class NyxGoalsService extends BaseNyxService {
   retryOrigin(session: string, call: string, tool: string): { sessionId: string, callId: string, tool: string } | undefined {
     return this.on.store.reviews.origin(session, call, tool)
   }
-  setLimit(id: string, limitUsd: number, revision: number, limitTurns?: number): Goal {
+  setLimit(id: string, limitUsd: number | null, revision: number, limitTurns?: number): Goal {
     const held = this.kernelRef?.get<NyxRouterService>('router')?.goalSpend?.(id).heldUsd ?? 0
     return this.changed(this.on.work.setLimit(id, limitUsd, revision, limitTurns, held))
   }
@@ -218,7 +232,9 @@ export class NyxGoalsService extends BaseNyxService {
 
   /** Open and recently completed work belonging to the primary bot only. */
   private renderGoals(now: number = Date.now()): string {
-    const all = this.on.store.list().filter(goal => !goal.helper)
+    // Independently submitted work has its own cards and context. Do not copy
+    // its title, intermediate questions or result into every other model prompt.
+    const all = this.on.store.list(true).filter(goal => !goal.helper)
     const open = all.filter(isOpen).slice(0, 8)
     const over = all.filter(({ status, updatedAt, archivedAt }) => status === 'done' && archivedAt === 0 && now - updatedAt < JUST_NOW_MS).slice(0, 5)
     if (open.length + over.length === 0) return ''

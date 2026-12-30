@@ -179,19 +179,14 @@ export async function* streamAnthropic(
   let cacheReadTokens = 0
   let cacheWriteTokens = 0
   let stopReason: string | undefined
-  const activeTools = new Map<number, { id: string; name: string; jsonBuf: string }>()
+  const activeTools = new Map<number, { id: string; name: string; jsonBuf: string; input?: Record<string, unknown> }>()
   const thoughts = new Map<number, { thinking: string; signature: string }>()
   const order = new AnswerOrder()
 
-  for await (const raw of answer.lines()) {
-    if (raw === '[DONE]') break
-    let event: Record<string, unknown>
-    try {
-      event = JSON.parse(raw) as Record<string, unknown>
-    } catch {
-      continue
-    }
+  for await (const event of answer.events()) {
+    if (event === '[DONE]') break
     const type = typeof event.type === 'string' ? event.type : ''
+    if (type === 'message_stop') break
     if (type === 'error') {
       // It comes after a 200, when the provider fails in the middle of the answer.
       const problem = event.error as { type?: string } | undefined
@@ -207,11 +202,12 @@ export async function* streamAnthropic(
       cacheWriteTokens = msg?.usage?.cache_creation_input_tokens ?? cacheWriteTokens
     } else if (type === 'content_block_start') {
       const idx = typeof event.index === 'number' ? event.index : 0
-      const block = event.content_block as { type?: string; id?: string; name?: string; data?: string } | undefined
+      const block = event.content_block as { type?: string; id?: string; name?: string; data?: string; input?: Record<string, unknown> } | undefined
       if (block?.type === 'thinking') thoughts.set(idx, { thinking: '', signature: '' })
       if (block?.type === 'redacted_thinking') order.block({ type: 'redacted_thinking', data: block.data ?? '' })
-      if (block?.type === 'tool_use' && block.id !== undefined && block.name !== undefined) {
-        activeTools.set(idx, { id: block.id, name: block.name, jsonBuf: '' })
+      if (block?.type === 'tool_use') {
+        if (!block.id || !block.name || activeTools.has(idx)) throw cutOff(endpoint)
+        activeTools.set(idx, { id: block.id, name: block.name, jsonBuf: '', ...(block.input === undefined ? {} : { input: block.input }) })
       }
     } else if (type === 'content_block_delta') {
       const idx = typeof event.index === 'number' ? event.index : 0
@@ -221,17 +217,17 @@ export async function* streamAnthropic(
         thought.thinking += delta?.thinking ?? ''
         thought.signature += delta?.signature ?? ''
       }
-      if (delta?.type === 'text_delta' && typeof delta.text === 'string') {
+      if (delta?.type === 'text_delta') {
+        if (typeof delta.text !== 'string') throw cutOff(endpoint)
         order.words(delta.text)
         yield { type: 'text-delta', delta: delta.text }
       } else if (delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
         yield { type: 'thinking-delta', delta: delta.thinking }
-      } else if (delta?.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+      } else if (delta?.type === 'input_json_delta') {
         const slot = activeTools.get(idx)
-        if (slot !== undefined) {
-          slot.jsonBuf += delta.partial_json
-          yield { type: 'tool-input-delta', id: slot.id, name: slot.name, delta: delta.partial_json }
-        }
+        if (!slot || typeof delta.partial_json !== 'string') throw cutOff(endpoint)
+        slot.jsonBuf += delta.partial_json
+        yield { type: 'tool-input-delta', id: slot.id, name: slot.name, delta: delta.partial_json }
       }
     } else if (type === 'content_block_stop') {
       const idx = typeof event.index === 'number' ? event.index : 0
@@ -241,8 +237,8 @@ export async function* streamAnthropic(
       const slot = activeTools.get(idx)
       if (slot !== undefined) {
         activeTools.delete(idx)
-        order.call(slot.id)
-        yield { type: 'tool-call', call: { id: slot.id, name: slot.name, ...readArguments(slot.jsonBuf) } }
+        const args = slot.jsonBuf === '' && slot.input !== undefined ? { arguments: slot.input } : readArguments(slot.jsonBuf)
+        order.call({ id: slot.id, name: slot.name, ...args })
       }
     } else if (type === 'message_delta') {
       const usage = event.usage as { output_tokens?: number } | undefined
@@ -252,7 +248,7 @@ export async function* streamAnthropic(
     }
   }
 
-  if (stopReason === undefined) throw cutOff(endpoint)
+  if (stopReason === undefined || activeTools.size > 0) throw cutOff(endpoint)
 
   yield* order.events(endpoint)
   yield {
