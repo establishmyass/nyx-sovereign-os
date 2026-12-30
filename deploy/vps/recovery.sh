@@ -170,7 +170,11 @@ server_restore() (
       # Restore data without reviving access for devices removed since the snapshot.
       # Put the flag in place before any restored file can become live.
       : > .reset-device-trust
-      for file in "$stage/sovereign/"*; do mv -T -- "$file" "${file##*/}"; done
+      for file in "$stage/sovereign/"*; do
+        # A snapshot taken before a previous reset cannot narrow this one.
+        [ "${file##*/}" = .reset-device-trust ] && continue
+        mv -T -- "$file" "${file##*/}"
+      done
       chown 10001:10001 .
       chmod --reference="$stage/sovereign" .
       rm -rf -- "$stage"' restore "${pinned:+rollback}" /data/sovereign /files

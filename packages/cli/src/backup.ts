@@ -479,7 +479,9 @@ function clearRestoredLogins(homeDir: string): void {
 export function finishDeviceReset(homeDir: string, vault: CredentialsVault): void {
   const flag = join(homeDir, resetFlag)
   if (!existsSync(flag)) return
-  clearRestoredLogins(homeDir)
+  // App imports already removed sessions in staging. A fresh sign-in between
+  // import and startup belongs to the restored server and must survive.
+  if (readFileSync(flag, 'utf8') !== 'computers') clearRestoredLogins(homeDir)
   const path = join(homeDir, 'state', 'mesh.sqlite')
   if (existsSync(path)) {
     const db = openPrivateDatabase(path)
@@ -510,7 +512,7 @@ export async function importSovereignBackup(options: { readonly homeDir: string,
     rmSync(archive)
     const source = join(work, readdirSync(work)[0] ?? '')
     clearRestoredLogins(source)
-    writeFileSync(join(source, resetFlag), '', { mode: 0o600, flush: true })
+    writeFileSync(join(source, resetFlag), 'computers', { mode: 0o600, flush: true })
     const oldKeys = [...new Set([...linesOf(join(source, OLD_KEYS)), ...linesOf(join(homeDir, OLD_KEYS)), ...(existsSync(join(source, '.master.key')) ? linesOf(join(homeDir, '.master.key')) : [])])]
     const keyFile = linesOf(join(source, '.master.key'))
     const saltDir = existsSync(join(source, '.master.salt')) ? source : homeDir
