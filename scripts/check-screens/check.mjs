@@ -77,7 +77,8 @@ function start(program, args, env = {}) {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said.push(String(data)) })
   return child
 }
-const PROGRAM = join(import.meta.dirname, '../../packages/cli/dist/bin.js')
+// Use the same override as cli/tests/outside to exercise a staged distribution.
+const PROGRAM = process.env.NYX_OUTSIDE_BIN ?? join(import.meta.dirname, '../../packages/cli/dist/bin.js')
 const { secret, usedStep } = await makeOwner(process.execPath, [PROGRAM, 'setup', 'password'], PASSWORD, { ...process.env, NYX_HOME: join(folder, 'home') })
 const startServer = () => start(process.execPath, ['--import', join(import.meta.dirname, 'example-page.mjs'), PROGRAM, 'up', '--port', String(PORT)], {
   NYX_RELEASE_FILE: join(folder, 'test-release'), NYX_HOME: join(folder, 'home'), NYX_WORKSPACE: join(folder, 'work'), NYX_WALLS: 'off', DEEPSEEK_API_KEY: 'standin-key', DEEPSEEK_BASE_URL: model.baseUrl, TELEGRAM_API_URL: telegram.url, TZ: 'America/Chicago',
