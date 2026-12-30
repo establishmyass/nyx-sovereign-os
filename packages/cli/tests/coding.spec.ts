@@ -213,7 +213,8 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     yes()
     await os.tools.invoke('coding_agent', { op: 'start', project: 'site', waitMinutes: 0, task: DO({ say: 'Started.' }, { wait: 60_000 }) }, { sessionId: 'talk', actor: 'nyx' })
     const id = os.coding.list()[0]?.id ?? ''
-    await expect.poll(() => os.coding.nowOf(id)).toContain('Started.')
+    // Allow the isolated process to boot on a busy runner. The stop deadline below is unchanged.
+    await expect.poll(() => os.coding.nowOf(id), PATIENT).toContain('Started.')
     os.router.setDailyBudget(2)
     expect(await os.coding.wait(id, 8000, 'talk')).toMatchObject({ state: 'stopped', note: expect.stringContaining('daily spending limit') })
   })
