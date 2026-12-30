@@ -452,10 +452,8 @@ public final class MainActivity extends Activity {
         WebView old = pendingPopup;
         pendingPopup = null;
         if (old != null) {
-            try {
-                old.stopLoading();
-                old.destroy();
-            } catch (RuntimeException ignored) { }
+            try { old.stopLoading(); } catch (RuntimeException ignored) { }
+            try { old.destroy(); } catch (RuntimeException ignored) { }
         }
     }
 
@@ -491,16 +489,23 @@ public final class MainActivity extends Activity {
             };
             ui.postDelayed(cleanup, POPUP_CLEANUP_MS);
             popup.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    handled.set(true);
+                    ui.removeCallbacks(cleanup);
+                    // A dead renderer cannot be asked to stop loading.
+                    if (view == pendingPopup) {
+                        pendingPopup = null;
+                        try { view.destroy(); } catch (RuntimeException ignored) { }
+                    }
+                    return true;
+                }
+
                 private void handle(String url) {
-                    if (!handled.compareAndSet(false, true)) return;
+                    if (pendingPopup != popup || !handled.compareAndSet(false, true)) return;
                     ui.removeCallbacks(cleanup);
                     popup.stopLoading();
-                    ui.post(() -> {
-                        if (pendingPopup == popup) destroyPopup();
-                        else {
-                            try { popup.destroy(); } catch (RuntimeException ignored) { }
-                        }
-                    });
+                    ui.post(cleanup);
                     routePopupUrl(url);
                 }
 
