@@ -138,13 +138,14 @@ export function searchToolSchemas(
   /** More words about a tool, such as the name of its ability. */
   aboutTool: (name: string) => string = () => '',
 ): NyxToolSchema[] {
-  const words = [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}]+/u))].filter(word => word.length > 1 && !FILLER.has(word))
+  const words = [...new Set(queryWords(query.slice(0, 4000)))].filter(word => word.length > 1 && !FILLER.has(word))
   const scores = new Map<string, number>()
   const texts = allSchemas.map(({ name, description, inputSchema }) => ({ name, inName: spaced(name), about: spaced(`${description} ${aboutTool(name)}`), details: spaced(JSON.stringify(inputSchema)) }))
   for (const word of words) {
     // "lights" finds "light", and "commit" finds "commits". "off" doesn't find "handoff".
     const stem = ` ${word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word}`
-    const fits = (text: string): number => text.includes(` ${word} `) ? 1.5 : text.includes(stem) ? 1 : 0
+    const cjk = CJK.test(word)
+    const fits = (text: string): number => text.includes(` ${word} `) ? 1.5 : text.includes(cjk ? word : stem) ? 1 : 0
     const found = texts.map(({ name, inName, about, details }) => ({ name, score: 3 * fits(inName) || fits(about) || 0.5 * fits(details) })).filter(({ score }) => score > 0)
     // A word that stands nearly everywhere says little.
     for (const { name, score } of found) scores.set(name, (scores.get(name) ?? 0) + score * Math.log2(1 + texts.length / found.length))
@@ -155,5 +156,15 @@ export function searchToolSchemas(
     .slice(0, Math.max(1, Math.min(25, limit)))
 }
 
-const spaced = (text: string): string => ` ${text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `
-const FILLER = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'as', 'is', 'it', 'me', 'my', 'we', 'do', 'if', 'for', 'with', 'from', 'that', 'this', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner', 'something', 'anything', 'everything', 'someone', 'somebody', 'please'])
+// ICU is already part of Node. Split only the query, not every tool's JSON schema.
+const CJK = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u
+let segmenter: Intl.Segmenter | undefined
+function queryWords(query: string): string[] {
+  const words = spaced(query).trim().split(' ')
+  if (!CJK.test(query)) return words
+  segmenter ??= new Intl.Segmenter('zh', { granularity: 'word' })
+  return words.flatMap(word => CJK.test(word) ? [word, ...Array.from(segmenter!.segment(word), part => part.segment)] : [word])
+}
+
+const spaced = (text: string): string => ` ${text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ')} `
+const FILLER = new Set(['帮我', '一下', '请问', '看看', '一个', '什么', '可以', '如何', 'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'at', 'by', 'as', 'is', 'it', 'me', 'my', 'we', 'do', 'if', 'for', 'with', 'from', 'that', 'this', 'use', 'how', 'can', 'you', 'your', 'one', 'all', 'any', 'owner', 'something', 'anything', 'everything', 'someone', 'somebody', 'please'])

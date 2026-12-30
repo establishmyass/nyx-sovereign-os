@@ -115,6 +115,20 @@ describe('the few tools that are always there, and the way to the others', () =>
     expect(seen(-1).length).toBeLessThan(26)
   })
 
+  it('finds tools from Chinese instructions without expanding the bot tool set', async () => {
+    await boot()
+    add('freight_status', { description: '根据运单查询包裹物流状态' })
+    const names = async (query: string, allowedTools?: Set<string>): Promise<string[]> => {
+      const ctx = { sessionId: 'x', actor: 'owner', ...(allowedTools ? { allowedTools } : {}) }
+      const result = await os.tools.invoke('tool_search', { query }, ctx)
+      return (JSON.parse(result.output) as { found: { name: string }[] }).found.map(tool => tool.name)
+    }
+    expect((await names('请打开浏览器查看网站'))[0]).toBe('browser')
+    expect(await names('帮我看看邮箱里未读的邮件')).toContain('mail_search')
+    expect((await names('请查一下包裹物流进度'))[0]).toBe('freight_status')
+    expect(await names('请打开浏览器查看网站', new Set(['tool_search', 'draft_list']))).not.toContain('browser')
+  })
+
   it('leads her back to a tool that she has already when that is what fits', async () => {
     await boot()
     for (const query of ['weather forecast', 'latest news', 'opening hours', 'price of something']) {

@@ -129,6 +129,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         checkSpokenRequest(kernel, http, req, body)
       }
       const clientKey = text(body.clientKey)
+      if (body.clientKey !== undefined && (!clientKey || clientKey.length > 100 || clientKey !== body.clientKey)) throw new RequestError('Invalid message ID.')
       const helper = helperOf(sessionId)
       // A stale shortcut or queued message must never fall through to the main bot with broader permissions.
       if (sessionId.startsWith('app-with-') && !helper) throw new RequestError('This bot is no longer available.', 409)
@@ -138,7 +139,7 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
         message: message || 'Please look at this.',
         ...(sessionId === '' ? {} : { sessionId }),
         ...(helper === undefined ? {} : { teammateId: helper.id }),
-        ...(clientKey === '' ? {} : { clientKey: clientKey.slice(0, 100) }),
+        ...(clientKey === '' ? {} : { clientKey }),
         ...(attachments.length === 0 ? {} : { attachments }),
         ...(effort === 'low' || effort === 'medium' || effort === 'high' || effort === 'max' ? { reasoningEffort: effort } : {}),
         ...(Number.isSafeInteger(body.replaces) ? { replaces: Number(body.replaces) } : {}),
