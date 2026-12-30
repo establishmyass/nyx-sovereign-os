@@ -28,9 +28,11 @@ if (process.platform === 'linux') {
 // A hidden window would sleep, and she couldn't show an alert.
 app.commandLine.appendSwitch('disable-renderer-backgrounding')
 
-app.setName('Nyx')
+const developer = app.getVersion().includes('-developer.')
+app.setName(developer ? 'Nyx Developer' : 'Nyx')
+if (developer) app.setPath('userData', join(app.getPath('appData'), 'Nyx Developer'))
 // Windows shows alerts only for a program that it knows. The setup program writes the same name into the start menu.
-app.setAppUserModelId('os.nyx.desktop')
+app.setAppUserModelId(developer ? 'os.nyx.desktop.developer' : 'os.nyx.desktop')
 const settings = openSettings(join(app.getPath('userData'), 'settings.json'))
 
 /** @type {BrowserWindow | undefined} */

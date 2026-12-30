@@ -23,7 +23,7 @@ for (const entry of readdirSync(resources, { recursive: true, withFileTypes: tru
 
 const desktopEntry = (/** @type {string} */ command) => `[Desktop Entry]
 Type=Application
-Name=Nyx
+Name=${VERSION.includes('-developer.') ? 'Nyx Developer' : 'Nyx'}
 Comment=${DESCRIPTION}
 Exec=${command} %U
 Icon=nyx-desktop
@@ -63,6 +63,12 @@ writeFileSync(archive, binary, { mode: 0o755 })
 appendFileSync(archive, readFileSync(squash))
 rmSync(dir, { recursive: true })
 rmSync(squash)
+
+if (VERSION.includes('-developer.')) {
+  rmSync(tree, { recursive: true, force: true })
+  console.log('Built ' + archive)
+  process.exit(0)
+}
 
 const file = (/** @type {string} */ path, /** @type {string | Uint8Array} */ content, mode = 0o644) => {
   mkdirSync(join(tree, path, '..'), { recursive: true })
