@@ -53,9 +53,10 @@ function sealPair(server, id, key) {
  * @param {ReturnType<typeof import('../settings.js').openSettings>} options.settings
  * @param {() => Electron.BrowserWindow | undefined} options.window for the question to the owner
  * @param {() => void} options.changed the menu has to change
+ * @param {boolean} [options.zh] system language for native confirmations
  * @param {number} [options.tryAgainMs] how long it waits for a key that the system keeps locked
  */
-export async function openComputer({ settings, window, changed, tryAgainMs = TRY_AGAIN_MS }) {
+export async function openComputer({ settings, window, changed, zh = false, tryAgainMs = TRY_AGAIN_MS }) {
   // Also trust what the owner's system trusts, such as a certificate of their own network.
   try { tls.setDefaultCACertificates([...new Set([...tls.getCACertificates('default'), ...tls.getCACertificates('system')])]) } catch { /* An older Electron can't. */ }
   const driver = await openDriver()
@@ -138,7 +139,7 @@ export async function openComputer({ settings, window, changed, tryAgainMs = TRY
       const { server } = settings.get()
       const on = window()
       const before = revision
-      const question = { type: /** @type {const} */ ('question'), buttons: ['Connect', 'Cancel'], defaultId: 1, cancelId: 1, message: 'Connect this computer to Nyx?', detail: `${server}\n\nApprove the apps and time limit for each session. Move the mouse to take over or press Escape twice to stop.` }
+      const question = { type: /** @type {const} */ ('question'), buttons: zh ? ['连接', '取消'] : ['Connect', 'Cancel'], defaultId: 1, cancelId: 1, message: zh ? '将这台电脑连接至 Nyx？' : 'Connect this computer to Nyx?', detail: zh ? `${server}\n\n每次会话都需确认可用应用和时限。移动鼠标即可接管，连续按两次 Esc 可停止会话。` : `${server}\n\nApprove the apps and time limit for each session. Move the mouse to take over or press Escape twice to stop.` }
       const { response } = await (on === undefined ? dialog.showMessageBox(question) : dialog.showMessageBox(on, question))
       if (response !== 0) throw new Error('You said no, so nothing changed.')
       if (before !== revision || settings.get().server !== server) throw new Error('The server changed. Try again.')
@@ -157,9 +158,9 @@ export async function openComputer({ settings, window, changed, tryAgainMs = TRY
     menu() {
       if (hands === 'none') return []
       return [
-        { label: hands === 'owner' ? 'Mouse and keyboard are yours' : `Nyx is using ${apps}`, enabled: false },
-        ...(hands === 'owner' ? [{ label: 'Resume control', click: () => computer?.desk.giveBack() }] : []),
-        { label: 'Stop session', click: () => computer?.desk.stop() },
+        { label: hands === 'owner' ? (zh ? '鼠标和键盘由你控制' : 'Mouse and keyboard are yours') : zh ? `Nyx 正在使用 ${apps}` : `Nyx is using ${apps}`, enabled: false },
+        ...(hands === 'owner' ? [{ label: zh ? '让 Nyx 继续操作' : 'Resume control', click: () => computer?.desk.giveBack() }] : []),
+        { label: zh ? '停止会话' : 'Stop session', click: () => computer?.desk.stop() },
         { type: 'separator' },
       ]
     },

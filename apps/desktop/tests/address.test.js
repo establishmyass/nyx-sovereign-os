@@ -4,8 +4,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { isOnServer, isShortcut, mayOpenOutside, readServerAddress } from '../src/address.js'
+import { connectionProblem } from '../src/connect-words.js'
 import { quote } from '../src/autostart.js'
 import { DEFAULTS, openSettings } from '../src/settings.js'
+
+test('explains rejected connection addresses in both languages without showing the typed address', () => {
+  for (const typed of ['', 'two words', 'https://user:private@example.com', 'http://remote.test', 'https://a\\\\b']) {
+    assert.throws(() => readServerAddress(typed), error => {
+      assert.equal(connectionProblem(error.message, false), error.message)
+      const zh = connectionProblem(error.message, true)
+      assert.match(zh, /[\u4e00-\u9fff]/)
+      assert.doesNotMatch(zh, /private|无法连接服务器/)
+      return true
+    })
+  }
+})
 
 test('reads the address as people type it', () => {
   assert.equal(readServerAddress(' nyx.example.com '), 'https://nyx.example.com')

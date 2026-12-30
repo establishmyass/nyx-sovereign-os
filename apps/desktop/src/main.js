@@ -378,26 +378,28 @@ function createTray() {
 }
 
 function setTrayMenu() {
+  const zh = app.getLocale().startsWith('zh')
   tray?.setContextMenu(Menu.buildFromTemplate([
     ...(computer?.menu() ?? []),
-    { label: 'Open Nyx', click: () => show() },
-    { label: 'Activity', click: () => show('/activity') },
+    { label: zh ? '打开 Nyx' : 'Open Nyx', click: () => show() },
+    { label: zh ? '动态' : 'Activity', click: () => show('/activity') },
     { type: 'separator' },
-    { label: 'Quit', click: () => app.quit() },
+    { label: zh ? '退出' : 'Quit', click: () => app.quit() },
   ]))
 }
 
 function createMenu() {
+  const zh = app.getLocale().startsWith('zh')
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Nyx', submenu: [
-      { label: 'Reload', accelerator: 'CommandOrControl+R', click: () => { void openNyx() } },
+      { label: zh ? '重新加载' : 'Reload', accelerator: 'CommandOrControl+R', click: () => { void openNyx() } },
       { type: 'separator' },
-      { label: 'Close the window', accelerator: 'CommandOrControl+W', click: () => win?.close() },
+      { label: zh ? '关闭窗口' : 'Close the window', accelerator: 'CommandOrControl+W', click: () => win?.close() },
       ...(isMac ? /** @type {Electron.MenuItemConstructorOptions[]} */ ([{ role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' }, { type: 'separator' }]) : []),
-      { label: 'Quit', accelerator: 'CommandOrControl+Q', click: () => app.quit() },
+      { label: zh ? '退出' : 'Quit', accelerator: 'CommandOrControl+Q', click: () => app.quit() },
     ] },
     { role: 'editMenu' },
-    { label: 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
+    { label: zh ? '视图' : 'View', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' }] },
   ]))
 }
 
@@ -420,6 +422,6 @@ if (!app.requestSingleInstanceLock()) {
     const isQuiet = process.argv.includes('--hidden') || (isMac && app.getLoginItemSettings().wasOpenedAtLogin)
     if (!isQuiet) window.once('ready-to-show', () => show())
     void openNyx()
-    preparingComputer = openComputer({ settings, window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened }, () => { console.error('Computer control failed to initialize.') })
+    preparingComputer = openComputer({ settings, zh: app.getLocale().startsWith('zh'), window: () => win, changed: setTrayMenu }).then((opened) => { computer = opened }, () => { console.error('Computer control failed to initialize.') })
   })
 }
