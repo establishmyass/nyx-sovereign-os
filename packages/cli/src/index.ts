@@ -35,7 +35,7 @@ import type { Workspace } from '@nyx-os/workspace'
 import { NyxSentinelService, readPolicy, type PendingImApproval } from '@nyx-os/sentinel'
 import { NyxWebService } from '@nyx-os/web'
 
-import { holdHome, tidyRestores } from './backup.ts'
+import { finishDeviceReset, holdHome, tidyRestores } from './backup.ts'
 import { wireSubscriptionCliPlans } from './cli-plans.ts'
 import { readDailyLimit } from './daily-limit.ts'
 import { BackupKeeper } from './backup-keeper.ts'
@@ -126,6 +126,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   tidyRestores(homeDir)
   const kernel = new NyxKernel()
   const vault = new CredentialsVault({ homeDir, env })
+  finishDeviceReset(homeDir, vault)
   const prompts = new SystemPromptRegistry()
   const tools = new ToolRegistry(kernel)
   const http = new NyxHttpServer({

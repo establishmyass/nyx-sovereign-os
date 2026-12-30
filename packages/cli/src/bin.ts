@@ -12,7 +12,7 @@ import { giveReadySkills } from '@nyx-os/web'
 import type { WorkspaceAddress } from '@nyx-os/workspace'
 import { homedir } from 'node:os'
 import { basename, join, relative, resolve } from 'node:path'
-import { holdHome } from './backup.ts'
+import { finishDeviceReset, holdHome } from './backup.ts'
 import {
   NYX_OS_VERSION,
   createNyxOs,
@@ -59,7 +59,9 @@ function publicUrl(homeDir: string, host: string, port: number): string {
 async function runAuthCommand(argv: readonly string[]): Promise<void> {
   const homeDir = resolveHome(argv)
   const kernel = new NyxKernel()
-  kernel.provide('vault', new CredentialsVault({ homeDir }))
+  const vault = new CredentialsVault({ homeDir })
+  finishDeviceReset(homeDir, vault)
+  kernel.provide('vault', vault)
   const auth = await kernel.mount(new NyxAuthService({
     dbPath: join(homeDir, 'state', 'auth.sqlite'),
     publicOrigin: () => publicUrl(homeDir, '127.0.0.1', 3080),
@@ -313,7 +315,7 @@ async function main(): Promise<void> {
     const passphrase = readFlag(argv, '--passphrase') ?? process.env.NYX_BACKUP_PASSPHRASE
     const res = await importSovereignBackup({ homeDir, inPath, passphrase }).catch((error: unknown) => { console.error(error instanceof Error ? error.message : String(error)) })
     if (res === undefined) return
-    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}. Every device signs in again.${res.before === undefined ? '' : `\nWhat was there before is in ${res.before}. Take out what you still need, and delete it when everything is right.`}`)
+    console.log(`Restored ${res.restoredFiles} file(s) into ${res.homeDir}. Sign in again on each device and reconnect your computers.${res.before === undefined ? '' : `\nWhat was there before is in ${res.before}. Take out what you still need, and delete it when everything is right.`}`)
     process.exitCode = 0
     return
   }
