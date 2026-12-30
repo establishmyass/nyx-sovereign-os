@@ -96,7 +96,8 @@ for (const [reason, body] of [
 
 for (const scenario of [
   { name: 'truncated delta', body: delta, check: { end: 'eof', usage: 'missing' } },
-  { name: 'broken JSON frame', body: delta + 'data: {"private-fragment"\n\n', check: { end: 'eof', malformed: 1 } },
+  // A malformed event is terminal. Cancel the reader immediately, before waiting for EOF.
+  { name: 'broken JSON frame', body: delta + 'data: {"private-fragment"\n\n', check: { end: 'cancelled', malformed: 1, usage: 'missing' } },
   { name: 'read failure', body: new ReadableStream({ pull(controller) { controller.error(new Error('test EOF')) } }),
     check: { end: 'read-error', frames: 0 } },
   { name: 'usage without termination', body: delta + usage, check: { end: 'eof', usage: 'valid' } },

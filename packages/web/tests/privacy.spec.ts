@@ -36,7 +36,7 @@ function worker() {
   const wipe = vi.fn()
   runInNewContext(readFileSync(new URL('../app/sw.js', import.meta.url), 'utf8'), {
     VERSION: 'test', URL, location: { origin: 'https://nyx.example' },
-    importScripts: () => undefined, fetch, NyxDb: { outbox: async () => [{ clientKey: 'pending' }], wipe },
+    importScripts: () => undefined, fetch, NyxDb: { sendNext: async () => 'signed-out', wipe },
     self: {
       addEventListener: (name: string, handle: (event: object) => void) => events.set(name, handle),
       registration: { showNotification: notify },
@@ -65,7 +65,7 @@ it('strips legacy notification text and opens the authenticated app even for leg
   expect(fetch).not.toHaveBeenCalled()
 })
 
-it('forgets queued work and informs open windows on a revoked session during background sync', async () => {
+it('locks queued work and informs open windows on a revoked session during background sync', async () => {
   const { send, message, wipe } = worker()
   await send('sync', { tag: 'nyx-outbox' })
   expect(message).toHaveBeenCalledWith({ type: 'signed-out' })

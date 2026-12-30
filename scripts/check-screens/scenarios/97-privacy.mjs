@@ -67,6 +67,24 @@ export default async function ({ page, home, answer, until }) {
   if (!cookie) throw new Error('Expected an authenticated temporary owner.')
   try {
     await page.run(`sessionStorage.setItem('nyx.draft.test', 'private'); sessionStorage.setItem('unrelated', 'keep'); localStorage.removeItem('nyx.offline')`)
+    await page.run(`NyxDb.addToOutbox({clientKey:'recover-97',sessionId:'app-main',createdAt:Date.now(),text:'Private unsent draft 97',attachments:[]})`)
+    await page.run(`(async () => {
+      const db = await new Promise(resolve => {
+        const request = indexedDB.open('nyx-pending')
+        request.onsuccess = () => resolve(request.result)
+      })
+      try {
+        const tx = db.transaction('sealed', 'readwrite')
+        const store = tx.objectStore('sealed')
+        const row = await new Promise(resolve => { const q = store.get('recover-97'); q.onsuccess = () => resolve(q.result) })
+        if (!(row.data instanceof ArrayBuffer) || Object.keys(row).sort().join() !== 'clientKey,data,iv,wrapped' ||
+          new TextDecoder().decode(row.data).includes('Private unsent draft 97')) throw Error('Unsealed message on disk.')
+        // Neither a stale envelope after restoring a server nor a damaged row can hide a good draft.
+        store.put({ ...row, clientKey: 'a-stale-97', wrapped: 'obsolete' })
+        store.put({ ...row, clientKey: 'b-broken-97' })
+        await new Promise(resolve => { tx.oncomplete = resolve })
+      } finally { db.close() }
+    })()`)
     await page.send('Network.deleteCookies', { url: home, name: cookie.name })
     await page.run(`void import('/app/js/api.js').then(({ call }) => call('/api/home')).catch(() => undefined)`)
     await page.sees('Welcome back')
@@ -78,4 +96,14 @@ export default async function ({ page, home, answer, until }) {
     await page.send('Network.setCookie', { url: home, name: cookie.name, value: cookie.value, httpOnly: true, sameSite: 'Strict' })
     await page.run('sessionStorage.removeItem("unrelated")')
   }
+  await page.open('/')
+  await page.sees('Private unsent draft 97')
+  await page.sees('Sign-in changed. Check this message before sending.')
+  await page.sees('Some pending messages could not be unlocked on this device.')
+  await page.run(`(async () => {
+    const rows = await NyxDb.outbox()
+    if (rows.length !== 1 || rows[0].clientKey !== 'recover-97' || !rows[0].problem) throw Error('Wrong draft was recovered.')
+    await NyxDb.wipe(true)
+    if ((await NyxDb.outbox()).length !== 0) throw Error('Signing out left pending messages behind.')
+  })()`)
 }

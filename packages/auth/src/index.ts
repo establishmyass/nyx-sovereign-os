@@ -540,6 +540,18 @@ export class NyxAuthService extends BaseNyxService implements HttpAuthenticator 
       this.announce(used === 'recovery' ? 'recovery-code-used' : 'signed-in', device.name, req)
       return { device, recoveryCodesLeft: this.recoveryCodesLeft() }
     })
+    // One random draft key per browser. The server only opens its own envelope,
+    // never receives draft content. Resetting ownership invalidates the envelope.
+    action('outbox-key', 'required', (body, _req, res) => {
+      const owner = this.store.owner()
+      if (!owner || !this.vault) throw new AuthError('unavailable', 'Sign in to recover pending messages.', 401)
+      const purpose = `web-outbox-v1:${owner.createdAt}`
+      const wrapped = text(body.wrapped)
+      const key = body.wrapped === undefined ? randomBytes(32).toString('base64') : this.vault.unseal(wrapped, purpose)
+      if (!key) throw new AuthError('wrong_owner', 'Pending messages belong to another sign-in.', 409)
+      res.setHeader('cache-control', 'no-store')
+      return { key, wrapped: wrapped || this.vault.seal(key, purpose) }
+    })
     action('sign-out', 'required', (_body, req, res) => {
       const id = http.principalOf(req)?.id
       this.sessionCookie(req, res, '')

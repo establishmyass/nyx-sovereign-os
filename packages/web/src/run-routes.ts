@@ -37,9 +37,10 @@ function readAttachments(value: unknown): LlmAttachment[] {
   })
 }
 
-/** Send a comment now and then, so that phones and proxies don't close a quiet stream. */
-export function keepStreamAlive(res: ServerResponse, sse: { comment(text: string): void }, everyMs: number = HEARTBEAT_MS): void {
-  const timer = setInterval(() => { sse.comment('still here') }, everyMs)
+/** Browser EventSource cannot observe comments. A ping has no id, so it never advances the replay cursor.
+ * The native push channel still uses its original comment-only protocol. */
+export function keepStreamAlive(res: ServerResponse, sse: { send(event: string, data: unknown): void, comment(text: string): void }, everyMs: number = HEARTBEAT_MS, visible = true): void {
+  const timer = setInterval(() => { if (visible) sse.send('ping', {}); else sse.comment('still here') }, everyMs)
   timer.unref()
   res.once('close', () => { clearInterval(timer) })
 }

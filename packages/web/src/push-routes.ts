@@ -76,7 +76,7 @@ export function registerPushRoutes(kernel: NyxKernel, http: NyxHttpServer, hub: 
         const seen = String(req.headers['last-event-id'] ?? '')
         const sse = openSseStream(res)
         // Each sign of life wakes the phone's radio, so there are few.
-        keepStreamAlive(res, sse, 120_000)
+        keepStreamAlive(res, sse, 120_000, false)
         const close = hub.openAppLine(/^\d{1,16}$/.test(seen) ? Number(seen) : undefined, (alert) => { sse.send(alert.event, alert.data, alert.id) })
         sse.send('ready', {}, hub.lastAlertId)
         res.on('close', () => {

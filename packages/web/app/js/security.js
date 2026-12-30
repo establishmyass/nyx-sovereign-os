@@ -97,7 +97,10 @@ export function devicesPage(isClosed) {
     } catch (error) {
       if (isClosed()) return
       if (error instanceof OfflineError) list.replaceChildren(nothing('Your devices need a connection the first time.'))
-      else await leave()
+      else {
+        list.replaceChildren(row({ title: 'Could not load devices', sub: 'Try again', onclick: () => { void refresh() } }))
+        say(error)
+      }
     }
   }
   void refresh()
@@ -140,7 +143,7 @@ export function backupPage(isClosed) {
 }
 
 export async function signOut() {
-  const done = await ask({ title: 'Sign out here?', about: 'The chats kept on this device for reading offline are deleted. Everything stays on your server.', action: 'Sign out', submit: async () => {
+  const done = await ask({ title: 'Sign out here?', about: 'Signing out deletes offline chats and unsent messages on this device. Sent messages stay on your server.', action: 'Sign out', submit: async () => {
     // Broken or revoked browser notification permissions cannot prevent a sign-out.
     const clearAlerts = async () => {
       const registration = await navigator.serviceWorker?.getRegistration()
@@ -152,5 +155,5 @@ export async function signOut() {
     await Promise.race([clearAlerts().catch(() => undefined), new Promise(done => setTimeout(done, 1500))])
     await call('/api/auth/sign-out', {})
   } })
-  if (done) await leave().catch(say)
+  if (done) await leave(true, true).catch(say)
 }

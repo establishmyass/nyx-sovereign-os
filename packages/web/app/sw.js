@@ -66,27 +66,18 @@ self.addEventListener('sync', (event) => {
 })
 
 async function sendOutbox() {
-  for (const message of await NyxDb.outbox()) {
-    if (message.problem !== undefined) continue
-    const response = await post(message.background ? '/api/tasks' : '/api/messages', message)
-    if (response.status === 401) {
+  for (;;) {
+    const state = await NyxDb.sendNext()
+    if (state === 'empty') return
+    if (state === 'retry') throw new Error('Try again later.')
+    if (state === 'signed-out') {
+      await NyxDb.wipe()
       const pages = await self.clients.matchAll({ type: 'window' })
       for (const page of pages) page.postMessage({ type: 'signed-out' })
-      await NyxDb.wipe()
       return
     }
-    if (response.status >= 500) throw new Error('Try again later.')
-    if (!response.ok) return
-    await NyxDb.dropFromOutbox(message.clientKey)
   }
 }
-
-const post = (path, body) => fetch(path, {
-  method: 'POST',
-  credentials: 'same-origin',
-  headers: { 'content-type': 'application/json' },
-  body: JSON.stringify(body),
-})
 
 // Older senders included private text, chat identifiers and actionable approval codes.
 // Keep only a fixed destination. Decisions always happen inside the authenticated app.

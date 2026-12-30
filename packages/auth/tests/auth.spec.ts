@@ -105,6 +105,24 @@ describe('@nyx-os/auth', () => {
     return { cookie, recoveryCodes }
   }
 
+  it('only returns a draft key to the signed-in owner and never accepts a different envelope', async () => {
+    await boot()
+    const { cookie } = await setUp()
+    const first = await post('outbox-key', {}, { cookie })
+    expect(first.status).toBe(200)
+    expect(first.headers.get('cache-control')).toContain('no-store')
+    const { wrapped, key } = first.data
+    expect(String(key)).toHaveLength(44)
+    expect(String(wrapped)).not.toContain(key)
+    expect((await post('outbox-key', { wrapped }, { cookie, origin: 'https://other.example' })).status).toBe(403)
+    expect((await post('outbox-key', { wrapped: 'obsolete' }, { cookie })).status).toBe(409)
+    await post('sign-out', {}, { cookie })
+    expect((await post('outbox-key', { wrapped }, { cookie })).status).toBe(401)
+    const next = await post('sign-in', { password: PASSWORD, code: newCode() })
+    expect((await post('outbox-key', { wrapped }, { cookie: next.cookie })).data.key).toBe(key)
+    expect((await post('outbox-key', {}, { cookie: next.cookie })).data.key).not.toBe(key)
+  })
+
   it('makes nobody the owner over the web, and shows a visitor where it is done', async () => {
     await boot()
     const visit = await get('/', { accept: 'text/html' })
