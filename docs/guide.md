@@ -78,7 +78,11 @@ Run `nyx setup` to configure a server from a trusted terminal. Ctrl-C stops setu
 - Open **Settings** and search by name or select a category. On a phone, use **Jump to section**. **Back** returns to your last section or search results. Use **Close settings** to leave all settings pages at once. For model and service checks, use **What works**.
 - Open the profile at the top of Settings to edit the name, avatar and instructions. Under **General**, change language, appearance, text size, alerts, voice and quiet hours.
 
-Offline reading keeps a local plaintext copy of recent conversation text. On a shared computer, turn this off under **Settings → Permissions and security**. Pending messages remain on the device until sent or cleared. Messages composed offline wait for a connection. Ordinary chat runs continue on the server if the app closes or you change devices. After an interruption, Nyx flags uncertain steps for review. Check whether an external action completed before repeating it. Editing a message or regenerating a reply cannot undo earlier actions.
+Offline reading keeps a local plaintext copy of recent conversation text. On a shared computer, turn this off under **Settings → Permissions and security**.
+
+**Pending messages.** New messages waiting for delivery are encrypted on this device. If your session expires, sign in again on the same device, review the draft, then choose **Try again** or **Remove**. A draft waiting more than 15 minutes also needs review. Check for a result before retrying a message that has no receipt. Explicitly signing out deletes pending messages on this device. Clearing browser data also removes them. The server protects the key and can unlock it after sign-in.
+
+**Continuing work.** Ordinary chat runs continue on the server if the app closes or you change devices. After an interruption, Nyx flags uncertain steps for review. Check whether an external action completed before repeating it. Editing a message or regenerating a reply cannot undo earlier actions.
 
 **Settings → Server address** shows the public URL and a QR code. For an installable web app, open that HTTPS address on the phone and choose **Settings → Install the app** or your browser's installation option. The [Android app](../apps/android/README.md) receives generic reminders directly from your server. Open the signed-in app to review an action. The [desktop app](../apps/desktop/README.md) adds a tray icon, shortcut, notifications and optional computer control.
 
@@ -88,6 +92,7 @@ Offline reading keeps a local plaintext copy of recent conversation text. On a s
 
 **Settings → Capabilities** determines which tools a model can see. Computer control, commands on other computers and coding agents start disabled and can be enabled during connection. **Settings → Permissions** determines which actions require approval. Read the preset description before choosing **Ask me first**, **Approve for me**, **Turbo** or **Full access**.
 
+- **Ask me first** also asks before ordinary workspace file edits. A custom command rule can change that behavior. Separate restrictions still apply to Git metadata, external paths and dangerous commands.
 - Choose a rule for each action category. Individual rules override the preset until you select the first option again. Each payment requires approval unless payments are blocked altogether. Changing the preset or tightening a category clears temporary trust. Some dangerous commands stay blocked under every preset.
 - Under Turbo and Full access, Nyx can send messages to recipients you named or previously contacted. After reading outside content, Nyx can still request confirmation for a new recipient, a URL assembled from private information or a command that transmits private data.
 - Check the destination, command, message and requested scope on the approval card. Deny an unwanted step. In a chat, a typed yes or no applies only to one visible question. Voice input cannot approve a request. **Settings → Log** shows previous actions and approvals.
