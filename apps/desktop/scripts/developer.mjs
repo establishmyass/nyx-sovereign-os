@@ -17,8 +17,8 @@ if (host.replace(/\/$/,'') !== server.origin || server.protocol !== 'https:') th
 const project = projectOf(path)
 console.log(server.origin, JSON.stringify(project.name), project.base)
 console.log(say(
-  '仅连接你信任的 Nyx 服务器。使用本机 Codex 订阅处理提交的副本，补丁和测试 APK 在服务器保留 24 小时。按 Ctrl+C 可立即撤销。',
-  'Connect only to your trusted Nyx server. Uses local Codex subscription on a copy of this commit. Patches and test APKs stay on the server for 24 hours. Press Ctrl+C to revoke.'))
+  '仅连接你信任的 Nyx 服务器。允许本机 Codex 使用订阅额度跨模块修改项目副本。补丁和 Android 测试 APK 在服务器保留 24 小时。按 Ctrl+C 可立即撤销。',
+  'Connect only to your trusted Nyx server. Allows cross-module edits on a copy of this commit using your Codex subscription. Patches and Android test APKs stay on the server for 24 hours. Press Ctrl+C to revoke.'))
 const rl = createInterface({input:process.stdin,output:process.stdout})
 const digits = await rl.question(say('电脑配对码（六位） ', 'Computer pairing code (six digits) '))
 rl.close()
@@ -32,7 +32,7 @@ function stop() {
 }
 const link = openLink({
   server: server.origin, ...identity,
-  missing: async () => say('仅允许测试构建','Project builds only'),
+  missing: async () => say('仅允许项目任务','Project tasks only'),
   lost() {},
   onState(state) {
     console.log(state, new Date(grant.until).toISOString())

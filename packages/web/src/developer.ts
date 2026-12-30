@@ -10,9 +10,13 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 interface Peers {
   developer(node: string, request: JsonBody): Promise<JsonBody>
 }
-type Project = { node: string, machine: string, pairedAt: number, grant: string, name: string, base: string, until: number, model: string }
+type Project = { protocol?: number, reviews?: string[], node: string, machine: string, pairedAt: number, grant: string, name: string, base: string, until: number, model: string }
 type ResultFile = { kind: 'apk' | 'patch', size: number, sha256: string }
+const modules = ['server','core','web','desktop','android','go','tools','docs']
+const stages = ['syntax','build','types','web','vitest','desktop-types','desktop-tests','go','android']
+type Check = { before?: string, after?: string, beforeCount?: number, afterCount?: number, beforeMs?: number, afterMs?: number }
 type Job = {
+  areas?: string[], checks?: Record<string,Check>, parent?: {id:string,revision:number,sha256:string},
   id: string, owner: string, key: string, fingerprint: string, project: Project,
   revision: number, prompt: string, status: string, note: string, updated: number,
   progress: number, files: ResultFile[], before: string, after: string, diff: string,
@@ -25,7 +29,26 @@ const unavailable = 'Project unavailable. Check the computer, grant and pairing.
 const invalid = 'Task changed. Refresh before trying again.'
 const uuid = (s: unknown) => typeof s === 'string' && /^[a-f0-9-]{36}$/.test(s)
 
-function readFiles(raw: unknown): ResultFile[] {
+function validation(job: Job, result: JsonBody): void {
+  const areas = result.areas
+  job.areas = Array.isArray(areas) ? modules.filter(area => areas.includes(area)) : []
+  job.checks = {}
+  if (result.checks && typeof result.checks === 'object') {
+    for (const [name, raw] of Object.entries(result.checks)) {
+      if (!stages.includes(name) || !raw || typeof raw !== 'object') continue
+      const entry: Check = {}
+      for (const k of ['before','after'] as const) {
+        if (['running','passed','failed'].includes(raw[k])) entry[k] = raw[k]
+      }
+      for (const k of ['beforeCount','afterCount','beforeMs','afterMs'] as const) {
+        if (Number.isSafeInteger(raw[k]) && raw[k] >= 0) entry[k] = raw[k]
+      }
+      job.checks[name] = entry
+    }
+  }
+}
+
+function readFiles(raw: unknown, job: Job): ResultFile[] {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 2) throw Error('Missing build files')
   const files: ResultFile[] = []
   for (const file of raw) {
@@ -35,7 +58,22 @@ function readFiles(raw: unknown): ResultFile[] {
         typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw Error('Invalid file manifest')
     files.push({ kind, size, sha256 })
   }
-  if (files.length !== 2) throw Error('Both the patch and the APK are required')
+  const full = job.project.protocol === 2
+  if (full) {
+    const areas = job.areas ?? []
+    const required = new Set<string>()
+    if (areas.some(a => ['server','core','web'].includes(a))) { required.add('build'); required.add('vitest') }
+    if (areas.includes('desktop')) { required.add('desktop-types'); required.add('desktop-tests') }
+    for (const area of ['android','go','web']) if (areas.includes(area)) required.add(area)
+    if (areas.includes('docs') || areas.includes('tools')) required.add('syntax')
+    if (!required.size || job.after !== 'passed' || !['passed','failed'].includes(job.before) ||
+        [...required].some(id => !job.checks?.[id]) ||
+        Object.values(job.checks ?? {}).some(c => c.after !== 'passed' || !['passed','failed'].includes(c.before ?? ''))) {
+      throw Error('Missing verification results')
+    }
+  }
+  const apk = !full || job.areas?.includes('android') === true
+  if (!files.some(f => f.kind === 'patch') || files.some(f => f.kind === 'apk') !== apk) throw Error('Artifacts do not match the checked changes')
   return files
 }
 
@@ -69,9 +107,9 @@ export class DeveloperJobs {
     return this.db.prepare('SELECT record FROM jobs ' + (live ? 'WHERE live=1' : '') + ' ORDER BY live DESC,updated DESC LIMIT 30').all()
       .map(row => JSON.parse(String(row.record)) as Job)
   }
-  create(owner: string, key: string, prompt: string, project: Project): string {
+  create(owner: string, key: string, prompt: string, project: Project, review = ''): string {
     if (!key || key.length > 100 || !prompt || prompt.length > 12000) throw new RequestError('Invalid task.')
-    const fingerprint = digest(JSON.stringify([owner, project.node, project.pairedAt, project.grant, project.base, prompt]))
+    const fingerprint = digest(JSON.stringify([owner, project.node, project.pairedAt, project.grant, project.base, prompt, ...(review ? [review] : [])]))
     const prior = this.db.prepare('SELECT record FROM jobs WHERE client=?').get(key)
     if (prior) {
       const job = JSON.parse(String(prior.record)) as Job
@@ -81,6 +119,15 @@ export class DeveloperJobs {
     if (this.list(true).length >= 3) return reject('Three project tasks are already running.')
     const job: Job = { id: randomUUID(), owner, key, fingerprint, project, prompt, revision: 1,
       status: 'queued', updated: 0, progress: 0, note: '', files: [], before: '', after: '', diff: '' }
+    if (review) {
+      const source = this.load(review)
+      const patch = source?.files.find(f => f.kind === 'patch')
+      if (!source || source.status !== 'done' || !patch || project.protocol !== 2 || !project.reviews?.includes(review) ||
+          source.project.node !== project.node || source.project.pairedAt !== project.pairedAt ||
+          source.project.grant !== project.grant || source.project.base !== project.base ||
+          !this.file(review,source.revision,'patch')) return reject('This review requires the original active project grant.')
+      job.parent = { id: review, revision: source.revision, sha256: patch.sha256 }
+    }
     if (!this.allowed(job) || Date.now() >= project.until) return reject(unavailable)
     this.save(job)
     return job.id
@@ -90,7 +137,7 @@ export class DeveloperJobs {
     if (!j || j.revision !== revision || terminal.has(j.status) || j.status === 'stopping') return reject(invalid)
     if (action === 'stop') j.status = 'stopping'
     else if (action === 'replace' && prompt && prompt.length <= 12000 && this.allowed(j) && j.project.until > Date.now()) {
-      Object.assign(j, { revision: j.revision + 1, prompt, status: 'queued', progress: 0, note: '', before: '', after: '', diff: '' })
+      Object.assign(j, { revision: j.revision + 1, prompt, areas: [], checks: {}, status: 'queued', progress: 0, note: '', before: '', after: '', diff: '' })
     } else return reject(invalid)
     this.save(j)
   }
@@ -150,7 +197,7 @@ export class DeveloperJobs {
     // Persist intent before the send. Once dispatched only status requests can be retried.
     if (start) { j.status = 'sent'; this.save(j) }
     try {
-      const result = await ask(start ? { op: 'start', prompt: j.prompt } : { op: 'poll' })
+      const result = await ask(start ? { op: 'start', prompt: j.prompt, ...(j.parent ? {parent:j.parent} : {}) } : { op: 'poll' })
       if (!current()) return
       const state = text(result.state)
       if (!['copying','checking','editing','building','done','failed','stopped','unknown'].includes(state)) throw Error('Bad status')
@@ -159,10 +206,11 @@ export class DeveloperJobs {
       j.before = text(result.before).slice(0,80)
       j.after = text(result.after).slice(0,80)
       j.diff = text(result.diff).slice(0,4000)
+      if (j.project.protocol === 2) validation(j,result)
       this.save(j)
       if (state !== 'done') return
       let files: ResultFile[]
-      try { files = readFiles(result.files) } catch { j.status = 'failed'; j.note = 'Invalid file manifest'; this.save(j); return }
+      try { files = readFiles(result.files,j) } catch { j.status = 'failed'; j.note = 'Invalid file manifest'; this.save(j); return }
       const verified = new Map<string, Buffer>()
       j.progress = 0
       for (const file of files) {
@@ -227,13 +275,14 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
     const matches = await Promise.all(nodes().filter(n => n.platform === 'linux').map(async node => {
       try {
         const d = await peers().developer(node.id, { op: 'list' })
-        if (d.protocol !== 1 || d.model !== 'gpt-6.3-astra' || !uuid(d.grant) || !/^[a-f0-9]{40,64}$/.test(text(d.base)) || !text(d.name) ||
+        if ((d.protocol !== 1 && d.protocol !== 2) || d.model !== 'gpt-6.3-astra' || !uuid(d.grant) || !/^[a-f0-9]{40,64}$/.test(text(d.base)) || !text(d.name) ||
             !Number.isSafeInteger(d.until) || Number(d.until) <= Date.now() || Number(d.until) > Date.now() + 3660000) return
-        return { node: node.id, machine: node.name, pairedAt: node.createdAt, grant: text(d.grant), base: text(d.base),
+        const reviews = Array.isArray(d.reviews) ? d.reviews.filter(uuid).slice(-4) as string[] : []
+        return { protocol: Number(d.protocol), reviews, node: node.id, machine: node.name, pairedAt: node.createdAt, grant: text(d.grant), base: text(d.base),
           name: text(d.name).slice(0,100), until: Number(d.until), model: text(d.model).slice(0,80) }
       } catch { return }
     }))
-    return matches.filter((p): p is Project => !!p)
+    return matches.filter(p => !!p)
   }
   disposers.push(
     () => { closing = true; clearInterval(timer); jobs.close() },
@@ -271,7 +320,8 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
     const pick = body.project as JsonBody
     const project = (await projects()).find(p => p.grant === pick.grant && p.node === pick.node && p.pairedAt === pick.pairedAt && p.base === pick.base)
     if (closing || !project || actor !== owner(req) || req.socket.destroyed) return reject(unavailable)
-    const taskId = jobs.create(actor,text(body.clientKey),text(body.text),project)
+    if (body.review !== undefined && !uuid(body.review)) return reject(invalid)
+    const taskId = jobs.create(actor,text(body.clientKey),text(body.text),project,text(body.review))
     tick()
     return { taskId }
   }

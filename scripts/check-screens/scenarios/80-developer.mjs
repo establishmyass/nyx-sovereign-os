@@ -11,11 +11,17 @@ export default async function ({ page, home, until, api, answer, restart }) {
   const {code} = await api('/api/computers/pair',{})
   const identity = await pair(home,code,'developer-80')
   const calls = []
-  const grant = grantProject({name:'nyx-core',base:'a'.repeat(40)},5,async (_p,what,signal,report)=>{
+  const grant = grantProject({name:'nyx-core',base:'a'.repeat(40)},5,async (_p,what,signal,report,prior)=>{
     calls.push(what)
+    if (calls.length===3) assert.equal(prior.patch.toString(),'Android test fixture')
+    if (calls.length===4) {
+      report({areas:['server','web'],checks:{build:{before:'passed',after:'passed'},web:{before:'passed',after:'passed'},
+        vitest:{before:'passed',after:'passed',beforeCount:22,afterCount:23}},before:'passed',after:'passed',diff:'server.ts | +8 -2'})
+      return {patch:Buffer.from('Server and Web test fixture')}
+    }
     report({state:'editing',before:'failed'})
     if (calls.length===1) await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
-    report({after:'passed',note:'1 file changed',diff:'Address.java | +2 -1'})
+    report({areas:['android'],checks:{android:{before:'failed',after:'passed'}},after:'passed',note:'1 file changed',diff:'Address.java | +2 -1'})
     return {apk:Buffer.alloc(650000,1),patch:Buffer.from('Android test fixture')}
   })
   const computer=connectComputer({driver:new StandinDriver(),server:home,platform:'linux',...identity,developer:grant.answer})
@@ -56,8 +62,27 @@ export default async function ({ page, home, until, api, answer, restart }) {
     await page.press('Review patch')
     await page.sees('Android test fixture')
     await page.press('Close')
-    await page.press('Close')
+    await page.press('Request changes')
+    await page.fill('Project instructions','Keep this patch and add another address test')
+    await page.press('Send feedback')
+    await until('Feedback is a new receipt with the first as parent',async()=>{
+      const next=await read()
+      return next?.status==='done' && next.parent?.id===id && next.id!==id
+    },30)
     await page.open('/?lang=zh')
+    await page.press('nyx-core ·')
+    await page.fill('工作位置',grant.grant)
+    await page.fill('项目指令','在 Web 端显示服务器版本')
+    await page.press('开始任务')
+    await until('Only a patch for web changes',async()=>{
+      const next=await read()
+      return next?.status==='done' && next.files.length===1 && next.files[0].kind==='patch'
+    },30)
+    await page.open('/?lang=zh')
+    await page.press('nyx-core ·')
+    await page.sees('检查详情')
+    await page.shot('80-workspace')
+    await page.press('关闭')
   } finally {
     grant.revoke()
     await computer.close()

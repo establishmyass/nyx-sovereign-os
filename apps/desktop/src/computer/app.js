@@ -92,16 +92,16 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
       const repo = projectOf(picked.filePaths[0])
       const { response } = await dialog.showMessageBox({
         type:'question',defaultId:1,cancelId:1,buttons: zh ? ['授权 30 分钟','取消'] : ['Allow for 30 minutes','Cancel'],
-        message: zh ? '允许此服务器在本机发起 Android 开发任务？' : 'Allow this server to start Android development tasks here?',
+        message: zh ? '允许此服务器在本机发起 Nyx 全项目开发任务？' : 'Allow this server to start development tasks across Nyx here?',
         detail: [server,repo.root,repo.base.slice(0,12),'Codex · GPT-6.3 Astra · Medium',zh
-          ? '仅授权你信任的服务器和项目。任务使用本机 ChatGPT 额度，Codex 可读取项目内容。每次从该提交的副本开始，测试包和补丁在服务器保留 24 小时。不会自动合并。在托盘菜单中可随时撤销并停止任务。'
-          : 'Only approve a trusted server and project. Codex can read project content and uses your local ChatGPT account. Each task starts from this commit. The server keeps test APKs and patches for 24 hours. No automatic merge. Revoke from the tray to stop work.'].join('\\n\\n')
+          ? '仅授权你信任的服务器和项目。任务使用本机 ChatGPT 额度，Codex 可读取项目内容。每次从该提交的副本开始，允许跨模块修改源码与测试。服务器保留补丁和 Android 测试包 24 小时。不会自动合并。在托盘菜单中可随时撤销并停止任务。'
+          : 'Only approve a trusted server and project. Codex can read project content and uses your local ChatGPT account. Each task starts from this commit. Changes can span source and tests in multiple modules. The server keeps Android test APKs and patches for 24 hours. No automatic merge. Revoke from the tray to stop work.'].join('\\n\\n')
       })
       if (response !== 0 || !same()) return
       project = grantProject(repo)
       expiry = setTimeout(revoke, Math.max(0, project.until-Date.now()))
       changed()
-    } catch { dialog.showErrorBox('Nyx Developer', zh ? '请选择包含 apps/android 的 Nyx Git 根目录，提交中不能包含密钥、链接或子模块。' : 'Select a Nyx Git root with apps/android and no committed keys, links or submodules.') }
+    } catch { dialog.showErrorBox('Nyx Developer', zh ? '请选择包含 packages/agent 和 packages/web 的 Nyx Git 根目录，提交中不能包含密钥、链接或子模块。' : 'Select a Nyx Git root with packages/agent and packages/web and no committed keys, links or submodules.') }
   }
 
   async function replace(next = { id: '', key: '' }) {
