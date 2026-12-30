@@ -1,11 +1,13 @@
 import { test } from 'node:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { setImmediate as settle } from 'node:timers/promises'
-import { grantProject } from '../src/computer/developer.js'
+import { grantProject, projectOf } from '../src/computer/developer.js'
+import { checkPlan, stepsFor, testCount } from '../src/computer/project-checks.js'
+import { execFileSync } from 'node:child_process'
 
 test('opening and closing Developer at login leaves the release startup item untouched', async t => {
   const old = process.env.XDG_CONFIG_HOME
@@ -81,4 +83,65 @@ test('a stop reaching the computer before dispatch also prevents execution',asyn
   assert.equal(started,false)
   assert.throws(()=>grantProject(project,0))
   assert.throws(()=>grantProject(project,61))
+})
+
+test('scope follows edited paths, including a task touching several components',()=>{
+  const plan=checkPlan(['packages/cli/src/bin.ts','packages/agent/src/turn/index.ts',
+    'packages/web/app/js/chat.js','apps/desktop/src/address.js','apps/android/src/test/x/FilesTest.java',
+    'sidecars/egress/settings.go','docs/nyx-developer.md'])
+  assert.deepEqual(plan.areas,['android','core','desktop','docs','go','server','web'])
+  const checks=stepsFor(plan,'.')
+  assert.deepEqual(checks.map(s=>s.name),['syntax','build','web','vitest','desktop-types','desktop-tests','go','android'])
+  assert.equal(checks.find(s=>s.name==='vitest').args.includes('packages/agent/tests/'),true)
+  assert.deepEqual(stepsFor(checkPlan(['packages/web/src/developer.ts']),'.').map(c=>c.name),['build','web','vitest'])
+  assert.equal(testCount('desktop-tests','\n# pass 28\n'),28)
+  assert.equal(testCount('vitest','Tests  145 passed (145)'),145)
+})
+test('a grant never accepts instructions to edit dependency manifests, release keys or paths outside source',()=>{
+  for (const path of ['.github/workflows/ci.yml','packages/web/package.json','apps/android/build.gradle',
+    'scripts/release.sh','apps/desktop/src/.env','apps/desktop/src/../../config.js','apps/android/src/main/token.p12',
+    'packages/new/src/.git/config.ts','packages/web/src/node_modules/plugin.ts','apps/desktop/tests/invalid\nname.js','deploy/vps/.env']) {
+    assert.throws(()=>checkPlan([path]),path)
+  }
+})
+test('a Nyx commit without Android can use a workspace grant on Linux',{skip:process.platform!=='linux'},t=>{
+  const dir=mkdtempSync(join(tmpdir(),'nyx-root-'))
+  t.after(()=>rmSync(dir,{force:true,recursive:true}))
+  const git=(...args)=>execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null',...args],{cwd:dir})
+  git('init','-q')
+  for(const name of ['web','agent']){
+    mkdirSync(join(dir,'packages',name),{recursive:true})
+    writeFileSync(join(dir,'packages',name,'package.json'),'{}')
+  }
+  writeFileSync(join(dir,'tsconfig.build.json'),'{}')
+  git('add','.')
+  git('-c','user.name=Test','-c','user.email=test@localhost','commit','-qm','snapshot')
+  assert.deepEqual(projectOf(dir).packages,['agent','web'])
+})
+test('the original worker reuses a reviewed patch only by exact receipt on the same grant',async t=>{
+  const seen=[]
+  const link=grantProject(project,1,async (_p,_prompt,_signal,_report,prior)=>{
+    seen.push(prior?.patch.toString())
+    return {patch:Buffer.from('change '+seen.length)}
+  })
+  t.after(link.revoke)
+  const q={op:'start',grant:link.grant,id:randomUUID(),revision:1,prompt:'first'}
+  await link.answer(q)
+  await settle()
+  const parent={id:q.id,revision:1,sha256:createHash('sha256').update('change 1').digest('hex')}
+  const second={...q,id:randomUUID(),parent}
+  assert.deepEqual((await link.answer({op:'list'})).reviews,[q.id])
+  for(const bad of [{id:randomUUID()},{revision:5},{sha256:'a'.repeat(64)}]){
+    const incorrect={...second,id:randomUUID(),parent:{...parent,...bad}}
+    await link.answer(incorrect)
+    await settle()
+    assert.equal((await link.answer({...incorrect,op:'poll'})).state,'failed')
+  }
+  await link.answer(second)
+  await settle()
+  assert.deepEqual(seen,[undefined,'change 1'])
+  assert.deepEqual((await link.answer({...second,op:'poll'})).files.map(f=>f.kind),['patch'])
+  assert.equal((await link.answer({...second,op:'read',kind:'apk',offset:0})).data,undefined)
+  link.revoke()
+  assert.equal((await link.answer({op:'list'})).state,'unknown')
 })

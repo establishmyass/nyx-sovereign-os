@@ -1,4 +1,4 @@
-/** Android project jobs live beside the main Bot. They never use the chat draft, queue or model. */
+/** Repository jobs live beside the main Bot. They never use the chat draft, queue or model. */
 import { call, newKey } from './api.js'
 import { h, iconButton, isBackdropClick, toast } from './dom.js'
 import { isZh } from './i18n.js'
@@ -12,9 +12,24 @@ const labels = {
   done:['Ready for review','等待审阅'], failed:['Failed','未完成'], stopped:['Stopped','已停止'],
   unknown:['No receipt · check the computer','未收到回执，请检查电脑'], expired:['Grant expired','授权已过期'],
   stopping:['Waiting for stop confirmation','等待电脑确认停止'],offline:['Disconnected · checking status only','连接中断，仅核对状态'],
-  passed:['Passed','通过'],
+  running:['Running','进行中'], passed:['Passed','通过'],
 }
 const state = value => labels[value]?.[isZh() ? 1 : 0] || '—'
+const names = {
+  server:['Server','服务端'], core:['Agent Core','智能体核心'], web:['Web','Web'], desktop:['Desktop','桌面端'],
+  android:['Android','Android'], tools:['Tools','工具'], go:['Go','Go'], docs:['Docs','文档'],
+  syntax:['File checks','文件检查'], build:['Workspace build','工作区编译'], types:['Test types','测试类型'],
+  vitest:['Package tests','软件包测试'], 'desktop-types':['Desktop types','桌面端类型'], 'desktop-tests':['Desktop tests','桌面端测试'],
+}
+const label = key => names[key]?.[isZh() ? 1 : 0] || key
+function evidence(job) {
+  if (!job.areas?.length) return null
+  const rows = Object.entries(job.checks || {}).map(([name,c]) => {
+    const result = part => state(c[part]) + (c[part+'Count'] ? ' (' + c[part+'Count'] + ')' : '')
+    return h('div',{},label(name)+' · '+result('before')+' → '+result('after'))
+  })
+  return h('details',{open:job.status==='failed'},h('summary',{},job.areas.map(label).join(' · ')+' — '+t('Checks','检查详情')),...rows)
+}
 const where = p => p.machine + ' · ' + p.name + ' @ ' + p.base.slice(0,9) + ' · ' + p.node.slice(-8)
 const when = p => new Date(p.until).toLocaleTimeString(isZh() ? 'zh-CN' : 'en', {hour:'2-digit',minute:'2-digit'})
 
@@ -23,7 +38,7 @@ export function developerPanel() {
   /** @type {any[]} */
   let projects = []
   /** @type {any} */
-  let editing
+  let editing, feedback
   const title = t('Project tasks','项目任务')
   const detail = h('pre',{dir:'auto'})
   const review = h('dialog.dev-panel',{'aria-label':t('Review patch','审阅补丁')},
@@ -36,7 +51,7 @@ export function developerPanel() {
   const message = h('p.error',{role:'alert'})
   const picker = h('select',{'aria-label':t('Work in','工作位置'),onchange:() => { clientKey = newKey(); showTarget() }})
   const description = h('small')
-  const input = h('textarea',{rows:3,maxlength:12000,dir:'auto',placeholder:t('Describe the Android change…','描述要修改的 Android 功能…'),
+  const input = h('textarea',{rows:3,maxlength:12000,dir:'auto',placeholder:t('What should change in Nyx?','你想怎样改进 Nyx？'),
     'aria-label': t('Project instructions','项目指令'),oninput:()=>{ clientKey = newKey(); showTarget() }})
   const submit = h('button.primary',{type:'submit'})
   const cancel = h('button',{type:'button',hidden:true,onclick:reset}, t('Cancel edit','取消修改'))
@@ -46,24 +61,30 @@ export function developerPanel() {
   const help = h('p')
   const panel = h('dialog.dev-panel',{'aria-label':title, onclick: event => { if (isBackdropClick(panel, event)) panel.close() }},
     h('header',{}, h('h2',{},title), iconButton('close','Close',()=>panel.close())),
-    h('div.dev-actions',{}, h('b',{},'Android · Codex'),h('button.small',{type:'button',onclick:()=>{ void refresh(true) }},t('Refresh','刷新'))),
+    h('div.dev-actions',{}, h('b',{},'Nyx · Codex'),h('button.small',{type:'button',onclick:()=>{ void refresh(true) }},t('Refresh','刷新'))),
     help,form,message,history,build,
-    h('small',{},t('Receipts, test APKs and patches are kept on this server for 24 hours. Review each patch before applying it.','服务器保留回执、测试 APK 和补丁 24 小时。请先审阅补丁，再手动应用。')))
+    h('small',{},t('The server keeps receipts and patches for 24 hours. Android changes also produce a test APK. Review before applying.','服务器保留回执和补丁 24 小时。修改 Android 时还会生成测试 APK。应用前请先审阅。')))
   document.body.append(panel,review)
   function selected() { return projects.find(p => p.grant === picker.value) }
   function showTarget() {
-    const p = editing?.project ?? selected()
-    cancel.hidden = !editing
-    picker.hidden = !!editing
-    submit.textContent = editing ? t('Stop and restart','停止并重新执行') : t('Start task','开始任务')
+    const p = editing?.project ?? feedback?.project ?? selected()
+    cancel.hidden = !editing && !feedback
+    picker.hidden = !!editing || !!feedback
+    submit.textContent = feedback ? t('Send feedback','发送修改意见') : editing ? t('Stop and restart','停止并重新执行') : t('Start task','开始任务')
     submit.disabled = sending || !input.value.trim() || !p || p.until <= Date.now()
     input.disabled = picker.disabled = cancel.disabled = sending
+    if (feedback) {
+      description.textContent = where(p) + ' · ' + t('Continue from patch ','继续修改补丁 ') + feedback.id.slice(0,8) +
+        t('. A new task uses your ChatGPT allowance. The previous patch stays available.','。新任务会使用你的 ChatGPT 额度，原补丁仍可下载。')
+      return
+    }
+    const scope = p?.protocol === 2 ? t('All Nyx modules','Nyx 各模块') : t('Older worker · Android only','旧执行端 · 仅 Android')
     description.textContent = !p ? '' : (editing
       ? where(p) + ' · ' + t('Replaces the whole instruction. Discards this run and starts from the same commit.','完整替换原指令，放弃当前运行，从相同提交重新开始。')
-      : where(p) + ' · ' + t('Granted until ','授权至 ') + when(p) + ' · ' + p.model + ' · Medium · ' + t('Uses ChatGPT on this computer. Codex reads the copy. No automatic merge.','使用该电脑的 ChatGPT 额度。Codex 读取项目副本，不会自动合并。'))
+      : where(p) + ' · ' + scope + ' · ' + t('Granted until ','授权至 ') + when(p) + ' · ' + p.model + ' · Medium · ' + t('Uses ChatGPT on this computer. Codex reads the copy. No automatic merge.','使用该电脑的 ChatGPT 额度。Codex 读取项目副本，不会自动合并。'))
   }
   function reset() {
-    editing = undefined
+    editing = feedback = undefined
     input.value = ''
     clientKey = newKey()
     showTarget()
@@ -73,12 +94,12 @@ export function developerPanel() {
   }
   async function send() {
     const prompt = input.value.trim()
-    if (sending || !prompt || (!editing && !selected())) return
+    if (sending || !prompt || (!editing && !feedback && !selected())) return
     sending = true
     showTarget()
     try {
       if (editing) await call('/api/developer/change',{id:editing.id,revision:editing.revision,action:'replace',prompt})
-      else await call('/api/tasks',{sessionId:'app-main',project:selected(),text:prompt,clientKey})
+      else await call('/api/tasks',{sessionId:'app-main',project:feedback?.project ?? selected(),text:prompt,clientKey,...(feedback?{review:feedback.id}:{})})
       if (closed) return
       reset()
       panel.close()
@@ -91,6 +112,7 @@ export function developerPanel() {
     if (!ended.has(j.status) && j.status !== 'stopping') {
       actions.append(h('button.small',{type:'button',onclick:() => {
         if (sending) return
+        feedback = undefined
         editing = j
         input.value = j.prompt
         form.hidden = false
@@ -103,6 +125,16 @@ export function developerPanel() {
           void refresh()
         } catch (error) { issue(error) }
       }},t('Stop','停止')))
+    }
+    if (j.status==='done' && projects.some(p => p.grant===j.project.grant && p.reviews?.includes(j.id))) {
+      actions.append(h('button.small',{type:'button',onclick:()=>{
+        if (sending) return
+        reset()
+        feedback = j
+        form.hidden = false
+        showTarget()
+        input.focus()
+      }},t('Request changes','继续修改')))
     }
     for (const file of j.files) {
       const url = '/api/developer/download?' + new URLSearchParams({ id:j.id,revision:j.revision,kind:file.kind })
@@ -123,6 +155,8 @@ export function developerPanel() {
     return h('article',{},
       h('div.dev-actions',{},h('b',{role:'status'},state(j.status)),h('small',{},j.id.slice(0,8)+' · v'+j.revision)),
       h('small',{dir:'auto'},where(j.project)),h('p',{dir:'auto'},j.prompt),
+      j.parent ? h('small',{},t('Based on patch ','基于补丁 ')+j.parent.id.slice(0,8)+' · v'+j.parent.revision) : null,
+      evidence(j),
       j.before ? h('small',{},t('Tests before / after','修改前 / 后测试')+'  '+state(j.before)+' → '+state(j.after)) : null,
       j.note ? h('p',{dir:'auto'},j.note) : null,
       j.status==='receiving' ? h('small',{},Math.ceil(j.progress/1024)+' KiB') : null,
@@ -153,12 +187,12 @@ export function developerPanel() {
         picker.value = projects.some(p=>p.grant===prior) ? prior : ''
         message.textContent = ''
       }
-      form.hidden = !data.enabled || (!projects.length && !editing)
+      form.hidden = !data.enabled || (!projects.length && !editing && !feedback)
       help.textContent = !data.enabled ? t('Check computer control, coding agents and device permissions in Settings.','请检查设置中的电脑操作、编程助手和设备权限。')
         : !projects.length ? t('Pair your Linux computer and choose “Allow Nyx project” from its tray menu, then refresh.','配对 Linux 电脑后，在其托盘菜单选择“授权 Nyx 项目”，再刷新。')
         : t('Work continues when you close this panel.','关闭此面板后，任务继续运行。')
       showTarget()
-      const current = JSON.stringify(data.jobs)
+      const current = JSON.stringify([data.jobs,projects.map(p => p.reviews)])
       if (current !== previous) {
         history.replaceChildren(...data.jobs.map(card))
         previous = current
@@ -166,7 +200,7 @@ export function developerPanel() {
     } catch (error) { if (panel.open && !closed) issue(error) }
     finally {
       if (!closed && generation === seq && !document.hidden && (!launch.hidden || panel.open)) {
-        timer = window.setTimeout(()=>{ void refresh() },busy ? 2200 : 15000)
+        timer = window.setTimeout(()=>{ void refresh(panel.open) },busy ? 2200 : 15000)
       }
     }
   }

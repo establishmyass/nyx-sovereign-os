@@ -49,6 +49,52 @@ describe('project task receipts', () => {
     expect(service.file(id,1,'patch')).toEqual(blobs.patch)
     expect(service.file(id,2,'apk')).toBeUndefined()
   })
+  const whole = {...project,protocol:2}
+  const passed = {before:'passed',after:'passed'}
+  const code = {state:'done', ...passed, areas:['core'],checks:{build:passed,vitest:{...passed,afterCount:5,debug:'private'}},files:[files[1]]}
+  it('accepts a verified patch without an APK, preserves it across review, and binds feedback to its grant',async()=>{
+    answer = async q => q.op==='read' ? result(q) : code
+    const id = service.create('owner','key','core task',whole)
+    await service.tick()
+    const first = service.list()[0]!
+    expect(first.status).toBe('done')
+    expect(first.checks?.vitest).toEqual({...passed,afterCount:5})
+    expect(service.file(id,1,'apk')).toBeUndefined()
+    expect(service.file(id,1,'patch')).toEqual(blobs.patch)
+    expect(()=>service.create('owner','r','revise',whole,id)).toThrow()
+    const active = {...whole,reviews:[id]}
+    for(const mix of [{node:'other'},{base:'0'.repeat(40)},{pairedAt:12},{grant:randomUUID()}]){
+      expect(()=>service.create('owner','r','revise',{...active,...mix},id)).toThrow()
+    }
+    const revised = service.create('owner','r','revise',active,id)
+    expect(service.create('owner','r','revise',active,id)).toBe(revised)
+    expect(()=>service.create('owner','r','revise',active)).toThrow()
+    expect(revised).not.toBe(id)
+    await service.tick()
+    expect(sent.filter(q=>q.op==='start').at(-1)?.parent).toEqual({id,revision:1,sha256:files[1]?.sha256})
+    expect(service.file(id,1,'patch')).toEqual(blobs.patch)
+    expect(service.file(revised,1,'patch')).toEqual(blobs.patch)
+  })
+  it.each([
+    {areas:[]}, {areas:['web']}, {areas:['android'],checks:{android:passed}},
+    {areas:['core','desktop']}, {checks:{build:passed}}, {checks:{build:passed,vitest:{...passed,after:'failed'}}},
+    {after:'failed'}, {files}, {files:[files[0]]}, {files:[files[1],files[1]]}
+  ])('does not publish a mismatched verification receipt %#',async change=>{
+    answer = async q => q.op==='read' ? result(q) : {...code,...change}
+    const id = service.create('owner','key','core task',whole)
+    await service.tick()
+    expect(service.list()[0]?.status).toBe('failed')
+    expect(service.file(id,1,'patch')).toBeUndefined()
+    expect(sent.some(q=>q.op==='read')).toBe(false)
+  })
+  it('only publishes a mixed client build after Android and desktop both pass',async()=>{
+    answer = async q => q.op==='read' ? result(q) : {...code,areas:['desktop','android'],
+      checks:{android:passed,'desktop-types':passed,'desktop-tests':passed},files}
+    const id=service.create('owner','key','mixed task',whole)
+    await service.tick()
+    expect(service.file(id,1,'apk')).toEqual(blobs.apk)
+    expect(service.file(id,1,'patch')).toEqual(blobs.patch)
+  })
   it('restores the exact download on restart and purges it after one day',async()=>{
     const id = submit()
     await service.tick()
