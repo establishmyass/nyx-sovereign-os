@@ -1,5 +1,6 @@
 /** The Chat screen. */
 
+import { watchStream } from './stream-health.js'
 import { takeTransfer } from './transfer.js'
 import { OfflineError, call, db, load, newKey, timeZone } from './api.js'
 import { botPanel } from './bot-panel.js'
@@ -42,7 +43,7 @@ export function chatScreen() {
   let learned = []
   let hasMore = false
   let isAnswering = false
-  /** @type {{ runId: string, turn: any, bubble: any, stream: EventSource } | undefined} */
+  /** @type {{ runId: string, turn: any, bubble: any, stream: EventSource, unwatch: () => void } | undefined} */
   let running
   /** @type {any[]} */
   let queued = []
@@ -325,9 +326,11 @@ export function chatScreen() {
   }
 
   async function showWaiting() {
-    const mine = (await db.outbox()).filter((/** @type {any} */ message) => message.sessionId === sessionId)
+    let unavailable = false
+    const mine = (await db.outbox(() => { unavailable = true })).filter((/** @type {any} */ message) => message.sessionId === sessionId)
     if (closed) return
     for (const old of now.querySelectorAll('.waiting')) old.remove()
+    if (unavailable) now.append(h('p.waiting.state', { role: 'status' }, 'Some pending messages could not be unlocked on this device.'))
     for (const run of queued) now.append(Object.assign(ownerBubble(run.message, [], h('div.state', {}, 'Queued')), { className: 'mine waiting' }))
     for (const message of mine) {
       const label = message.problem ?? (live.isOnline ? 'Sending' : 'Will send when you\'re back online')
@@ -456,6 +459,7 @@ export function chatScreen() {
   }
 
   function leaveRun() {
+    running?.unwatch()
     running?.stream.close()
     running = undefined
   }
@@ -489,7 +493,12 @@ export function chatScreen() {
     let steps = 0
     listenForSilence(true)
     const stream = new EventSource(`/api/runs/stream?id=${encodeURIComponent(run.runId)}`)
-    const mine = running = { runId: run.runId, turn, bubble, stream }
+    const unwatch = watchStream(stream, () => {
+      if (running?.stream !== stream || closed) return
+      leaveRun()
+      void refresh()
+    })
+    const mine = running = { runId: run.runId, turn, bubble, stream, unwatch: () => { clearTimeout(quietTimer); unwatch() } }
     const listen = (/** @type {string} */ name, /** @type {(data: any) => void} */ handle) => {
       stream.addEventListener(name, (/** @type {any} */ event) => {
         if (running !== mine) return
@@ -533,8 +542,7 @@ export function chatScreen() {
       problem = event.status === 'stopped' ? '' : describeProblem(event.error)
     })
     listen('end', () => {
-      stream.close()
-      running = undefined
+      leaveRun()
       pulse.remove()
       quiet.remove()
       turn.finish()
@@ -590,7 +598,7 @@ export function chatScreen() {
     try {
       await db.addToOutbox(message)
     } catch {
-      toast('This device has no room left, so the message was not kept.')
+      toast('Could not save this message. Check your connection and device storage.')
       return
     }
     if (separateTask) {
@@ -662,7 +670,7 @@ export function chatScreen() {
   /** @param {any} message */
   async function retry(message) {
     const { problem: _problem, ...clean } = message
-    await db.addToOutbox({ ...clean, confirmedAt: Date.now() })
+    try { await db.addToOutbox({ ...clean, confirmedAt: Date.now() }) } catch (error) { say(error); return }
     await flush()
   }
 

@@ -10,6 +10,8 @@ const stale = () => leaving || atStart !== readSignOut()
 
 export function guardSession() {
   watchPrivacy(stale, () => { void leave(false) })
+  // Prepare the offline key while connected. The first send also waits for it.
+  void db.prepareOutbox?.().catch(() => undefined)
   // Apply the same policy to responses kept by an earlier version of the app.
   void db.cleanCache?.((path, data) => keepsChats() ? offlineCopy(path, data) : undefined).catch(() => undefined)
 }
@@ -29,7 +31,7 @@ export class SignedOutError extends Error {
 }
 
 /** This device is signed out. Forget what it kept, because it may be somebody else's phone by now. */
-export async function leave(announce = true) {
+export async function leave(announce = true, discard = false) {
   if (leaving) return
   const current = announce && !stale()
   leaving = true
@@ -47,7 +49,7 @@ export async function leave(announce = true) {
       localStorage.setItem(signedOutKey, newKey())
     } catch { /* Still clear this document when storage is blocked. */ }
     // A frozen peer may resume after a new sign-in. Only the initiating page wipes shared storage.
-    await Promise.race([db.wipe().catch(() => undefined), new Promise(done => setTimeout(done, 2500))])
+    await Promise.race([db.wipe(discard).catch(() => undefined), new Promise(done => setTimeout(done, 2500))])
   }
   location.replace(`/sign-in?next=${encodeURIComponent(location.pathname)}`)
 }
