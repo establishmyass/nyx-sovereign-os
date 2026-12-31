@@ -56,7 +56,7 @@ export function developerPanel() {
   const submit = h('button.primary',{type:'submit'})
   const cancel = h('button',{type:'button',hidden:true,onclick:reset}, t('Cancel edit','取消修改'))
   const history = h('div.dev-history')
-  const form = h('form',{onsubmit: event => { event.preventDefault(); void send() }},
+  const form = h('form',{hidden:true,onsubmit: event => { event.preventDefault(); void send() }},
     picker,description,input,h('div.buttons',{},cancel,submit))
   const help = h('p')
   const panel = h('dialog.dev-panel',{'aria-label':title, onclick: event => { if (isBackdropClick(panel, event)) panel.close() }},
@@ -72,7 +72,8 @@ export function developerPanel() {
     picker.hidden = !!editing || !!feedback
     submit.textContent = feedback ? t('Send feedback','发送修改意见') : editing ? t('Stop and restart','停止并重新执行') : t('Start task','开始任务')
     submit.disabled = sending || !input.value.trim() || !p || p.until <= Date.now()
-    input.disabled = picker.disabled = cancel.disabled = sending
+    picker.disabled = sending || !projects.length
+    input.disabled = cancel.disabled = sending
     if (feedback) {
       description.textContent = where(p) + ' · ' + t('Continue from patch ','继续修改补丁 ') + feedback.id.slice(0,8) +
         t('. A new task uses your ChatGPT allowance. The previous patch stays available.','。新任务会使用你的 ChatGPT 额度，原补丁仍可下载。')
@@ -179,7 +180,7 @@ export function developerPanel() {
       launch.hidden = !data.enabled && !job
       launch.textContent = job ? job.project.name + ' · ' + state(job.status) : title
       launch.title = job ? where(job.project) : title
-      if (discover) {
+      if (discover && JSON.stringify(projects) !== JSON.stringify(data.projects)) {
         const prior = picker.value
         projects = data.projects
         picker.replaceChildren(h('option',{value:''},t('Choose computer and project','选择电脑和项目')),
