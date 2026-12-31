@@ -32,7 +32,7 @@ export function patchReview(job, projects, enabled, now, zh) {
   return {
     available: true,
     hint: t(
-      'Request changes while this patch is cached. The worker keeps the last 4 patches in memory until the grant expires, is revoked or the worker restarts.',
-      '缓存有效时可继续修改。执行端仅保留最近 4 份补丁，授权到期、撤销或执行端重启后缓存失效。'),
+      'Request changes in chat while this patch is cached. The worker keeps the last 4 patches in memory until the grant expires, is revoked or the worker restarts.',
+      '缓存有效时，直接在对话里说要怎么改。执行端仅保留最近 4 份补丁，授权到期、撤销或执行端重启后缓存失效。'),
   }
 }

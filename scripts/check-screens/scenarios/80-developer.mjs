@@ -27,16 +27,17 @@ export default async function ({ page, home, until, api, answer, restart }) {
   })
   const computer=connectComputer({driver:new StandinDriver(),server:home,platform:'linux',...identity,developer:grant.answer})
   const read=async()=> (await api('/api/developer')).jobs.find(j=>j.project.node===identity.id)
+  const direct = async (prompt, action, job) => {
+    const args = {action,prompt,...(job ? {id:job.id,revision:job.revision} : {})}
+    answer(new RegExp(prompt),{toolCalls:[{name:'project_task',arguments:args}]},{content:'收到。'})
+    await page.write(prompt)
+    await page.press(await page.run(`document.documentElement.lang.startsWith('zh')`) ? '批准' : 'Approve', '.question:not(.answered)')
+  }
   try {
     await until('Linux grant available',async()=> (await api('/api/developer?projects=1')).projects.some(p=>p.grant===grant.grant))
     await page.size('phone')
     await page.open('/?lang=zh')
-    await page.press('项目任务')
-    await page.sees('选择电脑和项目')
-    await page.fill('工作位置',grant.grant)
-    await page.fill('项目指令','修复 Android 下载页链接')
-    await page.shot('80-project')
-    await page.press('开始任务')
+    await direct('修复 Android 下载页链接','start')
     await until('Worker started', async()=> (await read())?.status==='editing',30)
     const {id}=await read()
     answer(/构建期间能聊天吗/,{content:'当然，开发任务会继续。'})
@@ -49,10 +50,7 @@ export default async function ({ page, home, until, api, answer, restart }) {
     await until('Returned to project',async()=> (await api('/api/developer?projects=1')).projects.length>0,30)
     await page.size('desktop')
     await page.open('/?lang=en')
-    await page.press('nyx-core ·')
-    await page.press('Edit instructions')
-    await page.fill('Project instructions','Handle download anchors and test the change')
-    await page.press('Stop and restart')
+    await direct('Handle download anchors and test the change','replace',await read())
     await until('Revised APK received', async()=> (await read())?.status==='done',30)
     assert.equal((await read()).id,id)
     assert.equal((await read()).revision,2)
@@ -65,19 +63,14 @@ export default async function ({ page, home, until, api, answer, restart }) {
     await page.press('Review patch')
     await page.sees('Android test fixture')
     await page.press('Close')
-    await page.press('Request changes')
-    await page.fill('Project instructions','Keep this patch and add another address test')
-    await page.press('Send feedback')
+    await page.press('Close')
+    await direct('Keep this patch and add another address test','feedback',await read())
     await until('Feedback is a new receipt with the first as parent',async()=>{
       const next=await read()
       return next?.status==='done' && next.parent?.id===id && next.id!==id
     },30)
     await page.open('/?lang=zh')
-    await page.press('nyx-core ·')
-    await page.sees('选择电脑和项目')
-    await page.fill('工作位置',grant.grant)
-    await page.fill('项目指令','在 Web 端显示服务器版本')
-    await page.press('开始任务')
+    await direct('在 Web 端显示服务器版本','start')
     await until('Only a patch for web changes',async()=>{
       const next=await read()
       return next?.status==='done' && next.files.length===1 && next.files[0].kind==='patch'
@@ -102,9 +95,8 @@ export default async function ({ page, home, until, api, answer, restart }) {
     for(const k of ['prompt','note','diff','owner','project','grant','node','key']) assert(!(k in downloaded.receipt))
     await page.sees('最近 4 份补丁')
     await page.shot('80-workspace')
-    await page.press('继续修改')
-    await page.fill('项目指令','保留这条尚未发送的意见')
-    assert.equal(await page.run(`document.querySelector('dialog[open] button[type=submit]').disabled`),false)
+    assert.equal(await page.run('!!document.querySelector("dialog[open] form")'),false)
+    await page.run(`(() => { const x=document.querySelector('.composer textarea'); x.value='保留这条尚未发送的意见'; x.dispatchEvent(new Event('input',{bubbles:true})) })()`)
     grant.revoke()
     await page.press('刷新')
     await page.sees('暂时无法确认原授权')
@@ -114,8 +106,7 @@ export default async function ({ page, home, until, api, answer, restart }) {
         text:article.textContent,
         buttons:[...article.querySelectorAll('button')].map(b=>b.textContent),
         downloads:[...article.querySelectorAll('a')].map(a=>a.download),
-        disabled:document.querySelector('dialog[open] button[type=submit]').disabled,
-        draft:document.querySelector('dialog[open] textarea').value
+        draft:document.querySelector('.composer textarea').value
       }
     })()`)
     assert.match(card.text,/重新授权无法恢复旧缓存/)
@@ -124,7 +115,6 @@ export default async function ({ page, home, until, api, answer, restart }) {
     assert(card.buttons.includes('审阅补丁'))
     assert(card.downloads.includes('Nyx-Developer.patch'))
     assert(card.downloads.includes('Nyx-Developer-receipt.json'))
-    assert(card.disabled)
     assert.equal(card.draft,'保留这条尚未发送的意见')
     await page.press('关闭')
   } finally {

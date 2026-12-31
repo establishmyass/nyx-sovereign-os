@@ -50,19 +50,12 @@ node apps/desktop/scripts/developer.mjs https://nyx.example /path/to/Nyx-Develop
 
 ### 如何协作
 
-在主 Bot 的「项目任务」中给出目标，例如「中英文混合搜索时，经常找不到我之前说的那句话」。你可以关掉面板继续聊天。不会自动提交代码。
+直接在主对话说「修一下 Nyx 的中英文混合搜索」。缺关键信息时，Nyx 在原对话追问。授权了多台电脑时，说明想在哪台执行。打开「项目任务」可以查看授权、进度和下载结果。
 
-| 工作方式 | Nyx 会做什么 | 本次调用 |
-|---|---|---|
-| 交给 Nyx 独立推进 | 生成初稿、检查，再开一个独立上下文找反例。可以修正一次，改动后重新验证。若补丁没变就沿用原检查 | 最多两次 Codex |
-| 一起工作 | 生成初稿并检查，交给你审阅。需要调整时再给反馈 | 一次 Codex |
-
-这两种方式使用同一模型。不同上下文也可能同时漏掉问题。补充要求或改向时也可以切换工作方式。改向和后续反馈会重新消耗本机账户额度。旧执行端不提供独立复查选项。
-
-1. 在主 Bot 选择「项目任务」，核对设备、项目、提交和到期时间。例如「让服务器返回任务最近一次进度的时间，在 Web 端用中英文显示，并补测试」。关闭面板能继续聊天。相同设备同一时间只执行一个开发任务。
-2. 在主对话点「停止任务」可立即发出停止请求，等待电脑确认时不要当成已停止。在任务卡片点「补充要求」会保留原目标，停止本轮并重新调用模型。若原电脑已保存本轮完整草稿，则在这份临时草稿上继续，可能尚未通过验证。还没保存时会合并指令重新开始。「修改指令」会替换原指令并丢弃本轮修改。若是追改已完成的补丁，起点仍为那份父补丁。断线后只核对回执，不自动重发或转派。若服务器超过 60 秒没有续约，执行端会中止运行中的任务。未收到回执时先检查原电脑。
+1. 交给 Nyx 后可以继续聊天。默认会在新上下文中复查并可修正一次，每轮最多两次 Codex 调用。说「先给我看初稿」则检查一次交回。后续指令可能重新消耗额度。
+2. 说「再加上英文倒序的情况」会保留目标，尽量从最近保存的完整草稿继续。说「放弃这版，改为……」会从原提交或父补丁重新开始。可以直接说「停下这个开发任务」，也可点「停止任务」。等电脑确认才算停下。断线只核对状态，执行端超过 60 秒未续约会停止。
 3. 在「检查详情」核对修改前后结果，点「审阅补丁」。任务根据实际变更选择检查。检查通过后提供补丁。涉及 Android 时才同时交付测试 APK。对于搜索实现和相应测试的修改，另有来自执行端的固定反例。原版和补丁都通过只说明未复现。新任务的回执标明工作方式和复查结果。通过「验收回执」可下载 JSON，包含基线提交、模型、检查结果和文件摘要，省略指令、笔记、文件内容和设备信息。
-4. 如需进一步修改，点「继续修改」。执行端从这份已验证补丁继续，新任务绑定原授权、提交、任务 ID、修订号和补丁摘要。原任务仍可下载。当前授权在内存中保留最近 4 份已完成补丁，授权过期、撤销或执行端重启后缓存失效。重新授权无法恢复旧缓存。如需保留改动，请下载并审阅补丁，按下一步应用并提交后，授权新提交并开始新任务。新补丁包含本轮和之前保留的全部改动，只需应用最终选中的一份。
+4. 如需进一步修改，在对话中说明要继续修改哪份补丁。执行端从这份已验证补丁继续，新任务绑定原授权、提交、任务 ID、修订号和补丁摘要。原任务仍可下载。当前授权在内存中保留最近 4 份已完成补丁，授权过期、撤销或执行端重启后缓存失效。重新授权无法恢复旧缓存。如需保留改动，请下载并审阅补丁，按下一步应用并提交后，授权新提交并开始新任务。新补丁包含本轮和之前保留的全部改动，只需应用最终选中的一份。
 5. 检查 SHA-256。在与回执相同的干净提交上用 `git apply --check /path/to/Nyx-Developer.patch` 复验，审阅后用 `git apply /path/to/Nyx-Developer.patch` 应用。检查和确认合并仍由项目负责人控制。提交后重新授权，新任务才会基于新提交。
 
 | 改动 | 执行端实际检查 |
@@ -86,9 +79,9 @@ For Android changes only, set JAVA_HOME, ANDROID_HOME, GRADLE_HOME and GRADLE_US
 
 Enable computer control and coding agents, and allow devices. Launch the executable Linux AppImage with these environment variables, pair with an unlocked desktop keyring, and choose **Allow Nyx project** in the tray. Check the server and commit. Grant 30 minutes and revoke at any time. Alternatively run the last shell block from an extracted Server ZIP on the worker with your HTTPS origin, Git root and 1–60 minute lifetime. Enter a fresh six-digit pairing code. This outbound worker only handles project jobs. Stop with Ctrl+C and remove the temporary computer from Settings.
 
-Choose **Project tasks** in the main Bot. Confirm the machine and revision. Describe the goal and keep chatting. **Let Nyx work independently** runs checks and uses a fresh context of the same model to look for counterexamples, with one possible correction and recheck. Unchanged patches reuse their checks. This takes up to two Codex calls. **Work together** runs one call and checks the draft before handing it back. Both modes leave adoption to you. New instructions and follow-up jobs can use additional calls.
+In the main chat, describe the goal, e.g. “Fix mixed-language search in Nyx.” Mention the computer if you have several. Nyx can ask for missing details, run the work in the background and check its own draft once in a fresh session (up to two Codex calls per revision). Say “Show me the first draft before you continue” for one checked pass. New instructions can consume more calls. Open **Project tasks** to see grants, results and downloads.
 
-**Stop task** sends a priority request from chat. Wait for computer confirmation. **Add direction** stops this run, keeps its goal and starts a new revision using the most recent saved draft if available. This draft might not have passed checks. You can switch work modes when steering or replacing an instruction. **Edit instructions** replaces the request, discards current edits and starts over from the original base or parent patch. Disconnects never automatically replay or reroute a task. An active worker loses its lease after 60 seconds without renewal. Check the original computer before retrying an unconfirmed job.
+Say “also cover English” to keep the goal and resume the last saved draft if available, or “drop this approach and instead…” to restart from the base or parent patch. To stop, tell Nyx in chat or press **Stop task** directly. Wait for the computer’s acknowledgement. An active worker stops after 60 seconds without lease renewal. Disconnects do not trigger automatic replay.
 
 Receipts for assisted jobs include the selected mode and, when applicable, the independent review outcome. For changes to chat search or its tests, the worker runs the same fixed bilingual counterexamples on both versions. Two passes do not prove the bug was reproduced.
 
@@ -96,6 +89,6 @@ Receipts for assisted jobs include the selected mode and, when applicable, the i
 
 **Receipt** downloads a JSON record of the base, model, checks and artifact hashes without prompts, file contents or machine identifiers. Changes to Android instrumentation tests also compile the device test package. They still need a device run.
 
-**Review patch** displays the proposed diff. **Request changes** starts a separate task from the verified patch on the original grant. The worker holds the last four completed patches in memory until expiry, revocation or worker exit. A new grant cannot restore the old cache. To keep the changes after cache loss, download, review, apply and commit the patch, then authorize that commit for a new task. The new patch from **Request changes** is cumulative. Apply only one reviewed patch to a clean matching checkout using git apply --check first. No automatic merge or push occurs. Reauthorize after committing a new base.
+**Review patch** displays the proposed diff. Asking for changes in chat starts a separate task from the verified patch on the original grant. The worker holds the last four completed patches in memory until expiry, revocation or worker exit. A new grant cannot restore the old cache. To keep the changes after cache loss, download, review, apply and commit the patch, then authorize that commit for a new task. The follow-up patch is cumulative. Apply only one reviewed patch to a clean matching checkout using git apply --check first. No automatic merge or push occurs. Reauthorize after committing a new base.
 
 Codex may send code to its service. Its workspace-write restrictions cannot guarantee full host read isolation. Use a dedicated account without release keys. The server keeps private artifacts for about 24 hours, excluding them from standard backups. The per-worker test signing identity under ~/.local/state/nyx-developer must be retained for in-place Android test updates. Different signers may require a fresh install. Previously saved downloads remain after revocation.

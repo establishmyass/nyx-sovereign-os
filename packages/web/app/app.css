@@ -506,12 +506,6 @@ dialog .code pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: 
 .composer { position: relative; max-width: 47rem; width: 100%; margin: 0 auto; padding: .25rem .75rem calc(.75rem + env(safe-area-inset-bottom)); }
 .composer .box { border-radius: 1.75rem; background: var(--group); padding: .35rem; }
 .composer .box:focus-within { box-shadow: 0 0 0 1px var(--line); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent); }
-.task-mode { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem; padding: .2rem .5rem; }
-.task-mode button { min-height: 2rem; padding: .25rem .7rem; background: transparent; color: var(--soft); }
-.task-mode button[aria-pressed=true] { background: var(--raise); color: var(--text); }
-.task-mode svg.i { width: 1rem; height: 1rem; }
-.task-note { display: flex; align-items: center; gap: .25rem; margin-left: auto; font-size: .83rem; color: var(--soft); }
-.task-note input[type=number] { width: 4.7rem; min-height: 2rem; padding: .2rem .45rem; }
 .composer .line { display: flex; align-items: flex-end; gap: .1rem; }
 .composer textarea { flex: 1; min-width: 0; background: none; outline: none; min-height: 2.75rem; max-height: 38vh; padding: .6rem .35rem; field-sizing: fixed; }
 .send { background: var(--text); color: var(--bg); }
@@ -861,13 +855,11 @@ html[data-private] body, html[data-private] body * { visibility: hidden !importa
 .dev-panel { width: min(35rem, 100vw); overflow-wrap: anywhere; }
 .dev-panel header, .dev-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; }
 .dev-panel header { position: sticky; inset-block-start: -1.5rem; z-index: 1; padding-block: .4rem; background: var(--bg); }
-.dev-panel form, .dev-panel article { background: var(--group); border-radius: 1.1rem; display: grid; grid-template-columns: minmax(0,1fr); gap: .65rem; padding: .9rem; margin-block: .8rem; }
+.dev-panel article { background: var(--group); border-radius: 1.1rem; display: grid; grid-template-columns: minmax(0,1fr); gap: .65rem; padding: .9rem; margin-block: .8rem; }
 .dev-panel p, .dev-panel h2 { margin: 0; }
 .dev-panel p, .dev-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 11rem; overflow-y: auto; }
 .dev-panel p:not(article p), .dev-panel small, .dev-panel summary { color: var(--soft); font-size: .875rem; }
-.dev-panel select, .dev-panel textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: .65rem; border-radius: .8rem; background: var(--raise); color: var(--text); }
 .dev-panel code { display: block; user-select: text; font-size: .8rem; }
 .dev-panel > pre { max-height: 60vh; max-height: 60dvh; font-size: .8rem; padding: .8rem; background: var(--group); border-radius: .8rem; user-select: text; }
 .dev-panel .error:empty, .dev-panel .dev-actions:empty { display:none; }
 .dev-panel .error:not(:empty) { color: var(--bad); }
-.dev-panel form > .buttons { margin: 0; padding: 0; background: transparent; position: static; }

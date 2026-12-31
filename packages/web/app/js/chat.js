@@ -109,40 +109,7 @@ export function chatScreen() {
     h('div.card.options', {},
       h('button.row', { type: 'button', 'aria-label': 'File manager', onclick: () => { attachments.close(); documents.click() } }, icon('file'), h('span.main', {}, 'File manager')),
       h('button.row', { type: 'button', 'aria-label': 'Photos or camera', onclick: () => { attachments.close(); photos.click() } }, icon('eye'), h('span.main', {}, 'Photos or camera'))))
-  // A separate job never enters the running turn's inbox. Keep the regular
-  // Send action available for corrections, approvals and ordinary follow-ups.
   const zh = currentLang() === 'zh'
-  let taskMode = false
-  let taskAvailable = false
-  let showBudget = false
-  const stay = h('button.small', { type: 'button', onclick: () => chooseTask(false) })
-  const separate = h('button.small', { type: 'button', onclick: () => chooseTask(true) },
-    icon('activity'), zh ? '后台任务' : 'Background task')
-  const budget = h('input', { type: 'number', step: '0.01', min: '0.01', inputmode: 'decimal',
-    'aria-label': zh ? '任务预算上限（美元）' : 'Task spending limit (USD)' })
-  const taskNote = h('label.task-note', { hidden: true }, zh ? 'AI 费用上限 $' : 'AI cost limit $', budget)
-  const options = h('button.small', { type: 'button', hidden: true, onclick: () => {
-    showBudget = !showBudget
-    if (!showBudget) budget.value = ''
-    saveMode()
-    showState()
-    if (showBudget) budget.focus()
-    else input.focus()
-  } }, icon('more'))
-  const modes = h('div.task-mode', { hidden: true }, stay, separate, taskNote, options)
-  const saveMode = () => {
-    const key = `nyx.task.${temporaryDraft ? prefillId : draftId}`
-    if (taskMode && input.value.trim()) sessionStorage.setItem(key, budget.value)
-    else sessionStorage.removeItem(key)
-  }
-  budget.addEventListener('input', saveMode)
-  function chooseTask(/** @type {boolean} */ selected) {
-    taskMode = selected
-    if (!selected) { showBudget = false; budget.value = '' }
-    saveMode()
-    showState()
-    input.focus()
-  }
   const editRow = h('div.editing', { hidden: true }, icon('edit'), h('span', {}, 'Changing your last message'), h('button.icon', { type: 'button', 'aria-label': 'Leave it as it was', onclick: () => { leaveEdit(); input.value = ''; resize() } }, icon('close')))
   const fileRow = h('div.files', { hidden: true })
   const nameRow = h('div.names', { hidden: true, role: 'group', 'aria-label': 'Bots' })
@@ -159,7 +126,7 @@ export function chatScreen() {
   const top = bar({ title: who, ...(active && !archived ? {} : { back: botUrl(withHelper) }), right: [panel.open, details.button, phone, moreButton] })
   const developer = primary ? developerPanel() : undefined
   if (developer) offs.push(developer.close)
-  const box = h('div.box', {}, editRow, fileRow, nameRow, modes, developer?.launch, h('div.line', {}, iconButton('plus', 'Add a file', () => attachments.showModal()), input, mic, sendButton))
+  const box = h('div.box', {}, editRow, fileRow, nameRow, developer?.launch, h('div.line', {}, iconButton('plus', 'Add a file', () => attachments.showModal()), input, mic, sendButton))
   /** In place of the field in a chat where she works alone. */
   const alone = h('p.note.center', {}, h('a', { href: '/activity', data: { nav: '1' } }, 'This automated task is read-only. Open Activity to review requests.'))
   const archivedLink = h('a.button.plain', { href: botUrl(withHelper), data: { nav: '1' } }, 'Return to bot')
@@ -185,10 +152,6 @@ export function chatScreen() {
   let hadDictation = false
   function readDraft(/** @type {string} */ key) {
     input.value = sessionStorage.getItem(key) ?? ''
-    const amount = sessionStorage.getItem(`nyx.task.${key}`)
-    taskMode = !!input.value.trim() && amount !== null
-    budget.value = amount ?? ''
-    showBudget = !!amount
     const target = sessionStorage.getItem(`nyx.target.${key}`)
     const [id = '', pairedAt, ...parts] = (target ?? '').split('@')
     const app = parts.join('@')
@@ -255,23 +218,10 @@ export function chatScreen() {
     status.hidden = !status.textContent
     if (primary && !isBusy && !waiting) setMood(herFace, herState())
     const canSend = input.value.trim() !== '' || files.length > 0
-    modes.hidden = !active || archived || !canSend || (!taskAvailable && !taskMode) || replaces !== 0 || files.length > 0 || computerTask !== undefined
-    if (modes.hidden) taskMode = false
-    if (!taskMode) { showBudget = false; budget.value = '' }
-    separate.disabled = !taskAvailable
-    stay.textContent = isBusy ? (zh ? '补充当前工作' : 'Follow up') : (zh ? '对话' : 'Chat')
-    stay.setAttribute('aria-pressed', String(!taskMode))
-    separate.setAttribute('aria-pressed', String(taskMode))
-    options.hidden = !taskMode
-    options.title = showBudget ? (zh ? '取消任务预算' : 'Remove task budget') : (zh ? '任务选项' : 'Task options')
-    options.setAttribute('aria-label', options.title)
-    options.setAttribute('aria-expanded', String(showBudget))
-    options.replaceChildren(icon(showBudget ? 'close' : 'more'))
-    taskNote.hidden = !taskMode || !showBudget
     const showStop = isBusy && !canSend
     sendButton.classList.toggle('stop', showStop)
     sendButton.replaceChildren(icon(showStop ? 'stop' : 'send'))
-    sendButton.title = taskMode ? (zh ? '开始后台任务' : 'Start background task') : t(showStop ? 'Stop' : 'Send')
+    sendButton.title = t(showStop ? 'Stop' : 'Send')
     sendButton.setAttribute('aria-label', sendButton.title)
     // An empty field needs no button for sending, so the microphone stands alone there.
     sendButton.hidden = !isBusy && !canSend
@@ -294,7 +244,6 @@ export function chatScreen() {
       if (!dictated) sessionStorage.removeItem(`nyx.dictation.${key}`)
     }
     showState()
-    if (!closed) saveMode()
   }
 
   /** After a restart she takes up a step that is saved already, and the stream shows it again. It stands there once. */
@@ -314,7 +263,6 @@ export function chatScreen() {
         helper: withHelper,
         onEdit: (message, words) => {
           computerTask = undefined
-          taskMode = false
           replaces = message.id
           editRow.hidden = false
           input.value = words
@@ -373,7 +321,6 @@ export function chatScreen() {
         learned = data.learned ?? []
         isAnswering = data.openRuns.length > 0
         isKeyMissing = data.isKeyMissing === true
-        if (fresh) taskAvailable = data.backgroundTasksEnabled === true
         helper = data.helper ?? ''
         if (data.isHersAlone === true) box.replaceWith(alone)
         showName()
@@ -534,7 +481,10 @@ export function chatScreen() {
     listen('thinking-delta', event => turn.addThought(event.delta))
     listen('tool-start', (event) => { turn.startStep(event.call); dropDoubles() })
     // News may have come below a step that waits for a yes.
-    listen('tool-end', (event) => { for (const each of turns) each.endStep(event.call.id, event.output, event.ok, event.blocked) })
+    listen('tool-end', event => {
+      for (const each of turns) each.endStep(event.call.id, event.output, event.ok, event.blocked)
+      if (event.ok && event.call.name === 'project_task') developer?.refresh()
+    })
     listen('approval', event => { turn.ask(event.approval); stick = true })
     listen('approval-resolved', (event) => { for (const each of turns) each.answered(event.code, event.status) })
     // She was started again in the middle of the answer. What came before is saved, or will be written again.
@@ -588,26 +538,15 @@ export function chatScreen() {
   async function enqueue(text) {
     const words = text ?? input.value.trim()
     if (words === '' && files.length === 0) return
-    const separateTask = text === undefined && taskMode
-    if (separateTask) {
-      if (!taskAvailable) { toast(zh ? '后台任务暂不可用。请检查连接和后台任务设置。' : 'Background tasks need a connection and background work enabled.'); return }
-      if (computerTask !== undefined || replaces || files.length) return
-      if (words.length > 20_000) { toast(zh ? '后台任务最多 20,000 字符。' : 'Keep a background task under 20,000 characters.'); return }
-      if (showBudget && !budget.reportValidity()) { budget.focus(); return }
-    } else if (text === undefined && !computerTask && files.length === 0 && await answered(words)) return
+    if (text === undefined && !computerTask && files.length === 0 && await answered(words)) return
     buzz()
-    const message = { clientKey: newKey(), sessionId, text: words, ...(text === undefined && computerTask ? { computerTask } : {}), ...(separateTask ? { background: true, ...(budget.value ? { limitUsd: budget.valueAsNumber } : {}) } : {}), attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone(), ...(replaces === 0 ? {} : { replaces }) }
+    const message = { clientKey: newKey(), sessionId, text: words, ...(text === undefined && computerTask ? { computerTask } : {}), attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone(), ...(replaces === 0 ? {} : { replaces }) }
     // Durability precedes clearing text, attachments and the edit target.
     try {
       await db.addToOutbox(message)
     } catch {
       toast('Could not save this message. Check your connection and device storage.')
       return
-    }
-    if (separateTask) {
-      taskMode = false
-      showBudget = false
-      budget.value = ''
     }
     if (replaces !== 0) {
       // The old message and its answer go now, so that nothing stands there twice.
@@ -694,10 +633,6 @@ export function chatScreen() {
 
   /** @param {File[]} added */
   async function addFiles(added) {
-    if (taskMode && added.length) {
-      toast(zh ? '后台任务只接受文字。请切换到对话再添加文件。' : 'Background tasks take text only. Switch to Chat to add files.')
-      return
-    }
     for (const file of added.slice(0, 10 - files.length)) {
       try {
         files.push(await readFile(file))
@@ -877,7 +812,6 @@ export function chatScreen() {
         restore.hidden = !temporaryDraft
         dictated = false
         computerTask = undefined
-        taskMode = false
         input.value = shared
       }
       await addFiles(items.flatMap(item => item.files))
