@@ -25,6 +25,21 @@ public final class AddressTest {
     }
 
     @Test
+    public void rejectsEmptyZeroAndOutOfRangePorts() {
+        for (String wrong : new String[] {"nyx.example:", "https://[2001:db8::7]:/sign-in", "nyx.example:?next=1",
+                "nyx.example:#top", "https://nyx.example:0", "nyx.example:0000", "[::1]:65536"}) {
+            assertEquals(wrong, Address.Problem.NO_ADDRESS, problemOf(wrong));
+        }
+    }
+
+    @Test
+    public void readsValidPortsAndIgnoresColonsAfterTheServer() throws Exception {
+        assertEquals("https://[2001:db8::7]", Address.read("https://[2001:db8::7]/a:b?x=:0#:"));
+        assertEquals("https://nyx.example:1", Address.read("nyx.example:0001"));
+        assertEquals("https://nyx.example:65535", Address.read("nyx.example:65535"));
+    }
+
+    @Test
     public void refusesWhatIsNoSafeAddress() {
         assertEquals(Address.Problem.EMPTY, problemOf("  "));
         assertEquals(Address.Problem.NOT_ENCRYPTED, problemOf("http://nyx.example.com"));
