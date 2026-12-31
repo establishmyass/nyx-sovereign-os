@@ -74,7 +74,8 @@ function kit() {
 
 // Build code (including Gradle plugins) receives only a private checkout, offline dependencies, SDK and JDK.
 // It cannot see the original repository, the signing store, Codex login, Nyx data or the network.
-export async function buildAndroid(folder, scratch, base, signal, assemble) {
+/** @param {string[]} [extra] */
+export async function buildAndroid(folder, scratch, base, signal, assemble, extra=[]) {
   const paths = kit()
   const args = ['--die-with-parent','--unshare-all','--new-session','--clearenv','--ro-bind','/usr','/usr',
     '--symlink','usr/bin','/bin','--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64',
@@ -85,7 +86,7 @@ export async function buildAndroid(folder, scratch, base, signal, assemble) {
     ANDROID_USER_HOME:'/scratch/.android', GRADLE_USER_HOME:'/scratch/cache', GRADLE_RO_DEP_CACHE:'/deps',
     PATH:'/jdk/bin:/usr/bin:/bin', NYX_BUILD_ID:base.slice(0,12), JAVA_TOOL_OPTIONS:'-Duser.home=/scratch' })) args.push('--setenv',k,v)
   const result = await run('/usr/bin/bwrap',[...args,'/gradle/bin/gradle','--offline','--no-daemon','--max-workers=2','--console=plain',
-    'testReleaseUnitTest', ...(assemble ? ['assembleDeveloper'] : [])], folder,gitEnv,signal,'',420000)
+    'testReleaseUnitTest', ...extra, ...(assemble ? ['assembleDeveloper'] : [])], folder,gitEnv,signal,'',420000)
   return result
 }
 
@@ -170,8 +171,8 @@ async function verify(project, folder, scratch, plan, signal, report, checks, ph
     check[phase] = 'running'
     report({ checks })
     const result = step.name === 'android'
-      ? await buildAndroid(folder,scratch,project.base,signal,after)
-      : await run('/usr/bin/bwrap',checkCommand(project,folder,plan,step), folder,gitEnv,signal,'127.0.0.1 localhost\n::1 localhost\n',600000)
+      ? await buildAndroid(folder,scratch,project.base,signal,after,step.args)
+      : await run('/usr/bin/bwrap',checkCommand(project,folder,step), folder,gitEnv,signal,'127.0.0.1 localhost\n::1 localhost\n',600000)
     signal.throwIfAborted()
     const count = testCount(step.name,result.output)
     const ok = result.code === 0 && (!['vitest','desktop-tests'].includes(step.name) || count > 0)
@@ -228,6 +229,9 @@ async function execute(project, prompt, signal, report, previous) {
     signal.throwIfAborted()
     await validateCopy(folder)
     index('add','-A')
+    if (index('ls-files','--stage','-z').split('\0').some(s => s && !/^100(644|755) /.test(s))) {
+      throw Error('Only regular files may be included in a patch.')
+    }
     const changed = index('diff','--cached','--no-renames','--name-only','-z',original).split('\0').filter(Boolean)
     if (!changed.length) throw Error('Codex made no changes. No patch published.')
     const plan = checkPlan(changed)
