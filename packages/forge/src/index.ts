@@ -304,7 +304,7 @@ export class NyxForgeService extends BaseNyxService {
     const vault = kernel.get<CredentialsVault>('vault')
     const settings = kernel.get<SettingsStore>('settings') ?? new SettingsStore()
     const ways = new Slot<MailWay>({ id: MAIL_SLOT, secret: name => vault?.resolve(name) })
-    for (const ability of forgeAbilities({ ways, pluginNames: () => this.listMcpServers().filter(({ enabled }) => enabled).slice(0, 20).map(({ name }) => name).join(', ') })) this.disposers.push(offerAbility(kernel, ability))
+    for (const ability of forgeAbilities({ ways, pluginNames: () => this.store.pluginHints() })) this.disposers.push(offerAbility(kernel, ability))
     const timeZone = (): string => kernel.get<{ ownerTimeZone?: () => string } & NyxService>('agent')?.ownerTimeZone?.() ?? 'UTC'
     if (vault !== undefined) {
       this.signIns = new PluginSignIns({ vault, reach: (url, init, isSeen) => this.reach(url, init, isSeen) })
@@ -732,6 +732,13 @@ export class NyxForgeService extends BaseNyxService {
   }
 
   stageDraft(input: StageDraftInput, sessionId = '', bot = workBot({ sessionId }) ?? '', requiresReview = false): ActionDraftRecord {
+    // Drafts have a separate owner inbox. Keep delegated connector questions
+    // inside the handoff just like command and device approvals.
+    const sentinel=this.kernelRef?.get<NyxSentinelService>('sentinel')
+    if (sentinel?.isWorkerSession?.(sessionId)) {
+      sentinel.recordAudit({sessionId,toolName:input.kind,decision:'refer-to-nyx',reason:'draft-review'})
+      throw new ForgeValidationError('No draft was sent. Return the proposed change to Nyx for review.')
+    }
     const draft = this.store.createDraft(input, bot, requiresReview)
     this.kernelRef?.emit('forge:draft-staged', { ...draft, sessionId })
     return draft

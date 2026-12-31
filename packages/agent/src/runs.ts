@@ -9,7 +9,17 @@ import { RECEIPT_CONFLICT } from './receipt.ts'
 import { openPrivateDatabase } from '@nyx-os/kernel'
 
 /** `waiting` means that the run needs the owner's answer to a question. */
-export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | 'stopped' | 'interrupted'
+export interface Coordination {
+  consultations?: number
+  referred?: number
+  planner?: string
+  executor?: string
+  plans: number
+  reviews: number
+  invalid: number
+  verdict?: string
+}
+export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'needs_input' | 'needs_review' | 'blocked' | 'failed' | 'stopped' | 'interrupted'
 
 export const OPEN_RUN_STATUSES: readonly RunStatus[] = ['queued', 'running', 'waiting']
 
@@ -22,7 +32,9 @@ export interface RunRecord {
   /** The start of the message that began the run. */
   readonly title: string
   readonly status: RunStatus
+  readonly coordination?: Coordination
   readonly durable: boolean
+  readonly phase?: string
   readonly steps: number
   readonly toolCalls: number
   readonly error: string
@@ -40,13 +52,16 @@ export interface StoredRun extends RunRecord {
   readonly waited: number
 }
 
-const COLUMNS = `id, parent_id AS parentId, session_id AS sessionId, actor, title, status, durable, steps, tool_calls AS toolCalls,
+const COLUMNS = `id, parent_id AS parentId, session_id AS sessionId, actor, title, status, phase, coordination, durable, steps, tool_calls AS toolCalls,
   error, created_at AS createdAt, updated_at AS updatedAt, ended_at AS endedAt`
 const STORED_COLUMNS = `${COLUMNS}, request_json AS requestJson, message_saved AS messageSaved, resumes, waited`
 
 type Row = Record<string, unknown>
-const toRun = (row: unknown): RunRecord => ({ ...(row as RunRecord), durable: (row as Row).durable === 1 })
-const toStoredRun = (row: unknown): StoredRun => ({ ...(row as StoredRun), durable: (row as Row).durable === 1, messageSaved: (row as Row).messageSaved === 1 })
+const toRun = (row: unknown): RunRecord => {
+  const { coordination, ...record } = row as RunRecord & {coordination?:string}
+  return {...record, ...(coordination ? {coordination:JSON.parse(coordination) as Coordination} : {}), durable:(row as Row).durable===1}
+}
+const toStoredRun = (row: unknown): StoredRun => ({ ...(row as StoredRun), ...toRun(row), messageSaved: (row as Row).messageSaved === 1 })
 
 export class RunStore {
   private readonly db: DatabaseSync
@@ -82,6 +97,8 @@ export class RunStore {
       CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
     `)
     const columns = this.db.prepare('PRAGMA table_info(runs)').all()
+    if (!columns.some(({ name }) => name === 'coordination')) this.db.exec("ALTER TABLE runs ADD COLUMN coordination TEXT NOT NULL DEFAULT ''")
+    if (!columns.some(({ name }) => name === 'phase')) this.db.exec("ALTER TABLE runs ADD COLUMN phase TEXT NOT NULL DEFAULT ''")
     if (!columns.some(({ name }) => name === 'request_digest')) this.db.exec('ALTER TABLE runs ADD COLUMN request_digest TEXT')
     if (!columns.some(({ name }) => name === 'waited')) this.db.exec('ALTER TABLE runs ADD COLUMN waited INTEGER NOT NULL DEFAULT 0')
   }
@@ -149,6 +166,24 @@ export class RunStore {
       .all().map(toStoredRun)
   }
 
+  phase(id:string, phase:'planning'|'executing'|'reviewing'):void {
+    this.db.prepare("UPDATE runs SET phase=?,updated_at=? WHERE id=? AND status='running'").run(phase,Date.now(),id)
+  }
+
+  /** Content-free diagnostics. Never persist prompts or reasoning here. */
+  trace(ids: readonly string[], trace: Coordination): void {
+    // Questions can complete concurrently with a planner request. Preserve counters written in the meantime.
+    this.db.prepare("UPDATE runs SET coordination=json_patch(coalesce(nullif(coordination,''),'{}'),?) WHERE id IN (SELECT value FROM json_each(?)) AND status IN ('running','waiting')")
+      .run(JSON.stringify({...trace,consultations:undefined,referred:undefined}),JSON.stringify(ids))
+  }
+
+  consulted(id:string, needsOwner:boolean):void {
+    this.db.prepare("UPDATE runs SET coordination=json_set(coalesce(nullif(coordination,''),'{\"plans\":0,\"reviews\":0,\"invalid\":0}'), "+
+      "'$.consultations',coalesce(json_extract(nullif(coordination,''),'$.consultations'),0)+1, "+
+      "'$.referred',coalesce(json_extract(nullif(coordination,''),'$.referred'),0)+?) WHERE id=? AND status IN ('running','waiting')")
+      .run(needsOwner ? 1 : 0,id)
+  }
+
   setStatus(id: string, status: RunStatus, error: string = '', now: number = Date.now()): void {
     const ended = OPEN_RUN_STATUSES.includes(status) ? 0 : now
     this.db.prepare('UPDATE runs SET status = ?, error = ?, updated_at = ?, ended_at = ? WHERE id = ?').run(status, error.slice(0, 1000), now, ended, id)
@@ -156,15 +191,33 @@ export class RunStore {
 
   /** Finish the whole group together. FULL also syncs prior answer frames in the same WAL.
    * Never finish a subset if a run disappeared or has already been closed. */
-  complete(ids: readonly string[], now: number = Date.now()): void {
+  complete(ids: readonly string[], now: number = Date.now(), outcomes: readonly ('done'|'needs_input'|'needs_review'|'blocked')[] = []): void {
     if (!ids.length) return
     const completed = this.db.prepare(`
       WITH batch AS (SELECT value AS id FROM json_each(?)),
         active AS MATERIALIZED (SELECT id FROM runs WHERE id IN batch AND status IN ('running', 'waiting'))
-      UPDATE runs SET status = 'done', error = '', updated_at = ?, ended_at = ?
+      UPDATE runs SET status = coalesce((SELECT value FROM json_each(?) WHERE key=runs.id),'done'), phase='', error = '', updated_at = ?, ended_at = ?
       WHERE id IN active AND (SELECT count(*) FROM active) = ?
-    `).run(JSON.stringify(ids), now, now, ids.length)
+    `).run(JSON.stringify(ids), JSON.stringify(Object.fromEntries(ids.map((id,i)=>[id,outcomes[i] ?? 'done']))), now, now, ids.length)
     if (completed.changes !== ids.length) throw new Error('The runs for this answer are no longer active.')
+  }
+
+  /** Stop one objective before signalling the in-flight turn. Survivors keep their
+   * original IDs. A restart cannot reattach them to the cancelled objective. */
+  separate(ids: string[], stop: string, now = Date.now()): void {
+    const head = ids.find(id => id !== stop)
+    if (!head || !ids.includes(stop)) throw Error('Expected a shared turn.')
+    const result = this.db.prepare(`
+      WITH active AS MATERIALIZED (SELECT id FROM runs WHERE id IN (SELECT value FROM json_each(?))
+        AND status IN ('running','waiting'))
+      UPDATE runs SET status=CASE WHEN id=? THEN 'stopped' ELSE 'running' END,
+        ended_at=CASE WHEN id=? THEN ? ELSE 0 END, updated_at=?, phase='',
+        request_json=CASE WHEN id=? THEN request_json
+          WHEN id=? THEN json_remove(json_set(request_json,'$.scoped',json('true')),'$.partOf')
+          ELSE json_set(request_json,'$.partOf',?,'$.scoped',json('true')) END
+      WHERE id IN active AND (SELECT count(*) FROM active)=?`)
+      .run(JSON.stringify(ids),stop,stop,now,now,stop,head,head,ids.length)
+    if (result.changes !== ids.length) throw Error('The group is no longer active.')
   }
 
   /** The message is in the conversation now, so its attachments needn't be kept twice. */

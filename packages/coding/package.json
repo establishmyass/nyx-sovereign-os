@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/coding",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "The desk where she hands a copy of a project to a coding agent, and gets the work back as a branch that she reads first.",
   "type": "module",
   "license": "MIT",

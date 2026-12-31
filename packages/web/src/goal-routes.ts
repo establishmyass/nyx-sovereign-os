@@ -80,7 +80,9 @@ export function decideGoal(goals: NyxGoalsService, body: JsonBody): object {
         const usd = body.removeLimit === true ? null
           : body.limitUsd === undefined ? goal.limitUsd || null
             : typeof body.limitUsd === 'number' ? body.limitUsd : Number(text(body.limitUsd).replace(',', '.'))
-        const turns = body.limitTurns === undefined ? undefined : Number(body.limitTurns)
+        if (body.removeTurnLimit === true && body.limitTurns !== undefined) throw new RequestError('Choose either a turn limit or removal.')
+        const turns = body.removeTurnLimit === true ? 0 : body.limitTurns === undefined ? undefined : Number(body.limitTurns)
+        if (body.removeTurnLimit !== true && turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) throw new RequestError('Choose a positive turn limit.')
         return saved(goals.setLimit(id, usd, revision, turns))
       }
       case 'revise':

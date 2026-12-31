@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/voice",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Her ears and her voice: services of a provider, or a program on the owner's own computers.",
   "type": "module",
   "license": "MIT",

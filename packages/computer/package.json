@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/computer",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "A hand on a whole computer: the guard between her and a driver, with the owner's yes to the machine, the apps and the time.",
   "type": "module",
   "license": "MIT",

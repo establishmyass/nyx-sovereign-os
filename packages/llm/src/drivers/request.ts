@@ -77,7 +77,10 @@ export interface OpenStream {
 /** @throws LlmHttpError for everything that goes wrong, unless the owner stopped it. */
 export async function openStream(endpoint: ResolvedEndpoint, req: LlmStreamRequest, url: string, headers: Record<string, string>, payload: Record<string, unknown>): Promise<OpenStream> {
   const { provider, model } = endpoint
-  const limits = { first: req.patienceMs ?? FIRST_SIGN_MS, next: req.patienceMs ?? NEXT_SIGN_MS }
+  // At maximum effort some providers wait until reasoning is over to send even the headers.
+  // Keep explicit deadlines and the caller's abort signal in charge.
+  const first = req.reasoningEffort === 'max' ? NEXT_SIGN_MS : FIRST_SIGN_MS
+  const limits = { first: req.patienceMs ?? first, next: req.patienceMs ?? NEXT_SIGN_MS }
   // A model at home may need minutes to read a long conversation, and says nothing until then.
   const isAtHome = !/^https:\/\//i.test(endpoint.baseUrl) && req.patienceMs === undefined
   const quiet = new AbortController()

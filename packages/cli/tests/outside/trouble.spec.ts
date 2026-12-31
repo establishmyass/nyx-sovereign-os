@@ -33,9 +33,9 @@ describe('trouble, from outside', () => {
     expect((await nyx.messages(chat))).toHaveLength(2)
   })
 
-  it('says so when an answer was cut off by its length', async () => {
-    inOrder({ content: 'A very long', finishReason: 'length' })
-    expect(await talk('Write a book')).toMatch(/^A very long[\s\S]*go on/)
+  it('continues a length cut-off without waiting for the owner or losing the beginning', async () => {
+    inOrder({ content: 'A very long', finishReason: 'length' }, {content:' story.'})
+    expect(await talk('Write a book')).toBe('A very long story.')
   })
 
   it('never takes a declined answer for a good one', async () => {

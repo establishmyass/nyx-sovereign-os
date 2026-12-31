@@ -7,7 +7,7 @@
 import { toolToJsonSchema, type NyxTool } from '@nyx-os/kernel'
 import { LlmAnswerError, type LlmAttachment, type LlmToolCall } from '@nyx-os/llm'
 import { howItWorks } from '../tool-router.ts'
-import { letGo, openBeside, stepName, waitForSteps } from './beside.ts'
+import { GOES_ON, letGo, openBeside, stepName, waitForSteps } from './beside.ts'
 import { recallSources, sourcesOf } from './remembered.ts'
 import { filesOf } from './files.ts'
 import { withoutRepeats } from './guards.ts'
@@ -39,6 +39,35 @@ export async function finishStep(ctx: TurnContext, turn: Turn, answer: Answer): 
   }
   const isLast = turn.lastStepNote !== undefined
   const calls = isLast ? [] : answer.calls
+  const incomplete = CUT_SHORT.test(answer.stopReason)
+  if (turn.mission && !calls.length && !isLast && !run.beside.size && !ctx.hasPassed(run)) {
+    if (incomplete && !answer.wasStuck && text.trim() && !turn.partial?.endsWith(text)) {
+      turn.partial=(turn.partial ?? '')+text
+      if (!answer.held) turn.partialShown=(turn.partialShown ?? 0)+text.length
+      parts.runs.addStep(run.id,0)
+      return false
+    }
+    text=(turn.partial ?? '')+text
+  }
+  if (!calls.length && turn.mission && !run.beside.size && !ctx.hasPassed(run)) {
+    const accepted = await turn.mission.accept(turn,{...answer,text},incomplete)
+    if (!accepted) {
+      parts.runs.addStep(run.id,0)
+      return false
+    }
+  }
+  // A short reply can start streaming before its continuation enters review.
+  // Only publish the portion of the joined text that wasn't streamed already.
+  const delta = !calls.length && turn.partial && text.startsWith(turn.partial) ? text.slice(turn.partialShown ?? 0) : text
+  if (!calls.length) {
+    delete turn.partial
+    delete turn.partialShown
+  }
+  if (answer.held && delta) ctx.publish(run,turn.req,{type:'text-delta',delta})
+  if (turn.mission && calls.length===0) {
+    const status = turn.mission.notice()
+    if (status) add(status)
+  }
   turn.saidNothing = isLast && text.trim() === ''
   if (answer.wasStuck === 'text') text = withoutRepeats(text)
   if (answer.wasStuck === 'text' || (answer.wasStuck === 'thinking' && calls.length === 0)) add(REPEATED_NOTE)
@@ -107,6 +136,7 @@ function isLost(ctx: TurnContext, turn: Turn, { text, calls, stopReason, wasStuc
 }
 
 function keepResult(ctx: TurnContext, turn: Turn, call: LlmToolCall, output: string, files: readonly LlmAttachment[] = [], failure?: 'blocked' | 'failed'): void {
+  if (!output.startsWith(GOES_ON)) turn.mission?.record(call.name,output,failure,call.arguments)
   if (failure) turn.reading.trialFailed = true
   const extra = recallSources(ctx.parts, call.name, output)
   const contextRefs = extra.length === 0 ? turn.reading.sent : sourcesOf([{ contextRefs: turn.reading.sent }, { contextRefs: extra }])
@@ -138,7 +168,11 @@ const runSteps = async (ctx: TurnContext, turn: Turn, steps: readonly OpenStep[]
 function startStep(ctx: TurnContext, turn: Turn, call: LlmToolCall, callId: string, known?: StepOutcome, readReceipt = false): OpenStep {
   const step: OpenStep = { id: stepName(callId), call, callId, controller: new AbortController(), done: Promise.resolve(), outcome: known, isOver: known !== undefined, isBeside: false }
   if (known !== undefined) return step
-  step.done = runTool(ctx, turn, step, readReceipt).then((outcome) => {
+  const execute = () => runTool(ctx, turn, step, readReceipt)
+  const invoked = turn.mission && (call.name === 'web_fetch' || call.name === 'web_search')
+    ? turn.mission.fetchHealth.read(AbortSignal.any([turn.signal, step.controller.signal]), execute)
+    : execute()
+  step.done = invoked.then((outcome) => {
     step.outcome = outcome
     if (outcome === undefined || step.isBeside) return
     ctx.publish(turn.run, turn.req, { type: 'tool-end', call, ...(turn.req.actor === 'goal' ? { callId } : {}), ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
@@ -158,9 +192,16 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
   ctx.publish(run, req, { type: 'tool-start', call })
   const unseen = !readReceipt && call.argumentsError === undefined ? explainUnseen(parts, turn, call) : undefined
   const guard = turn.repeated
+  if (run.waits.size && [...run.beside.values()].some(step => !step.isOver && step.call.name === call.name &&
+    JSON.stringify(step.call.arguments) === JSON.stringify(call.arguments))) {
+    return {ok:false, isBlocked:true, output:'Already pending. Wait for its result without repeating it. Continue independent work.', files:[]}
+  }
   if (!readReceipt && call.argumentsError === undefined && guard.blocked(call.name, call.arguments)) {
     const output = 'This exact call was already blocked for this request. It was not retried. Respect that decision and continue with permitted work.'
     return { ok: false, isBlocked: true, output: output + guard.note(call.name, call.arguments, output, 'blocked'), files: [] }
+  }
+  if (call.name === 'web_fetch' && turn.mission?.fetchHealth.cooling()) {
+    return { ok: false, isBlocked: false, output: 'Page transport temporarily unavailable across sites. No request sent. Use other authorized evidence and mark uncertainties.', files: [] }
   }
   const result = call.argumentsError !== undefined || unseen !== undefined
     ? { ok: false, output: unseen ?? `"${call.name}" did not run. ${call.argumentsError} Send the call again with complete arguments.` }
@@ -172,11 +213,21 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
       runId: run.id,
       callId,
       durable: run.durable,
+      ...(run.coordinator ? {workSession:run.coordinator.session} : {}),
+      ...(run.worker ? {delegated:true} : {}),
+      ...(run.worker && run.coordinator ? {consultNyx: async (question:string, signal?:AbortSignal) => {
+        const reply = await run.coordinator!.advise(question,signal)
+        signal?.throwIfAborted()
+        if (reply.status === 'needs_owner') run.needsOwner = reply.answer
+        return reply
+      }} : {}),
       ...(ctx.mayWait(run) ? { mayWait: true } : {}),
       ...(turn.reader === undefined ? {} : { helperId: turn.reader }),
       ...(req.toolTarget === undefined ? {} : { toolTarget: req.toolTarget }),
       ...(turn.allowedTools === undefined ? {} : { allowedTools: turn.allowedTools }),
     })
+  turn.mission?.pageResult(call.name, result)
+  if (call.name === 'web_fetch') turn.mission?.fetchHealth.observe(call.arguments, result)
   // This step ends after the restart, so leave it open.
   if (parts.isStopping && run.durable) return undefined
   if (/^memory_(?:remember|supersede)$/.test(parts.tools.stepOf(call.name, call.arguments).name)) turn.hasRemembered = true
@@ -189,8 +240,13 @@ async function runTool(ctx: TurnContext, turn: Turn, { call, callId, controller 
     }
     return { ok: job.state === 'done', isBlocked: false, output: result.output, files: [] }
   }
-  const output = result.output + guard.note(call.name, call.arguments, result.output, result.ok ? 'ok' : result.blocked ? 'blocked' : 'failed')
-  return { ok: result.ok, isBlocked: result.blocked === true, output, files: filesOf(result.raw) }
+  if (result.referred && run.worker) (run.notRun ??= new Set()).add(call.name)
+  // Invoking the tool can succeed while the command or HTTP request failed.
+  const raw = result.raw as { ok?: unknown, exitCode?: unknown } | null | undefined
+  const ok = result.ok && !((call.name === 'bash_exec' || call.name === 'web_fetch') &&
+    (raw?.ok === false || (call.name === 'bash_exec' && typeof raw?.exitCode === 'number' && raw.exitCode !== 0)))
+  const output = result.output + guard.note(call.name, call.arguments, result.output, ok ? 'ok' : result.blocked ? 'blocked' : 'failed')
+  return { ok, isBlocked: result.blocked === true, output, files: filesOf(result.raw) }
 }
 
 /**

@@ -41,21 +41,26 @@ describe.skipIf(process.env.NYX_OUTSIDE_BIN !== undefined)('when the model is st
 
   it('ends an answer that repeats itself, and keeps what stands there', async () => {
     inOrder({ content: `Here it is: ${'ha '.repeat(20_000)}`, chunkSize: 100 })
-    const answer = await nyx.talk('Laugh')
+    const {runId,sessionId}=await nyx.send('Laugh')
+    expect((await nyx.over(runId)).status).toBe('blocked')
+    const answer = await nyx.lastAnswer(sessionId)
     expect(answer).toMatch(/^Here it is: ha ha/)
     expect(answer).toMatch(/began to repeat myself/)
     expect(answer.length).toBeLessThan(25_000)
   })
 
-  it('comes to an end when the same step brings the same result again and again', async () => {
-    nyx.answer = request => /again and again, and nothing changed/.test(allWords(request)) ? { content: 'The file never came.' } : command('ls nothing-here')
-    expect(await nyx.talk('Wait for the file')).toBe('The file never came.')
-    expect(nyx.requests).toHaveLength(13)
+  it.each([['ls nothing-here', 5], ['ls .', 13]] as const)('stops unchanged commands with a shorter retry window for a nonzero exit: %s', async (cmd, requests) => {
+    nyx.answer = request => /again and again, and nothing changed/.test(allWords(request)) ? { content: 'The file never came.' } : command(cmd)
+    const { runId, sessionId } = await nyx.send('Wait for the file')
+    expect((await nyx.over(runId)).status).toBe('blocked')
+    expect(await nyx.lastAnswer(sessionId)).toContain('The file never came.')
+    // A separate planning request must not increase the number of attempts.
+    expect(nyx.requests.filter(r => !allWords(r).includes('You are the planner'))).toHaveLength(requests)
   })
 
   it('counts what a stopped answer cost', async () => {
     inOrder({ content: 'ha '.repeat(20_000), chunkSize: 100 })
-    await nyx.talk('Laugh')
+    expect((await nyx.over((await nyx.send('Laugh')).runId)).status).toBe('blocked')
     expect((await nyx.get('/api/activity')).spend.todayUsd).toBeGreaterThan(0.0005)
   })
 })

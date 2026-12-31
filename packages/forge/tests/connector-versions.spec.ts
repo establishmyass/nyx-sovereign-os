@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { runProductivityConnector } from '../src/connectors.ts'
 import { PluginClients, type Reach } from '../src/mcp.ts'
 
@@ -25,10 +25,48 @@ describe('external service versions', () => {
     }
   })
 
-  const clients = (reach: Reach): PluginClients => new PluginClients({
+  const clients = (reach: Reach, idleMs?: number): PluginClients => new PluginClients({
     reach, resolveSecret: () => undefined, startProgram: async () => { throw new Error('no programs') },
-  })
+  }, idleMs)
   const config = { url: 'https://notes.example/mcp' }
+
+  it('releases idle MCP clients only after the last concurrent call finishes', async () => {
+    vi.useFakeTimers()
+    let starts = 0
+    const running = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const client = clients(async (_url, { body }) => {
+      const { method, id } = JSON.parse(body ?? '')
+      if (method === 'initialize') {
+        starts++
+        return Response.json({ id, result: { protocolVersion: '2025-11-25' } })
+      }
+      if (method === 'tools/list' && !runningDone) {
+        runningDone = true
+        running.resolve()
+        await finish.promise
+      }
+      return Response.json({ id, result: { tools: [] } })
+    }, 100)
+    let runningDone = false
+    try {
+      const first = client.tools('notes', 'http', config)
+      await running.promise
+      await client.tools('notes', 'http', config)
+      await vi.advanceTimersByTimeAsync(200)
+      await client.tools('notes', 'http', config)
+      expect(starts).toBe(1)
+      finish.resolve()
+      await first
+      await vi.advanceTimersByTimeAsync(101)
+      await client.tools('notes', 'http', config)
+      expect(starts).toBe(2)
+    } finally {
+      finish.resolve()
+      client.closeAll()
+      vi.useRealTimers()
+    }
+  })
 
   it('uses the negotiated MCP version for the initialized notification and all subsequent requests', async () => {
     for (const selected of ['2025-11-25', '2025-06-18', '2025-03-26', undefined]) {

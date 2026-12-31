@@ -6,7 +6,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { setImmediate as settle } from 'node:timers/promises'
 import { grantProject, projectOf } from '../src/computer/developer.js'
-import { checkPlan, stepsFor, testCount } from '../src/computer/project-checks.js'
+import { checkPlan, resumablePaths, stepsFor, testCount } from '../src/computer/project-checks.js'
 import { execFileSync } from 'node:child_process'
 
 test('opening and closing Developer at login leaves the release startup item untouched', async t => {
@@ -175,4 +175,40 @@ test('the original worker reuses a reviewed patch only by exact receipt on the s
   assert.equal((await link.answer({...second,op:'read',kind:'apk',offset:0})).data,undefined)
   link.revoke()
   assert.equal((await link.answer({op:'list'})).state,'unknown')
+})
+
+test('offline tool patches check inline JavaScript without executing the document', t=>{
+  const folder=mkdtempSync(join(tmpdir(),'nyx-utility-'))
+  t.after(()=>rmSync(folder,{recursive:true,force:true}))
+  const file='tools/forecast/index.html'
+  mkdirSync(join(folder,'tools/forecast'),{recursive:true})
+  const plan=checkPlan([file,'tools/forecast/view.css'])
+  const step=stepsFor(plan,folder)[0]
+  assert.deepEqual(plan.areas,['tools'])
+  assert.equal(step.name,'syntax')
+  writeFileSync(join(folder,file),'<script>throw new Error("do not execute")</script>')
+  const run=()=>execFileSync(process.execPath,step.args,{cwd:folder,stdio:'pipe'})
+  run()
+  writeFileSync(join(folder,file),'<script type="module">const x=</script>')
+  assert.throws(run)
+  assert.throws(()=>checkPlan(['tools/new/secret.cmd']),/Review scope: tools\/new\/secret\.cmd/)
+  assert.throws(()=>checkPlan(['tools/new/credentials.json']),/Protected/)
+})
+test('a mixed scope rejection retains only eligible source for review under the same grant', () => {
+  const source=['scripts/report/report.test.mjs','tools/report/example.spec.js','docs/choice.md','packages/agent/src/item.ts']
+  const files=['package.json','reports/rendered.html',...source,'packages/unknown/src/index.ts','tools/.env','scripts/credentials.mjs']
+  assert.throws(()=>checkPlan(files),/Unsupported path.*package.json/)
+  assert.deepEqual(resumablePaths(files,['agent']),source)
+  assert.deepEqual(resumablePaths(Array(501).fill('docs/choice.md'),[]),[])
+  assert.throws(()=>checkPlan(['tools/report/a.test.json']),/Unsupported path/)
+})
+test('read-only investigation produces a report, never a review base or a fake patch',async t=>{
+  const link=grantProject({name:'example',base:'b'.repeat(40)},1,async()=>({report:'Evidence: docs/intro.md line 3.'}))
+  t.after(link.revoke)
+  const q={op:'start',id:randomUUID(),revision:1,prompt:'investigate',grant:link.grant,mode:'inspect'}
+  await link.answer(q)
+  await settle()
+  assert.equal((await link.answer({...q,op:'poll'})).state,'report')
+  assert.deepEqual((await link.answer({op:'list'})).reviews,[])
+  assert.equal((await link.answer({...q,op:'read',kind:'patch',offset:0})).data,undefined)
 })

@@ -35,7 +35,7 @@ describe('one turn', () => {
   it('gives her a last step to say where it stands, and never ends without a word', async () => {
     let looks = 0
     const { agent, requests, tools } = await boot(() => call('look', { at: looks }))
-    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: () => { looks += 1; return looks } }))
+    tools.register(defineTool({ name: 'look', description: '', parameters: { at: { type: 'integer' } }, execute: () => { looks += 1; return looks } }))
     const { steps, text } = await agent.chat({ message: 'Look around', maxSteps: 3 })
     expect({ steps, looks }).toEqual({ steps: 3, looks: 2 })
     // Another call in place of an answer gets one more try, and only one.
@@ -153,7 +153,7 @@ describe('one turn', () => {
           { type: 'tool-input-delta', id: 'b', name: 'look', delta: '{"at":"th' },
           ...runaway(), { type: 'tool-call', call: { id: 'never', name: 'look', arguments: { at: 'never' } } }, done('tool_use'),
         ])
-    tools.register(defineTool({ name: 'look', description: '', parameters: {}, execute: (args) => { seen.push(args); return 'seen' } }))
+    tools.register(defineTool({ name: 'look', description: '', parameters: { at: { type: 'string' } }, execute: (args) => { seen.push(args); return 'seen' } }))
     await agent.chat({ message: 'Look' })
     expect(seen).toEqual([{ at: 'here' }])
     const results = requests[1]!.messages.filter(message => message.role === 'tool').map(message => message.content)
@@ -229,6 +229,61 @@ describe('one turn', () => {
     end('found')
     expect((await first).text).toBe('It says: found.')
     expect(results(requests[2]!)[1]).toBe('found')
+  })
+
+  it.each([false,true])('retains a live worker through new evidence, respecting optional budgets (%s)',async bounded=>{
+    let root=0,child=0
+    const {agent,tools,requests}=await boot(request=>{
+      if (request.sessionId?.includes(':sub:')) {
+        if (++child<=14 && !lastWords(request).includes('used all your steps')) return call('read_piece',{part:child})
+        return say('Here is what I checked.')
+      }
+      return root++===0 ? call('subagent_delegate',{task:'Review the pieces',...(bounded ? {maxSteps:4} : {})}) : say('Reviewed.')
+    },{registerTools:true,letGoAfterMs:30000})
+    const read=vi.fn(({part})=>'part number '+String(part))
+    tools.register(defineTool({name:'read_piece',description:'Read one piece.',parameters:{part:{type:'integer'}},execute:read}))
+    await agent.chat({sessionId:'app-main',message:'Check the records',allowedTools:new Set(['subagent_delegate','read_piece'])})
+    expect(read).toHaveBeenCalledTimes(bounded ? 3 : 14)
+    const jobs=requests.filter(req=>req.sessionId?.includes(':sub:'))
+    expect(jobs[0]?.tools?.filter(t=>t.name==='ask_nyx')).toHaveLength(1)
+    expect(jobs[0]?.messages.at(-1)?.content).toContain('Review the pieces')
+  })
+
+  it.each(['answered','needs_owner','blocked','invalid'])('routes worker uncertainty to the tool-free coordinator: %s', async verdict => {
+    let owner=0, child=0, reviews=0
+    const {agent,requests,sentinel,tools}=await boot(request=>{
+      if (request.systemPrompt?.includes('You are Nyx coordinating a worker')) {
+        reviews++
+        return say(verdict==='invalid' ? 'not json' : JSON.stringify({status:verdict,answer:'Choose a reversible option.'}))
+      }
+      if (request.sessionId?.includes(':sub:')) {
+        if (!child++) return call('ask_nyx',{question:'Use the portable format?'})
+        if (child===2) return call('needs_owner_approval')
+        return say('Report for the coordinator.')
+      }
+      return !owner++ ? call('subagent_delegate',{task:'Make a draft'}) : say('I reviewed the draft.')
+    }, { registerTools:true, letGoAfterMs:30000 })
+    const run=vi.fn()
+    tools.register(defineTool({name:'needs_owner_approval',description:'Test operation',parameters:{},needsYes:()=> 'Owner only',execute:run}))
+    const result=await agent.chat({sessionId:'app-main',message:'Prepare an offline report',allowedTools:new Set(['subagent_delegate','needs_owner_approval'])})
+    expect(result.text).toBe('I reviewed the draft.')
+    expect(reviews).toBe(1)
+    expect(requests[0]?.tools?.some(t=>t.name==='ask_nyx')).toBe(false)
+    const workers=requests.filter(r=>r.sessionId?.includes(':sub:'))
+    expect(workers[0]?.tools?.some(t=>t.name==='ask_nyx')).toBe(true)
+    expect(workers[0]?.tools?.some(t=>t.name==='bash_exec')).toBe(false)
+    const review=requests.find(r=>r.systemPrompt?.includes('You are Nyx coordinating a worker'))!
+    expect(review.tools?.length ?? 0).toBe(0)
+    expect(review.messages).toHaveLength(1)
+    expect(review.messages[0]?.content).toContain('Prepare an offline report')
+    expect(review.messages[0]?.content).toContain('Use the portable format?')
+    expect(JSON.stringify(workers[1]?.messages)).toContain(verdict==='invalid'?'blocked':verdict)
+    expect(JSON.stringify(workers.at(-1)?.messages)).toContain('No action taken')
+    expect(JSON.stringify(requests.at(-1)?.messages)).toContain('notRun')
+    expect(JSON.stringify(requests.at(-1)?.messages).includes('needsOwner')).toBe(verdict==='needs_owner')
+    expect(run).not.toHaveBeenCalled()
+    expect(sentinel.pendingApprovals()).toEqual([])
+    expect(sentinel.recentApprovals()).toEqual([])
   })
 
   it('passes on to a helper what the owner adds while it works, and says how far it is', async () => {

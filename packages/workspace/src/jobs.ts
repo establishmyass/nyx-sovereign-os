@@ -82,7 +82,7 @@ const text = (value: unknown): string => typeof value === 'string' ? value.trim(
 const JOBS_DIR = '.nyx-jobs'
 const MAX_BG_LOG_BYTES = 4 * 1024 * 1024
 
-function resolveTimeoutMs(args: Args): number {
+export function resolveTimeoutMs(args: Args): number {
   const fromSeconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) && args.timeoutSeconds > 0
     ? Math.round(args.timeoutSeconds * 1000) : undefined
   const raw = fromSeconds ?? (Number(args.timeoutMs ?? 60_000) || 60_000)

@@ -2,8 +2,8 @@
 
 import { OfflineError, call, load } from './api.js'
 import { ask, buzz, h, say, toast } from './dom.js'
-import { t } from './i18n.js'
-import { group, nothing, selectRow } from './parts.js'
+import { locale, t } from './i18n.js'
+import { group, nothing, row, selectRow } from './parts.js'
 import { workspacePart } from './workspace.js'
 
 /** @type {Record<string, string>} */
@@ -13,14 +13,17 @@ const CHOICES = { allow: 'Allow', ask: 'Ask first', deny: 'Block' }
 export function permissionsPage(isClosed) {
   const body = h('div.stack')
 
+  let bot = 'app-main'
+  let expiry = 0
   /** @param {any} data */
-  function show({ active, presets, groups }) {
+  function show({ active, presets, groups, offlineCommands, workScope, bots = [] }) {
     // Keep explicit denials in place and make exceptions visible when the mode changes.
-    const overrides = h('p.note')
+    const overrides = h('div.note', { 'aria-live': 'polite' })
     function describeOverrides() {
-      const labels = groups.filter((/** @type {any} */ item) => item.isOwn).map((/** @type {any} */ item) => t(item.label))
-      overrides.hidden = labels.length === 0
-      overrides.textContent = [t('Custom rules take priority'), ...labels].join(' · ')
+      const rules = groups.filter((/** @type {any} */ item) => item.isOwn)
+      overrides.hidden = rules.length === 0
+      overrides.replaceChildren(h('div', {}, 'Custom rules take priority'), ...rules.map((/** @type {any} */ item) =>
+        h('div', {}, h('b', {}, CHOICES[item.choice] ?? 'Ask first'), ' · ', item.label)))
     }
     describeOverrides()
     let saving = false
@@ -46,10 +49,59 @@ export function permissionsPage(isClosed) {
         body.removeAttribute('aria-busy')
       }
     }
+    const scope = h('div')
+    function showScope() {
+      clearTimeout(expiry)
+      if (!workScope) return
+      const target = workScope.target
+      if (!target) {
+        scope.replaceChildren(group('Workspace access', [row({
+          title: 'Temporary access unavailable',
+          sub: offlineCommands ? 'A custom command rule takes priority.' : 'An isolated workspace with offline commands is required.',
+        })]))
+        return
+      }
+      const options = [['app-main','Nyx'], ...bots.map((/** @type {any} */ b) => ['app-with-' + b.id + '--main', b.name])]
+      if (!options.some(([id]) => id === bot)) bot = 'app-main'
+      const grants = workScope.grants.filter((/** @type {any} */ g) => g.expiresAt > Date.now())
+      if (grants.length) expiry = window.setTimeout(() => { if (!isClosed()) showScope() }, Math.max(100, Math.min(...grants.map((/** @type {any} */ g) => g.expiresAt)) - Date.now() + 50))
+      /** @param {string} sessionId @param {number} hours */
+      async function set(sessionId,hours) {
+        try {
+          const send = () => call('/api/autonomy/scope', { action: hours ? 'grant' : 'revoke', sessionId, hours, workspaceId: target.workspaceId })
+          if (!hours) await send()
+          else if (!await ask({
+            title: hours === 1 ? 'Allow for 1 hour?' : 'Allow for 8 hours?',
+            about: h('div.stack', {}, h('b',{},options.find(([id])=>id===sessionId)?.[1]), h('code',{dir:'auto'},target.root),
+              h('p',{},'This bot and its live workers can change or delete files and run offline commands in this folder. All requests here share access until it ends.'),
+              h('p',{},'Covers pending local steps too. Revoke in Settings → Permissions.'),
+              h('p',{},'Connected commands and external changes require separate review. Public searches and model calls still use the network.')),
+            action: 'Allow workspace access', submit:send,
+          })) return
+          toast(hours ? 'Workspace access granted' : 'Workspace access ended')
+          await refresh()
+        } catch(error) { say(error); await refresh() }
+      }
+      const granted = grants.some((/** @type {any} */ g)=>g.sessionId===bot)
+      scope.replaceChildren(group('Workspace access', [
+        row({title:'Server folder',sub:h('small',{dir:'auto'},target.root)}),
+        ...(bots.length ? [selectRow({title:'Bot',options,value:bot,quiet:true,change:id=>{bot=id;showScope()}})] : []),
+        ...grants.map((/** @type {any} */ g)=>row({
+          title: options.find(([id])=>id===g.sessionId)?.[1] ?? g.sessionId,
+          sub: t('Access ends at') + ' ' + new Date(g.expiresAt).toLocaleString(locale(), {dateStyle:'medium',timeStyle:'short'}),
+          end:h('button',{type:'button',onclick:()=>set(g.sessionId,0)},'Revoke'),
+        })),
+        ...(granted ? [h('p.note',{},'This bot can edit files and run offline commands here. Network commands and external changes need separate review.')] : [row({title:'Allow offline work',sub:'Edit files and run foreground commands without repeated prompts.',
+          end:h('div.scope-time',{},h('button',{type:'button',onclick:()=>set(bot,1)},'1 hour'), h('button',{type:'button',onclick:()=>set(bot,8)},'8 hours'))})]),
+      ], {note:'Access ends on restart or permission changes. Revoking restores the selected rules for new steps. Use Stop to interrupt work in progress.'}))
+    }
+    showScope()
     body.replaceChildren(
       h('section.group', {}, h('div.card', { role: 'radiogroup', 'aria-label': 'Approval mode' }, presets.map((/** @type {any} */ preset) =>
         h('button.row', { type: 'button', role: 'radio', 'aria-checked': String(preset.id === active), onclick: () => choose(preset) }, h('span.main', {}, h('b', {}, preset.label), h('small', {}, preset.summary)), h('span.pickmark')))),
       active === '' ? h('p.note', {}, 'You chose none of these yet, so what stands below counts.') : '', h('p.note', {}, 'A few dangerous commands stay blocked either way.'), overrides),
+      offlineCommands ? h('p.note', {}, 'Foreground commands run offline in the workspace by default. Network and background jobs can require separate approval.') : '',
+      scope,
       group('Your own choice for each kind of step', groups.map((/** @type {any} */ item) => selectRow({
         title: item.label,
         sub: item.id === 'commands'
@@ -60,8 +112,9 @@ export function permissionsPage(isClosed) {
         change: async value => {
           await call('/api/nyx/policy', { id: item.id, choice: value })
           item.isOwn = value !== ''
+          item.choice = item.isOwn ? value : item.usual
           describeOverrides()
-          if (item.id === 'commands') await refresh()
+          await refresh()
         },
       })), { note: 'Individual rules survive mode changes. Choose the first option to follow the mode again. Sensitive actions can still require confirmation.' }),
     )

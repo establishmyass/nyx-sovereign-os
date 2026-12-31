@@ -233,6 +233,7 @@ export function chatScreen() {
     if (!input.value.trim()) dictated = false
     if (!closed) {
       const key = temporaryDraft ? prefillId : draftId
+      if (!input.value) sessionStorage.removeItem(`nyx.task.${key}`)
       deviceRow.hidden = computerTask === undefined
       if (computerTask) {
         const label = computerTask.app ? `${computerTask.app} · ${computerTask.id}` : computerTask.id
@@ -538,6 +539,12 @@ export function chatScreen() {
   async function enqueue(text) {
     const words = text ?? input.value.trim()
     if (words === '' && files.length === 0) return
+    // Earlier clients saved a separate background instruction with its own limits.
+    // Never reinterpret a restored task as consent or drop its limits into ordinary chat.
+    if (text === undefined && sessionStorage.getItem(`nyx.task.${temporaryDraft ? prefillId : draftId}`) !== null) {
+      toast('This draft used earlier background task settings. Copy it, clear the input and describe the task and any limits again.')
+      return
+    }
     if (text === undefined && !computerTask && files.length === 0 && await answered(words)) return
     buzz()
     const message = { clientKey: newKey(), sessionId, text: words, ...(text === undefined && computerTask ? { computerTask } : {}), attachments: text === undefined ? files : [], createdAt: Date.now(), timeZone: timeZone(), ...(replaces === 0 ? {} : { replaces }) }

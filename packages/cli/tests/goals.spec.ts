@@ -43,7 +43,7 @@ describe('goals among everything else that she does', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
-  it('counts what a helper costs that works for a goal, and lets its question wait like her own', async () => {
+  it('counts a worker against the goal and routes its unapproved step back without an owner popup', async () => {
     os.agent.upsertTeammate({ id: 'scout', name: 'Scout', role: 'companion', personaPrompt: 'Look things up.' })
     const costs = new Map<string, number>()
     os.kernel.on<{ sessionId?: string, costUsd: number }>('router:usage', ({ sessionId = '', costUsd }) => { costs.set(sessionId, (costs.get(sessionId) ?? 0) + costUsd) })
@@ -51,11 +51,9 @@ describe('goals among everything else that she does', () => {
     answer = request => wordsOf(request).includes('[Handoff hop') && !wordsOf(request).includes('[Goal]')
       ? steps(request) === 0 ? use('bash_exec', { command: 'touch x' }) : { content: 'Found it. '.repeat(500) }
       : steps(request) === 0 ? use('teammate_handoff', { toTeammateId: 'scout', task: 'Find a shop' }) : steps(request) === 1 ? use('goal_update', { state: 'stuck', text: 'Which one?' }) : { content: 'Ok.' }
-    const turn = os.goals.workOnce()
-    await expect.poll(() => asked.length).toBe(1)
-    expect(asked[0]?.expiresAt).toBeGreaterThan(Date.now() + 23 * 3_600_000)
-    os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')
-    expect((await turn).outcome).toBe('asks')
+    expect((await os.goals.workOnce()).outcome).toBe('asks')
+    expect(asked).toEqual([])
+    expect(os.sentinel.recentAudit()).toContainEqual(expect.objectContaining({decision:'refer-to-nyx',toolName:'bash_exec'}))
     expect(costs.size).toBe(2)
     expect(os.goals.need(id).usedUsd).toBeCloseTo([...costs.values()].reduce((sum, usd) => sum + usd, 0), 8)
     expect(os.agent.listTeammates()[0]?.spentTodayUsd).toBeGreaterThan(0)
@@ -94,7 +92,7 @@ describe('goals among everything else that she does', () => {
     const review = model.requests.find(request => wordsOf(request).includes('[Goal check]'))
     expect(String(review?.messages[0]?.content)).toContain('You are Scout, a helper')
     expect((review?.tools ?? []).map(tool => tool.function.name)).not.toContain('bash_exec')
-    expect(turn?.tools?.map(tool => tool.function.name).sort()).toEqual(['bash_exec', 'goal_update', 'tool_search', 'web_search'])
+    expect(turn?.tools?.map(tool => tool.function.name).sort()).toEqual(['ask_nyx', 'bash_exec', 'goal_update', 'tool_search', 'web_search'])
     expect(os.agent.listMessages('talk').at(-1)).toMatchObject({ role: 'assistant', content: '**Done: Find a flight**\n\nThe cheapest flight is 312 euros.', helperId: 'scout', fromWork: os.goals.list()[0]?.id })
     expect(alerts).toEqual([['goal', 'done', 'chat:talk']])
 
@@ -173,7 +171,7 @@ describe('goals among everything else that she does', () => {
     await turn
   })
 
-  it('gives the turn after a "not yet" to the strong model, and keeps what became of each', async () => {
+  it('uses the quality role for read-only goal checks and preserves the repair route in mixed mode', async () => {
     await fetch(`${os.http.baseUrl}/api/nyx/model`, { method: 'POST', headers, body: JSON.stringify({ provider: 'deepseek', choice: 'mixed' }) })
     os.goals.begin({ title: 'List', wish: 'Make a list' })
     answer = request => wordsOf(request).includes('NOT YET:') ? { content: 'NOT YET: the list is empty' } : steps(request) === 0 ? use('goal_update', { state: 'done', text: 'The list is there.' }) : { content: 'Ok.' }
@@ -181,8 +179,8 @@ describe('goals among everything else that she does', () => {
     expect((await os.goals.workOnce()).outcome).toBe('went-on')
     const runs = os.router.recentRuns().toReversed()
     expect(runs.map(({ kind, route, effort, verdict }) => [kind, route, effort, verdict])).toEqual([
-      ['goal', 'deepseek/deepseek-flash', 'medium', 'not-yet'], ['check', 'deepseek/deepseek-flash', 'medium', ''],
-      ['repair', 'deepseek/deepseek-v4-pro', 'high', 'not-yet'], ['check', 'deepseek/deepseek-flash', 'medium', ''],
+      ['goal', 'deepseek/deepseek-flash', 'medium', 'not-yet'], ['check', 'deepseek/deepseek-v4-pro', 'medium', ''],
+      ['repair', 'deepseek/deepseek-v4-pro', 'high', 'not-yet'], ['check', 'deepseek/deepseek-v4-pro', 'medium', ''],
     ])
     expect(runs.every(run => run.costUsd > 0 && run.ended === 'done')).toBe(true)
   })

@@ -24,12 +24,32 @@ const laterName = (callId: string): string => `later_${callId.replace(':', '_')}
 export async function waitForSteps(ctx: TurnContext, turn: Turn, steps: readonly OpenStep[], keep: (step: OpenStep, words: string) => void): Promise<void> {
   const { run } = turn
   const all = Promise.all(steps.map(({ done }) => done))
-  if (await Promise.race([all.then(() => true), ctx.written(run).then(() => false)])) return
+  // A second active objective need not wait for a decision about the first.
+  // A single objective sleeps without spending tokens on speculative polling.
+  const independent = !!turn.mission && run.heard.length > 0 && !run.beside.size
+  const pending = Promise.withResolvers<'approval'>()
+  const unsubscribe = independent ? ctx.parts.kernel.on<{ runId?: string }>('sentinel:approval-requested', event => {
+    if (event.runId === run.id) pending.resolve('approval')
+  }) : undefined
+  if (independent && run.waits.size) pending.resolve('approval')
+  const workOrMessage = Promise.race([all.then(() => 'done' as const), ctx.written(run).then(() => 'written' as const)])
+  let event = await Promise.race([workOrMessage, pending.promise]).finally(unsubscribe)
+  if (event === 'done') return
   const patience = run.waits.size > 0 ? LET_GO_SOON_MS : ctx.parts.options.letGoAfterMs ?? LET_GO_AFTER_MS
   await Promise.race([all, new Promise(resolve => setTimeout(resolve, patience).unref())])
+  if (event === 'approval' && !run.waits.size) {
+    event = await workOrMessage
+    if (event === 'done') return
+  }
   for (const step of steps) {
     if (step.isOver) continue
     letGo(ctx, turn, step)
+    if (event === 'approval') {
+      turn.parkedOwners = run.heard.length
+      keep(step, GOES_ON + ' Approval pending in this batch. Step ' + step.id +
+        ' will report its result automatically. Do not retry, poll, or seek alternate permission. Continue only independent work. When nothing else can proceed give a short status and wait.')
+      continue
+    }
     keep(step, `${GOES_ON} ${run.waits.size > 0 ? 'This step waits for the owner\'s yes, and goes on by itself after it' : 'This step goes on by itself'}, because the owner wrote something meanwhile. Read that first. What becomes of the step comes to you as soon as it is there, so don't start it again. Its id is ${step.id}. With ${STEP_TOOL} you see how far it is, pass on what the owner adds, or take it back when they don't want it any more.`)
   }
 }
@@ -64,6 +84,7 @@ function bringResults(ctx: TurnContext, turn: Turn): void {
     const source = ctx.parts.store.getMessage(Number(step.callId.split(':')[0]))
     const contextRefs = sourcesOf([source ?? {}, { contextRefs: recallSources(ctx.parts, call.name, outcome.output) }])
     ctx.keep(run, { role: 'assistant', content: '', toolCalls: [call], contextRefs, sourceKinds: source?.sourceKinds, routeUsed: turn.routeUsed })
+    turn.mission?.record(call.name,outcome.output,outcome.ok ? undefined : outcome.isBlocked ? 'blocked' : 'failed',call.arguments)
     ctx.publish(run, req, { type: 'tool-start', call })
     ctx.keep(run, { role: 'tool', toolCallId: call.id, toolName: call.name, content: outcome.output, contextRefs, ...(turn.reader ? { helperId: turn.reader } : {}), ...(outcome.ok ? {} : { toolFailure: outcome.isBlocked ? 'blocked' : 'failed' }), ...(outcome.files.length > 0 ? { attachments: outcome.files } : {}) })
     ctx.publish(run, req, { type: 'tool-end', call, ok: outcome.ok, ...(outcome.isBlocked ? { blocked: true } : {}), output: outcome.output })
@@ -80,6 +101,10 @@ export function hear(ctx: TurnContext, turn: Turn): boolean {
   const wasOpen = run.beside.size
   bringResults(ctx, turn)
   const { owners, passed } = ctx.takeUp(run)
+  if (owners.length || passed.length) {
+    delete turn.partial
+    delete turn.partialShown
+  }
   // A new instruction is not the task the owner authorized.
   if (owners.length || passed.length) turn.reading.trial?.finish()
   for (const { text, read } of passed) {
@@ -95,6 +120,7 @@ export function hear(ctx: TurnContext, turn: Turn): boolean {
     bringTools(parts, session.id, content, '')
     ctx.publish(run, req, { type: 'owner-wrote', runId: other.id, message: other.req.message, files: (other.req.attachments ?? []).map(file => 'filename' in file && file.filename !== undefined ? file.filename : file.kind) })
   }
+  if (!run.beside.size) delete turn.parkedOwners
   return owners.length > 0 || passed.length > 0 || run.beside.size < wasOpen
 }
 

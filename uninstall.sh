@@ -90,12 +90,12 @@ nyx_un_cleanup_fallback() {
     local project=com.docker.compose.project=sovereign
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
-      [[ $name =~ ^sovereign-(agent|workspace|browser-vault|desktop|egress|caddy|tailscale)$ ]] || continue
+      [[ $name =~ ^sovereign-(agent|workspace|offline|browser-vault|desktop|egress|caddy|tailscale)$ ]] || continue
       docker_containers+=("$name")
     done < <(nyx_un_docker ps -a --filter "label=$project" --format '{{.Names}}' 2>/dev/null || true)
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
-      [[ $name =~ ^sovereign_(sovereign_data|workspace|workspace_state|workspace_door|browser_door|browser_profile|desktop_door|desktop_settings|caddy_data|caddy_config|tailscale_state|egress_settings|egress_door)$ ]] || continue
+      [[ $name =~ ^sovereign_(sovereign_data|workspace|workspace_state|workspace_door|offline_door|browser_door|browser_profile|desktop_door|desktop_settings|caddy_data|caddy_config|tailscale_state|egress_settings|egress_door)$ ]] || continue
       docker_volumes+=("$name")
     done < <(nyx_un_docker volume ls --filter "label=$project" --format '{{.Name}}' 2>/dev/null || true)
     while IFS= read -r name; do
@@ -105,7 +105,7 @@ nyx_un_cleanup_fallback() {
     done < <(nyx_un_docker network ls --filter "label=$project" --format '{{.Name}}' 2>/dev/null || true)
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
-      [[ $name =~ ^sovereign[-_](sovereign|workspace|browser-vault|desktop|egress):latest$ ]] || continue
+      [[ $name =~ ^sovereign[-_](sovereign|workspace|offline|browser-vault|desktop|egress):latest$ ]] || continue
       docker_images+=("$name")
     done < <(nyx_un_docker image ls --filter "label=$project" --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
     if (( ${#docker_containers[@]} || ${#docker_volumes[@]} || ${#docker_networks[@]} || ${#docker_images[@]} )); then

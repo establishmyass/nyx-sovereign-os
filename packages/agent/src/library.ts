@@ -4,7 +4,8 @@
  * @module @nyx-os/agent/library
  */
 
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { Script } from 'node:vm'
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
@@ -117,8 +118,10 @@ export class LibraryStore {
   private readonly db: DatabaseSync
 
   private readonly files: PageFiles
+  private readonly deliveryVault: CredentialsVault | undefined
 
   constructor(options: { readonly artifactsDir: string, readonly dbPath?: string, readonly vault?: CredentialsVault | undefined }) {
+    this.deliveryVault = options.vault
     this.files = new PageFiles(options.artifactsDir, options.vault)
     this.dir = options.artifactsDir
     mkdirSync(this.dir, { recursive: true })
@@ -126,6 +129,10 @@ export class LibraryStore {
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000')
     const isFirst = this.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'library_shares'").get() === undefined
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS deliveries (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, path TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+        created INTEGER NOT NULL, sealed INTEGER NOT NULL, payload TEXT NOT NULL, UNIQUE(owner,path,sha256)
+      );
       CREATE TABLE IF NOT EXISTS artifacts (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, file_path TEXT NOT NULL, content_type TEXT NOT NULL, created_at INTEGER NOT NULL
       );
@@ -409,6 +416,40 @@ export class LibraryStore {
     if (page === undefined) return undefined
     const { ext, mime } = KINDS[page.kind]
     return { name: named(page.title, ext), type: mime, content: ext === 'html' ? this.render(id)?.html ?? '' : this.readPage(page) }
+  }
+
+  /** A chat card always retrieves the exact bytes at handoff, never a draft at the same path. */
+  deliver(owner:string, path:string, bytes:Buffer): { delivery:string, sha256:string } {
+    if (bytes.length>16*1024*1024) throw new Error('Snapshot too large.')
+    if (/\.html?$/i.test(path)) {
+      // Parse, never execute workspace code in the server. Runtime testing remains an executor responsibility.
+      for (const match of bytes.toString('utf8').matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+        if (/\b(?:type|src)\s*=/i.test(match[1]!)) continue
+        try { new Script(match[2]!) } catch { throw new Error('Inline script syntax error. Fix the draft before handing it over.') }
+      }
+    }
+    const sha256=createHash('sha256').update(bytes).digest('hex')
+    const existing=this.db.prepare('SELECT id FROM deliveries WHERE owner=? AND path=? AND sha256=?').get(owner,path,sha256)
+    if (existing) return {delivery:String(existing.id),sha256}
+    const delivery=randomUUID()
+    const encoded=bytes.toString('base64')
+    const value=this.deliveryVault?.seal(encoded,'delivery:'+delivery) ?? encoded
+    this.db.prepare('INSERT INTO deliveries VALUES (?,?,?,?,?,?,?,?)').run(delivery,owner,path,sha256,bytes.length,Date.now(),this.deliveryVault?1:0,value)
+    return {delivery,sha256}
+  }
+  deliveries() {
+    return this.db.prepare('SELECT id AS delivery,path,owner AS ownerBot,size,created AS changedAt,sha256 FROM deliveries ORDER BY created DESC,rowid DESC').all()
+  }
+  delivery(id:string,path:string):Buffer|undefined {
+    const row=this.db.prepare('SELECT payload,sha256,sealed FROM deliveries WHERE id=? AND path=?').get(id,path)
+    if (!row) return
+    const data=row.sealed ? this.deliveryVault?.unseal(String(row.payload),'delivery:'+id) : String(row.payload)
+    if (data===undefined) return
+    const bytes=Buffer.from(data,'base64')
+    return createHash('sha256').update(bytes).digest('hex')===row.sha256 ? bytes : undefined
+  }
+  removeDelivery(id:string):boolean {
+    return this.db.prepare('DELETE FROM deliveries WHERE id=?').run(id).changes===1
   }
 
   close(): void { if (this.db.isOpen) this.db.close() }

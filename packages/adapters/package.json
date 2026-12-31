@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/adapters",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "What fills the slots: one small file for each service, that can be taken out or replaced without a change anywhere else.",
   "type": "module",
   "license": "MIT",

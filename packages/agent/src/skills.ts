@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { openPrivateDatabase, KEPT_MS, VersionLog, atOnce, findSecret, leaveNothing, type Change, type Gone, type Version } from '@nyx-os/kernel'
@@ -142,8 +142,29 @@ const THEIRS: Change = { by: 'owner' }
 
 const EMPTY_DIFF = "name = '', description = '', triggers_json = '[]', previous_md = '', proposed_md = '', reason = ''"
 
+type SkillHint = Pick<SkillEntry, 'name' | 'description' | 'slug' | 'triggers'>
+
+/** External edits need no watcher. Read only the header of a changed skill, up to 64 KiB. */
+function readHint(slug: string, path: string): SkillHint {
+  const fd = openSync(path, 'r')
+  try {
+    const buf = Buffer.allocUnsafe(65536)
+    let used = 0
+    while (used < buf.length) {
+      const n = readSync(fd, buf, used, Math.min(1024, buf.length - used), null)
+      if (!n) break
+      used += n
+      const sample = buf.toString('utf8', 0, used)
+      if (!/^\uFEFF?---/.test(sample) || /\n---[ \t]*\r?\n/.test(sample)) break
+    }
+    const { name, description, triggers } = parseSkillMd(slug, buf.toString('utf8', 0, used), path)
+    return { slug, name, description, triggers }
+  } finally { closeSync(fd) }
+}
+
 export class SkillStore {
   private readonly skillsDir: string
+  private readonly hints = new Map<string, { stamp: string, hint: SkillHint }>()
   private readonly db: DatabaseSync
   private readonly versions: VersionLog<SkillState>
   private closed = false
@@ -186,7 +207,7 @@ export class SkillStore {
     }
     if (!columns.has('decided_at')) this.db.exec('ALTER TABLE skill_diffs ADD COLUMN decided_at INTEGER NOT NULL DEFAULT 0')
     this.versions = new VersionLog(this.db, 'skill')
-    this.versions.catchUp(() => new Map(this.listSkills().map(({ slug }) => [slug, { text: this.textOf(slug) ?? '' }])))
+    this.versions.catchUp(() => new Map(this.catalog().map(({ slug }) => [slug, { text: this.textOf(slug) ?? '' }])))
   }
 
   private pathOf(slug: string): string { return join(this.skillsDir, slug, 'SKILL.md') }
@@ -270,7 +291,8 @@ export class SkillStore {
   /** What the owner wrote or changed themselves. */
   save(slug: string | undefined, input: SkillInput, change: Change = THEIRS): SkillEntry {
     if (input.name.trim() === '' || input.stepsMarkdown.trim() === '') throw new Error('A skill needs a name and its steps.')
-    const known = slug === undefined ? undefined : this.listSkills().find(skill => skill.slug === slug)
+    const hint = slug === undefined ? undefined : this.catalog().find(skill => skill.slug === slug)
+    const known = hint && this.fromHint(hint)
     if (slug !== undefined && known === undefined) throw new Error('This skill is gone.')
     const other = this.called(input.name)
     if (other !== undefined && other.slug !== known?.slug) throw new Error(`There is a skill "${other.name}" already.`)
@@ -368,7 +390,16 @@ export class SkillStore {
   }
 
   /** The playbook with this name. Its folder may still have an older name. */
-  private called(name: string): SkillEntry | undefined { return this.listSkills().find(skill => slugify(skill.name) === slugify(name)) }
+  private called(name: string): SkillEntry | undefined {
+    const hint = this.catalog().find(skill => slugify(skill.name) === slugify(name))
+    return hint && this.fromHint(hint)
+  }
+
+  private fromHint({ slug }: SkillHint): SkillEntry | undefined {
+    const path = this.pathOf(slug)
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return undefined
+    return parseSkillMd(slug, readFileSync(path, 'utf8'), path)
+  }
 
   private freeSlug(name: string): string {
     const slug = slugify(name)
@@ -395,6 +426,29 @@ export class SkillStore {
     return true
   }
 
+  /** Never cache steps. A change in the file, including a restore, invalidates its metadata. */
+  catalog(): SkillHint[] {
+    const out: SkillHint[] = []
+    const present = new Set<string>()
+    if (existsSync(this.skillsDir)) for (const dir of readdirSync(this.skillsDir, { withFileTypes: true })) {
+      if (!dir.isDirectory()) continue
+      const slug = dir.name
+      const path = this.pathOf(slug)
+      const info = lstatSync(path, { bigint: true, throwIfNoEntry: false })
+      if (!info?.isFile()) continue
+      present.add(slug)
+      const stamp = `${info.ino}:${info.ctimeNs}:${info.mtimeNs}:${info.size}`
+      let entry = this.hints.get(slug)
+      if (entry?.stamp !== stamp) {
+        entry = { stamp, hint: readHint(slug, path) }
+        this.hints.set(slug, entry)
+      }
+      out.push(entry.hint)
+    }
+    for (const slug of this.hints.keys()) if (!present.has(slug)) this.hints.delete(slug)
+    return out.sort((a, b) => a.slug.localeCompare(b.slug))
+  }
+
   listSkills(): SkillEntry[] {
     if (!existsSync(this.skillsDir)) return []
     const out: SkillEntry[] = []
@@ -409,14 +463,14 @@ export class SkillStore {
 
   readSkill(nameOrSlug: string): SkillEntry | undefined {
     const slug = slugify(nameOrSlug)
-    const p = join(this.skillsDir, slug, 'SKILL.md')
-    if (existsSync(p)) return parseSkillMd(slug, readFileSync(p, 'utf8'), p)
-    return this.listSkills().find(s => s.name.toLowerCase() === nameOrSlug.toLowerCase())
+    const catalog = this.catalog()
+    const hint = catalog.find(s => s.slug === slug) ?? catalog.find(s => s.name.toLowerCase() === nameOrSlug.toLowerCase())
+    return hint && this.fromHint(hint)
   }
 
   matchSkillsForMessage(message: string, limit: number = 2): SkillEntry[] {
     const lower = message.toLowerCase()
-    const scored = this.listSkills()
+    const scored = this.catalog()
       .map((skill) => {
         let score = 0
         for (const trig of skill.triggers) {
@@ -431,7 +485,7 @@ export class SkillStore {
       .filter(item => item.score >= 2)
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
-    return scored.map(item => item.skill)
+    return scored.flatMap(({ skill }) => this.fromHint(skill) ?? [])
   }
 
   close(): void {

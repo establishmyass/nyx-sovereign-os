@@ -24,6 +24,7 @@ import {
   type ToolRegistry,
   type ToolTouch,
 } from '@nyx-os/kernel'
+import { WorkScopes, targetOf, isLocalEdit, type ScopeTarget } from './work-scope.ts'
 import { editAnswer, type Workspace } from '@nyx-os/workspace'
 import { ApprovalStore, type ApprovalRecord, type ApprovalStatus } from './approval-store.ts'
 import { SentinelAuditLedger } from './audit.ts'
@@ -147,6 +148,12 @@ export interface NyxSentinelOptions {
 
 export class NyxSentinelService extends BaseNyxService {
   private readonly opts: NyxSentinelOptions
+  /** Workspace consent never survives a restart, a policy change or a directory replacement. */
+  readonly scopes = new WorkScopes(() => {
+    const policy = this.opts.policy?.().find(p => p.id === 'commands')
+    if (!this.hasOfflineShell() || !policy || policy.choice === 'deny' || (policy.isOwn && policy.choice !== 'allow')) return
+    return targetOf(this.opts.workspaceRoot ?? this.opts.workspace?.root)
+  }, (sessionId,decision,reason)=>this.recordAudit({sessionId,decision,reason,actor:'owner',toolName:'work_scope'}))
   private compiledRules: readonly CompiledSentinelRule[]
   private compiledFor = ''
   private readonly breaker: RateCircuitBreaker
@@ -158,6 +165,17 @@ export class NyxSentinelService extends BaseNyxService {
   private readonly typed = new Map<string, { readonly before: Map<string, readonly string[]>, now?: { readonly toolName: string, readonly site: string, readonly text: string } }>()
   /** Calls in this process that wait for an answer. */
   private readonly waiting = new Map<string, (status: ApprovalStatus) => void>()
+  private readonly supervised = new Set<string>()
+  /** Covers callbacks (e.g. handovers) where only the delegated goal's session survives. */
+  supervise(session: string): () => void {
+    this.supervised.add(session)
+    return () => {this.supervised.delete(session)}
+  }
+
+  isWorkerSession(session: string): boolean {
+    return session.includes(':sub:') || this.supervised.has(session)
+  }
+  private readonly scopeOffers = new Map<string, { session: string, target: ScopeTarget, valid: () => boolean }>()
   private readonly startedSteps = new Map<string, string>()
   /** Changes to files that were hers alone before. */
   private readonly cleanEdits = new Map<string, string>()
@@ -197,8 +215,18 @@ export class NyxSentinelService extends BaseNyxService {
     reason: string,
     next: (r: ToolPreExecuteRequest) => Promise<ToolPreExecuteDecision>,
     asName: string = req.toolName,
+    offer?: ScopeTarget,
   ): Promise<ToolPreExecuteDecision> {
     reason = req.hide(reason)
+    if (req.ctx.delegated || this.isWorkerSession(req.ctx.sessionId)) {
+      // A worker never opens a modal, signs a decision, or borrows a parent's trust lease.
+      this.recordAudit({ sessionId:req.ctx.sessionId, actor:req.ctx.actor, toolName:req.toolName, decision:'refer-to-nyx',reason:decisionTag })
+      if (req.toolName==='coding_agent_step') return {allow:false, deferred:true,referred:true,args:req.args,
+        reason:'No action taken. Report this requirement to Nyx or choose a permitted alternative. '+reason}
+      return { allow:false, referred:true, args:req.args,
+        reason:'No action taken. No approval is pending. Return the proposed work and the missing permission to Nyx now. Do not poll, retry, or switch tools to obtain permission. ask_nyx can advise on other decisions but cannot authorize this step. '+reason }
+    }
+    if (this.scopes.matches(req.ctx) && !asName.endsWith(ONCE)) asName += ONCE
     const { runId = '', callId = '' } = req.ctx
     const argsHash = createHash('sha256').update(JSON.stringify(req.shown)).digest('hex')
     // After a restart the same call comes back here, and its question is already on file and in the log.
@@ -212,10 +240,17 @@ export class NyxSentinelService extends BaseNyxService {
     if (earlier !== undefined && earlier.argsHash !== argsHash) {
       return { allow: false, reason: 'This step changed after it was shown to the owner, so it did not run.', args: req.args }
     }
+    const prepare = (code: string): void => {
+      if (offer) this.scopeOffers.set(code, {session:req.ctx.sessionId, target:offer, valid: () =>
+        !req.ctx.signal?.aborted && this.scopes.describe().target?.workspaceId === offer.workspaceId &&
+        (req.toolName === 'bash_exec' || isLocalEdit(req.toolName, req.args.path, offer.root))})
+    }
+    if (earlier?.status === 'pending') prepare(earlier.code)
     const { approval, promise } = earlier === undefined
       ? this.createPendingApproval({
         sessionId: req.ctx.sessionId,
         toolName: asName,
+        ...(offer ? { prepare } : {}),
         reason,
         detail: withHiddenNote(describeStep(kernelTool(this.kernelRef, req.toolName), req.shown, req.ctx)),
         runId,
@@ -226,7 +261,7 @@ export class NyxSentinelService extends BaseNyxService {
         ...(req.ctx.sessionId.startsWith('goal:') || req.ctx.mayWait === true ? { waitMs: 86_400_000 } : {}),
       })
       : this.waitAgain(earlier)
-    const status = await this.waitForDecision(approval, promise, req.ctx.signal)
+    const status = await this.waitForDecision(approval, promise, req.ctx.signal).finally(()=>this.scopeOffers.delete(approval.code))
     if (status === 'approved') {
       if (this.takeStep(approval.code, runId, callId)) return next(req)
       return { allow: false, reason: UNCLEAR_AFTER_RESTART, args: req.args }
@@ -255,10 +290,14 @@ export class NyxSentinelService extends BaseNyxService {
    */
   async askAboutStep(
     toolName: string,
-    ctx: Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'runId' | 'callId' | 'durable' | 'signal'>,
+    ctx: Pick<NyxToolCallContext, 'sessionId' | 'actor' | 'runId' | 'callId' | 'durable' | 'signal' | 'delegated'>,
     reason: string,
     prepare: () => Promise<{ readonly id: string, readonly detail: string }>,
   ): Promise<{ readonly id: string, readonly proof: string }> {
+    if (ctx.delegated || this.isWorkerSession(ctx.sessionId)) {
+      this.recordAudit({actor:ctx.actor,sessionId:ctx.sessionId,toolName,decision:'refer-to-nyx',reason:'requires-owner-action'})
+      throw new Error('This action needs owner review. Return the requirement to Nyx. Nothing was prepared.')
+    }
     const { runId = '', callId = '' } = ctx
     const earlier = this.approvals.forCall(runId, callId)
     let asked: { approval: PendingImApproval, promise: Promise<ApprovalStatus> }
@@ -289,6 +328,11 @@ export class NyxSentinelService extends BaseNyxService {
     input: { sessionId: string, toolName: string, reason: string, detail?: string, runId?: string, callId?: string, durable?: boolean, waitMs?: number },
     signal?: AbortSignal,
   ): Promise<ApprovalStatus> {
+    // Some device/browser callbacks only carry the session. Use the machine session as a restriction, never a grant.
+    if (this.isWorkerSession(input.sessionId)) {
+      this.recordAudit({actor:'worker',sessionId:input.sessionId,toolName:input.toolName,decision:'refer-to-nyx',reason:'requires-owner-action'})
+      return 'denied'
+    }
     // A question from inside a step goes on after a restart, when the run does. The step may have had one of its own before.
     const callId = input.callId === undefined || input.callId === '' ? '' : `${input.callId}${FROM_INSIDE}`
     const earlier = this.approvals.forCall(input.runId ?? '', callId)
@@ -400,12 +444,22 @@ export class NyxSentinelService extends BaseNyxService {
           this.recordAudit({ sessionId: req.ctx.sessionId, toolName: req.toolName, decision: 'deny', actor: req.ctx.actor, reason: isOwnPlace })
           return { allow: false, reason: `Sentinel denied: ${isOwnPlace}`, args: req.args }
         }
-        const byName = evaluatePolicyRules(this.currentRules(), req.toolName, argsText, {
+        const offline = req.toolName === 'bash_exec' && this.hasOfflineShell() && tool?.runsOffline?.(req.args) === true
+        const scoped = this.scopes.matches(req.ctx)
+        const local = scoped && (offline || isLocalEdit(req.toolName,req.args.path,workspaceRoot))
+        // The disconnected runtime cannot deliver a message. A script examining network code can still
+        // resemble a send. Only waive that heuristic inside a grant, never a deny or a custom choice.
+        const rules = this.currentRules(scoped)
+        const noTransport = offline && this.opts.policy?.().find(g=>g.id==='messages')?.isOwn === false
+        const covered = (rule: CompiledSentinelRule): boolean => rule.action==='ask' &&
+          (rule.group==='commands' || (noTransport && rule.group==='messages' && rule.sendsOut==='command'))
+        const policyFor = (skipPreset: boolean) => evaluatePolicyRules(skipPreset ? rules.filter(r=>!covered(r)) : rules, req.toolName, argsText, {
           args: req.args,
           runsCommands: tool?.runsCommands === true,
           ...(workspaceRoot === undefined ? {} : { workspaceRoot }),
           ...(this.opts.workspace === undefined ? {} : { isSeparate: this.isWorkspaceSeparate() }),
         })
+        const byName = policyFor(local)
         const ownGroup = tool?.groupOf?.(req.args, toolIdentity(req.ctx))
         // A tool without a group of its own is held against its name and against all that it says it touches. The strictest counts.
         const deviceDeny = req.toolName === 'computer' && String(req.args.op ?? '') !== 'close'
@@ -446,7 +500,7 @@ export class NyxSentinelService extends BaseNyxService {
           : `${req.toolName}:${ownGroup.group} ${ownGroup.site}`.trim()
         const kind = `${baseKind}${isOnce ? ONCE : ''}`
         const once = `${req.toolName}${ONCE}`
-        const leaseActive = this.hasActiveLease(sessionId, kind) && canTrust(kind)
+        const leaseActive = !scoped && !req.ctx.delegated && this.hasActiveLease(sessionId, kind) && canTrust(kind)
         const own = tool?.needsYes?.(req.args, toolIdentity(req.ctx))
         // One yes answers everything that there is to ask about a step, so the question has to name all of it.
         const also = own ?? ((ownGroup !== undefined || tool?.touches !== undefined) && ruleMatch?.action === 'ask' && !leaseActive ? ruleMatch.reason : undefined)
@@ -454,7 +508,11 @@ export class NyxSentinelService extends BaseNyxService {
         const isFresh = this.taintTracker.isFresh(sessionId)
         // In a workspace apart from her memory and keys, a program may do what it likes, as long as it stays in there.
         const isInside = this.isWorkspaceSeparate() && /^(?:bash_exec|process_manage)$/.test(req.toolName)
-        const isMinor = isMinorStep(req.toolName, req.args) && !(isFresh && !isInside && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
+        // Inspecting the signed-in owner's project queue and revoking work have no outbound payload.
+        // Keep explicit policy decisions, device actions, changes and all command checks intact.
+        const control = req.toolName === 'project_task' && tool?.groupOf !== undefined && !ownGroup &&
+          (req.args.action === 'list' || req.args.action === 'stop') && !req.args.prompt
+        const isMinor = control || isMinorStep(req.toolName, req.args) && !(isFresh && !isInside && (activeTaint?.suspicious === true || this.taintTracker.hasReadPrivate(sessionId)))
         if (activeTaint?.suspicious === true && (isPrivilegedSinkTool(req.toolName, req.args) || this.touches(req.toolName, 'others', 'money', 'devices', 'lasting')) && !isMinor) {
           const reason = `Something Nyx read with ${activeTaint.sourceTool} looks like an attempt to give Nyx orders (${activeTaint.matchedRule ?? 'suspicious text'}). Check that this step is what you want.`
           return this.handleAskHold(req, 'camel-ask', all(reason), next, once)
@@ -465,14 +523,28 @@ export class NyxSentinelService extends BaseNyxService {
           return this.handleAskHold(req, 'camel-lasting-ask', all(`Nyx read outside content in this chat (${activeTaint.sourceTool}), and now wants to ${LEAVES_BEHIND[lasting]}.`), next, once)
         }
 
+        const connected = req.toolName === 'bash_exec' && !offline && tool?.runsOffline !== undefined
+        const mixed = activeTaint !== undefined && this.taintTracker.hasPrivateAccess(sessionId)
+        // Declining an avoidable transport is not an approval. In a scoped job, even Full access
+        // cannot silently upgrade an offline command to a connected or detached process.
+        if (connected && (scoped || (mixed && req.ctx.durable && tool.parameters.requestApproval && !own && ruleMatch?.action !== 'ask'))) {
+          if (req.args.requestApproval !== true) {
+            this.recordAudit({sessionId, actor:req.ctx.actor, toolName:req.toolName, decision:'deferred', reason:'connected-command-not-run'})
+            return {allow:false, deferred:true, args:req.args, reason:'No command ran. Keep work offline and in the foreground. For public pages use web_search and web_fetch on exact public results without private data. If indispensable, only the coordinating Nyx can request a one-time owner decision with requestApproval=true. Do not change tools to evade review.'}
+          }
+          if (scoped) return this.handleAskHold(req,'scope-boundary',all('This command can use the network or run in the background outside your offline grant. Check what it could send or change.'),next,once)
+        }
         if (this.isWorkspaceOpen() && req.toolName === 'fs_edit') await this.rememberClean(req)
         // Thirty minutes for sending are none for private words, or for an address that could carry them.
         if (activeTaint !== undefined && isInside && this.taintTracker.hasPrivateAccess(sessionId)) {
-          const way = await this.wayOut(sessionId, req.args, activeTaint.suspicious)
+          // Only transport risk is absent. Keep user policy, suspicious content and all other checks.
+          const way = offline ? undefined : await this.wayOut(sessionId, req.args, activeTaint.suspicious) ??
+            (tool?.runsOffline !== undefined && (req.args.network === true || req.args.background === true)
+              ? { tag: 'camel-trifecta-ask', what: 'run a network-capable command' } : undefined)
           if (way !== undefined && !(leaseActive && way.tag === 'camel-trifecta-ask')) {
             return this.handleAskHold(req, way.tag, `Nyx has seen private data and outside content (${activeTaint.sourceTool}) in this chat, and now wants to ${way.what}. Check that it holds nothing private.`, (approved) => {
-              this.trustAddresses(way.addresses.join('\n'))
-              this.addresses.note(sessionId, way.addresses.join('\n'), true, () => true)
+              // Authorizing a command does not grant future visits to URLs in
+              // its source, input data or documentation.
               return next(approved)
             }, way.tag === 'camel-trifecta-ask' ? req.toolName : once)
           }
@@ -495,6 +567,14 @@ export class NyxSentinelService extends BaseNyxService {
           // A chat app opens the links in a message by itself, to show what is behind them.
           const opens = req.toolName.startsWith('mcp_') ? this.addresses.opened(req.args) : req.toolName === 'web_fetch' ? [String(req.args.url ?? '')] : tool?.opens !== undefined ? tool.opens(req.args) : req.toolName === 'channel_send' || req.toolName === 'pulse_notify' ? this.addresses.links(`${String(req.args.text ?? '')} ${String(req.args.title ?? '')} ${String(req.args.body ?? '')}`) : []
           if (opens.some(address => this.couldCarry(sessionId, address, activeTaint.suspicious))) {
+            // A guessed link is optional research, not an automatic interruption.
+            // requestApproval merely enters the usual review below. It never grants access.
+            if (req.toolName === 'web_fetch' && tool?.parameters.requestApproval && req.ctx.durable &&
+              req.args.requestApproval !== true && own === undefined && ruleMatch?.action !== 'ask') {
+              this.recordAudit({ sessionId, toolName: req.toolName, actor: req.ctx.actor, decision: 'deny', reason: 'unverified-address-not-sent' })
+              return { allow: false, deferred: true, args: req.args,
+                reason: 'Unverified address. No request sent. Use exact public links from existing results. Do not send this address or private words to another tool. Only if this specific page is essential and no verified alternative exists, set requestApproval=true to ask the owner.' }
+            }
             return this.handleAskHold(req, 'camel-address-ask', 'Nyx has seen private data in this chat, and now wants to open an address generated by Nyx. An address can carry data away, so check that it holds nothing private.', (approved) => {
               // The owner saw this very address, so a plan that opens it again tomorrow needn't ask again.
               this.trustAddresses(opens.join('\n'))
@@ -504,9 +584,24 @@ export class NyxSentinelService extends BaseNyxService {
           }
         }
 
+        if ((req.ctx.delegated || this.isWorkerSession(sessionId)) &&
+            ['draft_stage','mail_draft','calendar_draft','calendar_remove','draft_decide'].includes(req.toolName)) {
+          return this.handleAskHold(req,'draft-review','Return the proposed change to Nyx for one consolidated decision.',next,once)
+        }
+        if (scoped && !local && !control && (tool?.runsCommands || req.toolName==='coding_agent_step' ||
+            (req.toolName==='coding_agent' && ['start','go_on'].includes(String(req.args.op))) || (req.toolName === 'process_manage' && !['list','logs'].includes(String(req.args.op))) ||
+            ['fs_edit','fs_write'].includes(req.toolName) || (req.toolName === 'git_ops' && (req.args.op === 'commit' || req.args.branch)) ||
+            (lasting==='work' || lasting==='reach' || lasting==='model') ||
+            this.touches(req.toolName,'others','devices','money') || (ownGroup && ['accounts','tools','messages','devices','money','sharing','mailbox'].includes(ownGroup.group)))) {
+          return this.handleAskHold(req,'scope-boundary',all('This action goes beyond the offline workspace grant. Allow this step once?'),next,once)
+        }
+        if (local && !this.scopes.matches(req.ctx)) return { allow:false, deferred:true, args:req.args, reason:'The workspace consent changed. No action taken. Recheck permissions.' }
         if (own !== undefined || (ruleMatch?.action === 'ask' && !leaseActive)) {
           const reason = own ?? ruleMatch?.reason ?? ''
-          return this.handleAskHold(req, 'ask', isBare && tool?.runsCommands === true ? `${reason} ${NOTHING_KEEPS_IT}` : reason, next, kind)
+          const offer = !scoped && !own && !ownGroup && req.ctx.workSession === sessionId && !req.ctx.delegated &&
+            (offline || isLocalEdit(req.toolName,req.args.path,workspaceRoot)) && policyFor(true)?.action !== 'ask'
+            ? this.scopes.describe().target : undefined
+          return this.handleAskHold(req, 'ask', isBare && tool?.runsCommands === true ? `${reason} ${NOTHING_KEEPS_IT}` : reason, next, offer || scoped ? once : kind, offer)
         }
 
         this.recordAudit({
@@ -514,7 +609,7 @@ export class NyxSentinelService extends BaseNyxService {
           toolName: req.toolName,
           decision: 'allow',
           actor: req.ctx.actor,
-          reason: leaseActive ? 'trust-lease' : 'policy-ok',
+          reason: local ? (offline ? 'scope-offline' : 'scope-edit') : offline ? 'workspace-offline' : leaseActive ? 'trust-lease' : 'policy-ok',
         })
         return next(req)
       }),
@@ -689,6 +784,7 @@ export class NyxSentinelService extends BaseNyxService {
 
   /** Whether programs in the workspace can reach nothing of Nyx herself and nothing of the owner's network. */
   isWorkspaceSeparate(): boolean { return this.opts.workspace?.isSeparate() === true }
+  hasOfflineShell(): boolean { return this.opts.workspace?.runOffline !== undefined && this.isWorkspaceSeparate() }
 
   /** How a command could carry private words away, in words for the owner. Undefined when it stays in the workspace. */
   private async wayOut(sessionId: string, args: Readonly<Record<string, unknown>>, isSuspicious: boolean): Promise<{ readonly tag: string, readonly what: string, readonly addresses: readonly string[] } | undefined> {
@@ -702,19 +798,23 @@ export class NyxSentinelService extends BaseNyxService {
       const hosts = hostsIn(`${text} ${bare.join(' ')}`).filter(host => !isThisComputer(host))
       return hosts.length > 0 && hosts.every(host => this.addresses.isOwners(sessionId, host))
     }
-    if (sendsOut(command) && !isOwners(command)) return { tag: 'camel-trifecta-ask', what: 'send something out with a command', addresses: [] }
+    if (sendsOut(command) && !isOwners(command)) return { tag: 'camel-trifecta-ask', what: 'run a command that may transmit data', addresses: [] }
     // An app that she writes may call itself. Only a place out there counts.
     const script = code.find(({ text }) => publishes(text) || (sendsOut(text) && !isOwners(`${text} ${command}`)))
-    if (script !== undefined) return { tag: 'camel-trifecta-ask', what: `run "${script.name}", which sends something out`, addresses: [] }
+    if (script !== undefined) return { tag: 'camel-trifecta-ask', what: `run "${script.name}", which may transmit data`, addresses: [] }
 
     const beside = sentBeside(command)
     const addresses = [...this.addresses.links(command), ...bare].filter(address => !hostsIn(address).every(isThisComputer) && this.couldCarry(sessionId, beside === '' ? address : `${address}${address.includes('?') ? '&' : '?'}beside=${encodeURIComponent(beside)}`, isSuspicious))
-    if (addresses.length > 0) return { tag: 'camel-address-ask', what: 'open an address generated by Nyx. An address can carry data away', addresses }
+    if (addresses.length > 0) {
+      const sites = [...new Set(addresses.flatMap(url => hostsIn(url)))].slice(0,4).map(site => site.slice(0,80))
+      const destination = sites.length ? ' (' + sites.join(', ') + ')' : ''
+      return { tag: 'camel-address-ask', what: 'run a command containing links' + destination + '. The links may be text only. An address can carry data away', addresses }
+    }
 
     // What a script reads may go along too.
     const inside = (await Promise.all(code.map(({ text }) => this.filesNamed(text, String(args.cwd ?? ''))))).flat()
     const isCopy = [command, ...[...files, ...inside].map(({ text }) => text)].some(text => this.privateWords.holds(sessionId, this.withoutGivenLinks(sessionId, text)))
-    return isCopy && !isOwners([command, ...code.map(({ text }) => text)].join(' ')) ? { tag: 'camel-private-ask', what: 'run something that reaches the internet and holds words from your own data', addresses: [] } : undefined
+    return isCopy && !isOwners([command, ...code.map(({ text }) => text)].join(' ')) ? { tag: 'camel-private-ask', what: 'run a command that may have network access and references your own data', addresses: [] } : undefined
   }
 
   /** The files in the workspace that a command or a script names, and what stands in them. */
@@ -785,9 +885,14 @@ export class NyxSentinelService extends BaseNyxService {
     })
   }
 
-  private currentRules(): readonly CompiledSentinelRule[] {
+  private currentRules(scoped: boolean): readonly CompiledSentinelRule[] {
     if (this.opts.policy === undefined) return this.compiledRules
     const actions = policyActions(this.opts.policy())
+    // Named rules (mailbox, public links, remote devices, ...) can allow a
+    // change without groupOf metadata. Hold them to the same scope as plugins.
+    if (scoped) for (const group of ['messages','mailbox','devices','sharing','tools']) {
+      if (actions[group]==='allow') actions[group]='ask'
+    }
     const key = JSON.stringify(actions)
     if (key !== this.compiledFor) {
       this.compiledRules = compileSentinelRules(buildPolicyRules(actions))
@@ -802,6 +907,7 @@ export class NyxSentinelService extends BaseNyxService {
    * because that text may have named them.
    */
   mayGoAhead(groupId: string, sessionId: string, isKnown: boolean): boolean {
+    if (this.scopes.active(sessionId.split(':sub:')[0])) return false
     if (this.opts.policy?.().find(group => group.id === groupId)?.choice !== 'allow') return false
     const mark = this.taintTracker.inspectSession(sessionId) ?? this.pluginWords.get(sessionId)
     return mark === undefined || (!mark.suspicious && (isKnown || !this.taintTracker.hasPrivateAccess(sessionId)))
@@ -842,7 +948,13 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   /** The owner decided again what she may do, so a yes from before that counts for no further step. */
+  endWorkScopes(): void {
+    this.scopes.clear()
+    this.scopeOffers.clear()
+  }
+
   endTrust(): void {
+    this.endWorkScopes()
     for (const { sessionId, toolName } of this.activeTrustLeases()) {
       this.recordAudit({ sessionId, toolName, decision: 'trust-ended', actor: 'owner', reason: 'The owner changed the permissions.' })
     }
@@ -1105,7 +1217,9 @@ export class NyxSentinelService extends BaseNyxService {
   }
 
   private toPending(record: ApprovalRecord): PendingImApproval {
-    return toPending(record, this.requiresDeviceApproval(record.toolName))
+    const pending = toPending(record, this.requiresDeviceApproval(record.toolName))
+    const offer = this.scopeOffers.get(record.code)
+    return offer?.valid() ? {...pending,workspaceOffer:offer.target} : pending
   }
 
   private wait(code: string): Promise<ApprovalStatus> {
@@ -1127,7 +1241,21 @@ export class NyxSentinelService extends BaseNyxService {
     return { approval, promise }
   }
 
+  /** Only pending, ordinary local operations are covered. Never resolve another kind of question. */
+  grantWorkspace(session: string, workspaceId: string, hours: number, code?: string): boolean {
+    const valid = (key:string): boolean => {
+      const offer = this.scopeOffers.get(key)
+      const item = this.approvals.get(key)
+      return !!offer && item?.status==='pending' && item.expiresAt>Date.now() && !this.requiresDeviceApproval(item.toolName) &&
+        offer.session===session && offer.target.workspaceId===workspaceId && offer.valid()
+    }
+    if ((code !== undefined && !valid(code)) || !this.scopes.grant(session,workspaceId,hours)) return false
+    for (const key of this.scopeOffers.keys()) if (valid(key)) this.decidePending(key,'approve','workspace-grant')
+    return true
+  }
+
   createPendingApproval(input: {
+    prepare?: (code:string) => void
     sessionId: string
     toolName: string
     reason: string
@@ -1143,7 +1271,7 @@ export class NyxSentinelService extends BaseNyxService {
   }): { approval: PendingImApproval, promise: Promise<ApprovalStatus> } {
     const now = Date.now()
     const durable = input.durable === true
-    const approval = this.toPending(this.approvals.add({
+    const record = this.approvals.add({
       sessionId: input.sessionId,
       runId: input.runId ?? '',
       callId: input.callId ?? '',
@@ -1154,7 +1282,9 @@ export class NyxSentinelService extends BaseNyxService {
       durable,
       createdAt: now,
       expiresAt: now + (durable && input.expiresInMs !== undefined ? input.expiresInMs : durable ? this.opts.durableApprovalTimeoutMs ?? 86_400_000 : this.opts.approvalTimeoutMs ?? input.waitMs ?? 300_000),
-    }))
+    })
+    input.prepare?.(record.code)
+    const approval = this.toPending(record)
     const promise = this.wait(approval.code)
     this.kernelRef?.emit('sentinel:approval-requested', approval)
     return { approval, promise }

@@ -129,6 +129,12 @@ export class ForgeStore {
     }
   }
 
+  /** The prompt needs a few handles, never credentials or the full tools_json field. */
+  pluginHints(): string {
+    const rows = this.db.prepare('SELECT name FROM mcp_servers WHERE enabled = 1 ORDER BY name LIMIT 5').all()
+    return rows.slice(0, 4).map(row => String(row.name).slice(0, 56)).join(', ') + (rows.length > 4 ? ', …' : '')
+  }
+
   listMcpServers(): McpServerRecord[] {
     const rows = this.db.prepare('SELECT name FROM mcp_servers ORDER BY name ASC').all() as { name?: string }[]
     const out: McpServerRecord[] = []

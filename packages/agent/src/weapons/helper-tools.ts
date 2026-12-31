@@ -47,7 +47,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
     const caller = workBot(ctx)
     const by = helper?.id ?? caller
     const title = task.replace(/\s+/g, ' ').slice(0, 80)
-    const { id } = goals.begin({ title, wish: task, chat: ctx.sessionId, ...(by === undefined ? {} : { helper: by }), ...(tools === undefined ? {} : { tools }) })
+    const { id } = goals.begin({ delegated:true, title, wish: task, chat: ctx.sessionId, ...(by === undefined ? {} : { helper: by }), ...(tools === undefined ? {} : { tools }) })
     parts.sentinel?.passMarks(ctx.sessionId, `project:${id}`)
     return { started: true, id, note: 'It goes on by itself, as one of the goals. What comes out stands in this chat later. Say in a short sentence that it is under way.' }
   }
@@ -78,16 +78,26 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
   }
   return [
     defineTool({
+      name: 'ask_nyx', behind: 'subagent_delegate',
+      description: 'Ask the coordinating Nyx for a missing decision. No owner contact, extra privileges or actions. Never include private contents.',
+      parameters: { question:{type:'string',required:true,description:'One short decision and a proposed safe option.'} },
+      execute: (args,ctx) => {
+        if (!ctx.delegated || !ctx.consultNyx) throw new Error('Only a live worker can consult its coordinator.')
+        return ctx.consultNyx(words(args.question),ctx.signal)
+      },
+    }),
+    defineTool({
       name: 'subagent_delegate',
-      description: 'Give a clear part of a job to a helper that works on its own and reports back. Several that you call at once work side by side. Say everything it needs, because it doesn\'t see this conversation. For the same question about several things, such as six phones, give each thing to a helper of its own, ask all of them for the same facts, and compare the reports.',
+      description: 'Give a clear part of a job to a helper that works on its own and reports back. Several that you call at once work side by side. A worker can ask Nyx for a decision and resume in the same call. Give it the full assignment including delivery. Say everything it needs, because it doesn\'t see this conversation. For the same question about several things, such as six phones, give each thing to a helper of its own, ask all of them for the same facts, and compare the reports.',
       parameters: {
         task: { type: 'string', required: true, description: 'What it does, what it needs to know for that, and what it brings back.' },
         thinks: { type: 'string', enum: THINKS, description: HOW_WELL },
-        maxSteps: { type: 'integer', description: '6 without it, 12 at most.' },
+        maxSteps: { type: 'integer', description: 'Optional explicit step budget. Omit for normal supervised work.' },
         background: { type: 'boolean', description: BACKGROUND },
       },
       execute: async (args, callCtx) => {
         const task = String(args.task ?? '')
+        if (args.background === true && callCtx.delegated) throw new Error('Only Nyx can start detached work. Return the request to the coordinator.')
         if (args.background === true) return beginBeside(task, undefined, callCtx)
         helpers.nextHop(callCtx.runId)
         const result = await helpers.chatFor(callCtx.sessionId, {
@@ -96,12 +106,12 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
           ...(callCtx.callId === undefined ? {} : { forCallId: callCtx.callId }),
           role: workFor(readThinks(args.thinks) ?? 'usual'),
           message: task,
-          maxSteps: Math.max(1, Math.min(12, Number(args.maxSteps ?? 6))),
+          ...(typeof args.maxSteps==='number' && Number.isSafeInteger(args.maxSteps) && args.maxSteps>0 ? {maxSteps:args.maxSteps} : {}),
           actor: 'subagent',
           ...(callCtx.allowedTools === undefined ? {} : { allowedTools: callCtx.allowedTools }),
           ...(callCtx.signal === undefined ? {} : { signal: callCtx.signal }),
         })
-        return { ok: true, routeUsed: result.routeUsed, steps: result.steps, ...parts.sources.takeOver(callCtx.sessionId, result.text) }
+        return { ok: !result.needsOwner && !result.notRun, ...(result.notRun ? {notRun:result.notRun} : {}), ...(result.needsOwner ? {needsOwner:result.needsOwner} : {}), routeUsed: result.routeUsed, steps: result.steps, ...parts.sources.takeOver(callCtx.sessionId, result.text) }
       },
     }),
     defineTool({
@@ -160,6 +170,7 @@ export function createHelperTools(parts: AgentParts, helpers: Helpers, steer: Li
         const context = words(args.context)
         const caller = workBot(callCtx)
         const from = caller === undefined ? {} : { fromTeammateId: caller }
+        if (args.background === true && callCtx.delegated) throw new Error('Only Nyx can start detached work. Return the request to the coordinator.')
         if (args.background === true) return beginBeside([String(args.task ?? ''), context].filter(Boolean).join('\n\n'), helpers.needTarget(String(args.toTeammateId ?? ''), from.fromTeammateId), callCtx)
         const result = await helpers.handOver({
           ...from,

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SplitDoorWorkspace } from '@nyx-os/workspace'
+import { fileOf } from '../../workspace/src/walls/bwrap.ts'
 import { defineTool } from '@nyx-os/kernel'
 import { totpCode, totpStep } from '../../auth/src/totp.ts'
 import { createNyxOs, type NyxOsBootOptions, type NyxOsInstance } from '../src/index.ts'
@@ -78,6 +80,80 @@ describe('her programs on a computer without a container', () => {
       await post('/api/nyx/policy', { id: 'commands', choice: 'ask' })
       expect(await asks('bash_exec', { command: 'touch x' })).toBe(true)
       expect(asked[0]?.reason).toBe('Nyx wants to run a command on the server.')
+    })
+
+    it('keeps offline foreground work separate from egress after private data and web results', async () => {
+      await boot({ walls: true })
+      const id = 'mixed'
+      os.sentinel.notePrivateAccess(id)
+      os.sentinel.recallSession(id, [{ toolName: 'web_fetch', output: 'A pricing page.' }])
+      expect(os.sentinel.hasOutsideText(id)).toBe(true)
+      writeFileSync(join(work, 'report.py'), 'print("https://example.org/doc")\n')
+      const command = 'test ! -e /run/nyx && test -z "$HTTP_PROXY$HTTPS_PROXY" && test "$HOME" = /tmp && python3 report.py'
+      const result = await use('bash_exec', { command }, id)
+      expect(result.output).toContain('https://example.org/doc')
+      expect(asked).toHaveLength(0)
+      decision = 'deny'
+      await use('bash_exec', { command: 'python3 report.py', network: true }, id)
+      expect(asked).toHaveLength(1)
+      await use('bash_exec', { command: 'echo other', background: true }, id)
+      expect(asked).toHaveLength(2)
+      expect((await use('bash_exec', { command, network: false }, id)).output).toContain('https://example.org/doc')
+      expect(asked).toHaveLength(2)
+    })
+
+    it('runs the VPS offline job protocol in a real network namespace and never reroutes missing jobs', async () => {
+      await boot({ walls: true })
+      const client = new SplitDoorWorkspace({ root: work, door: join(folder, 'unused') }, work)
+      const controller = new AbortController()
+      const entry = fileOf('../door/offline-server')
+      const script = 'import { serveOffline } from ' + JSON.stringify(entry) +
+        '; serveOffline(process.cwd()).listen("offline.sock")'
+      const service = os.workspace.runOffline!({ command: "node --input-type=module -e '" + script + "'" }, controller.signal)
+      try {
+        await vi.waitFor(() => expect(existsSync(join(work, 'offline.sock'))).toBe(true), { timeout: 5000 })
+        const reply = await client.runOffline({ command: 'test -z "$HTTPS_PROXY" && echo result > result.txt' })
+        expect(reply).toMatchObject({ok:true, exitCode:0})
+        expect(readFileSync(join(work,'result.txt'),'utf8')).toBe('result\n')
+        await expect(client.runOffline({command:'touch bad',background:true})).rejects.toThrow()
+        await expect(client.runOffline({command:'touch bad',network:true})).rejects.toThrow()
+      } finally {
+        controller.abort()
+        await service.catch(() => undefined)
+        await client.close()
+      }
+      await expect(client.runOffline({command:'touch bad'})).rejects.toThrow()
+      expect(existsSync(join(work,'bad'))).toBe(false)
+    })
+
+    it('does not send or prompt for guessed links, and an explicit request still needs consent', async () => {
+      await boot({ walls: true })
+      decision = 'deny'
+      const sessionId = 'research'
+      os.sentinel.notePrivateAccess(sessionId)
+      os.sentinel.recallSession(sessionId, [{ toolName:'web_search', output:'https://docs.example.org/plans' }])
+      const ctx = { sessionId, actor:'nyx' as const, runId:'run-research', durable:true }
+      const args = {url:'https://docs.example.org/guessed/plan'}
+      const deferred = await os.tools.invoke('web_fetch',args,{...ctx,callId:'one'})
+      expect(deferred).toMatchObject({ok:false, blocked:false})
+      expect(deferred.output).toContain('No request sent')
+      expect(asked).toHaveLength(0)
+      const askedOnce = await os.tools.invoke('web_fetch',{...args, requestApproval:true},{...ctx,callId:'two'})
+      expect(askedOnce).toMatchObject({ok:false, blocked:true})
+      expect(asked).toHaveLength(1)
+    })
+
+    it('cancels the isolated process without replay or fallback', async () => {
+      await boot({ walls: true })
+      const stop = new AbortController()
+      const started = join(work, 'started')
+      const run = os.workspace.runOffline!({ command: 'echo start >> started; sleep 2; touch finished' }, stop.signal)
+      await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 5000 })
+      stop.abort()
+      await expect(run).rejects.toThrow()
+      await new Promise(resolve => setTimeout(resolve, 2150))
+      expect(readFileSync(started,'utf8')).toBe('start\n')
+      expect(existsSync(join(work,'finished'))).toBe(false)
     })
 
     it('see a folder only after the owner opened it in the app, and lose it again', async () => {

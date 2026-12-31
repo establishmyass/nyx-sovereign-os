@@ -63,7 +63,7 @@ export interface TurnContext {
   hasPassed(run: LiveRun): boolean
   takeUp(run: LiveRun): { readonly owners: readonly LiveRun[], readonly passed: readonly Words[] }
   /** An answer stands, but a step of the run is still open. */
-  answered(run: LiveRun, req: AgentChatRequest, result: AgentChatResult): void
+  answered(run: LiveRun, req: AgentChatRequest, result: AgentChatResult, keep?: number): void
   helperOf(run: LiveRun): string | undefined
   mayWait(run: LiveRun): boolean
 }
@@ -75,6 +75,7 @@ export interface Resumed {
 }
 
 export interface Turn {
+  readonly mission?: import('./mission.ts').Mission
   readonly run: LiveRun
   readonly req: AgentChatRequest
   readonly session: SessionRecord
@@ -116,6 +117,10 @@ export interface Turn {
   /** Answers in a row in which the model was stuck or said nothing. */
   lostAnswers: number
   text: string
+  partial?: string
+  partialShown?: number
+  /** Owner requests still awaiting a decision when an independent branch kept going. */
+  parkedOwners?: number
   thinking: string
   /** `text` isn't from her, because she said nothing. */
   saidNothing: boolean
@@ -141,6 +146,7 @@ export interface TurnMeter {
 
 /** What the model answered in one step. */
 export interface Answer {
+  readonly held?: boolean
   readonly text: string
   readonly thinking: string
   readonly calls: readonly LlmToolCall[]
@@ -163,7 +169,7 @@ export function formatTurnMeter(parts: AgentParts, turn: Turn): string {
   const deltaUsd = Math.max(0, (parts.router?.dailySummary().totalCostUsd ?? startedCost) - startedCost)
   const costPart = deltaUsd > 0 ? ` | $${deltaUsd.toFixed(3)}` : ''
   const mins = (Math.max(0, Date.now() - (meter?.startedAt ?? Date.now())) / 60_000).toFixed(1)
-  return `[meter] step ${turn.steps}/${turn.maxSteps} | context ${ctxPct}% (${used}/${room} tok)${cachePart}${costPart} | ${mins}m`
+  return `[meter] step ${turn.steps}${Number.isFinite(turn.maxSteps) ? '/'+turn.maxSteps : ''} | context ${ctxPct}% (${used}/${room} tok)${cachePart}${costPart} | ${mins}m`
 }
 
 export const resultOf = (turn: Turn): AgentChatResult => ({

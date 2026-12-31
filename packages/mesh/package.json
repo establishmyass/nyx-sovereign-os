@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/mesh",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "The owner's other computers and devices: pairing, and commands over SSH.",
   "type": "module",
   "license": "MIT",

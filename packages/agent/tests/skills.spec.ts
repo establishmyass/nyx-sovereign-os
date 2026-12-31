@@ -21,6 +21,20 @@ describe('skills that can be taken back', () => {
   beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'nyx-skills-')); start() })
   afterEach(() => { skills.close(); rmSync(folder, { recursive: true, force: true }) })
 
+  it('keeps only discovery metadata, invalidating external edits, renames and deletions', () => {
+    const { slug } = skills.save(undefined, { name: 'Monthly', description: 'First edition', stepsMarkdown: 'private steps' })
+    const fileName = file(slug)
+    expect(JSON.stringify(skills.catalog())).not.toContain('private steps')
+    expect(skills.matchSkillsForMessage('Monthly')[0]?.stepsMarkdown).toBe('private steps')
+    writeFileSync(fileName, readFileSync(fileName, 'utf8').replace('Monthly', '账本校验').replace('private steps', 'second set'))
+    expect(skills.readSkill('账本校验')?.stepsMarkdown).toBe('second set')
+    expect(skills.matchSkillsForMessage('Monthly')).toEqual([])
+    expect(skills.matchSkillsForMessage('检查账本校验')[0]?.stepsMarkdown).toBe('second set')
+    rmSync(fileName)
+    expect(skills.catalog()).toEqual([])
+    expect(skills.readSkill(slug)).toBeUndefined()
+  })
+
   it('keeps every version, also of what somebody wrote into the file by hand', () => {
     const { slug } = skills.save(undefined, { name: 'Trip', description: 'For trips', stepsMarkdown: 'first' })
     skills.save(slug, { name: 'Trip', description: 'For trips', stepsMarkdown: 'second' })

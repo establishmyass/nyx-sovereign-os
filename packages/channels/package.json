@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/channels",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "The chat apps: Telegram, Discord, Slack, WhatsApp, Feishu, QQ and SMS, and signed calls from other services.",
   "type": "module",
   "license": "MIT",

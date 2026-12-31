@@ -156,7 +156,8 @@ export function providersPage(isClosed, privacyOnly = false) {
     const labels = [work.provider]
     if (work.fixed) labels.push(t('No fallback'))
     else if (work.fallbackProvider && work.fallbackProvider !== work.provider) labels.push(t('Backup provider'), work.fallbackProvider)
-    return row({ title: work.label, sub: h('small', { dir: 'auto' }, labels.join(' · ')), value: named(work.model), onclick: () => chooseProvider(work) })
+    const title = work.id === 'architect' ? 'Planner · plan and review' : work.id === 'coder' ? 'Executor · carry out the work' : work.label
+    return row({ title, sub: h('small', { dir: 'auto' }, labels.join(' · ')), value: named(work.model), onclick: () => chooseProvider(work) })
   }
 
   function show() {
@@ -203,7 +204,7 @@ export function providersPage(isClosed, privacyOnly = false) {
       group('A model for each kind of work', [
         ...data.work.map(assignment),
         row({ title: 'One model for everything', onclick: () => chooseProvider({ id: 'all', label: 'One model for everything', isUsual: data.work.every((/** @type {any} */ work) => work.isUsual) }) }),
-      ], { note: 'Choosing one model for everything includes pictures and background work. A backup provider can receive the same conversation if the first provider fails.' }),
+      ], { note: 'For multi-step work, the planner receives the goal, progress and proposed reply. The executor uses conversation context and tools. Choose one model for everything to keep them on the same model. A backup may receive the same context.' }),
       group('Model privacy', [row({ title:'Privacy center', href:'/settings?page=privacy' })]),
       group('Routing and cost', [
         data.activity?.models.length ? h('details.model-audit', {}, h('summary', {}, 'Estimated cost per successful run'), h('p.note', {}, 'Includes failed attempts. Success is inferred from reviews and user feedback over 30 days.'), data.activity.models.map(modelStats)) : '',

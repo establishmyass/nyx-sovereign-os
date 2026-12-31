@@ -70,7 +70,9 @@ export function runCommand(
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
     const child = spawn(file, args, { cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
-    const [out, err] = [new Output(), new Output()]
+    // Compact model-facing previews only when the full log can be recovered.
+    const half = options.spillDir ? 6_000 : HALF
+    const [out, err] = [new Output(half), new Output(half)]
     const rawOut: Buffer[] = []
     const rawErr: Buffer[] = []
     let rawBytes = 0

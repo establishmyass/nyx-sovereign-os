@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Inward } from '../door/inward.ts'
 import { serveProgram, startBuiltIn, type Wrapped } from '../door/programs.ts'
+import { resolveTimeoutMs } from '../jobs.ts'
 import { DoorWorkspace } from '../remote.ts'
 import type { AllowedFolder, DoorStatus, WorkspaceView } from '../types.ts'
 import { SOCKETS, envFor, fileOf, wallsAround, whyNotFolder, type Sight } from './bwrap.ts'
@@ -55,6 +56,7 @@ export class WalledWorkspace extends DoorWorkspace {
   /** The folder with the sockets on this side. */
   private readonly sockets: string
   private readonly servers: (Server | PlainServer)[] = []
+  private readonly isolated = new Set<ChildProcess>()
   private worker: ChildProcess | undefined
   private boot = ''
   private problem = 'They are being built.'
@@ -238,8 +240,49 @@ export class WalledWorkspace extends DoorWorkspace {
     setTimeout(() => { if (this.worker === child) this.ends = 0 }, 60_000).unref()
   }
 
+  /** No inside.ts, worker socket, proxy, owner mounts or persistent program home. */
+  async runOffline(args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted()
+    if (args.background === true || args.network === true) throw new Error('Expected an offline foreground command.')
+    if (this.isOver || !this.now().isSeparate) throw new NoWallsError('The isolated workspace is unavailable.')
+    const input = JSON.stringify(args)
+    const env = Object.fromEntries(Object.entries(envFor('/tmp')).filter(([key]) => !/proxy/i.test(key)))
+    const child = startBuiltIn(wallsAround(this.bwrap, {
+      folder: this.root, own: [this.root], run: this.sockets, offline: true,
+    }, { command: process.execPath, args: [fileOf('./offline')], env }))
+    this.isolated.add(child)
+    const stop = (): void => { child.kill('SIGKILL') }
+    const timer = setTimeout(stop, resolveTimeoutMs(args) + 5000).unref()
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      return await new Promise<unknown>((done, fail) => {
+        let reply = ''
+        child.on('error', fail)
+        child.stdin?.on('error', () => { /* close reports an unsuccessful launch */ })
+        child.stderr?.resume()
+        child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+          if (reply.length + chunk.length > 1024 * 1024) { stop(); return }
+          reply += chunk
+        })
+        child.once('close', code => {
+          if (signal?.aborted) { fail(signal.reason); return }
+          if (code === 0) {
+            try { done(JSON.parse(reply)); return } catch { /* incomplete reply */ }
+          }
+          fail(new NoWallsError('Offline command interrupted or unavailable. Inspect workspace changes before retrying.'))
+        })
+        child.stdin?.end(input)
+      })
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
+      this.isolated.delete(child)
+    }
+  }
+
   /** The owner allowed other folders. The walls are built anew around them, and what ran behind them ends. */
   async rebuild(): Promise<void> {
+    for (const child of this.isolated) child.kill('SIGKILL')
     const before = this.worker
     this.worker = undefined
     before?.kill('SIGKILL')
@@ -249,6 +292,7 @@ export class WalledWorkspace extends DoorWorkspace {
 
   override async close(): Promise<void> {
     this.isOver = true
+    for (const child of this.isolated) child.kill('SIGKILL')
     await super.close()
     this.worker?.kill('SIGKILL')
     this.worker = undefined

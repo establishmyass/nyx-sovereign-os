@@ -149,6 +149,7 @@ export async function createNyxOs(options: NyxOsBootOptions = {}): Promise<NyxOs
   const settings = new SettingsStore(join(homeDir, 'settings.json'))
   const outside = (): string | undefined => publicAddress(settings, vault.resolve('NYX_PUBLIC_URL'))
   const workspace = options.workspace ?? await openHerWorkspace({
+    offlineDoor: env.NYX_OFFLINE_DOOR?.trim(),
     root: workspaceRoot, homeDir, settings, walls: options.walls === true, ...(door ? { door: resolvePath(door) } : {}),
     ownHosts: () => { const address = outside(); return address !== undefined && URL.canParse(address) ? [new URL(address).hostname] : [] },
   })

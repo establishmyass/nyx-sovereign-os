@@ -6,12 +6,13 @@
 
 import { mkdirSync } from 'node:fs'
 import type { SettingsStore } from '@nyx-os/kernel'
-import { DoorWorkspace, LocalWorkspace, NoWallsError, WalledWorkspace, readFolders, type Workspace } from '@nyx-os/workspace'
+import { DoorWorkspace, SplitDoorWorkspace, LocalWorkspace, NoWallsError, WalledWorkspace, readFolders, type Workspace } from '@nyx-os/workspace'
 
 export interface WorkspacePlace {
   readonly root: string
   /** The folder with the sockets of the container. */
   readonly door?: string | undefined
+  readonly offlineDoor?: string | undefined
   readonly homeDir: string
   readonly settings: SettingsStore
   /** Build walls where there is no container. */
@@ -20,9 +21,9 @@ export interface WorkspacePlace {
   readonly ownHosts: () => readonly string[]
 }
 
-export async function openHerWorkspace({ root, door, homeDir, settings, walls, ownHosts }: WorkspacePlace): Promise<Workspace> {
+export async function openHerWorkspace({ root, door, offlineDoor, homeDir, settings, walls, ownHosts }: WorkspacePlace): Promise<Workspace> {
   // Nothing of hers ever runs in here then, also when the container is away.
-  if (door !== undefined) return new DoorWorkspace({ root, door })
+  if (door !== undefined) return offlineDoor ? new SplitDoorWorkspace({ root, door }, offlineDoor) : new DoorWorkspace({ root, door })
   mkdirSync(root, { recursive: true })
   mkdirSync(homeDir, { recursive: true, mode: 0o700 })
   if (!walls) return new LocalWorkspace({ root, hidden: [homeDir], problem: 'Workspace isolation is off (NYX_WALLS=off).' })

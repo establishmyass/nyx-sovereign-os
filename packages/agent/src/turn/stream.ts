@@ -16,12 +16,15 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
   let text = ''
   let thinking = ''
   try {
-    return await collectAnswer(ctx.parts.llm.stream(request), turn.signal, event => {
+    // A draft rejected by the planner is never shown as the owner's answer.
+    // Short chat streams immediately. Tool activity stays live during long work.
+    const held=turn.mission?.coordinated === true && !run.beside.size
+    const answer = await collectAnswer(ctx.parts.llm.stream(request), turn.signal, event => {
       received?.()
       if (event.type === 'text-delta' || event.type === 'thinking-delta') {
         if (event.type === 'text-delta') text += event.delta
         else thinking += event.delta
-        ctx.publish(run, req, event)
+        if (!held || event.type !== 'text-delta') ctx.publish(run, req, event)
       } else if (event.type === 'usage') {
         turn.meter.inputTokens += event.usage.inputTokens
         turn.meter.outputTokens += event.usage.outputTokens
@@ -29,6 +32,7 @@ export async function streamAnswer(ctx: TurnContext, turn: Turn, request: LlmStr
         turn.meter.lastCacheTokens = event.usage.cacheReadTokens + (event.usage.cacheWriteTokens ?? 0)
       } else if (event.type === 'done') turn.routeUsed = event.routeUsed
     })
+    return held ? {...answer,held:true} : answer
   } catch (error) {
     keepWhatWasRead(ctx, turn, text, thinking)
     throw error

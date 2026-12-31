@@ -144,7 +144,10 @@ describe('dictation is not a decision', () => {
     expect(field.value).toBe('yes')
     expect(card.answer).not.toHaveBeenCalled()
     expect(enqueue).not.toHaveBeenCalled()
-    expect(notify).toHaveBeenCalledWith('Background tasks need a connection and background work enabled.')
+    expect(notify).toHaveBeenCalledWith('This draft used earlier background task settings. Copy it, clear the input and describe the task and any limits again.')
+    expect(sessionStorage.getItem('nyx.task.nyx.draft.two')).toBe('0.40')
+    type('')
+    expect(sessionStorage.getItem('nyx.task.nyx.draft.two')).toBeNull()
   })
 
   it('cancels interim recognition and ignores a late update', async () => {

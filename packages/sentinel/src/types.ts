@@ -111,6 +111,8 @@ export interface AuditVerifyResult {
 
 /** Snapshot of one pending IM/Web approval request awaiting decision. */
 export interface PendingImApproval {
+  /** Available only while this exact local request is live. No grant from persisted UI data. */
+  readonly workspaceOffer?: { readonly root: string, readonly workspaceId: string }
   readonly code: string
   readonly sessionId: string
   readonly runId?: string

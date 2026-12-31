@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { writeFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -200,6 +200,145 @@ describe('runs', () => {
     expect(standin.requests).toHaveLength(extra ? 2 : 1)
   })
 
+  it('passes 60 model turns, keeps tools, and retries a premature delivery until reviewed', async () => {
+    let steps = 0
+    let reviews = 0
+    let plans = 0
+    standin = await startDeepSeekStandin({ replies: request => {
+      if (String(request.messages[0]?.content).includes('You are the planner')) {
+        expect(request.tools?.length ?? 0).toBe(0)
+        const data = JSON.parse(String(request.messages.at(-1)?.content))
+        if (data.stage === 'review') reviews++
+        else plans++
+        return {content:JSON.stringify({states:[reviews >= 2 ? 'done' : 'continue'], next:'Verify the remaining items.'})}
+      }
+      if (steps < 63) return {toolCalls:[{name:'fs_read',arguments:{path:'item'+steps++}}]}
+      if (reviews===0) return {content:'Premature.'}
+      if (steps++===63) return {toolCalls:[{name:'fs_read',arguments:{path:'last'}}]}
+      return {content:'Checked all items.'}
+    } })
+    const os=await boot()
+    for (let i=0;i<63;i++) writeFileSync(join(folder,'item'+i),'value '+i)
+    writeFileSync(join(folder,'last'),'last')
+    const seen:string[]=[]
+    const r=os.agent.startRun({sessionId:'app-main',message:'Verify the items.',durable:true,onEvent:e=>{
+      if (e.type==='text-delta') seen.push(e.delta)
+    }})
+    const result=await r.result
+    expect(result?.text).toBe('Checked all items.')
+    expect(os.agent.getRun(r.runId)).toMatchObject({status:'done',toolCalls:64})
+    expect(os.agent.listMessages('app-main').some(row=>row.content==='Premature.')).toBe(false)
+    expect(seen.join('')).not.toContain('Premature.')
+    expect(os.agent.getRun(r.runId)?.coordination).toMatchObject({reviews:2,invalid:0,verdict:'done'})
+    expect(reviews).toBe(2)
+    expect(plans).toBeGreaterThan(1)
+  },60000)
+
+  it('streams a clipped prefix just once when a short answer grows into reviewed work', async () => {
+    const chunks=['One ','two ','three ','four.']
+    let i=0
+    standin=await startDeepSeekStandin({replies:request=>{
+      if (String(request.messages[0]?.content).includes('You are the planner')) {
+        const data=JSON.parse(String(request.messages.at(-1)?.content))
+        return {content:JSON.stringify({states:[data.stage==='plan'?'continue':'done'],next:'Finish.'})}
+      }
+      const content=chunks[i++] ?? ''
+      return {content,finishReason:i<chunks.length?'length':'stop'}
+    }})
+    const os=await boot()
+    const seen:string[]=[]
+    const r=os.agent.startRun({sessionId:'app-main',message:'Count to four.',durable:true,onEvent:e=>{
+      if (e.type==='text-delta') seen.push(e.delta)
+    }})
+    expect((await r.result)?.text).toBe(chunks.join(''))
+    expect(seen.join('')).toBe(chunks.join(''))
+  })
+
+  it('replans once on unchanged evidence before stopping a stalled executor',async()=>{
+    let steps=0, repairs=0
+    standin=await startDeepSeekStandin({replies:request=>{
+      if (String(request.messages[0]?.content).includes('You are the planner')) {
+        const data=JSON.parse(String(request.messages.at(-1)?.content))
+        if (data.stage==='plan' && data.consecutiveStepsWithoutNewEvidence) repairs++
+        return {content:JSON.stringify({states:[data.stage==='plan'?'continue':'done'],next:'Change method.'})}
+      }
+      if (steps++<9) return {toolCalls:[{name:'fs_read',arguments:{path:'missing'+steps}}]}
+      if (steps===10) return {toolCalls:[{name:'fs_read',arguments:{list:true}}]}
+      return {content:'Listed.'}
+    }})
+    const os=await boot()
+    const r=os.agent.startRun({sessionId:'app-main',message:'Check the directory.',durable:true})
+    await r.result
+    expect(os.agent.getRun(r.runId)?.status).toBe('done')
+    expect(repairs).toBe(1)
+  })
+
+  it('keeps distinct outcomes for owner requests answered together', async () => {
+    const entered=Promise.withResolvers<void>()
+    const release=Promise.withResolvers<void>()
+    let work=0
+    standin=await startDeepSeekStandin({replies:async request=>{
+      if (String(request.messages[0]?.content).includes('You are the planner')) {
+        const data=JSON.parse(String(request.messages.at(-1)?.content))
+        return {content:JSON.stringify({states:data.stage==='plan'?['continue','continue']:['done','needs_input'],ownerBlockers:[null,{requiredNow:true,question:'Which address?',missing:'Delivery destination'}],next:'Check both.'})}
+      }
+      if (work++===0) {
+        entered.resolve()
+        await release.promise
+        return {toolCalls:[{name:'fs_read',arguments:{list:true}}]}
+      }
+      return {content:'Listed. Which address?'}
+    }})
+    const os=await boot()
+    const submit=(message:string)=>os.agent.startRun({sessionId:'app-main',message,durable:true})
+    const a=submit('List files')
+    await entered.promise
+    const b=submit('And prepare a delivery')
+    release.resolve()
+    await Promise.all([a.result,b.result])
+    expect(os.agent.getRun(a.runId)?.status).toBe('done')
+    expect(os.agent.getRun(b.runId)?.status).toBe('needs_input')
+    expect(os.agent.listMessages('app-main').at(-1)?.content).toContain('#2 Needs your input')
+  })
+
+  it.each([0,1])('stops just objective %i and resumes the survivor without replaying the shared step',async stop=>{
+    const entered=Promise.withResolvers<void>()
+    const release=Promise.withResolvers<void>()
+    const shared=Promise.withResolvers<void>()
+    let tools=0
+    standin=await startDeepSeekStandin({replies:async request=>{
+      if (String(request.messages[0]?.content).includes('You are the planner')) {
+        const data=JSON.parse(String(request.messages.at(-1)?.content))
+        return {content:JSON.stringify({states:data.owner.map(()=>data.stage==='plan'?'continue':'done'),next:'Verify.'})}
+      }
+      if (tools===0) {
+        entered.resolve()
+        await release.promise
+        tools++
+        return {toolCalls:[{name:'fs_read',arguments:{list:true}}]}
+      }
+      if (String(request.messages.at(-1)?.content).includes('Other requests in history are inactive')) return {content:'Survivor finished.'}
+      shared.resolve()
+      return {content:'Shared.',delayMs:500}
+    }})
+    const os=await boot()
+    const submit=(message:string)=>os.agent.startRun({sessionId:'app-main',message,durable:true})
+    const a=submit('Objective A')
+    await entered.promise
+    const b=submit('Objective B')
+    const finished=Promise.allSettled([a.result,b.result])
+    release.resolve()
+    await shared.promise
+    const chosen=stop===0?a:b
+    const other=stop===0?b:a
+    expect(os.agent.stopRun(chosen.runId)).toBe(true)
+    await finished
+    expect(os.agent.getRun(chosen.runId)?.status).toBe('stopped')
+    expect(os.agent.getRun(other.runId)?.status).toBe('done')
+    expect(os.agent.listMessages('app-main').at(-1)?.content).toBe('Survivor finished.')
+    expect(tools).toBe(1)
+  })
+
   it('goes on when the page closes, and any device can join from the start or from where it stopped', async () => {
     await script([{ content: 'One two three four five six seven eight nine ten.', chunkSize: 4, chunkDelayMs: 15 }])
     const os = await boot()
@@ -292,6 +431,43 @@ describe('runs', () => {
     const taken = (await stream(second.runId)).find(({ type }) => type === 'taken-up')?.data as unknown as { runId: string, after: number }
     expect(taken.runId).toBe(first.runId)
     expect((await stream(taken.runId, taken.after)).filter(({ type }) => type === 'text-delta').map(({ data }) => data.delta).join('')).toBe('Two files, and it is sunny.')
+  })
+
+  it('continues concurrent owner work during approval without closing either request or repeating the effect', async () => {
+    const release = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let index = 0
+    standin = await startDeepSeekStandin({ replies: async request => {
+      if (String(request.messages[0]?.content).includes('You are the planner')) {
+        const data = JSON.parse(String(request.messages.at(-1)?.content))
+        return {content:JSON.stringify({states:data.owner.map(() => data.stage === 'review' ? 'done' : 'continue'),next:'Check both results.'})}
+      }
+      switch (index++) {
+        case 0:
+          started.resolve()
+          await release.promise
+          return {toolCalls:[{name:'fs_read', arguments:{path:'info.txt'}}]}
+        case 1: return command('echo once >> ran.txt')
+        case 2: return {toolCalls:[{name:'fs_read', arguments:{path:'second.txt'}}]}
+        case 3: return {content:'Read the other document. Waiting for approval.'}
+        default: return {content:'Both verified.'}
+      }
+    } })
+    const os = await boot()
+    writeFileSync(join(folder,'info.txt'),'First')
+    writeFileSync(join(folder,'second.txt'),'Independent')
+    const first = os.agent.startRun({ sessionId:'app-main', message:'Run the first job', durable:true })
+    await started.promise
+    const second = os.agent.startRun({ sessionId:'app-main', message:'Read the separate document too', durable:true })
+    release.resolve()
+    await until('independent work completed', () => index >= 4)
+    expect(os.sentinel.pendingApprovals()).toHaveLength(1)
+    expect(existsSync(join(folder,'ran.txt'))).toBe(false)
+    expect(os.agent.getRun(second.runId)?.status).not.toBe('done')
+    os.sentinel.decidePending(os.sentinel.pendingApprovals()[0]!.code, 'approve')
+    await Promise.all([first.result,second.result])
+    expect(readFileSync(join(folder,'ran.txt'),'utf8')).toBe('once\n')
+    expect(os.agent.getRun(second.runId)?.status).toBe('done')
   })
 
   it('talks about something else while a question waits, and does the step once after the yes', async () => {

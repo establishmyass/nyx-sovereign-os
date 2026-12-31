@@ -61,6 +61,21 @@ describe('goals', () => {
     rmSync(folder, { recursive: true, force: true })
   })
 
+  it('persists a delegated worker restriction but never a workspace grant',async()=>{
+    const id=begin({delegated:true,chat:'app-main'})
+    await kernel.shutdown()
+    await boot()
+    expect(goals.need(id).delegated).toBe(true)
+    work=async (turn,update)=>{
+      expect(turn.delegated).toBe(true)
+      expect(turn).not.toHaveProperty('workSession')
+      await update({state:'working',text:'Checking totals',notes:'Review pending'})
+      return ''
+    }
+    await goals.workOnce(id)
+    expect(turns[0]?.delegated).toBe(true)
+  })
+
   it('goes on from turn to turn with nothing but the goal and her notes, and ends only after a second look', async () => {
     const id = begin()
     let count = 0
@@ -151,7 +166,7 @@ describe('goals', () => {
 
   it('keeps accounting without a default spending limit, independently of turn stops', async () => {
     const id = begin({})
-    expect(goals.need(id)).toMatchObject({ limitUsd: 0, limitTurns: 40 })
+    expect(goals.need(id)).toMatchObject({ limitUsd: 0, limitTurns: 0 })
     let count = 0
     work = async ({ sessionId, onStep }, update) => {
       kernel.emit('router:usage', { sessionId, costUsd: 4 })
@@ -166,6 +181,19 @@ describe('goals', () => {
     goals.setLimit(id, null, goals.need(id).revision, 2)
     expect((await goals.workOnce()).outcome).toBe('asks')
     expect(goals.need(id).why).not.toContain('$')
+  })
+
+  it('keeps making progress past forty background iterations with no default turn or dollar budget',async()=>{
+    const id=begin({})
+    let n=0
+    work=async ({onStep,maxSteps},update)=>{
+      expect(maxSteps).toBe(Infinity)
+      onStep(step('saved section '+ ++n))
+      await update({state:'working',text:'section '+n})
+      return ''
+    }
+    for(let i=0;i<43;i++) expect((await goals.workOnce()).outcome).toBe('went-on')
+    expect(goals.need(id)).toMatchObject({turns:43,limitTurns:0,limitUsd:0,status:'active'})
   })
 
   it('stops at the limit of money or turns before the next turn, and goes on only with the owner\'s word', async () => {

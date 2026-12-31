@@ -21,7 +21,7 @@ const COLUMNS = {
   revision: 'revision', receipt: 'receipt', files: 'files', acceptedAt: 'accepted_at', archivedAt: 'archived_at',
   chat: 'chat', helper: 'helper', tools: 'tools',
   createdAt: 'created_at', updatedAt: 'updated_at', workedAt: 'worked_at',
-} as const satisfies Record<Exclude<keyof Goal, 'id'>, string>
+} as const satisfies Record<Exclude<keyof Goal, 'id' | 'delegated'>, string>
 export type GoalChange = { -readonly [Key in keyof typeof COLUMNS]?: Goal[Key] }
 
 export class GoalStore {
@@ -80,6 +80,7 @@ export class GoalStore {
     if (!known.has('request_digest')) this.db.exec('ALTER TABLE goals ADD COLUMN request_digest TEXT')
     if (!known.has('client_key')) this.db.exec('ALTER TABLE goals ADD COLUMN client_key TEXT')
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS goal_outbox ON goals(client_key) WHERE client_key IS NOT NULL')
+    if (!known.has('delegated')) this.db.exec('ALTER TABLE goals ADD COLUMN delegated INTEGER NOT NULL DEFAULT 0')
     if (!known.has('revision')) this.db.exec('ALTER TABLE goals ADD COLUMN revision INTEGER NOT NULL DEFAULT 1')
     for (const column of ['accepted_at', 'archived_at']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`)
     for (const column of ['chat', 'helper', 'tools', 'files', 'receipt']) if (!known.has(column)) this.db.exec(`ALTER TABLE goals ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
@@ -109,8 +110,8 @@ export class GoalStore {
     const id = old?.id ?? `goal_${randomUUID()}`
     // One from before comes with how it stood, or not yet. Without that she would begin again with what is long done.
     return atOnce(this.db, () => {
-      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at, files, client_key, request_digest) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now, JSON.stringify(goal.files ?? []), goal.clientKey ?? null, goal.digest ?? null)
+      this.db.prepare('INSERT INTO goals (id, title, wish, done_when, notes, priority, limit_usd, limit_turns, chat, helper, tools, old_seen, created_at, updated_at, files, client_key, request_digest, delegated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(id, goal.title, goal.wish, goal.doneWhen ?? '', goal.notes ?? '', goal.priority ?? 3, goal.limitUsd, goal.limitTurns, goal.chat ?? '', goal.helper ?? '', goal.tools === undefined ? '' : [...goal.tools].join(',') || 'goal_update', old?.seen ?? null, now, now, JSON.stringify(goal.files ?? []), goal.clientKey ?? null, goal.digest ?? null, goal.delegated ? 1 : 0)
       return old === undefined ? this.need(id) : this.change(id, old.change, now)
     })
   }
@@ -207,5 +208,5 @@ export class GoalStore {
 
 function read(row: Record<string, SQLOutputValue>): Goal {
   const values = Object.fromEntries([['id', row.id], ...Object.entries(COLUMNS).map(([key, column]) => [key, row[column]])])
-  return { ...values, files: JSON.parse(String(row.files || '[]')), receipt: JSON.parse(String(row.receipt || 'null')) } as Goal
+  return { ...values, ...(row.delegated ? {delegated:true} : {}), files: JSON.parse(String(row.files || '[]')), receipt: JSON.parse(String(row.receipt || 'null')) } as Goal
 }

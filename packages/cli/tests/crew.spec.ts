@@ -381,20 +381,20 @@ describe('playbooks and helpers', () => {
     expect(deepest).toBe(4)
   })
 
-  it('shows a question of a helper in the chat that waits for it, for as long as one of its own', async () => {
+  it('returns an unapproved command to Nyx without opening a second approval channel', async () => {
     os.agent.upsertTeammate({ id: 'scout', name: 'Scout', role: 'companion', personaPrompt: 'Look.' })
     answer = request => JSON.stringify(request.messages).includes('[Handoff hop')
       ? request.messages.some(message => message.role === 'tool') ? { content: 'Looked.' } : use('bash_exec', { command: 'touch x' })
       : request.messages.some(message => message.role === 'tool') ? { content: 'Ok.' } : use('teammate_handoff', { toTeammateId: 'scout', task: 'Look' })
     const { runId } = await post('/api/messages', { sessionId: 'app-1', text: 'Let somebody look' })
-    await expect.poll(() => os.agent.getRun(runId)?.status).toBe('waiting')
+    await expect.poll(() => os.agent.getRun(runId)?.status).toBe('done')
     const shown: string[] = []
     os.agent.followRun(runId, 0, ({ event }) => { if (event.type === 'approval') shown.push(event.approval.code) }, () => undefined)?.()
-    const [question] = os.sentinel.pendingApprovals()
-    expect(shown).toEqual([question?.code])
-    expect(question?.expiresAt).toBeGreaterThan(Date.now() + 23 * 3_600_000)
-    os.sentinel.decidePending(question?.code ?? '', 'approve')
-    await expect.poll(() => os.agent.getRun(runId)?.status).toBe('done')
+    expect(shown).toEqual([])
+    expect(os.sentinel.recentApprovals()).toEqual([])
+    expect(os.sentinel.recentAudit()).toContainEqual(expect.objectContaining({toolName:'bash_exec',decision:'refer-to-nyx'}))
+    // Even though Scout claims success, the coordinator receives non-execution evidence.
+    expect(sent().messages.some((m:any)=>m.role==='tool' && m.content.includes('"notRun":["bash_exec"]'))).toBe(true)
   })
 
   it('does a plan that a limited helper made with the tools of that helper only', async () => {

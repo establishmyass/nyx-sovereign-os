@@ -592,6 +592,16 @@ export class AgentSessionStore {
   }
 
   /** The newest messages of a conversation, oldest first. `beforeId` reaches further back. */
+  /** Bounded, receipt-only restoration. Do not count pending tool calls or
+   * stream placeholders as completed steps on restart. */
+  recentResults(session: string, run: string): {tool:string, outcome:string}[] {
+    return this.db.prepare(`SELECT tool_name,tool_failure FROM messages
+      WHERE owner_run_id=? AND session_id=? AND role='tool' AND content NOT LIKE '[Not done yet]%'
+      ORDER BY id DESC LIMIT 36`).all(run,session).reverse().map(r=>({
+        tool:String(r.tool_name), outcome:r.tool_failure ? String(r.tool_failure) : 'returned',
+      }))
+  }
+
   listMessages(sessionId: string, limit: number = 200, beforeId: number = Number.MAX_SAFE_INTEGER): StoredMessageRecord[] {
     const clamped = Math.max(1, Math.min(1000, Math.floor(limit)))
     return (this.db.prepare(

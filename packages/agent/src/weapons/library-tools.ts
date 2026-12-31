@@ -68,6 +68,7 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         id: { type: 'string', description: 'The page to change, from library_look.' },
         find: { type: 'string', description: 'Text that stands in the page exactly once.' },
         replace: { type: 'string' },
+        edits: { type: 'array', items: { type: 'object' }, description: 'For multiple corrections use one ordered list of {find, replace} with the page id. Each find must be unique. All edits save together or none do.' },
         uses: { type: 'array', items: { type: 'string' }, description: 'Ids of trackers that an HTML page shows. Their rows are always fresh in window.nyx.trackers["Title"].rows, a list of {"Column": value}.' },
       },
       missing, seenByOthers,
@@ -78,6 +79,9 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         let now: string | undefined
         const title = typeof args.title === 'string' ? args.title : undefined
         let content = typeof args.content === 'string' && args.content !== '' ? args.content : undefined
+        if (args.edits !== undefined && (!id || args.find !== undefined || args.replace !== undefined || args.content !== undefined)) {
+          throw new Error('Use edits with an existing page id, without content or a separate find/replace.')
+        }
         if (id === '') {
           const { id: made } = library.addPage({ title: title ?? '', kind: String(args.kind ?? '') as ArtifactKind, content: content ?? '', ...(uses === undefined ? {} : { uses }) }, bot)
           ctx.changed(made)
@@ -85,6 +89,23 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
         }
         const page = library.getPage(id, bot)
         if (page === undefined) throw new Error(`There is no page "${id}". Look with library_look.`)
+        if (args.edits !== undefined) {
+          const edits = list(args.edits)
+          if (!edits?.length) throw new Error('Give the corrections in edits.')
+          let text = library.readPage(page)
+          for (const [i, edit] of edits.entries()) {
+            const item = edit as {find?: unknown, replace?: unknown} | null
+            if (!item || typeof item.find !== 'string' || !item.find || typeof item.replace !== 'string') {
+              throw new Error('Edit ' + (i + 1) + ' needs non-empty find and a replacement string. Nothing saved.')
+            }
+            const start = text.indexOf(item.find)
+            if (start < 0 || text.indexOf(item.find, start + 1) !== -1) {
+              throw new Error('Edit ' + (i + 1) + ' must match exactly once. Nothing saved.')
+            }
+            text = text.slice(0, start) + item.replace + text.slice(start + item.find.length)
+          }
+          content = text
+        }
         if (content === undefined && typeof args.find === 'string' && args.find !== '') {
           const old = library.readPage(page)
           const parts = old.split(args.find)
@@ -140,13 +161,24 @@ export function createLibraryTools(ctx: LibraryToolContext): NyxTool[] {
       name: 'file_show',
       description: 'Give the owner a file from your workspace: a changed picture, a script, a table, an archive. They see it as a card below your answer, where they can open and save it. For something to read, make a page with artifact_publish instead.',
       parameters: { path: { type: 'string', required: true } },
-      execute: async (args) => {
+      execute: async (args, caller) => {
         const { root } = ctx.workspace()
         const file = relative(root, resolve(root, String(args.path ?? ''))).replaceAll('\\', '/')
         const found = file.startsWith('..') ? undefined : await ctx.workspace().open(file)
         if (found === undefined) throw new Error(`There is no file "${String(args.path ?? '')}" in your workspace.`)
-        found.content.destroy()
-        return { file, name: found.name, size: found.size, say: 'The owner sees it as a card below your answer, and in the Library.' }
+        try {
+          if (found.size > 16*1024*1024) return {file,name:found.name,size:found.size,live:true,say:'Over 16 MiB. This link follows the workspace file. Preserve this path and use another path for edits.'}
+          const chunks: Buffer[]=[]
+          let size=0
+          for await (const chunk of found.content as AsyncIterable<Buffer>) {
+            size+=chunk.length
+            if (size>found.size) throw Error('File changed during handoff.')
+            chunks.push(chunk)
+          }
+          if (size!==found.size) throw Error('File changed during handoff.')
+          const saved=library.deliver(owner(caller),file,Buffer.concat(chunks))
+          return {file,name:found.name,size,...saved,say:'Saved this version for the owner in chat and Library. Confirm functionality before claiming success.'}
+        } finally {found.content.destroy()}
       },
     }),
     defineTool({

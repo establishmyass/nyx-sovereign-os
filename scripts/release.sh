@@ -64,7 +64,12 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   fi
   echo "Apps for your own Nyx server. See the [desktop installation guide]($at/apps/desktop/README.md)."
   echo
-  if [ "$version" = 5.0.0 ]; then
+  if [ "$version" = 5.1.0 ]; then
+    echo '## What changed in 5.1'
+    echo
+    echo "Read the [on-demand tools, skills and model routing notes]($at/docs/5.1.md)."
+    echo
+  elif [ "$version" = 5.0.0 ]; then
     echo '## What changed in 5.0'
     echo
     echo '- One-line VPS installs always use rootless Podman, automatically migrate legacy Docker deployments in-place after an encrypted backup, and pair with a standalone one-line `uninstall.sh`.'

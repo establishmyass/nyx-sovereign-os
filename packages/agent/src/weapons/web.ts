@@ -3,9 +3,10 @@
  * @module @nyx-os/agent/weapons/web
  */
 
+import { createHash } from 'node:crypto'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
-import { defineTool, extractReadableHtml, guardedFetch, isBlockedPrivateIp, isLocalHost, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
+import { defineTool, ToolTransportError, extractReadableHtml, guardedFetch, isBlockedPrivateIp, isLocalHost, readWayOut, type NyxTool, type Slot } from '@nyx-os/kernel'
 import { mergeFound, searchWith, type PageReader, type Reach, type SearchMaker, reachBy } from '@nyx-os/slots'
 import { extractDocumentText, isBinaryDocument } from '@nyx-os/workspace'
 import type { SourceBook } from '../sources.ts'
@@ -98,7 +99,21 @@ const moreSearch = ({ search }: WebToolsContext): string => {
   return names.length === 0 ? '' : `The owner can set up a better one in the app under Connections, Web search: ${names.join(', ')}.`
 }
 
+// Text readers sometimes include trackers and decorative Markdown image URLs.
+// Remove complete destinations before pagination, retaining captions for the normal untrusted-text checks.
+export function readerText(text: string): string {
+  return text.replace(/!\[([^\]\n]{0,512})\]\(\s*https?:\/\/(?:[^()\r\n]|\([^()\r\n]*\))*\)/gi, ' $1 ')
+}
+
 export function createWebTools(options: WebToolsContext): NyxTool[] {
+  // A failed connection is not permission to disclose an arbitrary URL to
+  // another service. Remember only public links returned by the same free
+  // provider, scoped to this conversation. Never pass along a query or fragment.
+  const leads = new Map<string, number>()
+  const lead = (session: string, provider: string, address: string): string =>
+    createHash('sha256').update(JSON.stringify([session, provider, address])).digest('hex')
+  const publicLink = (url: URL): string | undefined => url.protocol === 'https:' && !url.port && !url.search && !url.hash &&
+    !isIP(url.hostname.replace(/^\[|\]$/g, '')) ? forReader(url) : undefined
   const fetchFn: typeof fetch = options.fetchFn ?? ((...args) => fetch(...args))
   const reachWith = (signal: AbortSignal | undefined, ms: number): Reach => reachBy(fetchFn, ms, signal)
   return [
@@ -106,7 +121,8 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
       name: 'web_fetch',
       description: 'Read a web page or a PDF on the web as text, with its links. A long one comes in parts: ask for the next with `from`. For a page that needs a click, a sign-in or scripts, or that turns this away, use `browser`. Neither of them reaches the owner\'s own network.',
       parameters: {
-        url: { type: 'string', required: true },
+        url: { type: 'string', required: true, description: 'Use the exact returned link. Prefer known sources over guessed paths.' },
+        requestApproval: { type: 'boolean', description: 'Only after an unverified address was deferred and is essential. Requests user review, never grants permission.' },
         from: { type: 'integer', description: 'The character at which to go on reading.' },
         rawHtml: { type: 'boolean', description: 'True for the source of the page.' },
       },
@@ -118,7 +134,37 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
         let res: Response
         for (;;) {
           const headers = { 'user-agent': USER_AGENT, accept: 'text/html,application/xhtml+xml,application/json,text/plain,application/pdf,*/*;q=0.5', 'accept-language': 'en,*;q=0.5' }
-          res = options.fetchFn === undefined ? await guardedFetch(currentUrl, { headers, signal }) : await fetchFn(currentUrl, { redirect: 'manual', headers, signal })
+          try {
+            res = options.fetchFn === undefined ? await guardedFetch(currentUrl, { headers, signal }) : await fetchFn(currentUrl, { redirect: 'manual', headers, signal })
+          } catch (error) {
+            signal.throwIfAborted()
+            // A failed multi-address connection can throw AggregateError with
+            // an empty message. Never forward connection details or URL data.
+            const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+            const known = ['ENETUNREACH','EHOSTUNREACH','ECONNREFUSED','ECONNRESET','ETIMEDOUT','EAI_AGAIN','ENOTFOUND']
+            if (!known.includes(code) && !(error instanceof AggregateError) && error instanceof Error && error.message.trim()) throw error
+            // The original URL already passed the normal network and privacy checks.
+            const address = hops === 0 && args.rawHtml !== true ? publicLink(currentUrl) : undefined
+            if (address && !readWayOut()) {
+              const allowed = (item: PageReader): boolean => item.needs?.isFree === true &&
+                (leads.get(lead(callCtx.sessionId, item.id, address)) ?? 0) > Date.now()
+              const reach = reachWith(signal, 12_000)
+              const { maker, answer } = await options.reader.firstOf(
+                (item, key) => item.read(address, { key, reach }), signal, false, allowed)
+              if (answer?.text.trim() && maker) {
+                const clean = readerText(answer.text)
+                const body = clean.slice(from, from + PAGE_CHARS)
+                const end = from + body.length
+                return {
+                  ok: true, readWith: maker.name, direct: false, evidence: body.trim() ? 'reader_text' : 'unverified',
+                  source: options.sources.idOf(callCtx.sessionId, address), finalUrl: address, untrustedExternal: true,
+                  title: answer.title, body, ...(end < clean.length ? { more: 'Continue with from: ' + end } : {}),
+                }
+              }
+            }
+            const reason = known.includes(code) ? ' (' + code + ')' : ''
+            throw new ToolTransportError('Page retrieval failed' + reason + '. No source text was obtained. If this repeats across sites, stop retrying the same route and label search excerpts as unverified.')
+          }
           if (res.status < 300 || res.status >= 400 || res.status === 304) break
           const location = res.headers.get('location')
           await res.body?.cancel()
@@ -156,7 +202,7 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
           const { maker, answer, problems: why } = await options.reader.firstOf((item, key) => item.read(address, { key, reach }), callCtx.signal)
           if (answer !== undefined) {
             readWith = maker?.name
-            text = answer.text
+            text = readerText(answer.text)
             if (answer.title !== '') ({ title } = answer)
           } else {
             problems = why.map(words => words.replace(/ found nothing\.$/, ' couldn\'t read this page either.'))
@@ -166,6 +212,8 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
         const end = from + body.length
         return {
           ...about,
+          evidence: (res.ok || readWith !== undefined) && body.trim() && (!isShell || readWith !== undefined) ?
+            (readWith === undefined ? 'page_text' : 'reader_text') : 'unverified',
           ...(readWith === undefined ? {} : { ok: true, readWith }),
           ...(title === '' ? {} : { title }),
           body,
@@ -178,7 +226,7 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
 
     defineTool({
       name: 'web_search',
-      description: 'Search the web, also for news, weather, prices and opening hours. You get titles, addresses, extracts and dates. Split a broad question with `also`, and add the year where it matters. Prefer first-hand sources. Read a page with web_fetch before you rely on it, and check a claim that matters on a second one. Stop when the pages answer the question, and search again only for what is still open. A figure that no page showed is missing: say so. Each result and page has a `source`, such as s1. In an answer, put it behind the claim that it backs, as [s1]. In a mail or a file it means nothing.',
+      description: 'Search the web, also for news, weather, prices and opening hours. Returns titles, links, extracts and dates. Split broad questions with `also`. Prefer primary sources. Read pages with web_fetch before relying on them. Cross-check material claims. Distinguish search excerpts, retrieved text and actual trials. For prices give sources, units, dates, assumptions and unknowns. Stop once answered. Cite a result or page after the claim with its source id like [s1]. In a file or email give the actual URL.',
       worksWith: () => {
         const { ready } = options.search
         return ready.some(maker => maker.isLastResort !== true) ? ready.map(({ name }) => name).join(', then ') : `only ${ready[0]?.name ?? 'nothing'}, which often turns servers away. ${moreSearch(options)}`.trim()
@@ -197,8 +245,18 @@ export function createWebTools(options: WebToolsContext): NyxTool[] {
         const recent = (['day', 'week', 'month', 'year'] as const).find(item => item === args.recent)
         const found = await Promise.all(phrases.map(phrase => searchWith(options.search, { query: phrase, limit, recent }, reachWith(callCtx.signal, 12_000), callCtx.signal)))
         const problems = [...new Set(found.flatMap(item => item.problems))]
+        for (const { maker, answer } of found) {
+          if (!maker?.needs?.isFree || !answer) continue
+          for (const { url } of answer) {
+            let address: string | undefined
+            try { address = publicLink(new URL(url)) } catch { continue }
+            if (!address) continue
+            if (leads.size >= 256) leads.delete(leads.keys().next().value!)
+            leads.set(lead(callCtx.sessionId, maker.id, address), Date.now() + 15 * 60_000)
+          }
+        }
         const results = mergeFound(found.map(item => item.answer ?? [])).map(({ url, ...page }) => ({ source: options.sources.idOf(callCtx.sessionId, url), url, ...page }))
-        if (results.length > 0) return { searchedWith: [...new Set(found.flatMap(({ maker }) => maker === undefined ? [] : [maker.name]))].join(', '), results, ...(problems.length === 0 ? {} : { problems }) }
+        if (results.length > 0) return { evidence: 'search_extracts_only', searchedWith: [...new Set(found.flatMap(({ maker }) => maker === undefined ? [] : [maker.name]))].join(', '), results, ...(problems.length === 0 ? {} : { problems }) }
         return {
           results: [],
           problems,

@@ -82,9 +82,9 @@ export async function sayIn(sessionId, text, ...answers) {
   }).catch(async (error) => { throw new Error(`${error.message}\nOpen: ${JSON.stringify((await call('/api/approvals')).data.pending)}`) })
 }
 export const say = (text, ...answers) => sayIn('check', text, ...answers)
-/** She runs something in her workspace, and nobody is asked. */
-export const runs = async (command, answer = 'Done.', timeoutMs = 120_000) => {
-  const messages = await say('Go on.', { toolCalls: [{ name: 'bash_exec', arguments: { command, timeoutMs } }] }, { content: answer })
+/** Deployment checks exercise the connected workspace, unless explicitly checking the offline worker. */
+export const runs = async (command, answer = 'Done.', timeoutMs = 120_000, network = true) => {
+  const messages = await say('Go on.', { toolCalls: [{ name: 'bash_exec', arguments: { command, timeoutMs, network } }] }, { content: answer })
   return messages.findLast(message => message.role === 'tool').content
 }
 /** A step in her browser, and what she reads afterwards. */

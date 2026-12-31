@@ -185,7 +185,7 @@ export function describeAction(args: Readonly<Record<string, unknown>>): string 
   return `${text.slice(0, half)}\n[... ${text.length - half * 2} characters not shown ...]\n${text.slice(-half)}`
 }
 
-function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined, isRead = false): boolean {
+export function isPathOutsideWorkspace(rawPath: unknown, workspaceRoot: string | undefined, isRead = false): boolean {
   if (typeof rawPath !== 'string' || workspaceRoot === undefined) return true
   const root = existsSync(workspaceRoot) ? realpathSync(workspaceRoot) : resolve(workspaceRoot)
   // Follow links in the part of the path that exists, so a link can't lead out of the workspace.

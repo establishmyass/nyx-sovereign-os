@@ -29,13 +29,13 @@ export function libraryCard(id, title, kind) {
   return h('a.made', { href: `/library?open=${encodeURIComponent(id)}`, data: { nav: '1' } }, icon(image), h('span', {}, h('b', {}, title || name), h('small', {}, `${name} in your library`)), icon('arrow'))
 }
 
-const addressOf = (/** @type {string} */ path) => `/api/library/file?path=${encodeURIComponent(path)}`
+const addressOf = (/** @type {string} */ path, delivery = '') => `/api/library/file?path=${encodeURIComponent(path)}` + (delivery ? `&delivery=${encodeURIComponent(delivery)}` : '')
 
-/** A file that she gives to the owner, for the chat. @param {string} path @param {string} name @param {number} size */
-export function fileCard(path, name, size) {
-  const picture = /\.(?:png|jpe?g|gif|webp)$/i.test(name) ? h('img', { src: addressOf(path), alt: '', loading: 'lazy', onerror: (/** @type {any} */ event) => event.target.remove() }) : icon('file')
-  return h('div.made.file', {}, h('a.main', { href: addressOf(path), target: '_blank', rel: 'noopener' }, picture, h('span', {}, h('b', { dir: 'auto' }, name), h('small', {}, showSize(size)))),
-    h('a.icon', { href: `${addressOf(path)}&save`, download: name, 'aria-label': `Save ${name}`, title: 'Save' }, icon('save')))
+/** Keep the original chat link bound to the delivered bytes. @param {string} path @param {string} name @param {number} size @param {string} [delivery] */
+export function fileCard(path, name, size, delivery = '') {
+  const picture = /\.(?:png|jpe?g|gif|webp)$/i.test(name) ? h('img', { src: addressOf(path, delivery), alt: '', loading: 'lazy', onerror: (/** @type {any} */ event) => event.target.remove() }) : icon('file')
+  return h('div.made.file', {}, h('a.main', { href: addressOf(path, delivery), target: '_blank', rel: 'noopener' }, picture, h('span', {}, h('b', { dir: 'auto' }, name), h('small', {}, showSize(size), ' · ', t(delivery ? 'Saved version' : 'Live file')))),
+    h('a.icon', { href: `${addressOf(path, delivery)}&save`, download: name, 'aria-label': `Save ${name}`, title: 'Save' }, icon('save')))
 }
 
 /** @type {[string, string, any[]][]} */
@@ -91,16 +91,23 @@ function shelf() {
     const fits = (/** @type {string} */ name) => name.toLowerCase().includes(words)
     const items = data.items.filter((/** @type {any} */ item) => fits(item.title)).sort((/** @type {any} */ a, /** @type {any} */ b) => b.updatedAt - a.updatedAt)
     const files = data.files.filter((/** @type {any} */ file) => fits(file.path))
+    const versions = (data.deliveries ?? []).filter((/** @type {any} */ file) => fits(file.path))
+    const remove = async (/** @type {string} */ id) => {
+      if (!window.confirm(t('Remove this saved version? Its chat link will stop working. The workspace file will stay.'))) return
+      try { await call('/api/library/remove-delivery', { id }); await refresh() } catch (error) { problem(error) }
+    }
     const shownFiles = allFiles ? files : files.slice(0, 8)
-    search.hidden = data.items.length + data.files.length < 8
+    search.hidden = data.items.length + data.files.length + (data.deliveries?.length ?? 0) < 8
     list.replaceChildren(...[
       items.length === 0
-        ? words !== '' ? nothing('Nothing found.') : h('div.empty', {}, h('span.mark', {}, icon('library')), h('h2', {}, 'Nothing here yet'), h('p', {}, 'Ask Nyx for a report, a plan for a trip or a packing list, or start a tracker.'), h('button.primary', { type: 'button', onclick: add }, 'New tracker'))
+        ? files.length + versions.length ? '' : words !== '' ? nothing('Nothing found.') : h('div.empty', {}, h('span.mark', {}, icon('library')), h('h2', {}, 'Nothing here yet'), h('p', {}, 'Ask Nyx for a report, a plan for a trip or a packing list, or start a tracker.'), h('button.primary', { type: 'button', onclick: add }, 'New tracker'))
         : h('div.shelf', {}, items.map((/** @type {any} */ item) => {
           const [image, name] = KINDS[item.kind] ?? ['page', 'Page']
           return h('a.card', { href: `/library?open=${encodeURIComponent(item.id)}`, data: { nav: '1' } }, h('span.mark', {}, icon(image)), h('b.short', { dir: 'auto' }, item.title),
             h('small', {}, [item.kind === 'tracker' ? t(`${item.rowCount} ${item.rowCount === 1 ? 'row' : 'rows'}`) : t(name), shortWhen(item.updatedAt), item.ownerBot && item.ownerBot !== 'primary' ? item.ownerBot : '', item.sharedUntil > 0 ? t('Shared') : ''].filter(Boolean).join(' · ')))
         })),
+      versions.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, t('Delivered versions'))),
+        h('div.card', {}, versions.map((/** @type {any} */ file) => fileRow(file, () => remove(file.delivery))))),
       files.length === 0 ? '' : h('section.group', {}, h('div.label', {}, h('h2', {}, 'Workspace files')), h('div.card', {}, shownFiles.map((/** @type {any} */ file) => fileRow(file)),
         files.length > shownFiles.length ? row({ title: 'Show more', onclick: () => { allFiles = true; show() } }) : '')),
     ].filter(Boolean))
@@ -123,11 +130,12 @@ function shelf() {
   return { el: view.el, close() { closed = true; for (const off of offs) off() } }
 }
 
-/** @param {{ path: string, size: number, changedAt: number }} file */
-function fileRow(file) {
-  const at = addressOf(file.path)
+/** @param {{ path: string, size: number, changedAt: number, delivery?: string }} file @param {() => void} [remove] */
+function fileRow(file, remove) {
+  const at = addressOf(file.path, file.delivery)
   const name = file.path.slice(file.path.lastIndexOf('/') + 1)
   return h('div.row.with-end', {}, h('a.main', { href: at, target: '_blank', rel: 'noopener' }, h('b.short', { dir: 'auto' }, name), h('small', {}, name === file.path ? '' : h('span', { dir: 'auto' }, file.path.slice(0, -name.length - 1)), `${name === file.path ? '' : ' · '}${showSize(file.size)} · ${shortWhen(file.changedAt)}`)),
+    remove ? iconButton('trash', t('Delete'), remove) : '',
     h('a.icon', { href: `${at}&save`, download: name, 'aria-label': `Save ${name}`, title: 'Save' }, icon('save')))
 }
 

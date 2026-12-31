@@ -24,7 +24,7 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
   const turn = prepare(ctx, run, req, resumed)
   const { maxSteps } = turn
   const { workLimitMs } = run
-  const callOffLater = (): (() => void) => run.clock.after(run.workLimitMs + LAST_WORDS_MS, () => { run.controller.abort(new TookTooLongError()) })
+  const callOffLater = (): (() => void) => !Number.isFinite(run.workLimitMs) ? () => {} : run.clock.after(run.workLimitMs + LAST_WORDS_MS, () => { run.controller.abort(new TookTooLongError()) })
   let callOff = callOffLater()
   const listen = (): boolean => {
     if (!hear(ctx, turn)) return false
@@ -40,7 +40,7 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
   try {
     await driveTurn({
       signal: turn.signal,
-      restore: async () => resumed?.messageSaved === true && await endOpenSteps(ctx, turn),
+      restore: async () => !run.scoped && resumed?.messageSaved === true && await endOpenSteps(ctx, turn),
       prepare: async () => {
         if (turn.steps > 0 || resumed !== undefined) listen()
         return buildRequest(ctx.parts, turn)
@@ -50,7 +50,7 @@ export async function runTurn(ctx: TurnContext, run: LiveRun, req: AgentChatRequ
       settle: async fresh => {
         for (const asked of turn.asked.splice(0)) followUp(ctx.parts, { ...turn, req: asked })
         if (run.beside.size === 0) return 'done'
-        if (fresh) ctx.answered(run, req, resultOf(turn))
+        if (fresh) ctx.answered(run, req, resultOf(turn), turn.parkedOwners)
         run.isIdle = true
         await somethingNew(ctx, turn)
         return listen() ? 'step' : 'settle'

@@ -144,6 +144,19 @@ describe('the library', () => {
     expect((await get('/api/library')).items[0].sharedUntil).toBe(0)
   })
 
+  it('publishes page corrections as one reversible change with no partial writes', async () => {
+    await boot()
+    const { id } = await use('artifact_publish', { title: 'Report', kind: 'markdown-report', content: 'One and two' })
+    const first = {find: 'One', replace: 'A'}
+    const read = async () => (await use('library_look', { id })).content
+    expect((await use('artifact_publish', { id, edits: [first, first] })).error).toContain('Nothing saved')
+    expect(await read()).toBe('One and two')
+    expect(await use('artifact_publish', { id, edits: [first, {find: 'two', replace: 'B'}] })).toMatchObject({ id, version: 2 })
+    expect(await read()).toBe('A and B')
+    await post('/api/library/undo', { id })
+    expect(await read()).toBe('One and two')
+  })
+
   it('changes a page in place, and brings the version before back', async () => {
     await boot()
     const { id } = await use('artifact_publish', { title: 'Menu', kind: 'html-dashboard', content: '<p>Soup</p><p>Rice</p>' })
@@ -279,4 +292,32 @@ describe('the library', () => {
     expect(existsSync(join(home, 'artifacts', 'art_old.md'))).toBe(false)
     expect(readFileSync(join(home, 'artifacts', 'art_old.v1.sealed'), 'utf8')).not.toContain('From before')
   })
+  it('freezes a delivered file even through a broken edit, restart and deletion of the working copy', async () => {
+    await boot()
+    const path = 'review.html'
+    const original = '<h1>Revenue</h1><script>const ok=1</script>'
+    writeFileSync(join(work,path), original)
+    const first = await use('file_show',{path})
+    expect(first.delivery).toMatch(/^[a-f0-9-]{36}$/)
+    expect((await use('file_show',{path})).delivery).toEqual(first.delivery)
+    const url = '/api/library/file?path='+path+'&delivery='+first.delivery
+    const read = async () => fetch(os.http.baseUrl+url,{headers})
+    writeFileSync(join(work,path),'<script>let = ;</script>')
+    expect((await use('file_show',{path})).error).toContain('syntax')
+    expect(await (await read()).text()).toBe(original)
+    writeFileSync(join(work,path),'<h1>Revision</h1>')
+    const second = await use('file_show',{path})
+    expect(second.delivery).not.toEqual(first.delivery)
+    await os.shutdown()
+    await standin.close()
+    await boot()
+    expect((await get('/api/library')).deliveries).toHaveLength(2)
+    expect(await (await read()).text()).toEqual(original)
+    expect((await post('/api/library/remove-delivery',{id:first.delivery})).removed).toBe(true)
+    expect((await read()).status).toEqual(404)
+    expect(readFileSync(join(work,path),'utf8')).toEqual('<h1>Revision</h1>')
+    rmSync(join(work,path))
+    expect(await (await fetch(os.http.baseUrl+url.replace(first.delivery,second.delivery),{headers})).text()).toEqual('<h1>Revision</h1>')
+  })
+
 })
