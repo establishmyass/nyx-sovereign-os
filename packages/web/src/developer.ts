@@ -29,10 +29,9 @@ const unavailable = 'Project unavailable. Check the computer, grant and pairing.
 const invalid = 'Task changed. Refresh before trying again.'
 const uuid = (s: unknown) => typeof s === 'string' && /^[a-f0-9-]{36}$/.test(s)
 
-function validation(job: Job, result: JsonBody): void {
+function validation(result: JsonBody) {
   const areas = result.areas
-  job.areas = Array.isArray(areas) ? modules.filter(area => areas.includes(area)) : []
-  job.checks = {}
+  const checks: Record<string,Check> = {}
   if (result.checks && typeof result.checks === 'object') {
     for (const [name, raw] of Object.entries(result.checks)) {
       if (!stages.includes(name) || !raw || typeof raw !== 'object') continue
@@ -43,8 +42,28 @@ function validation(job: Job, result: JsonBody): void {
       for (const k of ['beforeCount','afterCount','beforeMs','afterMs'] as const) {
         if (Number.isSafeInteger(raw[k]) && raw[k] >= 0) entry[k] = raw[k]
       }
-      job.checks[name] = entry
+      checks[name] = entry
     }
+  }
+  return { areas: Array.isArray(areas) ? modules.filter(area => areas.includes(area)) : [], checks }
+}
+
+const downloadable = (job: Job) => job.status === 'done' && Date.now() - job.updated < 86400000
+
+export function developerReceipt(job: Job) {
+  const { id, revision, project, parent, updated } = job
+  if (!downloadable(job) || !uuid(id) || !Number.isSafeInteger(revision) || !Number.isSafeInteger(updated) ||
+      (parent && (!uuid(parent.id) || !Number.isSafeInteger(parent.revision) || !/^[a-f0-9]{64}$/.test(parent.sha256))) ||
+      !/^[a-f0-9]{40,64}$/.test(project.base) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(project.model)) return
+  let files: ResultFile[]
+  try { files = readFiles(job.files, job) } catch { return }
+  // Older peers could send free-form summaries instead of verification states.
+  const outcome = (value: string) => value === 'passed' || value === 'failed' ? value : 'unknown'
+  return {
+    schemaVersion: 1, id, revision, base: project.base, model: project.model, effort: 'medium',
+    ...validation(job), before: outcome(job.before), after: outcome(job.after), updated,
+    ...(parent ? { parent: { id: parent.id, revision: parent.revision, sha256: parent.sha256 } } : {}),
+    files,
   }
 }
 
@@ -143,7 +162,12 @@ export class DeveloperJobs {
   }
   file(id: string, rev: number, kind: string): Buffer | undefined {
     const j = this.load(id)
-    if (j?.status !== 'done' || j.revision !== rev || Date.now() - j.updated >= 86400000) return
+    if (!j || j.revision !== rev) return
+    if (kind === 'receipt') {
+      const receipt = developerReceipt(j)
+      return receipt && Buffer.from(JSON.stringify(receipt, null, 2))
+    }
+    if (!downloadable(j)) return
     const expected = j.files.find(file => file.kind === kind)
     if (!expected) return
     const row = this.db.prepare('SELECT data FROM files WHERE id=? AND revision=? AND kind=?').get(id, rev, kind)
@@ -206,7 +230,7 @@ export class DeveloperJobs {
       j.before = text(result.before).slice(0,80)
       j.after = text(result.after).slice(0,80)
       j.diff = text(result.diff).slice(0,4000)
-      if (j.project.protocol === 2) validation(j,result)
+      if (j.project.protocol === 2) Object.assign(j, validation(result))
       this.save(j)
       if (state !== 'done') return
       let files: ResultFile[]
@@ -308,8 +332,10 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
     http.register({ kind:'exact', method:'GET', path:'/api/developer/download', auth:'required', handler: async (req,res,url) => {
       const kind = url.searchParams.get('kind') ?? ''
       const bytes = signedIn(http.principalOf(req)?.id ?? '') && jobs.file(url.searchParams.get('id') ?? '',Number(url.searchParams.get('revision')),kind)
-      if (!bytes) { res.writeHead(404); res.end(); return }
-      res.writeHead(200, { 'Content-Type':'application/octet-stream', 'Content-Disposition':'attachment; filename="Nyx-Developer.'+kind+'"',
+      if (!bytes) { res.writeHead(404, { 'Cache-Control':'no-store' }); res.end(); return }
+      const filename = kind === 'receipt' ? 'Nyx-Developer-receipt.json' : 'Nyx-Developer.' + kind
+      res.writeHead(200, { 'Content-Type':kind === 'receipt' ? 'application/json' : 'application/octet-stream',
+        'Content-Disposition':'attachment; filename="' + filename + '"',
         'Cache-Control':'no-store', 'Content-Length':bytes.length, 'X-Content-Type-Options':'nosniff' })
       res.end(bytes)
     }}),
