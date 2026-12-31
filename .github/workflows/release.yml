@@ -36,8 +36,11 @@ jobs:
           tag="v$(node -p "require('./package.json').version")"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [ -f deploy/vps/RELEASE_TAG ]; then
-            [ "$tag" = v5.0.0 ] && [ "$(<deploy/vps/RELEASE_TAG)" = 5.0-dev-testing ] || exit 1
-            tag=5.0-dev-testing
+            preview="$(<deploy/vps/RELEASE_TAG)"
+            case "$tag:$preview" in
+              v5.0.0:5.0-dev-testing|v5.1.0:5.1-dev-testing) tag="$preview" ;;
+              *) echo '::error::Testing tag does not match the package version.'; exit 1 ;;
+            esac
           fi
           [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ] || exit 1
           scripts/check-android-release.sh
@@ -193,10 +196,10 @@ jobs:
           [ "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA" ]
           [ "$(git ls-remote origin "refs/tags/$TAG" | cut -f1)" = "$GITHUB_SHA" ]
           publish=(-F draft=false)
-          if [ "$TAG" = 5.0-dev-testing ]; then
+          if [[ "$TAG" == *-dev-testing ]]; then
             publish+=(-F prerelease=true -f make_latest=false)
           else
             publish+=(-f make_latest=true)
           fi
           gh api -X PATCH "$releases/$draft" "${publish[@]}" |
-            jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag and .prerelease == ($tag == "5.0-dev-testing")'
+            jq -e --arg tag "$TAG" '.draft == false and .tag_name == $tag and .prerelease == ($tag | endswith("-dev-testing"))'

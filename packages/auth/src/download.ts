@@ -3,6 +3,7 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { renderPage, type AuthPage } from './pages.ts'
 
 const REPO = 'https://github.com/establishmyass/nyx-sovereign-os/releases'
+const PREVIEW_VERSIONS = new Map([['5.0-dev-testing', '5.0.0'], ['5.1-dev-testing', '5.1.0']])
 const STABLE_TAG = /^v\d+\.\d+\.\d+$/
 const FILE = /^([a-f0-9]{64})  (nyx-android\.apk|nyx-desktop-\d+\.\d+\.\d+-(windows-x64-setup\.exe|windows-x64\.zip|linux-amd64\.(?:deb|AppImage)|mac-(?:intel|apple-silicon)\.dmg))$/
 type Platform = 'Android' | 'Windows' | 'Linux' | 'macOS' | 'iOS' | 'Web'
@@ -28,8 +29,8 @@ function listing(file?: string): string[] {
 export function downloadPage(agent: string, file?: string, expectedVersion?: string): AuthPage {
   const here = platform(agent)
   const [tag = '', ...lines] = listing(file)
-  // The testing release has one exact GitHub tag. Its server and desktop binaries use 5.0.0.
-  const version = tag === '5.0-dev-testing' ? '5.0.0' : STABLE_TAG.test(tag) ? tag.slice(1) : undefined
+  // GitHub testing tags and the version embedded in client filenames must match exactly.
+  const version = STABLE_TAG.test(tag) ? tag.slice(1) : PREVIEW_VERSIONS.get(tag)
   const groups = new Map<Platform, string[]>()
   const seen = new Set<string>()
   if (version !== undefined && (expectedVersion === undefined || version === expectedVersion)) for (const line of lines) {
