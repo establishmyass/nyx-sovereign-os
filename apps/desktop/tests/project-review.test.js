@@ -103,3 +103,18 @@ test('a supplement carries one local snapshot, replacement clears it and feedbac
   assert.equal(received[3][0],'together')
   assert.match(received[3][2],/different goal[\s\S]*and add a test$/)
 })
+
+test('stopping a revised task before delivery suppresses every older in-flight start',async t=>{
+  const work=[]
+  const link=grantProject({name:'p',base:'a'.repeat(40)},1,async (_,prompt)=>{
+    work.push(prompt)
+    return {patch:Buffer.from(prompt)}
+  })
+  t.after(link.revoke)
+  const task={id:randomUUID(),grant:link.grant,revision:3,prompt:'late'}
+  await link.answer({...task,op:'stop'})
+  for(const rev of [1,3,2])await link.answer({...task,op:'start',revision:rev})
+  await link.answer({...task,op:'start',id:randomUUID(),prompt:'new task',revision:1})
+  await settle()
+  assert.deepEqual(work,['new task'])
+})

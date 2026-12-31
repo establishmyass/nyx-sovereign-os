@@ -249,7 +249,7 @@ async function execute(project, prompt, signal, report, previous, {mode,remember
       if (plan.packages.some(name => !project.packages.includes(name))) throw Error('Unknown package. Check the approved project.')
       const diff = index('diff','--cached','--no-ext-diff','--stat',original)
       const patch = execFileSync('/usr/bin/git',[...gitFlags,...flags,'diff','--cached','--no-renames','--no-ext-diff','--binary',original],{ cwd:folder, env:gitEnv, maxBuffer:2*1024*1024 })
-      if (previous && previous.patch.equals(patch)) throw Error('The proposed patch is unchanged.')
+      if (previous && !previous.draft && previous.patch.equals(patch)) throw Error('The proposed patch is unchanged.')
       return {plan,patch,note,diff:diff.slice(0,4000)}
     }
     let verifiedApk
@@ -295,7 +295,9 @@ async function execute(project, prompt, signal, report, previous, {mode,remember
 export function grantProject(project, minutes=30, work=execute) {
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw Error('Choose 1–60 minutes.')
   const grant = randomUUID(), until = Date.now()+minutes*60000
-  const seen = new Set()
+  // Stop can arrive before an older start. A later job must never resurrect that revision.
+  const latest = new Map()
+  let attempts = 0
   // Only patches generated locally during this grant can be used as a new starting point.
   const reviews = new Map()
   let closed = false
@@ -325,8 +327,7 @@ export function grantProject(project, minutes=30, work=execute) {
     j.watch.unref()
   }
   function begin(q) {
-    const tag = q.id + ':' + q.revision
-    if (seen.has(tag) || seen.size >= 200) return
+    if ((latest.get(q.id) ?? 0) >= q.revision || attempts >= 200 || (!latest.has(q.id) && latest.size>=200)) return
     if (job && !['stopped','done','failed'].includes(job.result.state) && job.id !== q.id) return
     if (job?.id === q.id && q.revision <= job.revision) return
     if (q.mode !== undefined && !['auto','together'].includes(q.mode)) return
@@ -336,7 +337,8 @@ export function grantProject(project, minutes=30, work=execute) {
     if (job) stop(job)
     /** @type {any} */
     const j = job = { id:q.id,revision:q.revision,controller:new AbortController(),result: {state:'copying',...(q.carryFrom ? {continued:!!carry} : {})},draft:carry,blobs:{},watch:undefined }
-    seen.add(tag)
+    latest.set(q.id,q.revision)
+    attempts++
     lease(j)
     const valid = () => !closed && job === j && !j.controller.signal.aborted && Date.now()<until
     chain = chain.then(async () => {
@@ -347,7 +349,7 @@ export function grantProject(project, minutes=30, work=execute) {
           throw Error('Review copy no longer available. Start a fresh task.')
         }
         const goal = prior?.goal ?? q.prompt
-        const remember = patch => { if (valid()) j.draft = {patch,goal} }
+        const remember = patch => { if (valid()) j.draft = {patch,goal,draft:true} }
         const blobs = await work(project,q.prompt,j.controller.signal,partial => { if (valid()) Object.assign(j.result,partial) },
           carry ?? prior,{mode:q.mode,remember})
 
@@ -370,8 +372,8 @@ export function grantProject(project, minutes=30, work=execute) {
       if (q.op === 'list') return { grant,until,base:project.base,name:project.name,model:MODEL,protocol:2,assisted:true,reviews:[...reviews.keys()] }
       if (q.grant!==grant || typeof q.id !== 'string' || !/^[a-f0-9-]{36}$/.test(q.id) || !Number.isSafeInteger(q.revision) || q.revision<1) return {state:'unknown'}
       if (q.op === 'stop') {
+        if (latest.has(q.id) || latest.size<200) latest.set(q.id,Math.max(latest.get(q.id) ?? 0,q.revision))
         if (job?.id===q.id && job.revision<=q.revision) { stop(job); reviews.delete(q.id); await chain }
-        if (seen.size < 200) seen.add(q.id+':'+q.revision)
         return {stopped:true}
       }
       if (q.op === 'start' && typeof q.prompt==='string' && q.prompt.trim() && q.prompt.length<=12000) begin(q)
