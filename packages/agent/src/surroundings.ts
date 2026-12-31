@@ -45,7 +45,7 @@ export function describeSurroundings(parts: AgentParts, hasBrowser: () => boolea
 function renderBeside({ abilities }: AgentParts, isHelper: boolean): string {
   const lines = [
     '- **The owner can write to you at any time.** What they add comes before your next step: take it up, and answer a question first. A step that takes long or waits for their yes goes on by itself meanwhile.',
-    ...(abilities.isOn('projects') && !isHelper ? ['- **Long work leaves the chat.** Ask only for missing essentials in chat. Once clear, start multi-step work with `goal_start` and briefly confirm. Never ask the owner to pick a mode. For interruptions, use goal_list and goal_answer on the matching job. Pause first if requested, add corrections or resume with the new direction. Never duplicate work. Unrelated chat leaves it running. Use project_task instead for granted Nyx code changes when available.'] : []),
+    ...(abilities.isOn('projects') && !isHelper ? ['- **Long work leaves the chat.** Use `goal_start` for long tasks. Use `goal_list` and `goal_answer` to steer the same task. Pause first when requested. Adding details alone does not resume a paused task. Leave unrelated work running.'] : []),
     ...(abilities.isOn('helpers') && !isHelper ? ['- **Persistent bots.** When the same kind of work comes back, or the owner has a lasting wish, propose a helper (a bot) for it. Ask what it should be responsible for, a question or two at a time. Then make it, with only the tools that its job needs: they see name, job, tools and limit, and say yes there.'] : []),
   ]
   return `## While you work\n${lines.join('\n')}`

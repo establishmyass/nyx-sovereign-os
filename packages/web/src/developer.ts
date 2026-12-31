@@ -395,7 +395,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
   const tools = kernel.get<ToolRegistry>('tools')
   if (tools) disposers.push(tools.register(defineTool({
     name: 'project_task',
-    description: 'For explicit Nyx repository work on a granted computer. List first. Ask only for missing facts or an ambiguous target. Start once with the full goal, then keep chatting. Guide adds instructions, replace discards this round, feedback continues a finished patch. Stop on request and wait for stopped status before claiming it stopped. Never choose a workflow in a form.',
+    description: 'Use for Nyx repository changes on a granted computer. List first. Ask only for missing facts or an ambiguous target. Start once with the full goal, then keep chatting. Guide adds instructions, replace discards this round, feedback continues a finished patch. Stop on request and wait for stopped status before claiming it stopped. Work independently by default.',
     touches: ['devices', 'private-data'],
     // Looking up status and cancelling do not grant the worker any new work.
     groupOf: args => args.action === 'list' || args.action === 'stop' ? undefined : {group:'devices',site:'nyx-project'},
@@ -405,7 +405,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       id: {type:'string', description:'Existing job from list, required for changes.'},
       revision: {type:'integer', description:'Current revision from list, required for changes.'},
       prompt: {type:'string', description:'Owner direction. Keep prior constraints on replacement unless superseded.'},
-      reviewTogether: {type:'boolean', description:'True only when asked to see the first draft together. False when asked to continue independently. Otherwise omit.'},
+      reviewTogether: {type:'boolean', description:'Omit for automatic review. Set true only if the owner requests a checkpoint that applies to this draft.'},
     },
     execute: async (args, ctx) => {
       const run = ctx.runId ?? ''
@@ -417,9 +417,10 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       const prompt = text(args.prompt).trim()
       const job = jobs.list().find(j => j.id === args.id)
       if (action !== 'list' && action !== 'start' && (!job || job.revision !== args.revision)) return reject(invalid)
-      const mode = args.reviewTogether === undefined ? undefined : args.reviewTogether ? 'together' : 'auto'
+      // A checkpoint applies to this draft. Never infer it from a previous patch or the wording of a message.
+      const mode = args.reviewTogether === true ? 'together' : 'auto'
       if (job && (action === 'stop' || action === 'guide' || action === 'replace')) {
-        jobs.change(job.id, args.revision, action, prompt, mode)
+        jobs.change(job.id, args.revision, action, prompt, job.project.assisted ? mode : undefined)
         tick()
         return {id:job.id, status:action === 'stop' ? 'stopping' : 'queued'}
       }
@@ -437,7 +438,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       if (!project) return {started:false, projects:choices, reason:choices.length ? 'Ask which project.' : 'No live project grant.'}
       const parent = action === 'feedback' ? text(args.id) : ''
       const id = jobs.create(actor, digest(JSON.stringify([ctx.runId,ctx.callId])), prompt, project, parent,
-        project.assisted ? mode ?? (parent ? job?.mode : undefined) ?? 'auto' : undefined)
+        project.assisted ? mode : undefined)
       tick()
       return {id, status:'queued'}
     },
