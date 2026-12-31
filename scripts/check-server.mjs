@@ -229,6 +229,14 @@ try {
   const again = await plugin('echo "user $(id -u) has $(cat note)"')
   check(again.includes('user 20001 has mine'), 'and the plugin is, with its files', again)
 
+  // A restart preserves devices. Both successful recovery paths revoke them.
+  const reconnectAfterRestore = async source => {
+    await until('The restored server', async () => (await call('/api/health')).status === 200)
+    check((await call('/api/nyx')).status === 401, source + ' restore rejects the previous device session')
+    const login = await signIn(secret)
+    check(login.status === 200 && device.cookie !== '' && (await call('/api/nyx')).status === 200,
+      source + ' restore accepts a fresh sign-in with the owner password and authenticator')
+  }
   const backup = /^Backup created: (.+)$/m.exec(sovereignctl('backup'))?.[1]
   check(backup?.endsWith('.tar.gz.age'), 'the host encrypted the recovery archive')
   await until('Her return after the backup', async () => (await call('/api/nyx')).status === 200)
@@ -238,7 +246,7 @@ try {
   docker('exec', '-u', '10003', 'sovereign-workspace', 'sh', '-c', 'echo newer > /workspace/newer.txt')
   sovereignctl('restore', backup)
   sovereignctl('up')
-  await isBack()
+  await reconnectAfterRestore('Server backup')
   check(await remembers(), 'a backup brings the chat back')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'sh', '-c', 'test -O /workspace/hello.txt && test ! -e /workspace/newer.txt && test -f /workspace/.before-*/newer.txt')
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'test -e /data/sovereign/workspace || echo gone').trim() === 'gone', 'and the files, in her workspace, where the newer ones stay in a hidden folder')
@@ -259,9 +267,7 @@ try {
   process.env.NYX_BACKUP_PASSPHRASE = 'seven quiet moons'
   sovereignctl('restore', copy)
   sovereignctl('up')
-  await until('Her return', async () => (await call('/api/health')).status === 200)
-  check((await call('/api/nyx')).status === 401, 'after a copy is brought back, every device signs in again')
-  await signIn(secret)
+  await reconnectAfterRestore('App backup')
   check(await remembers(), 'a copy from the app brings the chat back')
   docker('exec', '-u', '10003', 'sovereign-workspace', 'test', '-O', '/workspace/hello.txt')
   console.log('ok  and the files')
