@@ -70,7 +70,17 @@ export async function signIn(secret) {
 }
 
 const replies = []
-export const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', replies: () => replies.shift() ?? { content: 'Nothing to add.' } })
+export const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', replies: request => {
+  // Planner turns must not consume scripted replies to desktop or MCP operations.
+  if (String(request.messages[0]?.content).includes('You are the planner for one private conversation')) {
+    const { stage, owner, proposedReply } = JSON.parse(String(request.messages.at(-1)?.content))
+    return { content: JSON.stringify({
+      states: owner.map(() => stage === 'plan' ? 'continue' : proposedReply ? 'done' : 'needs_review'),
+      next: stage === 'plan' ? 'Complete the current task and verify the result.' : '',
+    }) }
+  }
+  return replies.shift() ?? { content: 'Nothing to add.' }
+} })
 /** Write to her and wait for the end of her answer. */
 export const sayIn = (sessionId, text, ...answers) => exchange(sessionId, text, answers)
 async function exchange(sessionId, text, answers, review) {

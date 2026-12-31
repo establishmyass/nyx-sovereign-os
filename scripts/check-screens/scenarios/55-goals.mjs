@@ -61,6 +61,9 @@ export default async function ({ page, api, answer, until }) {
     await page.press('Popup on January 21', 'main')
     await page.press('Put aside')
     await isNow('Popup on January 21', 'paused')
+    // A dropped goal still has a result card in its chat until it is archived.
+    const { id } = (await goals()).find(goal => goal.title === 'Popup on January 21')
+    const { revision } = await api('/api/activity/goal', { id, decision: 'drop' })
+    await api('/api/activity/goal', { id, revision, decision: 'archive' })
   }
-  for (const goal of await goals()) await api('/api/activity/goal', { id: goal.id, decision: 'drop' })
 }
