@@ -1,6 +1,7 @@
 /** Repository jobs live beside the main Bot. They never use the chat draft, queue or model. */
 import { call, newKey } from './api.js'
 import { h, iconButton, isBackdropClick, toast } from './dom.js'
+import { patchReview } from './developer-review.js'
 import { isZh } from './i18n.js'
 
 const t = (en, zh) => isZh() ? zh : en
@@ -37,6 +38,12 @@ export function developerPanel() {
   let closed = false, generation = 0, timer = 0, clientKey = newKey(), sending = false
   /** @type {any[]} */
   let projects = []
+  let enabled = false
+  /** @type {any[]} */
+  let jobs = []
+  /** @type {any[] | undefined} */
+  let reviewProjects
+  const reviewFor = (job, now = Date.now()) => patchReview(job, reviewProjects, enabled, now, isZh())
   /** @type {any} */
   let editing, feedback
   const title = t('Project tasks','项目任务')
@@ -45,6 +52,9 @@ export function developerPanel() {
     h('header',{},h('h2',{},t('Review patch','审阅补丁')),iconButton('close','Close',()=>review.close())),detail)
   const build = h('small')
   const launch = h('button.small.dev-launch', {type:'button',hidden:true,onclick:() => {
+    reviewProjects = undefined
+    renderHistory()
+    showTarget()
     panel.showModal()
     void refresh(true)
   }}, title)
@@ -75,6 +85,12 @@ export function developerPanel() {
     picker.disabled = sending || !projects.length
     input.disabled = cancel.disabled = sending
     if (feedback) {
+      const review = reviewFor(feedback)
+      if (!review?.available) {
+        submit.disabled = true
+        description.textContent = where(p) + ' · ' + review?.hint
+        return
+      }
       description.textContent = where(p) + ' · ' + t('Continue from patch ','继续修改补丁 ') + feedback.id.slice(0,8) +
         t('. A new task uses your ChatGPT allowance. The previous patch stays available.','。新任务会使用你的 ChatGPT 额度，原补丁仍可下载。')
       return
@@ -96,6 +112,11 @@ export function developerPanel() {
   async function send() {
     const prompt = input.value.trim()
     if (sending || !prompt || (!editing && !feedback && !selected())) return
+    if (feedback && !reviewFor(feedback)?.available) {
+      showTarget()
+      renderHistory()
+      return
+    }
     sending = true
     showTarget()
     try {
@@ -108,7 +129,7 @@ export function developerPanel() {
       void refresh()
     } catch (error) { issue(error) } finally { sending = false; showTarget() }
   }
-  function card(j) {
+  function card(j, reviewState) {
     const actions = h('div.dev-actions')
     if (!ended.has(j.status) && j.status !== 'stopping') {
       actions.append(h('button.small',{type:'button',onclick:() => {
@@ -127,9 +148,10 @@ export function developerPanel() {
         } catch (error) { issue(error) }
       }},t('Stop','停止')))
     }
-    if (j.status==='done' && projects.some(p => p.grant===j.project.grant && p.reviews?.includes(j.id))) {
+    if (reviewState?.available) {
       actions.append(h('button.small',{type:'button',onclick:()=>{
         if (sending) return
+        if (!reviewFor(j)?.available) { renderHistory(); return }
         reset()
         feedback = j
         form.hidden = false
@@ -167,10 +189,20 @@ export function developerPanel() {
       j.note ? h('p',{dir:'auto'},j.note) : null,
       j.status==='receiving' ? h('small',{},Math.ceil(j.progress/1024)+' KiB') : null,
       j.diff ? h('pre',{dir:'auto'},j.diff) : null,
+      reviewState ? h('small',{},reviewState.hint) : null,
       actions,
       j.files.length ? h('details',{},h('summary',{},'SHA-256'),j.files.map(f=>h('code',{},f.kind+' · '+f.sha256))) : null)
   }
   let previous = ''
+  function renderHistory() {
+    const now = Date.now()
+    const reviews = jobs.map(j => reviewFor(j, now))
+    const current = JSON.stringify([jobs, reviews])
+    if (current !== previous) {
+      history.replaceChildren(...jobs.map((j,i) => card(j,reviews[i])))
+      previous = current
+    }
+  }
   async function refresh(discover = false) {
     if (closed) return
     const seq = ++generation
@@ -180,7 +212,10 @@ export function developerPanel() {
       const data = await call('/api/developer'+(discover ? '?projects=1' : ''))
       if (seq !== generation || closed) return
       build.textContent = t('Server build ','服务端构建 ') + data.build + ' · '
-      const job = data.jobs[0]
+      enabled = data.enabled
+      jobs = data.jobs
+      reviewProjects = data.projects
+      const job = jobs[0]
       busy = job && !ended.has(job.status)
       launch.hidden = !data.enabled && !job
       launch.textContent = job ? job.project.name + ' · ' + state(job.status) : title
@@ -195,16 +230,19 @@ export function developerPanel() {
       }
       form.hidden = !data.enabled || (!projects.length && !editing && !feedback)
       help.textContent = !data.enabled ? t('Check computer control, coding agents and device permissions in Settings.','请检查设置中的电脑操作、编程助手和设备权限。')
+        : !projects.length && jobs.some(j => j.status === 'done') ? t('Check the original computer and grant before starting a new task.', '开始新任务前，请先检查原电脑和原授权。')
         : !projects.length ? t('Pair your Linux computer and choose “Allow Nyx project” from its tray menu, then refresh.','配对 Linux 电脑后，在其托盘菜单选择“授权 Nyx 项目”，再刷新。')
         : t('Work continues when you close this panel.','关闭此面板后，任务继续运行。')
       showTarget()
-      const current = JSON.stringify([data.jobs,projects.map(p => p.reviews)])
-      if (current !== previous) {
-        history.replaceChildren(...data.jobs.map(card))
-        previous = current
+      renderHistory()
+    } catch (error) {
+      if (seq === generation && panel.open && !closed) {
+        reviewProjects = []
+        showTarget()
+        renderHistory()
+        issue(error)
       }
-    } catch (error) { if (panel.open && !closed) issue(error) }
-    finally {
+    } finally {
       if (!closed && generation === seq && !document.hidden && (!launch.hidden || panel.open)) {
         timer = window.setTimeout(()=>{ void refresh(panel.open) },busy ? 2200 : 15000)
       }
