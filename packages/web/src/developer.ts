@@ -10,12 +10,15 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 interface Peers {
   developer(node: string, request: JsonBody): Promise<JsonBody>
 }
-type Project = { protocol?: number, reviews?: string[], node: string, machine: string, pairedAt: number, grant: string, name: string, base: string, until: number, model: string }
+type Project = { protocol?: number, assisted?: boolean, reviews?: string[], node: string, machine: string, pairedAt: number, grant: string, name: string, base: string, until: number, model: string }
 type ResultFile = { kind: 'apk' | 'patch', size: number, sha256: string }
 const modules = ['server','core','web','desktop','android','go','tools','docs']
-const stages = ['syntax','build','types','web','vitest','desktop-types','desktop-tests','go','android']
+const stages = ['syntax','build','types','web','vitest','desktop-types','desktop-tests','go','android','recall']
 type Check = { before?: string, after?: string, beforeCount?: number, afterCount?: number, beforeMs?: number, afterMs?: number }
+type Mode = 'together' | 'auto'
+type Review = { draft:'passed'|'failed', failed:string[], outcome:'running'|'unchanged'|'revised' }
 type Job = {
+  mode?: Mode, review?: Review, carryFrom?: number, continued?: boolean,
   areas?: string[], checks?: Record<string,Check>, parent?: {id:string,revision:number,sha256:string},
   id: string, owner: string, key: string, fingerprint: string, project: Project,
   revision: number, prompt: string, status: string, note: string, updated: number,
@@ -48,6 +51,16 @@ function validation(result: JsonBody) {
   return { areas: Array.isArray(areas) ? modules.filter(area => areas.includes(area)) : [], checks }
 }
 
+function verifiedReview(value: unknown): Review | undefined {
+  if (!value || typeof value !== 'object') return
+  const {draft,failed,outcome} = value as Review
+  if (!['passed','failed'].includes(draft) || !['running','unchanged','revised'].includes(outcome) ||
+      !Array.isArray(failed)) return
+  const names = stages.filter(k=>failed.includes(k))
+  if ((draft === 'passed') !== (names.length===0)) return
+  return {draft,failed:names,outcome}
+}
+
 const downloadable = (job: Job) => job.status === 'done' && Date.now() - job.updated < 86400000
 
 export function developerReceipt(job: Job) {
@@ -61,6 +74,9 @@ export function developerReceipt(job: Job) {
   const outcome = (value: string) => value === 'passed' || value === 'failed' ? value : 'unknown'
   return {
     schemaVersion: 1, id, revision, base: project.base, model: project.model, effort: 'medium',
+    ...(job.mode ? {mode:job.mode} : {}),
+    ...(job.mode==='auto' ? {review:verifiedReview(job.review)} : {}),
+    ...(job.carryFrom && typeof job.continued==='boolean' ? {continued:job.continued} : {}),
     ...validation(job), before: outcome(job.before), after: outcome(job.after), updated,
     ...(parent ? { parent: { id: parent.id, revision: parent.revision, sha256: parent.sha256 } } : {}),
     files,
@@ -76,6 +92,11 @@ function readFiles(raw: unknown, job: Job): ResultFile[] {
         !Number.isSafeInteger(size) || size <= 0 || size > (kind === 'apk' ? 64 : 2) * 1024 * 1024 ||
         typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw Error('Invalid file manifest')
     files.push({ kind, size, sha256 })
+  }
+  if (job.mode==='auto') {
+    const check = verifiedReview(job.review)
+    if (!check || check.outcome==='running' || (check.outcome==='unchanged' && check.draft!=='passed') ||
+        check.failed.some(name=>job.checks?.[name]?.after!=='passed')) throw Error('Missing independent review')
   }
   const full = job.project.protocol === 2
   if (full) {
@@ -100,6 +121,7 @@ function readFiles(raw: unknown, job: Job): ResultFile[] {
 export class DeveloperJobs {
   private readonly db
   private readonly active = new Set<string>()
+  private readonly cancelling = new Set<string>()
   private closed = false
   private cleanAfter = 0
   constructor(path: string, private readonly peers: () => Peers, private readonly allowed: (job: Job) => boolean) {
@@ -126,9 +148,12 @@ export class DeveloperJobs {
     return this.db.prepare('SELECT record FROM jobs ' + (live ? 'WHERE live=1' : '') + ' ORDER BY live DESC,updated DESC LIMIT 30').all()
       .map(row => JSON.parse(String(row.record)) as Job)
   }
-  create(owner: string, key: string, prompt: string, project: Project, review = ''): string {
+  create(owner: string, key: string, prompt: string, project: Project, review = '', mode?: unknown): string {
     if (!key || key.length > 100 || !prompt || prompt.length > 12000) throw new RequestError('Invalid task.')
-    const fingerprint = digest(JSON.stringify([owner, project.node, project.pairedAt, project.grant, project.base, prompt, ...(review ? [review] : [])]))
+    if (mode!==undefined && (project.protocol!==2 || !project.assisted || (mode!=='auto' && mode!=='together'))) {
+      return reject('This worker does not support the selected workflow.')
+    }
+    const fingerprint = digest(JSON.stringify([owner, project.node, project.pairedAt, project.grant, project.base, prompt, ...(review ? [review] : []), ...(mode ? [mode] : [])]))
     const prior = this.db.prepare('SELECT record FROM jobs WHERE client=?').get(key)
     if (prior) {
       const job = JSON.parse(String(prior.record)) as Job
@@ -136,7 +161,7 @@ export class DeveloperJobs {
     }
     if (this.list(true).some(j => j.project.node === project.node)) return reject('Another project task is still running on this computer.')
     if (this.list(true).length >= 3) return reject('Three project tasks are already running.')
-    const job: Job = { id: randomUUID(), owner, key, fingerprint, project, prompt, revision: 1,
+    const job: Job = { id: randomUUID(), owner, key, fingerprint, project, prompt, revision: 1, ...(mode ? {mode} : {}),
       status: 'queued', updated: 0, progress: 0, note: '', files: [], before: '', after: '', diff: '' }
     if (review) {
       const source = this.load(review)
@@ -155,8 +180,14 @@ export class DeveloperJobs {
     const j = this.load(id)
     if (!j || j.revision !== revision || terminal.has(j.status) || j.status === 'stopping') return reject(invalid)
     if (action === 'stop') j.status = 'stopping'
-    else if (action === 'replace' && prompt && prompt.length <= 12000 && this.allowed(j) && j.project.until > Date.now()) {
-      Object.assign(j, { revision: j.revision + 1, prompt, areas: [], checks: {}, status: 'queued', progress: 0, note: '', before: '', after: '', diff: '' })
+    else if ((action === 'replace' || (action==='guide' && j.project.assisted)) && prompt && this.allowed(j) && j.project.until > Date.now()) {
+      const next = action==='guide' ? j.prompt+'\n\n'+prompt : prompt
+      if (next.length > 12000) return reject('Instructions exceed 12000 characters.')
+      if (action==='guide') j.carryFrom = j.revision
+      else delete j.carryFrom
+      delete j.review
+      delete j.continued
+      Object.assign(j, { revision: j.revision + 1, prompt:next, areas: [], checks: {}, status: 'queued', progress: 0, note: '', before: '', after: '', diff: '' })
     } else return reject(invalid)
     this.save(j)
   }
@@ -184,13 +215,14 @@ export class DeveloperJobs {
       this.cleanAfter = Date.now() + 30000
     }
     await Promise.all(this.list(true).map(async job => {
-      if (this.active.has(job.id)) {
-        if (job.status !== 'stopping' && (!this.allowed(job) || job.project.until <= Date.now())) {
-          job.status = 'stopping'
-          this.save(job)
-        }
+      // Stopping must not queue behind an unanswered start, poll or chunk read.
+      if (job.status==='stopping' || !this.allowed(job) || job.project.until<=Date.now()) {
+        if (this.cancelling.has(job.id)) return
+        this.cancelling.add(job.id)
+        try { await this.drive(job) } finally { this.cancelling.delete(job.id) }
         return
       }
+      if (this.active.has(job.id)) return
       this.active.add(job.id)
       try { await this.drive(job) } finally { this.active.delete(job.id) }
     }))
@@ -203,7 +235,7 @@ export class DeveloperJobs {
     const current = () => {
       if (this.closed) return false
       const now = this.load(j.id)
-      return now?.revision === j.revision && now.status !== 'stopping' && this.allowed(j) && Date.now() < until
+      return now?.revision === j.revision && now.status !== 'stopping' && !terminal.has(now.status) && this.allowed(j) && Date.now() < until
     }
     if (j.status === 'stopping' || !this.allowed(j) || Date.now() >= until) {
       j.status = 'stopping'
@@ -221,16 +253,23 @@ export class DeveloperJobs {
     // Persist intent before the send. Once dispatched only status requests can be retried.
     if (start) { j.status = 'sent'; this.save(j) }
     try {
-      const result = await ask(start ? { op: 'start', prompt: j.prompt, ...(j.parent ? {parent:j.parent} : {}) } : { op: 'poll' })
+      const result = await ask(start ? { op: 'start', prompt: j.prompt, ...(j.mode ? {mode:j.mode} : {}),
+        ...(j.carryFrom ? {carryFrom:j.carryFrom} : {}), ...(j.parent ? {parent:j.parent} : {}) } : { op: 'poll' })
       if (!current()) return
       const state = text(result.state)
-      if (!['copying','checking','editing','building','done','failed','stopped','unknown'].includes(state)) throw Error('Bad status')
+      if (!['copying','checking','editing','building','reviewing','done','failed','stopped','unknown'].includes(state)) throw Error('Bad status')
       j.status = state === 'done' ? 'receiving' : state
       j.note = text(result.note).slice(0,1600)
       j.before = text(result.before).slice(0,80)
       j.after = text(result.after).slice(0,80)
       j.diff = text(result.diff).slice(0,4000)
       if (j.project.protocol === 2) Object.assign(j, validation(result))
+      if (j.mode==='auto') {
+        const review = verifiedReview(result.review)
+        if (review) j.review = review
+        else delete j.review
+      }
+      if (j.carryFrom && typeof result.continued==='boolean') j.continued = result.continued
       this.save(j)
       if (state !== 'done') return
       let files: ResultFile[]
@@ -302,7 +341,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
         if ((d.protocol !== 1 && d.protocol !== 2) || d.model !== 'gpt-6.3-astra' || !uuid(d.grant) || !/^[a-f0-9]{40,64}$/.test(text(d.base)) || !text(d.name) ||
             !Number.isSafeInteger(d.until) || Number(d.until) <= Date.now() || Number(d.until) > Date.now() + 3660000) return
         const reviews = Array.isArray(d.reviews) ? d.reviews.filter(uuid).slice(-4) as string[] : []
-        return { protocol: Number(d.protocol), reviews, node: node.id, machine: node.name, pairedAt: node.createdAt, grant: text(d.grant), base: text(d.base),
+        return { protocol: Number(d.protocol), ...(d.protocol===2 && d.assisted===true ? {assisted:true} : {}), reviews, node: node.id, machine: node.name, pairedAt: node.createdAt, grant: text(d.grant), base: text(d.base),
           name: text(d.name).slice(0,100), until: Number(d.until), model: text(d.model).slice(0,80) }
       } catch { return }
     }))
@@ -347,7 +386,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
     const project = (await projects()).find(p => p.grant === pick.grant && p.node === pick.node && p.pairedAt === pick.pairedAt && p.base === pick.base)
     if (closing || !project || actor !== owner(req) || req.socket.destroyed) return reject(unavailable)
     if (body.review !== undefined && !uuid(body.review)) return reject(invalid)
-    const taskId = jobs.create(actor,text(body.clientKey),text(body.text),project,text(body.review))
+    const taskId = jobs.create(actor,text(body.clientKey),text(body.text),project,text(body.review),body.mode)
     tick()
     return { taskId }
   }

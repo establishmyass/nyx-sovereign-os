@@ -50,6 +50,79 @@ describe('project task receipts', () => {
     expect(service.file(id,2,'apk')).toBeUndefined()
   })
   const whole = {...project,protocol:2}
+  const capable = {...whole,assisted:true}
+  it('binds the selected mode and keeps only safe review evidence in the receipt',async()=>{
+    const id=service.create('owner','auto','original goal',capable,'','auto')
+    expect(()=>service.create('owner','auto','original goal',capable,'','together')).toThrow()
+    expect(()=>service.create('owner','invalid','goal',whole,'','auto')).toThrow()
+    expect(()=>service.create('owner','invalid','goal',capable,'','bogus')).toThrow()
+    answer=async q=>q.op==='read'?result(q):{
+      ...code,review:{draft:'failed',failed:['vitest','secret'],outcome:'revised',raw:'private'},
+      checks:{...code.checks,recall:{before:'failed',after:'passed',beforeMs:15,afterMs:20}}
+    }
+    await service.tick()
+    expect(sent[0]?.mode).toBe('auto')
+    const receipt=JSON.parse(service.file(id,1,'receipt')!.toString())
+    expect(receipt.mode).toBe('auto')
+    expect(receipt.review).toEqual({draft:'failed',failed:['vitest'],outcome:'revised'})
+    expect(receipt.checks.recall).toEqual({before:'failed',after:'passed',beforeMs:15,afterMs:20})
+    expect(JSON.stringify(receipt)).not.toMatch(/secret|private|original goal/)
+  })
+  it.each([undefined,{draft:'passed',failed:[],outcome:'running'},
+    {draft:'failed',failed:['vitest'],outcome:'unchanged'},
+    {draft:'failed',failed:['recall'],outcome:'revised'}])('requires a completed independent review and all failed checks to be rerun',async review=>{
+    const id=service.create('owner','review','goal',capable,'','auto')
+    answer=async ()=>({...code,review})
+    await service.tick()
+    expect(service.list()[0]!.status).toBe('failed')
+    expect(service.file(id,1,'patch')).toBeUndefined()
+  })
+  it('supplements an active task, then replaces the whole direction without carrying old work',async()=>{
+    const id=service.create('owner','pair','first',capable,'','together')
+    answer=async()=>({state:'editing'})
+    await service.tick()
+    service.change(id,1,'guide','second')
+    expect(()=>service.change(id,1,'guide','late')).toThrow()
+    expect(()=>service.change(id,2,'guide','x'.repeat(12000))).toThrow()
+    await service.tick()
+    expect(sent.at(-1)).toMatchObject({prompt:'first\n\nsecond',revision:2,mode:'together',carryFrom:1})
+    service.change(id,2,'replace','new direction')
+    await service.tick()
+    expect(sent.at(-1)).toMatchObject({prompt:'new direction',revision:3,mode:'together'})
+    expect(sent.at(-1)?.carryFrom).toBeUndefined()
+  })
+  it.each(['editing','reviewing','checking','receiving'])('stops during %s without waiting for a blocked RPC or accepting its late result',async phase=>{
+    const id=service.create('owner','now','goal',capable)
+    let finish!:(value:Body)=>void
+    const pending=new Promise<Body>(resolve=>{finish=resolve})
+    answer=async q=>{
+      if(q.op==='stop') return {stopped:true}
+      if(phase==='receiving') return q.op==='read'?pending:code
+      return q.op==='start'?{state:phase}:pending
+    }
+    if(phase!=='receiving')await service.tick()
+    const busy=service.tick()
+    await new Promise<void>(resolve=>setTimeout(resolve,0))
+    expect(service.list()[0]?.status).toBe(phase)
+    service.change(id,1,'stop','')
+    await service.tick()
+    expect(service.list()[0]?.status).toBe('stopped')
+    finish(phase==='receiving'?{data:blobs.patch.toString('base64')}:code)
+    await busy
+    expect(service.list()[0]?.status).toBe('stopped')
+    expect(service.file(id,1,'patch')).toBeUndefined()
+  })
+  it('keeps stop pending while offline and confirms on reconnect without starting',async()=>{
+    const id=submit()
+    service.change(id,1,'stop','')
+    answer=async()=>{throw Error('offline')}
+    await service.tick()
+    expect(service.list()[0]?.status).toBe('stopping')
+    answer=async()=>({stopped:true})
+    await service.tick()
+    expect(service.list()[0]?.status).toBe('stopped')
+    expect(sent.map(q=>q.op)).toEqual(['stop','stop'])
+  })
   const passed = {before:'passed',after:'passed'}
   const code = {state:'done', ...passed, areas:['core'],checks:{build:passed,vitest:{...passed,afterCount:5,debug:'private'}},files:[files[1]]}
   it('exports only verification fields for the completed revision',async()=>{
@@ -146,7 +219,7 @@ describe('project task receipts', () => {
       checks:{android:passed,'desktop-types':passed,'desktop-tests':passed},files}
     const id=service.create('owner','key','mixed task',whole)
     await service.tick()
-    expect(service.file(id,1,'apk')).toEqual(blobs.apk)
+    expect(service.file(id,1,'apk')?.equals(blobs.apk)).toBe(true)
     expect(service.file(id,1,'patch')).toEqual(blobs.patch)
   })
   it('restores the exact download on restart and purges it after one day',async()=>{

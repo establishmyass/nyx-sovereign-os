@@ -24,7 +24,7 @@ function include(from,to=from) {
 try {
   for (const file of ['LICENSE','NOTICE','deploy/vps/entrypoint.sh','apps/desktop/scripts/developer.mjs']) include(file)
   include('docs/nyx-developer.md','QUICKSTART.md')
-  for (const file of ['computer','desk','developer','project-checks','keys','link','messages','picture']) include('apps/desktop/src/computer/'+file+'.js')
+  for (const file of ['computer','desk','developer','project-checks','project-review','keys','link','messages','picture']) include('apps/desktop/src/computer/'+file+'.js')
   // Never depend on Electron or install anything when the headless worker starts.
   writeFileSync(join(dest,'apps/desktop/package.json'),JSON.stringify({type:'module',private:true}))
   for (const file of git('ls-files','-z','packages').split('\0').filter(Boolean)) {
