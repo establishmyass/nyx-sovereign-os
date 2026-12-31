@@ -71,6 +71,7 @@ export default async function ({ page, home, until, api, answer, restart }) {
     },30)
     await page.open('/?lang=zh')
     await page.press('nyx-core ·')
+    await page.sees('选择电脑和项目')
     await page.fill('工作位置',grant.grant)
     await page.fill('项目指令','在 Web 端显示服务器版本')
     await page.press('开始任务')
