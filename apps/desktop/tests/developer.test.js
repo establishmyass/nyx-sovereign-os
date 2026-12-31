@@ -122,6 +122,33 @@ test('a Nyx commit without Android can use a workspace grant on Linux',{skip:pro
   git('-c','user.name=Test','-c','user.email=test@localhost','commit','-qm','snapshot')
   assert.deepEqual(projectOf(dir).packages,['agent','web'])
 })
+test('a fifth patch evicts the oldest parent but keeps the latest available',async t=>{
+  const seen=[]
+  const link=grantProject(project,1,async (_p,prompt,_signal,_report,prior)=>{
+    seen.push(prior?.patch.toString())
+    return {patch:Buffer.from(prompt)}
+  })
+  t.after(link.revoke)
+  const run=async (prompt,parent)=>{
+    const q={op:'start',grant:link.grant,id:randomUUID(),revision:1,prompt,parent}
+    await link.answer(q)
+    await settle()
+    return {id:q.id,revision:q.revision,result:await link.answer({...q,op:'poll'})}
+  }
+  const parents=[]
+  for(let i=1;i<=5;i++){
+    const {id,revision,result}=await run('change '+i)
+    assert.equal(result.state,'done')
+    parents.push({id,revision,sha256:result.files[0].sha256})
+  }
+  assert.equal(seen.length,5)
+  assert.equal((await run('evicted',parents[0])).result.state,'failed')
+  assert.equal(seen.length,5)
+  assert.deepEqual((await link.answer({op:'list'})).reviews,parents.slice(1).map(p=>p.id))
+  assert.equal((await run('revise',parents[4])).result.state,'done')
+  assert.equal(seen.at(-1),'change 5')
+})
+
 test('the original worker reuses a reviewed patch only by exact receipt on the same grant',async t=>{
   const seen=[]
   const link=grantProject(project,1,async (_p,_prompt,_signal,_report,prior)=>{

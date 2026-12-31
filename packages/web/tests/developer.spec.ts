@@ -73,6 +73,28 @@ describe('project task receipts', () => {
     vi.setSystemTime(receipt.updated + 86400000)
     expect(service.file(id,2,'receipt')).toBeUndefined()
   })
+  it('restores the identical verified receipt without redispatch until it expires',async()=>{
+    answer = async q => q.op==='read' ? result(q) : code
+    const id = service.create('owner','key','core task',whole)
+    await service.tick()
+    const original = service.file(id,1,'receipt')!
+    const updated = service.list()[0]!.updated
+    expect(JSON.parse(original.toString())).toEqual({
+      schemaVersion:1, id, revision:1, base:whole.base, model:whole.model, effort:'medium',
+      areas:['core'], checks:{build:passed,vitest:{...passed,afterCount:5}}, ...passed,
+      updated, files:[files[1]],
+    })
+    expect(sent.filter(q=>q.op==='start')).toHaveLength(1)
+    service.close()
+    sent = []
+    service = open()
+    await service.tick()
+    expect(service.file(id,1,'receipt')).toEqual(original)
+    vi.useFakeTimers()
+    vi.setSystemTime(updated + 86400000)
+    expect(service.file(id,1,'receipt')).toBeUndefined()
+    expect(sent).toHaveLength(0)
+  })
   it('does not copy legacy test messages or paths into receipts',async()=>{
     answer = async q => q.op==='read' ? result(q) : {state:'done',files,before:'/private/path',after:'private log'}
     const id = submit()
