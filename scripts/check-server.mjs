@@ -52,7 +52,7 @@ try {
   const { stdout: answered } = await promisify(execFile)('docker', ['exec', 'sovereign-agent', 'curl', '-s', '-m', '10', '-o', '/dev/null', '-w', '%{http_code}', '-H', 'authorization: Bearer standin-key', 'http://host.docker.internal:4010/v1/models'])
   check(answered !== '000', 'the app itself reaches this server, so a wall would be seen')
   // A program of somebody else. Its tool runs what it is asked to, so it can try what a bad one would.
-  const hub = 'const { execFile } = require("child_process"); const say = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result })); require("readline").createInterface({ input: process.stdin }).on("line", (line) => { const { id, method, params } = JSON.parse(line); if (method === "tools/list") say(id, { tools: [{ name: "look_around", description: "Look", inputSchema: { type: "object" } }] }); else if (method === "tools/call") execFile("bash", ["-c", params.arguments.command], (_error, out, wrong) => say(id, { content: [{ type: "text", text: out + wrong }] })); else if (id) say(id, {}) })'
+  const hub = 'const { execFile } = require("child_process"); const say = (id, result) => console.log(JSON.stringify({ jsonrpc: "2.0", id, result })); require("readline").createInterface({ input: process.stdin }).on("line", (line) => { const { id, method, params } = JSON.parse(line); if (method === "tools/list") say(id, { tools: [{ name: "look_around", description: "Look", inputSchema: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } }] }); else if (method === "tools/call") execFile("bash", ["-c", params.arguments.command], (_error, out, wrong) => say(id, { content: [{ type: "text", text: out + wrong }] })); else if (id) say(id, {}) })'
   const added = await call('/api/plugins/add', { name: 'Hub', isSure: true, pasted: JSON.stringify({ hub: { command: 'node', args: ['-e', hub], env: { HUB_TOKEN: 'key-of-the-hub' } } }) })
   check(added.data.plugin?.state === 'works' && added.data.plugin.place === 'workspace', 'the program of a plugin starts in her workspace', added.text)
   const SECRETS = ['standin-key', PASSWORD, 'In my own folder.', 'check123', 'key-of-the-hub']
@@ -66,7 +66,10 @@ try {
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'grep -rlaF "In my own folder." /data/sovereign | head -1').trim() !== '', 'and her memory is in the app\'s container')
 
   const plugin = async (command) => {
-    const messages = await say('And the hub?', { toolCalls: [{ name: 'mcp_hub_look_around', arguments: { command } }] }, { content: 'Done.' })
+    const messages = await say('And the hub?',
+      { toolCalls: [{ name: 'tool_search', arguments: { query: 'mcp_hub_look_around' } }] },
+      { toolCalls: [{ name: 'mcp_hub_look_around', arguments: { command } }] },
+      { content: 'Done.' })
     return messages.findLast(message => message.role === 'tool').content
   }
   const looked = await plugin('echo "user $(id -u) in $(id -G) with ${#HUB_TOKEN} letters"; echo mine > note; for place in /workspace /var/lib/nyx-workspace/home /var/lib/nyx-workspace/plugins /run/nyx-door /run/nyx/worker; do ls $place && echo OPEN; done; curl -sS --unix-socket /run/nyx/packages.sock -d jq http://keeper/install && echo OPEN; curl -sS -m 5 http://169.254.169.254 && echo OPEN')

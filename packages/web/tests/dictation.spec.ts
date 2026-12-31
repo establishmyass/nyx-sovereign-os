@@ -41,7 +41,7 @@ vi.mock('../app/js/chats.js', () => ({
   placeOf: vi.fn(), botUrl: vi.fn(), home: { chats: [] }, isLoaded: true,
 }))
 vi.mock('../app/js/voice-call.js', () => ({}))
-vi.mock('../app/js/goals.js', () => ({ goalCards: () => ({ el: { childElementCount: 0 }, close: vi.fn() }) }))
+vi.mock('../app/js/goals.js', () => ({ goalCards: () => ({ el: { childElementCount: 0 }, hasCards: () => false, close: vi.fn() }) }))
 vi.mock('../app/js/home.js', () => ({}))
 vi.mock('../app/js/jobs.js', () => ({}))
 vi.mock('../app/js/learned.js', () => ({}))

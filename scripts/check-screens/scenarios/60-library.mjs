@@ -11,8 +11,7 @@ export default async function ({ page, api, answer, until }) {
     // Files from earlier tasks can remain even with no trackers or pages.
     const remaining = await api('/api/library')
     if (remaining.items.length) throw new Error('Trackers or pages remain after deletion.')
-    if (!remaining.files.length && !remaining.deliveries.length) await page.sees('Nothing here yet')
-    await page.sees('New tracker')
+    await page.sees(remaining.files.length ? 'Workspace files' : remaining.deliveries.length ? 'Delivered versions' : 'Nothing here yet')
     await page.press('New tracker')
     await page.shot('60-ideas')
     await page.press('Something else')
