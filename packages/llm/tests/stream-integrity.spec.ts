@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { NyxLlmService, type LlmStreamEvent, type LlmStreamRequest } from '../src/index.ts'
 import { iterateSseData } from '../src/sse.ts'
 
@@ -15,6 +15,26 @@ const say = (text: string): string => event({ choices: [{ delta: { content: text
 const done = 'data: [DONE]\n\n'
 
 describe('Model event boundaries', () => {
+  it('waits for maximum effort before headers and still respects an explicit shorter timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const llm = endpoint('deepseek', async (_url, init) => {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 130_000)
+          init?.signal?.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal?.reason) }, { once: true })
+        })
+        return new Response(say('received') + done)
+      })
+      const req = { ...ask('deepseek'), maxRetries: 0, reasoningEffort: 'max' as const }
+      const answer = llm.complete(req)
+      await vi.advanceTimersByTimeAsync(130_001)
+      expect((await answer).text).toBe('received')
+      const waiting = expect(llm.complete({ ...req, patienceMs: 50 })).rejects.toThrow()
+      await vi.advanceTimersByTimeAsync(51)
+      await waiting
+    } finally { vi.useRealTimers() }
+  })
+
   it.each(['\n', '\r', '\r\n'])('assembles multiline JSON before parsing, including byte-split UTF-8 and %j', async newline => {
     const stream = [
       '\uFEFF: connecting', '', 'event: message', 'data: {"choices": [', ': heartbeat',

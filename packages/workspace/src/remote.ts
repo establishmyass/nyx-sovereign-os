@@ -12,6 +12,7 @@ import { PassThrough, Readable, Transform, type Duplex } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { approve, changeIntent, changePath, inspect } from './change.ts'
+import { resolveTimeoutMs } from './jobs.ts'
 import { isInsidePath, readFrames, writeFrames } from './door/frames.ts'
 import { END, OUT, readParts, writeWanted, type Wanted } from './door/line.ts'
 import { keepWorkspaceFiles } from './files.ts'
@@ -37,7 +38,8 @@ export class WorkspaceAwayError extends Error {
 class RestartedError extends Error {}
 
 interface Ask {
-  readonly socket: 'work' | 'keeper'
+  readonly socket: 'work' | 'keeper' | 'offline'
+  readonly directory?: string
   readonly method?: 'GET' | 'POST'
   readonly path: string
   readonly query?: Readonly<Record<string, string>>
@@ -125,8 +127,8 @@ export class DoorWorkspace implements Workspace {
 
   get address(): WorkspaceAddress { return { root: this.root, door: this.door } }
 
-  private ask({ socket, method = 'GET', path, query = {}, body, timeoutMs = 120_000, signal, isLine = false }: Ask): Promise<IncomingMessage> {
-    const socketPath = join(this.door, `${socket}.sock`)
+  protected ask({ socket, directory, method = 'GET', path, query = {}, body, timeoutMs = 120_000, signal, isLine = false }: Ask): Promise<IncomingMessage> {
+    const socketPath = join(directory ?? this.door, `${socket}.sock`)
     return new Promise((resolve, reject) => {
       // Only the socket itself. A link could lead to another program of the server.
       if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket() !== true) { reject(new WorkspaceAwayError('it isn\'t there', true)); return }
@@ -192,6 +194,10 @@ export class DoorWorkspace implements Workspace {
 
   private async json(ask: Omit<Ask, 'socket'>): Promise<Record<string, unknown>> {
     const answer = await this.work(ask)
+    return this.parseReply(answer)
+  }
+
+  protected async parseReply(answer: IncomingMessage): Promise<Record<string, unknown>> {
     const raw = (await readAll(answer, MAX_ANSWER)).toString('utf8')
     let said: unknown
     try { said = JSON.parse(raw) } catch { throw new WorkspaceAwayError(`its answer was ${answer.statusCode ?? 0}`) }
@@ -221,10 +227,7 @@ export class DoorWorkspace implements Workspace {
       if (result?.ok !== true || result.path !== path) throw new WorkspaceAwayError('the file change was not confirmed')
       return result
     }
-    const fromSeconds = typeof args.timeoutSeconds === 'number' && Number.isFinite(args.timeoutSeconds) && args.timeoutSeconds > 0
-      ? Math.round(args.timeoutSeconds * 1000) : undefined
-    const limit = job === 'bash_exec' && args.background !== true
-      ? Math.max(1000, Math.min(600_000, fromSeconds ?? (Number(args.timeoutMs ?? 60_000) || 60_000))) + 20_000 : 120_000
+    const limit = job === 'bash_exec' && args.background !== true ? resolveTimeoutMs(args) + 20_000 : 120_000
     return (await this.json({ method: 'POST', path: '/job', query: { name: job }, body: JSON.stringify(args), timeoutMs: limit, signal })).result
   }
 
@@ -334,4 +337,21 @@ function nameOf(answer: IncomingMessage): string {
   try { name = decodeURIComponent(String(answer.headers['x-name'] ?? '')) } catch { /* It isn't written as it should be. */ }
   // A name for the owner's phone or for a mail, so nothing that leads somewhere or hides its end.
   return name.replace(/[/\\\p{Cc}\p{Cf}]/gu, '_').slice(0, 200) || 'file'
+}
+
+/** Only deployments with a separate, networkless worker advertise this capability.
+ * Neither a restart nor a missing socket may reroute a job to the online worker. */
+export class SplitDoorWorkspace extends DoorWorkspace {
+  constructor(address: { root: string, door: string }, private readonly offlineDoor: string) {
+    super(address)
+  }
+
+  async runOffline(args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown> {
+    if (args.background === true || args.network === true) throw new Error('Expected an offline foreground command.')
+    const answer = await this.ask({
+      socket: 'offline', directory: this.offlineDoor, method: 'POST', path: '/offline',
+      body: JSON.stringify(args), timeoutMs: resolveTimeoutMs(args) + 20_000, signal,
+    })
+    return (await this.parseReply(answer)).result
+  }
 }

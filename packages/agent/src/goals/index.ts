@@ -145,7 +145,7 @@ export class NyxGoalsService extends BaseNyxService {
     return this.timer !== undefined && this.on.work.worker !== undefined && this.kernelRef?.get<AbilityRegistry>('abilities')?.isOn('projects') !== false
   }
 
-  begin({ clientKey, title, wish, files, doneWhen = '', notes = '', priority = 3, limitUsd, chat = '', helper = '', tools }: NewGoal, prepareChat?: () => void): Goal {
+  begin({ clientKey, delegated, title, wish, files, doneWhen = '', notes = '', priority = 3, limitUsd, chat = '', helper = '', tools }: NewGoal, prepareChat?: () => void): Goal {
     const { store } = this.on
     // Compare the original request, not mutable fields such as current notes, budget or tool permissions.
     const receipt = clientKey === undefined ? undefined : {
@@ -160,7 +160,7 @@ export class NyxGoalsService extends BaseNyxService {
     // Redelivery of a receipt must not recreate a deleted conversation.
     prepareChat?.()
     const goal = store.add({
-      ...receipt, files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
+      ...receipt, ...(delegated ? {delegated} : {}), files: fileList(files), title: title.trim().slice(0, 120), wish: wish.trim().slice(0, 20_000), doneWhen: doneWhen.trim().slice(0, 4000), notes: notes.trim().slice(0, 20_000),
       priority: Math.max(1, Math.min(5, Math.round(priority))),
       limitUsd: limitUsd ?? USUAL_LIMITS.limitUsd, limitTurns: USUAL_LIMITS.limitTurns,
       chat, helper, ...(tools === undefined ? {} : { tools }),

@@ -5,13 +5,14 @@ import { patchReview } from './developer-review.js'
 import { isZh } from './i18n.js'
 
 const t = (en, zh) => isZh() ? zh : en
-const ended = new Set(['done','failed','expired','unknown','stopped'])
+const ended = new Set(['done','report','failed','expired','unknown','stopped'])
 const labels = {
   queued:['Queued','等待派发'], sent:['Sent','已派发'], copying:['Preparing a copy','正在创建副本'],
   reviewing:['Nyx is reviewing the draft','Nyx 正在独立复查'],
   checking:['Testing the original','正在测试原提交'],editing:['Codex is editing','Codex 正在修改'],
   building:['Testing and building','正在测试并构建'], receiving:['Verifying files','正在接收并校验文件'],
-  done:['Ready for review','等待审阅'], failed:['Failed','未完成'], stopped:['Stopped','已停止'],
+  report:['Read-only report · no changes','只读报告 · 未修改项目'],
+  done:['Verified patch · not applied or committed','补丁已验证 · 未应用或提交'], failed:['Failed','未完成'], stopped:['Stopped','已停止'],
   unknown:['No receipt · check the computer','未收到回执，请检查电脑'], expired:['Grant expired','授权已过期'],
   stopping:['Waiting for stop confirmation','等待电脑确认停止'],offline:['Disconnected · checking status only','连接中断，仅核对状态'],
   running:['Running','进行中'], passed:['Passed','通过'],
@@ -129,6 +130,7 @@ export function developerPanel() {
           ? t('Changed during review','复查后已修订') : t('Unchanged after review','复查后未改动'))) : null,
       evidence(j),
       j.before ? h('small',{},t('Tests before / after','修改前 / 后测试')+'  '+state(j.before)+' → '+state(j.after)) : null,
+      j.draftAvailable ? h('small',{},t('Draft on the original computer. Ask Nyx to correct it before another job starts or the grant expires.', '草稿保留在原电脑。请在开始其他任务或授权到期前让 Nyx 继续修改。')) : null,
       j.note ? h('p',{dir:'auto'},j.note) : null,
       j.status==='receiving' ? h('small',{},Math.ceil(j.progress/1024)+' KiB') : null,
       j.diff ? h('pre',{dir:'auto'},j.diff) : null,

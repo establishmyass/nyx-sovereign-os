@@ -27,6 +27,20 @@ care = load('care', VPS / 'server-care/helper.py')
 
 
 class Runtime(unittest.TestCase):
+    def test_offline_worker_has_no_network_or_secrets_even_with_egress_enabled(self):
+        for routed in (False, True):
+            services = pod.manifest(routed)['services']
+            offline = services['offline']
+            opts = pod.options('offline', offline, {})
+            self.assertEqual([arg for arg in opts if arg.startswith('--network')], ['--network=none'])
+            self.assertIn('--read-only', opts)
+            self.assertIn('--cap-drop=ALL', opts)
+            self.assertNotIn('--cap-add=NET_ADMIN', opts)
+            self.assertEqual(set(offline['volumes']), {'workspace:/workspace', 'offline_door:/run/nyx-offline'})
+            self.assertEqual(set(pod.variables('offline', offline, {'DEEPSEEK_API_KEY':'test'})), {'TZ'})
+            self.assertIn('offline_door:/run/nyx-offline:ro', services['sovereign']['volumes'])
+            self.assertNotIn('offline_door:/run/nyx-offline', services['workspace']['volumes'])
+
     def test_legacy_network_mountpoint(self):
         # Exercise the bootstrap in a disposable directory. Never use system package managers.
         src = (ROOT / 'install.sh').read_text()

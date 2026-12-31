@@ -1,9 +1,10 @@
 /**
- * How much she may do without asking: one preset for everything, and the owner's own choice for each kind of step.
+ * Owner-controlled permission presets, explicit exceptions and temporary workspace access.
  * @module @nyx-os/web/autonomy-routes
  */
 
-import type { Disposer, NyxHttpServer, NyxKernel, SettingsStore } from '@nyx-os/kernel'
+import { helperOfChat, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import type { NyxAgentService } from '@nyx-os/agent'
 import { AUTONOMY_PRESETS, readPolicy, resolveAutonomyPreset, type AutonomyPreset, type NyxSentinelService } from '@nyx-os/sentinel'
 import { RequestError, readJson, sendJson, text } from './json-route.ts'
 
@@ -27,12 +28,40 @@ export function registerAutonomyRoutes(kernel: NyxKernel, http: NyxHttpServer, m
 
   return [
     http.register({
+      kind:'exact', method:'POST', path:'/api/autonomy/scope', auth:'required',
+      handler:async (req,res) => {
+        await sendJson(res, async () => {
+          const body = await readJson(req, maxBodyBytes)
+          const sentinel = kernel.get<NyxSentinelService>('sentinel')
+          const scopes = sentinel?.scopes
+          if (!sentinel || !scopes) throw new RequestError('Workspace authorization is unavailable.',503)
+          const session = text(body.sessionId)
+          if (!session) throw new RequestError('Select a bot.')
+          if (body.action === 'revoke') scopes.end(session)
+          else {
+            const bot = helperOfChat(session)
+            if (session !== 'app-main' && (!bot || !kernel.get<NyxAgentService>('agent')?.listTeammates().some(item=>item.id===bot))) {
+              throw new RequestError('Select an existing bot.')
+            }
+            if (body.action !== 'grant' || typeof body.hours !== 'number' || !sentinel.grantWorkspace(session,text(body.workspaceId),body.hours,
+                body.code === undefined ? undefined : text(body.code))) {
+              throw new RequestError('The workspace or permissions changed. Review the current scope.',409)
+            }
+          }
+          return scopes.describe()
+        })
+      },
+    }),
+    http.register({
       kind: 'exact', method: 'GET', path: '/api/autonomy/presets', auth: 'required',
       handler: async (_req, res) => {
         await sendJson(res, () => {
           const isSeparate = kernel.get<NyxSentinelService>('sentinel')?.isWorkspaceSeparate() === true
           const without = new Map(usual(settings(), isSeparate).map(({ id, choice }) => [id, choice]))
           return {
+            workScope: kernel.get<NyxSentinelService>('sentinel')?.scopes?.describe(),
+            bots: kernel.get<NyxAgentService>('agent')?.listTeammates().map(({id,name})=>({id,name})) ?? [],
+            offlineCommands: kernel.get<NyxSentinelService>('sentinel')?.hasOfflineShell() === true,
             active: activePreset(settings(), isSeparate)?.id ?? '',
             presets: AUTONOMY_PRESETS,
             groups: readPolicy(settings(), isSeparate).filter(group => !group.isHidden).map(({ id, label, choice, isOwn, mayAlways, workspaceEdits }) => ({ id, label, choice, isOwn, mayAlways, workspaceEdits, usual: without.get(id) })),

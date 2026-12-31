@@ -33,6 +33,8 @@ export interface Handoff {
 }
 
 export interface HandoffResult {
+  readonly needsOwner?: string
+  readonly notRun?: readonly string[]
   readonly ok: boolean
   readonly teammateId: string
   readonly hop: number
@@ -111,7 +113,7 @@ export class Helpers {
   async handOver(input: Handoff): Promise<HandoffResult> {
     const hop = this.nextHop(input.forRunId)
     const target = this.needTarget(input.toTeammateId, input.fromTeammateId)
-    const { text, routeUsed } = await this.chatFor(input.forSession, {
+    const { text, routeUsed, needsOwner, notRun } = await this.chatFor(input.forSession, {
       ...(input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools }),
       // It belongs to the conversation that it works for: what it costs, and how long its questions wait.
       sessionId: `${input.forSession === undefined ? 'tm' : `${input.forSession}:sub`}:${target.id}:${randomUUID().slice(0, 8)}`,
@@ -123,11 +125,10 @@ export class Helpers {
         `Task:\n${input.task}`,
       ].filter(Boolean).join('\n\n'),
       actor: `teammate:${target.id}`,
-      maxSteps: 8,
       ...(input.forRunId === undefined ? {} : { forRunId: input.forRunId }),
       ...(input.forCallId === undefined ? {} : { forCallId: input.forCallId }),
       ...(input.signal === undefined ? {} : { signal: input.signal }),
     })
-    return { ok: true, teammateId: target.id, hop, reply: text, routeUsed }
+    return { ok: !needsOwner && !notRun, ...(notRun ? {notRun} : {}), ...(needsOwner ? {needsOwner} : {}), teammateId: target.id, hop, reply: text, routeUsed }
   }
 }

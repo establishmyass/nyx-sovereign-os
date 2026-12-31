@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/agent",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "The conversation itself: the loop of thinking and using tools, chats, goals, plans, helpers, skills and pages.",
   "type": "module",
   "license": "MIT",

@@ -34,6 +34,31 @@ describe('project task receipts', () => {
     answer = result
   })
   afterEach(() => { vi.useRealTimers(); service.close(); rmSync(dir,{recursive:true,force:true}) })
+  it('keeps a read-only report separate from verified patches and requires worker support',async()=>{
+    const target = {...project,protocol:2,assisted:true}
+    expect(()=>service.create('owner','ro','investigate',target,'','inspect')).toThrow()
+    const id=service.create('owner','ro','investigate',{...target,inspect:true},'','inspect')
+    answer=async()=>({state:'report',note:'See src/example.ts line 80.'})
+    await service.tick()
+    expect(service.list()[0]).toMatchObject({status:'report',files:[]})
+    expect(service.file(id,1,'patch')).toBeUndefined()
+    expect(sent).toHaveLength(1)
+    expect(sent[0]?.mode).toBe('inspect')
+  })
+
+  it('can guide a failed local draft while its grant still holds it',async()=>{
+    const target={...project,protocol:2,assisted:true}
+    const id=service.create('owner','guide','fix',target,'','auto')
+    answer=async()=>({state:'failed',draftAvailable:true})
+    await service.tick()
+    service.change(id,1,'guide','repair','auto')
+    await service.tick()
+    expect(sent.at(-1)).toMatchObject({op:'start',revision:2,carryFrom:1})
+    expect(service.file(id,2,'patch')).toBeUndefined()
+    allowed=false
+    expect(()=>service.change(id,2,'guide','repair','auto')).toThrow()
+  })
+
   it('deduplicates identical submissions and binds them to one node, pairing, grant, owner, commit and instruction', async () => {
     const id = submit()
     expect(submit()).toBe(id)

@@ -12,10 +12,10 @@ import { LocalWorkspace } from '../local.ts'
 import { JOBS, type FileChange, type JobName } from '../types.ts'
 import { writeFrames } from './frames.ts'
 
-const MAX_JOB = 20_000_000
+export const MAX_JOB = 20_000_000
 const MAX_FILE = 100_000_000
 
-async function readBody(req: IncomingMessage, most: number): Promise<Buffer> {
+export async function readBody(req: IncomingMessage, most: number): Promise<Buffer> {
   const chunks: Buffer[] = []
   let size = 0
   for await (const chunk of req as AsyncIterable<Buffer>) {

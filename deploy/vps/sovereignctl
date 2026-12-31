@@ -106,9 +106,9 @@ note_address() {
 # writers together for archives, restores and the legacy workspace migration.
 active_writers() {
   local running service
-  running="$(compose --profile desktop ps --status running --services sovereign workspace desktop)" || return 1
+  running="$(compose --profile desktop ps --status running --services sovereign workspace offline desktop)" || return 1
   writers=()
-  for service in sovereign workspace desktop; do
+  for service in sovereign workspace offline desktop; do
     if grep -qx "$service" <<<"$running"; then writers+=("$service"); fi
   done
 }
@@ -238,7 +238,7 @@ case "$cmd" in
     compose down "$@"
     ;;
   restart)
-    compose restart sovereign workspace
+    compose restart sovereign workspace offline
     wait_for_her
     ;;
   build)

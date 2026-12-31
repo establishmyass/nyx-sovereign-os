@@ -16,6 +16,9 @@ const RUNS = {
   queued: ['Waiting for its turn', 'clock', ''],
   running: ['Working', 'spark', 'busy'],
   waiting: ['Waiting for your answer', 'alert', 'busy'],
+  blocked: ['Unfinished', 'alert', 'bad'],
+  needs_input: ['Needs your input', 'alert', 'busy'],
+  needs_review: ['Review incomplete', 'alert', 'busy'],
   done: ['Done', 'check', ''],
   failed: ['Didn\'t work', 'alert', 'bad'],
   stopped: ['Stopped', 'stop', ''],
@@ -57,7 +60,8 @@ export function activitySide() {
 
   /** @param {any} run */
   const runRow = (run) => {
-    const [label = run.status, image = 'check', tone = ''] = RUNS[run.status] ?? []
+    const [stateLabel = run.status, image = 'check', tone = ''] = RUNS[run.status] ?? []
+    const label = run.status === 'running' && run.phase ? (run.phase==='planning' ? 'Planning work' : run.phase==='reviewing' ? 'Checking delivery' : 'Executing work') : stateLabel
     const isOpen = OPEN.includes(run.status)
     const place = placeOf(run.sessionId)
     const isPlan = planOf(run.title) !== undefined
@@ -66,7 +70,11 @@ export function activitySide() {
     const said = run.outcome ?? ''
     const start = said.split(/\n\s*\n/)[0]
     const outcome = plain(/:\W*$/.test(start) ? said : start).replace(/:$/, '')
-    const about = [outcome === '' || isPlan ? '' : asked, run.status === 'done' ? '' : t(label), place === '' ? '' : t(`from ${place}`), isPlan ? outcome === '' ? t('Planned') : asked : '', run.toolCalls > 0 ? t(`${run.toolCalls} ${run.toolCalls === 1 ? 'step' : 'steps'}`) : ''].filter(Boolean).join(' · ')
+    const trace = run.coordination
+    const summary = trace ? [trace.planner ? t('Planner') + ' ' + trace.planner + ' ×' + (trace.plans + trace.reviews) : '',
+      trace.consultations ? t('Worker questions') + ' ' + trace.consultations + ' · ' + t('Referred to Nyx for review') + ' ' + (trace.referred || 0) : '',
+      trace.executor ? t('Executor') + ' ' + trace.executor : '', trace.invalid ? t('Incomplete reviews') + ' ' + trace.invalid : ''].filter(Boolean).join(' · ') : ''
+    const about = [summary, outcome === '' || isPlan ? '' : asked, run.status === 'done' ? '' : t(label), place === '' ? '' : t(`from ${place}`), isPlan ? outcome === '' ? t('Planned') : asked : '', run.toolCalls > 0 ? t(`${run.toolCalls} ${run.toolCalls === 1 ? 'step' : 'steps'}`) : ''].filter(Boolean).join(' · ')
     const link = h('a.row.run', { href: `/?chat=${encodeURIComponent(run.sessionId)}`, data: { nav: '1' } },
       h(`span.mark${tone === '' ? '' : `.${tone}`}`, {}, icon(isPlan && run.status === 'done' ? 'clock' : image)),
       h('span.main', {}, h('b.short', { dir: 'auto' }, outcome || asked), about === '' ? '' : h('small.one-line', { dir: 'auto' }, about)),

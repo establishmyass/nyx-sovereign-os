@@ -86,13 +86,14 @@ export function goalFold(goal, opened, refresh, inChat = false) {
     about: label(`Set new totals for this goal (v${goal.revision}). Leave the AI cost blank to remove the spending limit. Saving does not resume the task.`, `单独调整此任务的总上限（第 ${goal.revision} 版）。金额留空即取消费用上限。保存后仍需手动继续。`),
     action: 'Save', submit: async form => {
       const usd = String(form.get('limitUsd') ?? '').trim()
-      await decide(goal, 'limit', { ...(usd ? { limitUsd: usd } : goal.limitUsd > 0 ? { removeLimit: true } : {}), limitTurns: form.get('limitTurns') })
+      const turns = String(form.get('limitTurns') ?? '').trim()
+      await decide(goal, 'limit', { ...(usd ? { limitUsd: usd } : goal.limitUsd > 0 ? { removeLimit: true } : {}), ...(turns ? {limitTurns:turns} : goal.limitTurns ? {removeTurnLimit:true} : {}) })
       // A subsequent Answer must use the saved revision, even on a fast double interaction.
       await refresh()
     },
     fields: [
       h('div', {}, h('label', { for: 'goal-limit' }, 'Dollars for this goal'), h('input', { id: 'goal-limit', type: 'text', name: 'limitUsd', inputmode: 'decimal', value: goal.limitUsd > 0 ? String(goal.limitUsd) : '' })),
-      h('div', {}, h('label', { for: 'goal-turns' }, label('Total turns', '总轮数')), h('input', { id: 'goal-turns', type: 'number', min: 1, name: 'limitTurns', value: goal.limitTurns, required: true })),
+      h('div', {}, h('label', { for: 'goal-turns' }, label('Turn limit (optional, clear for unlimited)', '轮数上限（选填，留空不限）')), h('input', { id: 'goal-turns', type: 'number', min: 1, name: 'limitTurns', value: goal.limitTurns || '' })),
     ],
   })
   const drop = then(() => ask({ title: 'Give this goal up?', about: `"${goal.title}" stops. What is done already stays.`, action: 'Give up', danger: true, submit: () => decide(goal, 'drop') }))
@@ -107,7 +108,7 @@ export function goalFold(goal, opened, refresh, inChat = false) {
       evidence(goal.receipt),
       goal.previousReceipts?.length ? h('details', {}, h('summary', {}, label('Earlier checks', '以前的核验记录')),
         ...goal.previousReceipts.map(previous => h('div', {}, h('b', {}, `v${previous.revision} · ${when(previous.at)}`), evidence(previous)))) : '',
-      h('p.note', {}, budget, pending, budget || pending ? ' · ' : '', label(`${goal.turns}/${goal.limitTurns} turns`, `已用 ${goal.turns}/${goal.limitTurns} 轮`)),
+      h('p.note', {}, budget, pending, budget || pending ? ' · ' : '', goal.limitTurns ? label(`${goal.turns}/${goal.limitTurns} turns`, `已用 ${goal.turns}/${goal.limitTurns} 轮`) : label(`${goal.turns} turns`, `已执行 ${goal.turns} 轮`)),
       h('div.buttons', {},
         ended ? '' : [
           delivery ? button(label('Review interrupted steps', '核对中断的操作'), then(() => tellGoal(goal, 'checked')), true) : '',

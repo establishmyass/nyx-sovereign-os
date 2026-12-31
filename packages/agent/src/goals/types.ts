@@ -36,6 +36,8 @@ export interface PreviousGoalReceipt extends GoalReceipt {
 }
 
 export interface Goal {
+  /** Restriction on work delegated by Nyx. Never persists an authority or lease. */
+  readonly delegated?: boolean
   readonly revision: number
   readonly acceptedAt: number
   readonly archivedAt: number
@@ -91,6 +93,7 @@ export interface GoalEvent {
 }
 
 export interface NewGoal {
+  readonly delegated?: boolean
   /** Originating app outbox ID, for owner-submitted background work only. */
   readonly clientKey?: string
   readonly files?: readonly string[]
@@ -128,6 +131,7 @@ export interface GoalStep {
 }
 
 export interface GoalTurn {
+  readonly delegated?: boolean
   readonly goalId: string
   readonly sessionId: string
   readonly message: string

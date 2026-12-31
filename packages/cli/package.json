@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/cli",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "The command nyx, and the one place that puts all the other packages together.",
   "type": "module",
   "license": "MIT",

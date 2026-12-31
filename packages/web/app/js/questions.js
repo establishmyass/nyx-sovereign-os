@@ -1,7 +1,7 @@
 /** The card on which Nyx asks before she does something. */
 
 import { call } from './api.js'
-import { h, icon, siteOf, toast, when } from './dom.js'
+import { ask, h, icon, siteOf, toast, when } from './dom.js'
 import { t } from './i18n.js'
 import { signYes } from './server-care.js'
 import { stepName } from './turn.js'
@@ -69,6 +69,18 @@ export function questionCard(question) {
     card.dataset.at = String(Date.now())
     card.replaceChildren(h('small', {}, question.reason, ' ', h('b', {}, endingOf(question, status))))
   }
+  async function grantWorkspace() {
+    const target = question.workspaceOffer
+    if (!target || card.dataset.at) return
+    const sent = await ask({
+      title:'Allow for 1 hour?', action:'Allow workspace access',
+      about:h('div.stack',{},h('code',{dir:'auto'},target.root),
+        h('p',{},'This bot and its live workers can change or delete files and run offline commands in this folder. All requests here share access until it ends.'),
+        h('p',{},'Covers pending local steps too. Revoke in Settings → Permissions.')),
+      submit:()=>call('/api/autonomy/scope',{action:'grant',hours:1,workspaceId:target.workspaceId,sessionId:question.sessionId,code:question.code}),
+    })
+    if (sent) { close('approved'); toast('Workspace access granted') }
+  }
   const until = when(question.expiresAt).replace('Tomorrow', 'tomorrow')
   if (isHandOver(question)) {
     const site = siteOf(question.detail ?? '')
@@ -87,11 +99,17 @@ export function questionCard(question) {
     // What she wants to do in her browser or on a computer is told in words of the app, with the names and the text as they are.
     const step = question.toolName === 'teammate_manage' ? t(inPlainWords(question.detail)) : /^(?:browser|computer|payment)/.test(question.toolName) ? t(question.detail) : /^command: [^\n]*$/.test(question.detail) ? question.detail.slice(9) : question.detail
     card.append(
-      h('h3', {}, icon('shield'), h('span', {}, question.reason)),
+      h('h3', {}, icon('shield'), h('span', {}, t(question.reason))),
+      question.toolName === 'bash_exec' && question.reason?.includes('command containing links') ?
+        h('small', {}, t('Command includes links. Nyx cannot confirm whether they are only text. Approving this command does not authorize future visits.')) :
+      question.toolName === 'web_fetch' ? h('small', {}, t('Read a page. The site receives the requested path and query. Check the address for private data.')) :
+        question.toolName === 'web_search' ? h('small', {}, t('Search the web. Search providers receive these terms.')) :
+        question.toolName === 'project_task' ? h('small', {}, t('Send the instructions to the paired computer. Its coding model may receive project files.')) : '',
       question.detail ? h('pre', { tabindex: 0, dir: 'auto' }, step) : '',
       h('div.buttons', {},
         h('button.primary', { type: 'button', onclick: () => answer('approve') }, 'Approve'),
         h('button', { type: 'button', onclick: () => answer('deny') }, 'Deny'),
+        question.workspaceOffer ? h('button.wide',{type:'button',onclick:grantWorkspace},'Allow workspace for 1 hour') :
         question.canTrust === false ? '' : h('button.wide', { type: 'button', onclick: () => answer('trust') }, 'Allow for 30 minutes')),
       h('small', {}, question.canTrust === false ? '' : t('The 30 minutes count for steps like this one, only in this chat.') + ' ', `Approval expires at ${until}. Without an answer, nothing happens.`),
     )

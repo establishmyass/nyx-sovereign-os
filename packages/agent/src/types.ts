@@ -44,6 +44,8 @@ export interface FinishedAnswer {
 }
 
 export interface AgentChatResult {
+  readonly needsOwner?: string
+  readonly notRun?: readonly string[]
   readonly sessionId: string
   readonly runId: string
   readonly text: string
@@ -86,6 +88,8 @@ export interface AgentChatRequest {
   readonly reasoningEffort?: ReasoningEffort
   readonly maxSteps?: number
   readonly actor?: string
+  /** A detached worker consults Nyx and reports blockers. It never inherits a workspace grant. */
+  readonly delegated?: boolean
   /** Who can read the answer. Default `private`. See `audience.ts`. */
   readonly audience?: ChatAudience
   /** Limit the turn to these tools, for example when a limited helper hands work on. */
@@ -116,6 +120,7 @@ export type StoredRequest = Omit<AgentChatRequest, 'signal' | 'onEvent' | 'clien
   readonly allowedTools?: readonly string[]
   /** The run that read this message while it was at work, and answers it. */
   readonly partOf?: string
+  readonly scoped?: boolean
 }
 
 export interface NyxAgentOptions {

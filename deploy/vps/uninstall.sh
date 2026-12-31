@@ -55,7 +55,7 @@ inventory() {
   if [[ $RUNTIME == docker ]]; then filter=(--filter "label=$project"); fi
   list=$(engine ps -a "${filter[@]}" --format '{{.Names}}')
   for name in $list; do
-    [[ $name =~ ^sovereign-(agent|workspace|browser-vault|desktop|egress|caddy|tailscale)$ ]] || fail "Unexpected container: $name"
+    [[ $name =~ ^sovereign-(agent|workspace|offline|browser-vault|desktop|egress|caddy|tailscale)$ ]] || fail "Unexpected container: $name"
     if [[ $RUNTIME == docker ]]; then
       [[ $(engine inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$name") == "$SCRIPT_DIR" ]] || fail "Another project owns $name"
     fi
@@ -63,7 +63,7 @@ inventory() {
   done
   list=$(engine volume ls "${filter[@]}" --format '{{.Name}}')
   for name in $list; do
-    [[ $name =~ ^sovereign_(sovereign_data|workspace|workspace_state|workspace_door|browser_door|browser_profile|desktop_door|desktop_settings|caddy_data|caddy_config|tailscale_state|egress_settings|egress_door)$ ]] || fail "Unexpected volume: $name"
+    [[ $name =~ ^sovereign_(sovereign_data|workspace|workspace_state|workspace_door|offline_door|browser_door|browser_profile|desktop_door|desktop_settings|caddy_data|caddy_config|tailscale_state|egress_settings|egress_door)$ ]] || fail "Unexpected volume: $name"
     volumes+=("$name")
   done
   if [[ $RUNTIME == docker ]]; then
@@ -74,7 +74,7 @@ inventory() {
     done
     list=$(engine image ls "${filter[@]}" --format '{{.Repository}}:{{.Tag}}')
     for name in $list; do
-      if [[ $name =~ ^sovereign[-_](sovereign|workspace|browser-vault|desktop|egress):latest$ ]]; then images+=("$name"); fi
+      if [[ $name =~ ^sovereign[-_](sovereign|workspace|offline|browser-vault|desktop|egress):latest$ ]]; then images+=("$name"); fi
     done
   fi
 }
@@ -95,7 +95,7 @@ save_copy() (
   active_writers() {
     local running
     running=$(engine ps --format '{{.Names}}')
-    if grep -qE '^sovereign-(agent|workspace|desktop)$' <<<"$running"; then
+    if grep -qE '^sovereign-(agent|workspace|offline|desktop)$' <<<"$running"; then
       fail 'A writer restarted during shutdown.'
     fi
     writers=()

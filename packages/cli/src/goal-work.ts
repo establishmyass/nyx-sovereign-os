@@ -52,7 +52,7 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
 
   judged: (sessionId, verdict) => { router.noteVerdict(sessionId, verdict) },
 
-  async turn({ goalId, sessionId, message, words, about, maxSteps, onlyReads, isRepair, helper, tools, signal, onStep }) {
+  async turn({ goalId, delegated, sessionId, message, words, about, maxSteps, onlyReads, isRepair, helper, tools, signal, onStep }) {
     sentinel.startMarked(`project:${goalId}`, sessionId, words)
     const onEvent = (event: AgentChatEvent): void => {
       if (event.type !== 'tool-end') return
@@ -63,10 +63,12 @@ export const createGoalWorker = (agent: NyxAgentService, sentinel: NyxSentinelSe
     // The end of a turn has to be said, whatever else is allowed.
     const limit = tools === undefined ? undefined : new Set([...tools, 'goal_update'])
     const allowedTools = !onlyReads ? limit : limit === undefined ? ONLY_READ : new Set([...ONLY_READ].filter(name => limit.has(name)))
+    const end = delegated ? sentinel.supervise(sessionId) : undefined
     try {
-      const { text, saidNothing } = await agent.chat({ sessionId, ...(helper === undefined ? { role: ROLE } : { teammateId: helper }), work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', about, message, actor: 'goal', maxSteps, signal, onEvent, ...(allowedTools === undefined ? {} : { allowedTools, exactTools: tools !== undefined }) })
+      const { text, saidNothing } = await agent.chat({ sessionId, ...(delegated ? {delegated:true} : {}), ...(helper === undefined ? { role: onlyReads ? 'architect' : ROLE } : { teammateId: helper }), work: onlyReads ? 'check' : isRepair ? 'repair' : 'goal', about, message, actor: 'goal', maxSteps, signal, onEvent, ...(allowedTools === undefined ? {} : { allowedTools, exactTools: tools !== undefined }) })
       return saidNothing === true ? '' : text
     } finally {
+      end?.()
       // What the turn brought back stands in the next ones.
       sentinel.passMarks(sessionId, `project:${goalId}`)
     }

@@ -16,6 +16,7 @@ MIGRATE_PERSISTENT_VOLUMES=(
 
 MIGRATE_DOOR_VOLUMES=(
   sovereign_workspace_door
+  sovereign_offline_door
   sovereign_browser_door
   sovereign_desktop_door
   sovereign_egress_door
@@ -34,7 +35,7 @@ docker_nyx_containers() {
   local name owner
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    [[ "$name" =~ ^sovereign-(agent|workspace|browser-vault|desktop|egress|caddy|tailscale)$ ]] || continue
+    [[ "$name" =~ ^sovereign-(agent|workspace|offline|browser-vault|desktop|egress|caddy|tailscale)$ ]] || continue
     owner="$(docker_local inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$name" 2>/dev/null || true)"
     if [ "$owner" = "$SCRIPT_DIR" ]; then printf '%s\n' "$name"; fi
   done < <(docker_local ps -a --filter label=com.docker.compose.project=sovereign --format '{{.Names}}')
@@ -144,7 +145,7 @@ rollback_docker_migration() {
   fi
   if id -u nyx-podman >/dev/null 2>&1; then
     local name vol
-    for name in sovereign-agent sovereign-workspace sovereign-browser-vault sovereign-desktop sovereign-egress sovereign-caddy sovereign-tailscale; do
+    for name in sovereign-agent sovereign-workspace sovereign-offline sovereign-browser-vault sovereign-desktop sovereign-egress sovereign-caddy sovereign-tailscale; do
       nyx_rootless podman stop --ignore "$name" >/dev/null 2>&1 || true
       nyx_rootless podman rm --ignore "$name" >/dev/null 2>&1 || true
     done

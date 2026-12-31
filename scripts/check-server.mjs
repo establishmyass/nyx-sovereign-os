@@ -35,8 +35,8 @@ try {
   const nobodyWasAsked = async () => (await call('/api/approvals')).data.pending.length === 0
   await untilWorkspace()
   // The answer to a question that nobody gives would stop her for minutes, and then this check too.
-  const command = await runs('id -u; pwd; touch hello.txt && echo wrote; rm -rf nothing; touch /usr/changed || echo refused', 'In my own folder.', 10_000)
-  check(command.includes('10003') && command.includes('/workspace') && command.includes('wrote') && command.includes('refused'), 'she runs commands in her workspace without a question, as a user without rights', command)
+  const command = await runs('test ! -e /run/nyx-door && test -z "$HTTPS_PROXY" && echo offline; id -u; pwd; touch hello.txt && echo wrote; rm -rf nothing; touch /usr/changed || echo refused', 'In my own folder.', 10_000, false)
+  check(command.includes('offline') && command.includes('10003') && command.includes('/workspace') && command.includes('wrote') && command.includes('refused'), 'she runs commands in her workspace without a question, as a user without rights', command)
   check(await nobodyWasAsked(), 'and nobody was asked')
 
   const places = [...new Set([

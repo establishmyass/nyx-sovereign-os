@@ -41,20 +41,29 @@ export interface CoreWeaponsContext {
 }
 
 export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
+  const runOffline = ctx.workspace.runOffline?.bind(ctx.workspace)
+  const runsOffline = (args: Readonly<Record<string, unknown>>): boolean =>
+    runOffline !== undefined && args.background !== true && args.network !== true
   const tools: NyxTool[] = [
     defineTool({
       name: 'bash_exec',
       usesHidden: true,
       runsCommands: true,
-      description: 'Run a bash command in your workspace. Where the workspace is a container of your own, pip and npm add user packages. System packages need the server owner to allow each name before `apt-get install NAME`. Large outputs spill to `.nyx-jobs/`.',
+      ...(runOffline ? { runsOffline } : {}),
+      description: 'Run a bash command in your workspace. Only workspace files persist reliably across calls. A sandbox can give every command a fresh /tmp and process list. Keep multi-step scripts in the workspace, and use process_manage for a long-lived process. Where the workspace is a container of your own, pip and npm add user packages. System packages need the server owner to allow each name before `apt-get install NAME`. Large outputs spill to `.nyx-jobs/`.',
       parameters: {
         command: { type: 'string', required: true },
         cwd: { type: 'string', description: 'Default: your workspace.' },
         timeoutSeconds: { type: 'integer', description: 'Timeout in seconds (1-600).' },
         timeoutMs: { type: 'integer', description: 'Default 60000, at most 600000.' },
+        ...(runOffline ? { requestApproval: { type:'boolean' as const, description:'Only for an indispensable connected step after alternatives fail. Requests review, never grants it.' }, network: { type: 'boolean' as const, description: 'Foreground defaults to offline, workspace only, fresh HOME and /tmp. Use true for required network access or installed user packages. Background jobs use the regular workspace.' } } : {}),
         background: { type: 'boolean', description: 'Run detached and log to `.nyx-jobs/`.' },
       },
-      execute: (args, { signal }) => ctx.workspace.run('bash_exec', args, signal),
+      execute: async (args, { signal }) => {
+        if (runOffline && runsOffline(args)) return runOffline(args, signal)
+        if (args.network === false) throw new Error('Offline execution requires an isolated foreground workspace.')
+        return ctx.workspace.run('bash_exec', args, signal)
+      },
     }),
     defineTool({
       name: 'process_manage',
@@ -89,7 +98,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
     defineTool({
       name: 'fs_write',
       usesHidden: true,
-      description: 'Write a whole text file, and make its folder if needed. It replaces what was there. For a small change, use fs_edit. A page for the owner to look at is made with artifact_publish.',
+      description: 'Write a whole local text file and create its folder. Prefer this to running shell commands for documents and source files, including text containing links. It replaces what was there. For a small change, use fs_edit. A page for the owner to look at is made with artifact_publish.',
       parameters: {
         path: { type: 'string', required: true },
         content: { type: 'string', required: true },
@@ -144,7 +153,7 @@ export function createCoreWeapons(ctx: CoreWeaponsContext): NyxTool[] {
       name: 'data_query',
       description: 'Ask a question in SQL about a SQLite, CSV or JSON file, or about rows that you pass. It only reads. For arithmetic, pass a SELECT expression without a table or file. An Excel file has to become a CSV file first.',
       parameters: {
-        sql: { type: 'string', required: true, description: 'One SELECT. Any name of the table works, except for SQLite. In names of columns a space or sign becomes _.' },
+        sql: { type: 'string', required: true, description: 'One read-only SELECT or WITH. For CSV or JSON, first inspect SELECT * FROM dataset LIMIT 1. Column names replace punctuation with underscores, e.g. BTC-USD becomes BTC_USD.' },
         filePath: { type: 'string' },
         jsonRows: { type: 'string', description: 'Instead of a file: a list of objects as JSON.' },
         tableName: { type: 'string' },

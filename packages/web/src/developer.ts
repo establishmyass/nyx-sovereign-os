@@ -10,22 +10,33 @@ import { RequestError, readJson, sendJson, text, type JsonBody } from './json-ro
 interface Peers {
   developer(node: string, request: JsonBody): Promise<JsonBody>
 }
-type Project = { protocol?: number, assisted?: boolean, reviews?: string[], node: string, machine: string, pairedAt: number, grant: string, name: string, base: string, until: number, model: string }
+type Project = { protocol?: number, assisted?: boolean, inspect?: boolean, reviews?: string[], node: string, machine: string, pairedAt: number, grant: string, name: string, base: string, until: number, model: string }
 type ResultFile = { kind: 'apk' | 'patch', size: number, sha256: string }
 const modules = ['server','core','web','desktop','android','go','tools','docs']
 const stages = ['syntax','build','types','web','vitest','desktop-types','desktop-tests','go','android','recall']
 type Check = { before?: string, after?: string, beforeCount?: number, afterCount?: number, beforeMs?: number, afterMs?: number }
-type Mode = 'together' | 'auto'
+type Mode = 'together' | 'auto' | 'inspect'
 type Review = { draft:'passed'|'failed', failed:string[], outcome:'running'|'unchanged'|'revised' }
 type Job = {
-  mode?: Mode, review?: Review, carryFrom?: number, continued?: boolean,
+  mode?: Mode, draftAvailable?: boolean, review?: Review, carryFrom?: number, continued?: boolean,
   areas?: string[], checks?: Record<string,Check>, parent?: {id:string,revision:number,sha256:string},
   id: string, owner: string, key: string, fingerprint: string, project: Project,
   revision: number, prompt: string, status: string, note: string, updated: number,
   progress: number, files: ResultFile[], before: string, after: string, diff: string,
 }
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex')
-const terminal = new Set(['done', 'failed', 'stopped', 'expired', 'unknown'])
+// Expose fixed diagnoses to the model. Keep editor output and local diagnostics in the owner UI.
+function safeFailure(note: string): string {
+  if (/^Unsupported path\. Review scope: [A-Za-z0-9_@./-]{1,128}$/.test(note)) return note
+  if (note.startsWith('Protected project file.')) return 'Protected path. Choose an allowed source or docs path.'
+  if (note.startsWith('Codex made no changes.')) return 'No patch. For a read-only report use inspect.'
+  if (note.startsWith('Project checks failed.')) return 'Offline checks failed. Inspect the failing stages in Developer.'
+  if (note.startsWith('Sign in to the Codex')) return 'Sign in to Codex on the paired computer.'
+  if (note.startsWith('Codex failed.')) return 'Check access and quota on the paired computer.'
+  if (note.startsWith('Only regular files')) return 'Only regular files are permitted.'
+  return 'No verified patch. Check the worker status in Developer before retrying.'
+}
+const terminal = new Set(['done', 'report', 'failed', 'stopped', 'expired', 'unknown'])
 const chunk = 512 * 1024
 const reject = (why: string): never => { throw new RequestError(why, 409) }
 const unavailable = 'Project unavailable. Check the computer, grant and pairing.'
@@ -150,7 +161,7 @@ export class DeveloperJobs {
   }
   create(owner: string, key: string, prompt: string, project: Project, review = '', mode?: unknown): string {
     if (!key || key.length > 100 || !prompt || prompt.length > 12000) throw new RequestError('Invalid task.')
-    if (mode!==undefined && (project.protocol!==2 || !project.assisted || (mode!=='auto' && mode!=='together'))) {
+    if (mode!==undefined && (project.protocol!==2 || !project.assisted || (mode!=='auto' && mode!=='together' && !(mode==='inspect' && project.inspect && !review)))) {
       return reject('This worker does not support the selected workflow.')
     }
     const fingerprint = digest(JSON.stringify([owner, project.node, project.pairedAt, project.grant, project.base, prompt, ...(review ? [review] : []), ...(mode ? [mode] : [])]))
@@ -165,6 +176,7 @@ export class DeveloperJobs {
       status: 'queued', updated: 0, progress: 0, note: '', files: [], before: '', after: '', diff: '' }
     if (review) {
       const source = this.load(review)
+      if (source && source.status!=='done') return reject('No finished patch to continue. Read the failure in list and start a corrected job on the approved base.')
       const patch = source?.files.find(f => f.kind === 'patch')
       if (!source || source.status !== 'done' || !patch || project.protocol !== 2 || !project.reviews?.includes(review) ||
           source.project.node !== project.node || source.project.pairedAt !== project.pairedAt ||
@@ -178,7 +190,10 @@ export class DeveloperJobs {
   }
   change(id: string, revision: unknown, action: unknown, prompt: string, mode?: unknown): void {
     const j = this.load(id)
-    if (!j || j.revision !== revision || terminal.has(j.status) || j.status === 'stopping') return reject(invalid)
+    const recover = j?.status==='failed' && j.draftAvailable && action==='guide'
+    if (!j || j.revision !== revision || (terminal.has(j.status) && !recover) || j.status === 'stopping' ||
+        (j.mode==='inspect' && action!=='stop')) return reject(invalid)
+    if (recover && this.list(true).some(live => live.project.node===j.project.node)) return reject(invalid)
     if (action === 'stop') j.status = 'stopping'
     else if ((action === 'replace' || (action==='guide' && j.project.assisted)) && prompt && this.allowed(j) && j.project.until > Date.now()) {
       if (mode!==undefined) {
@@ -191,6 +206,7 @@ export class DeveloperJobs {
       else delete j.carryFrom
       delete j.review
       delete j.continued
+      delete j.draftAvailable
       Object.assign(j, { revision: j.revision + 1, prompt:next, areas: [], checks: {}, status: 'queued', progress: 0, note: '', before: '', after: '', diff: '' })
     } else return reject(invalid)
     this.save(j)
@@ -261,6 +277,19 @@ export class DeveloperJobs {
         ...(j.carryFrom ? {carryFrom:j.carryFrom} : {}), ...(j.parent ? {parent:j.parent} : {}) } : { op: 'poll' })
       if (!current()) return
       const state = text(result.state)
+      if (state === 'report' && j.mode === 'inspect' && text(result.note).trim() && !result.files) {
+        j.status='report'
+        j.note=text(result.note).slice(0,1600)
+        this.save(j)
+        return
+      }
+      if (state==='report' || (j.mode==='inspect' && state==='done')) {
+        j.status='failed'
+        j.note='Unexpected worker response.'
+        this.save(j)
+        return
+      }
+      if (state==='failed' && j.project.assisted && j.mode!=='inspect' && result.draftAvailable===true) j.draftAvailable=true
       if (!['copying','checking','editing','building','reviewing','done','failed','stopped','unknown'].includes(state)) throw Error('Bad status')
       j.status = state === 'done' ? 'receiving' : state
       j.note = text(result.note).slice(0,1600)
@@ -345,7 +374,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
         if ((d.protocol !== 1 && d.protocol !== 2) || d.model !== 'gpt-6.3-astra' || !uuid(d.grant) || !/^[a-f0-9]{40,64}$/.test(text(d.base)) || !text(d.name) ||
             !Number.isSafeInteger(d.until) || Number(d.until) <= Date.now() || Number(d.until) > Date.now() + 3660000) return
         const reviews = Array.isArray(d.reviews) ? d.reviews.filter(uuid).slice(-4) as string[] : []
-        return { protocol: Number(d.protocol), ...(d.protocol===2 && d.assisted===true ? {assisted:true} : {}), reviews, node: node.id, machine: node.name, pairedAt: node.createdAt, grant: text(d.grant), base: text(d.base),
+        return { protocol: Number(d.protocol), ...(d.protocol===2 && d.assisted===true ? {assisted:true, ...(d.inspect===true ? {inspect:true} : {})} : {}), reviews, node: node.id, machine: node.name, pairedAt: node.createdAt, grant: text(d.grant), base: text(d.base),
           name: text(d.name).slice(0,100), until: Number(d.until), model: text(d.model).slice(0,80) }
       } catch { return }
     }))
@@ -395,12 +424,12 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
   const tools = kernel.get<ToolRegistry>('tools')
   if (tools) disposers.push(tools.register(defineTool({
     name: 'project_task',
-    description: 'Use for Nyx repository changes on a granted computer. List first. Ask only for missing facts or an ambiguous target. Start once with the full goal, then keep chatting. Guide adds instructions, replace discards this round, feedback continues a finished patch. Stop on request and wait for stopped status before claiming it stopped. Work independently by default.',
+    description: 'Develop an authorized Linux project using its Codex subscription. List first for scope, grants and jobs. Start once with the goal. A verified patch is against the approved commit, never applied, committed or pushed. Inspect returns a read-only report in Developer if supported. Guide preserves the draft (also after failure when canGuide), replace discards it. Feedback continues a verified patch on the same grant. Stop cancels work. Check stopped status before claiming cancellation. Ask only about ambiguous targets or missing facts.',
     touches: ['devices', 'private-data'],
     // Looking up status and cancelling do not grant the worker any new work.
     groupOf: args => args.action === 'list' || args.action === 'stop' ? undefined : {group:'devices',site:'nyx-project'},
     parameters: {
-      action: {type:'string', required:true, enum:['list','start','guide','replace','feedback','stop']},
+      action: {type:'string', required:true, enum:['list','start','inspect','guide','replace','feedback','stop']},
       project: {type:'string', description:'Project reference from list when several are available.'},
       id: {type:'string', description:'Existing job from list, required for changes.'},
       revision: {type:'integer', description:'Current revision from list, required for changes.'},
@@ -416,7 +445,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       const action = text(args.action)
       const prompt = text(args.prompt).trim()
       const job = jobs.list().find(j => j.id === args.id)
-      if (action !== 'list' && action !== 'start' && (!job || job.revision !== args.revision)) return reject(invalid)
+      if (action !== 'list' && action !== 'start' && action !== 'inspect' && (!job || job.revision !== args.revision)) return reject(invalid)
       // A checkpoint applies to this draft. Never infer it from a previous patch or the wording of a message.
       const mode = args.reviewTogether === true ? 'together' : 'auto'
       if (job && (action === 'stop' || action === 'guide' || action === 'replace')) {
@@ -428,17 +457,24 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       ctx.signal?.throwIfAborted()
       if (closing || actor !== owners.get(run) || !signedIn(actor)) return reject(unavailable)
       const ref = (p: Project) => digest(JSON.stringify([p.node,p.pairedAt,p.base,p.grant])).slice(0,16)
-      const choices = available.map(p => ({project:ref(p), name:p.name, computer:p.machine, commit:p.base.slice(0,9)}))
+      const choices = available.map(p => ({project:ref(p), name:p.name, computer:p.machine, commit:p.base.slice(0,9),
+        canInspect:!!p.inspect, execution:'Codex • isolated snapshot • offline checks • one patch per job • no commits',
+        scope:'packages/*/{src,tests}, packages/web/app, apps/desktop/{src,tests,assets,scripts}, apps/android/src, docs/*.md, tools/ and scripts/ for supported file types. Exclude dependencies, infrastructure, credentials and generated files.'}))
       if (action === 'list') return {projects:choices, jobs:jobs.list().slice(0,10).map(j => ({
-        id:j.id, revision:j.revision, status:j.status, project:ref(j.project), goal:j.prompt.slice(0,180)
+        id:j.id, revision:j.revision, status:j.status, project:ref(j.project), goal:j.prompt.slice(0,180),
+        failure:j.status==='failed' ? safeFailure(j.note) : undefined,
+        canGuide:j.status==='failed' && !!j.draftAvailable && available.some(p=>ref(p)===ref(j.project)),
+        reportReady:j.status==='report',
+        patchReady:j.status==='done' && j.files.some(f=>f.kind==='patch'),
+        canContinue:j.status==='done' && available.some(p=>ref(p)===ref(j.project) && p.reviews?.includes(j.id))
       }))}
-      if (!prompt || (action !== 'start' && action !== 'feedback')) return reject(invalid)
+      if (!prompt || (action !== 'start' && action !== 'inspect' && action !== 'feedback')) return reject(invalid)
       const target = action === 'feedback' && job ? ref(job.project) : args.project
       const project = !target && available.length === 1 ? available[0] : available.find(p=>ref(p)===target)
       if (!project) return {started:false, projects:choices, reason:choices.length ? 'Ask which project.' : 'No live project grant.'}
       const parent = action === 'feedback' ? text(args.id) : ''
       const id = jobs.create(actor, digest(JSON.stringify([ctx.runId,ctx.callId])), prompt, project, parent,
-        project.assisted ? mode : undefined)
+        action==='inspect' ? 'inspect' : project.assisted ? mode : undefined)
       tick()
       return {id, status:'queued'}
     },

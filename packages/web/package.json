@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/web",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "The Nyx app, its API and alerts by Web Push.",
   "type": "module",
   "license": "MIT",

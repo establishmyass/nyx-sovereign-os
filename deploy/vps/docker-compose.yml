@@ -22,6 +22,7 @@ services:
       # Her files and programs are in the container "workspace". She reaches it through this door, and it can't reach her.
       NYX_WORKSPACE: /workspace
       NYX_WORKSPACE_DOOR: /run/nyx-door
+      NYX_OFFLINE_DOOR: /run/nyx-offline
       # Only Caddy can reach this container, so the visitor address that it passes on can be believed.
       NYX_TRUST_PROXY: "true"
       NYX_PUBLIC_URL: ${NYX_PUBLIC_URL:-https://${SOVEREIGN_DOMAIN:-localhost}}
@@ -38,6 +39,7 @@ services:
       - sovereign_data:/data/sovereign
       - ${NYX_SERVER_CARE_DOOR:-./server-care/closed}:/run/nyx-server-care:ro
       - workspace_door:/run/nyx-door:ro
+      - offline_door:/run/nyx-offline:ro
       - browser_door:/run/nyx-browser:ro
       - desktop_door:/run/nyx-desktop:ro
     networks:
@@ -99,6 +101,39 @@ services:
     # When she needs too much, her programs stop, and not Nyx or the server.
     mem_limit: ${NYX_WORKSPACE_MEMORY:-1g}
     pids_limit: 1024
+    cpu_shares: 512
+    oom_score_adj: 500
+
+  # Same files, no network, proxy, plugin state, application data or online worker socket.
+  offline:
+    build:
+      context: ../..
+      dockerfile: deploy/vps/Dockerfile
+      target: offline
+    container_name: sovereign-offline
+    restart: unless-stopped
+    init: true
+    read_only: true
+    network_mode: none
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - workspace:/workspace
+      - offline_door:/run/nyx-offline
+    tmpfs:
+      - /tmp:size=256m,mode=1777,nosuid,nodev
+    cap_drop:
+      - ALL
+    cap_add:
+      # Prepare only the socket directory, then drop to uid 10003.
+      - CHOWN
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${NYX_WORKSPACE_MEMORY:-1g}
+    pids_limit: 512
     cpu_shares: 512
     oom_score_adj: 500
 
@@ -265,6 +300,7 @@ volumes:
   workspace:
   workspace_state:
   workspace_door:
+  offline_door:
   browser_door:
   browser_profile:
   desktop_door:

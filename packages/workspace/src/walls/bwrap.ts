@@ -39,6 +39,7 @@ export interface Sight {
   /** The sockets of the app, and the folder where the worker puts its own. */
   readonly run: string
   readonly hasWorker?: boolean
+  readonly offline?: boolean
 }
 
 /** What a program in there needs to know. The way out stands where programs look for a proxy. */
@@ -54,7 +55,7 @@ export function envFor(home: string): Record<string, string> {
 }
 
 /** Build the walls around a program. */
-export function wallsAround(bwrap: string, { folder, own, folders = [], run, hasWorker = false }: Sight, { command, args, env }: Wrapped): BuiltIn {
+export function wallsAround(bwrap: string, { folder, own, folders = [], run, hasWorker = false, offline = false }: Sight, { command, args, env }: Wrapped): BuiltIn {
   const words = [
     '--unshare-user', '--unshare-ipc', '--unshare-pid', '--unshare-net', '--unshare-uts', '--unshare-cgroup-try', '--disable-userns',
     '--die-with-parent', '--new-session', '--cap-drop', 'ALL', '--hostname', 'nyx', '--clearenv',
@@ -69,11 +70,13 @@ export function wallsAround(bwrap: string, { folder, own, folders = [], run, has
   for (const path of [...ofNode(), PACKAGES]) words.push('--ro-bind', path, path)
   for (const { path, mayChange } of folders) words.push(mayChange ? '--bind' : '--ro-bind', path, path)
   for (const path of own) words.push('--bind', path, path)
-  for (const name of ['net.sock', 'inward.sock']) words.push('--ro-bind', join(run, name), `${SOCKETS}/${name}`)
+  if (offline && (hasWorker || folders.length)) throw new Error('Offline commands cannot mount other folders or the worker.')
+  if (!offline) for (const name of ['net.sock', 'inward.sock']) words.push('--ro-bind', join(run, name), `${SOCKETS}/${name}`)
   if (hasWorker) words.push('--bind', join(run, 'worker'), `${SOCKETS}/worker`)
   for (const [name, value] of Object.entries(env)) words.push('--setenv', name, value)
   words.push('--remount-ro', '/', '--chdir', folder)
-  return { file: bwrap, args: ['--args', '3', '--', process.execPath, fileOf('./inside'), SOCKETS, command, ...args], input: `${words.join('\0')}\0` }
+  const bridge = offline ? [] : [process.execPath, fileOf('./inside'), SOCKETS]
+  return { file: bwrap, args: ['--args', '3', '--', ...bridge, command, ...args], input: `${words.join('\0')}\0` }
 }
 
 /** Why this folder can't be given to her programs. What stands in there runs or counts later, outside of the walls. */

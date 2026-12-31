@@ -743,14 +743,19 @@ export function createCliPlanDriver(options: CliPlanDriverOptions): CliPlanDrive
     const model = endpoint.model
     const parser = new NyxToolCallStreamParser((req.tools?.length ?? 0) > 0)
     const patienceMs = req.patienceMs ?? defaultPatienceMs
+    const effort = req.reasoningEffort === 'max' ? 'xhigh' : req.reasoningEffort
+    const tuning = [
+      ...(model !== '' && model !== 'default' ? ['--model', model] : []),
+      ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+    ]
     const args: string[] = resumeThreadId !== undefined
-      ? ['exec', 'resume', resumeThreadId, '--json', '--skip-git-repo-check', '-']
+      ? ['exec', 'resume', resumeThreadId, '--json', '--skip-git-repo-check', ...tuning, '-']
       : [
           'exec',
           '--json',
           '--skip-git-repo-check',
           '--sandbox', 'read-only',
-          ...(model !== '' && model !== 'default' ? ['--model', model] : []),
+          ...tuning,
           '-',
         ]
     const proc = await options.launch({
@@ -771,7 +776,13 @@ export function createCliPlanDriver(options: CliPlanDriverOptions): CliPlanDrive
       const prompt = resumeThreadId === undefined && fullSystem.length > 0
         ? `<system_instructions>\n${fullSystem}\n</system_instructions>\n\n${formatted}`
         : formatted
-      proc.stdin.end(prompt)
+      // A subscription CLI also has its own native tools. Keep the transport unambiguous
+      // after long schemas and on resume, where only the newest messages are sent.
+      const bridge = req.tools?.length
+        ? '\n\n[Nyx runtime] For actions, reply with ' + OPEN_TAG + '{"name":"tool_name","arguments":{}}' + CLOSE_TAG +
+          ' using the supplied Nyx schema. Nyx executes this text. The CLI tool menu does not indicate Nyx availability. Never substitute native CLI tools.'
+        : ''
+      proc.stdin.end(prompt + bridge)
 
       while (true) {
         const line = await channel.nextLine(patienceMs, req.signal)
@@ -851,7 +862,7 @@ export function createCliPlanDriver(options: CliPlanDriverOptions): CliPlanDrive
   ): AsyncGenerator<LlmStreamEvent, void> {
     const fullSystem = buildCliSystemPrompt(req.systemPrompt, req.tools)
     const threadKey = req.sessionId
-      ? `codex\0${req.sessionId}\0${endpoint.model}\0${hashText(fullSystem)}`
+      ? `codex\0${req.sessionId}\0${endpoint.model}\0${req.reasoningEffort ?? ''}\0${hashText(fullSystem)}`
       : ''
     const saved = threadKey !== '' ? codexThreads.get(threadKey) : undefined
     const canResume = saved !== undefined && isPurePrefix(saved.lastMessages, req.messages)

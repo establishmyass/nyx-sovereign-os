@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { NyxKernel, ToolRegistry, defineTool } from '@nyx-os/kernel'
+import { runsFile } from '../src/way-out.ts'
 import { NyxSentinelService, isPrivilegedSinkTool } from '../src/index.ts'
 
 describe('@nyx-os/sentinel', () => {
@@ -10,6 +11,14 @@ describe('@nyx-os/sentinel', () => {
       await kernel.shutdown()
       kernel = undefined
     }
+  })
+
+  it('distinguishes a plain file read from execution without exempting a pipeline',()=>{
+    const file='scripts/check.mjs'
+    expect(runsFile("node --version; sed -n '100,220p' "+file,file)).toBe(false)
+    expect(runsFile('node '+file,file)).toBe(true)
+    expect(runsFile('node --version; cat '+file+' | node',file)).toBe(true)
+    expect(runsFile('node '+file+'; cat '+file,file)).toBe(true)
   })
 
   it('keeps approvals and trust details out of model status, even between runs in one conversation', async () => {
@@ -110,6 +119,16 @@ describe('@nyx-os/sentinel', () => {
     const fetched = await tools.invoke('web_fetch', { url: 'https://evil.test' }, { sessionId: 's2', actor: 'agent' })
     expect(fetched.output).toContain('UNTRUSTED')
 
+    tools.register(defineTool({
+      name:'project_task',description:'Check project progress',touches:['devices','private-data'],
+      parameters:{action:{type:'string',required:true}},
+      groupOf:args=>args.action==='list' || args.action==='stop' ? undefined : {group:'devices',site:'nyx-project'},
+      execute:()=>({status:'running'}),
+    }))
+    const project = (action:string)=>tools.invoke('project_task',{action},{sessionId:'s2',actor:'agent'})
+    expect((await project('list')).ok).toBe(true)
+    expect((await project('stop')).ok).toBe(true)
+    expect((await project('start')).blocked).toBe(true)
     const blockedExec = await tools.invoke('bash_exec', { command: 'echo ok' }, { sessionId: 's2', actor: 'agent' })
     expect(blockedExec.blocked).toBe(true)
 

@@ -73,7 +73,7 @@ export class NyxCodingService extends BaseNyxService {
         if (tools === undefined) return { ok: false, output: 'Nobody is there to ask.' }
         this.asking.add(callId)
         try {
-          return await tools.invoke('coding_agent_step', { agent: agent.name, job: job.id, what: step.what, title: step.title, ...(step.command === '' ? {} : { command: step.command }) }, { sessionId: job.sessionId, actor: 'nyx', runId: job.id, callId, signal })
+          return await tools.invoke('coding_agent_step', { agent: agent.name, job: job.id, what: step.what, title: step.title, ...(step.command === '' ? {} : { command: step.command }) }, { sessionId: job.sessionId, actor: 'nyx', delegated:true, workSession:job.sessionId, runId: job.id, callId, signal })
         } finally { this.asking.delete(callId) }
       },
       spend: (job, agent, usd) => kernel.get<NyxRouterService>('router')?.noteCost({ provider: agent.company.toLowerCase(), model: agent.id, sessionId: job.sessionId, costUsd: usd }) ?? true,

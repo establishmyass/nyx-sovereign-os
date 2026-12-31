@@ -23,6 +23,10 @@ export interface NyxToolParameter {
 export interface NyxToolCallContext {
   readonly sessionId: string
   readonly actor: string
+  /** Supplied by the live turn only. Neither tool arguments nor chat IDs establish delegated authority. */
+  readonly workSession?: string
+  readonly delegated?: boolean
+  readonly consultNyx?: (question: string, signal?: AbortSignal) => Promise<{ status: 'answered' | 'needs_owner' | 'blocked', answer: string }>
   readonly signal?: AbortSignal
   /** The run and the model's tool call behind this. Together they name one step for good. */
   readonly runId?: string
@@ -79,6 +83,8 @@ export interface NyxTool<TArgs = Record<string, unknown>, TResult = unknown> {
   readonly behind?: string
   /** The tool starts a shell or another program on this server. */
   readonly runsCommands?: boolean
+  /** Implemented by the built-in shell. The same predicate MUST select its isolated execution path. */
+  readonly runsOffline?: (args: Readonly<Record<string, unknown>>) => boolean
   /** It works in her own workspace. So it may get a key back that was hidden from her. See `hidden-secrets.ts`. */
   readonly usesHidden?: boolean
   /** Plain words for the owner when they are asked about this step, if its arguments alone don't say what happens. */
@@ -119,6 +125,9 @@ export interface ToolPreExecuteRequest {
 
 export interface ToolPreExecuteDecision {
   readonly allow: boolean
+  /** No dispatch and no owner decision. A newly verified source may be considered later. */
+  readonly deferred?: true
+  readonly referred?: true
   readonly reason?: string
   readonly args: Record<string, unknown>
 }
@@ -186,7 +195,13 @@ export function toolToJsonSchema(tool: NyxTool<never, unknown>): NyxToolSchema {
   }
 }
 
-export interface ToolOutcome { ok: boolean, output: string, raw?: unknown, blocked?: boolean }
+// Transport is signaled outside the model-facing text. A document, wrapped error
+// message or command output must not be able to disable a tool.
+const transport = Symbol.for('nyx.tool.transport')
+export class ToolTransportError extends Error {
+  readonly [transport] = true
+}
+export interface ToolOutcome { ok: boolean, transportFailed?: boolean, output: string, raw?: unknown, blocked?: boolean, referred?: true }
 
 /** Runtime registry executing tools through kernel pre/post waterfall guards, and hiding keys in what they bring back. */
 export class ToolRegistry {
@@ -287,7 +302,7 @@ export class ToolRegistry {
     )
     if (!preDecision.allow) {
       const reason = preDecision.reason ?? `Blocked by policy for tool "${name}".`
-      return { ok: false, blocked: true, output: hide(reason) }
+      return { ok: false, blocked: !preDecision.deferred, ...(preDecision.referred ? {referred:true} : {}), output: hide(reason) }
     }
     // The owner can have switched it off while the question waited.
     const gone = this.offReason(name)
@@ -297,6 +312,7 @@ export class ToolRegistry {
     }
     const started = Date.now()
     let rawResult: unknown
+    let transportFailed = false
     let ok = true
     let textOutput = ''
     try {
@@ -304,6 +320,7 @@ export class ToolRegistry {
       textOutput = textOf(rawResult)
     } catch (error) {
       ok = false
+      transportFailed = error instanceof Error && transport in error && error[transport] === true
       textOutput = error instanceof Error ? error.message : String(error)
     }
     textOutput = this.hideKeys(ctx.sessionId, textOutput)
@@ -315,6 +332,7 @@ export class ToolRegistry {
     )
     return {
       ok: postEvent.ok,
+      ...(transportFailed ? { transportFailed: true } : {}),
       output: postEvent.output,
       ...(ok ? { raw: rawResult } : {}),
     }

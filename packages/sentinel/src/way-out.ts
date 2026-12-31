@@ -87,6 +87,16 @@ export function filesNamedIn(text: string): string[] {
 }
 /** Whether a command runs this file, and doesn't only look at it. */
 export function runsFile(command: string, name: string): boolean {
+  // A separate "node --version" says nothing about whether a later file
+  // is executed. Only exclude a final, single, literal read. Keep pipelines,
+  // substitutions, redirections, compound programs and ambiguous cases guarded.
+  const prefix = command.lastIndexOf(';')
+  const last = command.slice(prefix+1).trim()
+  if (/^[\w./-]+$/.test(name) && !/[$\x60\\\n]/.test(command) && command.indexOf(name) > prefix &&
+      command.indexOf(name) === command.lastIndexOf(name) && !/['"]/.test(command.slice(0,prefix+1))) {
+    const read = /^(?:cat|head|tail|sed\s+-n\s+(?:'\d+(?:,\d+)?p'|"\d+(?:,\d+)?p"|\d+(?:,\d+)?p))\s+([\w./-]+)$/.exec(last)
+    if (read?.[1] === name && !name.startsWith('-')) return false
+  }
   const isScript = /\.(?:sh|bash|py|m?[jt]s|c[jt]s|rb|pl|php|lua)$/i.test(name) || !/\.\w+$/.test(name)
   return isScript && (/\b(?:python[\d.]*|node|deno|bun|tsx|npx|uvx?|ruby|perl|php|lua|bash|sh|zsh|dash|source|nohup|setsid|xargs|env|pytest)\b|(?:^|[\s;&|])\.\s/.test(command)
     || command.split(/[;&|\n]+/).some(part => part.trim().split(/\s/)[0] === name))

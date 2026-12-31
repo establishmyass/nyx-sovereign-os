@@ -28,8 +28,21 @@ export function createSkillTools(skills: SkillStore): NyxTool[] {
     defineTool({
       name: 'skill_list',
       description: 'List your skills, and the changes to them that wait for the owner. Ready ones the owner picks in the app under Connections, Skills.',
-      parameters: {},
-      execute: () => ({ skills: skills.listSkills().map(({ name, description }) => ({ name, description })), waiting: skills.listPendingDiffs().map(({ id, name, reason, previousMarkdown }) => ({ diffId: id, name, isNew: previousMarkdown === '', ...(reason === '' ? {} : { reason }) })) }),
+      parameters: {
+        query: { type: 'string', description: 'Optional topic or skill name.' },
+        offset: { type: 'integer', description: 'Continue from nextOffset.' },
+      },
+      execute: (args) => {
+        const query = String(args.query ?? '').trim().toLowerCase()
+        const offset = Math.max(0, Math.trunc(Number(args.offset) || 0))
+        const matches = skills.catalog().filter(skill => !query || [skill.name, skill.slug, skill.description, ...skill.triggers].some(s => s.toLowerCase().includes(query)))
+        const waiting = skills.listPendingDiffs().filter(diff => !query || diff.name.toLowerCase().includes(query))
+        return {
+          skills: matches.slice(offset, offset + 8).map(({ name, slug, description }) => ({ name, slug, description: description.slice(0, 160) })),
+          waiting: waiting.slice(offset, offset + 8).map(({ id, name, reason, previousMarkdown }) => ({ diffId: id, name, isNew: previousMarkdown === '', ...(reason === '' ? {} : { reason }) })),
+          ...(Math.max(matches.length, waiting.length) > offset + 8 ? { nextOffset: offset + 8 } : {}),
+        }
+      },
     }),
     defineTool({
       name: 'skill_read',

@@ -248,6 +248,13 @@ button.row:active:not(:disabled) { transform: none; }
 .row:focus-visible { outline-offset: -3px; border-radius: 1.35rem; }
 :is(a, button, summary, label).row { cursor: pointer; }
 @media (hover: hover) { :is(a, button, summary).row:hover, .pick:hover, label.row:hover { background: var(--field); background: color-mix(in srgb, var(--raise) 45%, transparent); } }
+.scope-time { display:flex; flex-wrap:wrap; gap:.45rem; }
+@media (max-width: 32rem) {
+  .row:has(.scope-time) { flex-wrap:wrap; gap:.55rem; }
+  .row:has(.scope-time) > .main { flex-basis:100%; }
+  .scope-time { width:100%; }
+  .scope-time button { flex:1; }
+}
 .row > svg.i { color: var(--soft); }
 .row > svg.i:last-child:not(:first-child) { width: 1.05rem; height: 1.05rem; color: var(--faint); margin-right: -.2rem; }
 .main { min-width: 0; }

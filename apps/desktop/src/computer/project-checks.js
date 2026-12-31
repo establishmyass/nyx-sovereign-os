@@ -7,6 +7,9 @@ const android = /^apps\/android\/src\/(main|developer|test|androidTest)\/.+\.(ja
 const desktop = /^apps\/desktop\/(src|tests|assets|scripts)\/.+\.(js|cjs|mjs|css|html|cs|py|sh|png|ico|json|md)$/
 const web = /^packages\/web\/app\/.+\.(js|css|html|svg|webmanifest|png|json)$/
 const tools = /^(?:scripts\/(?:check-[a-z-]+\/|acceptance\/|try-day\/)?[a-zA-Z0-9_/-]+|deploy\/vps\/[a-zA-Z0-9_/-]+)\.(?:js|mjs|sh|py|json)$/
+const utility = /^(?:scripts|tools)\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\.(?:html|css|(?:test\.|spec\.)?[mc]?js|json|py|md)$/
+export const projectScope = 'Use packages/*/src or tests, packages/web/app, apps/desktop/src or tests, apps/android/src, sidecars/egress, docs/*.md, or tools/<name> and scripts/<name> with simple names and html/css/js/mjs/cjs/json/py/md. Changes are returned as one patch against the approved commit. Keep test files beside the utility. No root package.json, generated reports, nested repositories, dependency changes, credentials, signing, release or hidden paths.'
+export class ScopeError extends Error {}
 const forbidden = /(?:^|\/)(?:\.|node_modules\/|dist\/|build\/|local\.properties$)|(?:^|\/)[^/]*(?:signing|sign-android|release\.sh|credential|keystore)[^/]*$/i
 
 /** @param {string[]} files */
@@ -29,11 +32,22 @@ export function checkPlan(files) {
       else if (name !== 'web' || file.startsWith('packages/web/src/')) areas.add('server')
       if (file.endsWith('.spec.ts')) extra.push(file)
     } else if (/^sidecars\/egress\/.+\.(go|json)$/.test(file)) areas.add('go')
-    else if (tools.test(file) || /^apps\/android\/tests\/[a-z-]+\.(?:mjs|sh)$/.test(file) || ['install.sh','uninstall.sh'].includes(file)) areas.add('tools')
+    else if (utility.test(file) || tools.test(file) || /^apps\/android\/tests\/[a-z-]+\.(?:mjs|sh)$/.test(file) || ['install.sh','uninstall.sh'].includes(file)) areas.add('tools')
     else if (/^(?:docs\/.+|(?:apps|packages)\/[a-z-]+\/README|deploy\/vps\/README|README(?:\.zh-CN)?)\.md$/.test(file)) areas.add('docs')
-    else throw Error('Unsupported path. Infrastructure, credentials and dependency changes need separate review.')
+    else throw new ScopeError('Unsupported path. Review scope: ' + file.slice(0,128))
   }
   return { areas: [...areas].sort(), packages: [...packages].sort(), files, extra }
+}
+
+// A mixed draft can be resumed only with in-scope files. Never return or
+// execute this subset as a verified patch. A new review checks the entire edit.
+/** @param {string[]} files @param {string[]} packages */
+export function resumablePaths(files, packages) {
+  if (files.length > 500) return []
+  return files.filter(file => {
+    try { return checkPlan([file]).packages.every(name => packages.includes(name)) }
+    catch { return false }
+  })
 }
 
 function executable(name, override) {
@@ -100,6 +114,14 @@ const syntax = [
   " else if (/\\.[mc]?js$/.test(f)) cp.execFileSync(process.execPath, ['--check',f])",
   " else if (f.endsWith('.sh')) cp.execFileSync('/bin/bash',['-n',f])",
   " else if (f.endsWith('.py')) cp.execFileSync('/usr/bin/python3',['-c','import ast,sys; ast.parse(open(sys.argv[1]).read())',f])",
+  " else if (f.endsWith('.html')) {",
+  "  if (!s.trim() || s.includes('\\0')) process.exit(1)",
+  "  for (const [,attrs,body] of s.matchAll(/<script\\b([^>]*)>([\\s\\S]*?)<\\/script\\s*>/gi)) {",
+  "   const type = /\\btype\\s*=\\s*['\\\"]?([^'\\\"\\s>]+)/i.exec(attrs)?.[1]?.toLowerCase()",
+  "   if (!type || /javascript|ecmascript/.test(type) || type==='module') cp.execFileSync(process.execPath,['--check','--input-type='+(type==='module'?'module':'commonjs')],{input:body,stdio:'pipe'})",
+  "  }",
+  " }",
+  " else if (f.endsWith('.css') && (!s.trim() || s.includes('\\0'))) process.exit(1)",
   " else if (f.endsWith('.md') && (!s.trim() || s.includes('\\0'))) process.exit(1)",
   "}",
 ].join('\n')
@@ -154,8 +176,8 @@ export function stepsFor(plan, folder) {
   const steps = []
   const tsc = 'node_modules/typescript/bin/tsc'
   const has = area => plan.areas.includes(area)
-  if (plan.files.some(f => /\.(json|webmanifest|[mc]?js|sh|py|md)$/.test(f))) {
-    steps.push({name:'syntax',args:['-e',syntax,...plan.files.filter(f => /\.(json|webmanifest|[mc]?js|sh|py|md)$/.test(f))]})
+  if (plan.files.some(f => /\.(json|webmanifest|[mc]?js|sh|py|md|html|css)$/.test(f))) {
+    steps.push({name:'syntax',args:['-e',syntax,...plan.files.filter(f => /\.(json|webmanifest|[mc]?js|sh|py|md|html|css)$/.test(f))]})
   }
   if (plan.packages.length) {
     steps.push({name:'build',args:[tsc,'-b','tsconfig.build.json']})

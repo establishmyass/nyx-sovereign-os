@@ -67,6 +67,10 @@ COPY --from=builder /runtime/packages/workspace /app/packages/workspace
 WORKDIR /workspace
 CMD ["/usr/local/lib/nyx/entrypoint.sh"]
 
+FROM workspace AS offline
+# No application state, no network and no account credentials in this stage.
+CMD ["sh", "-ec", "chown 10003:10001 /run/nyx-offline && chmod 0750 /run/nyx-offline && exec setpriv --clear-groups --reuid=10003 --regid=10001 --inh-caps=-all -- node --disable-sigusr1 /app/packages/workspace/dist/door/offline.js"]
+
 FROM docker.io/library/node@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS browser
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

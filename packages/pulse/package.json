@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/pulse",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Alerts, quiet hours and a look at the server's own health.",
   "type": "module",
   "license": "MIT",

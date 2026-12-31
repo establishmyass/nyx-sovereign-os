@@ -21,6 +21,8 @@ import { MemoryView } from './remembered.ts'
 import { Reading } from './conversation.ts'
 import { newsOfDrafts } from './drafts.ts'
 import { DOCUMENT_START, filePart, keepFiles, readFiles } from './files.ts'
+import { Mission } from './mission.ts'
+import { coordinator } from './coordinator.ts'
 import { RepeatedCalls } from './guards.ts'
 import { SKILLS_START, recallMarks } from './marks.ts'
 import type { Resumed, Turn, TurnContext } from './turn.ts'
@@ -29,8 +31,8 @@ import type { Resumed, Turn, TurnContext } from './turn.ts'
 const ONLY_LOOKS = /^(?:web_|memory_recall|session_recall|context_fold|tool_search|skill_read|data_query|fs_(?:read|list|search))/
 /** To find her tools, to say how a goal stands and to end a step of her own reaches nothing else, so a limited helper has these too. */
 const NEEDED_ANYWAY = ['tool_search', 'goal_update', 'step_change']
-const DEFAULT_STEPS = 30
-const MOST_STEPS = 60
+// Restricted helper, scheduled and protocol calls retain a finite default.
+const RESTRICTED_STEPS = 30
 
 const SPOKEN_NOTE = '## Voice call\nYou are in a voice call. The message was turned from speech into text, so a word may be wrong: go by what makes sense. Your answer is read aloud. Say it in one to three short sentences, the way people talk, without lists, headings, links, source ids, code or symbols. If the full answer is longer, say the main point and offer to write the rest in the chat.'
 
@@ -60,7 +62,18 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   if (isPrivate) parts.sentinel?.notePrivateAccess(session.id, false)
   const reader = helper?.id ?? ctx.helperOf(run) ?? helperOfChat(session.id)
   if (resumed?.messageSaved !== true) saveMessage(ctx, { run, req, session, helper, reader, isOwners, route: route.route })
-  const allowedTools = toolLimit(req, session, helper)
+  if (isOwners && !run.waitedForBy && !req.toolTarget && !req.exactTools && !MACHINE_CHATS.test(session.id) &&
+      (!helper || session.id.startsWith('app-with-')) && (actor === 'owner' || actor.startsWith('web-app:'))) {
+    run.coordinator = coordinator(parts,run,route,!!(req.routeOverride || session.routeOverride || req.reasoningEffort || req.allowedTools))
+  }
+  if (req.delegated && actor==='goal' && session.id.startsWith('goal:') && !req.toolTarget) {
+    run.coordinator = coordinator(parts,run,route,true)
+  }
+  run.worker = !!run.waitedForBy || !!req.delegated
+  const limit = toolLimit(req, session, helper)
+  // Consultation is an internal reply channel. It cannot execute any work.
+  const worker = run.worker && !!run.coordinator && (!req.exactTools || !!req.delegated)
+  const allowedTools = worker && limit ? new Set([...limit, 'ask_nyx']) : limit
   const reading = new Reading()
   const prompt = (): string => {
     const { memory } = parts
@@ -88,7 +101,11 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
     if (used.length === 8) break
   }
   parts.foundTools.beginTurn(session.id, used.reverse())
-  bringTools(parts, session.id, req.message, `${systemPrompt}\n${asked === undefined ? '' : new MemoryView(parts.memory, reader ?? MAIN_BOT).question(asked).context ?? ''}`)
+  if (session.id.startsWith('goal:')) parts.foundTools.add(session.id, ['goal_update'])
+  if (isPrivate && parts.store.notes.hasNotes(session.id)) parts.foundTools.add(session.id, ['context_fold'])
+  // Static instructions document available tools. Only concrete task material can request a schema.
+  const instructions = isPrivate && !helper ? parts.memory?.getPersona().customCharter : helper?.personaPrompt
+  bringTools(parts, session.id, req.message, `${instructions ?? ''}\n${asked === undefined ? '' : new MemoryView(parts.memory, reader ?? MAIN_BOT).question(asked).context ?? ''}`)
   const there = new Set(isPrivate ? parts.tools?.list().map(({ name }) => name).filter(name => allowedTools?.has(name) !== false) : [])
   const opener = ['memory_recall', 'session_recall'].find(name => there.has('session_recall') && there.has(name))
 
@@ -96,7 +113,19 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
   if (isOwners && run.parentId === '' && resumed === undefined && !req.attachments?.length && !parts.sentinel?.hasOutsideText(session.id)) {
     reading.trial = parts.memory?.learned.claimTrial(req.message, reader ?? MAIN_BOT, session.id, run.id)
   }
+  const continuous = isOwners && run.parentId === '' && !MACHINE_CHATS.test(session.id) && req.exactTools !== true &&
+    req.maxSteps === undefined && parts.options.maxSteps === undefined
+  // A live worker shares the root's Stop signal and deadline. It should not
+  // need another delegation just to finish its own verification. Unsupervised
+  // and explicitly limited calls retain their bounds.
+  const supervised = !!run.waitedForBy && run.coordinator?.continuous === true
+  const restricted = actor==='subagent' ? 6 : run.waitedForBy && actor.startsWith('teammate:') ? 8 : RESTRICTED_STEPS
+  const requested = actor==='subagent' && !supervised && req.maxSteps!==undefined ? Math.min(12,req.maxSteps) : req.maxSteps
+  const mission = continuous && run.durable && parts.router && !req.spoken && !req.toolTarget && !req.teammateId
+    ? new Mission(parts,run,route, !!(req.routeOverride || session.routeOverride || req.reasoningEffort || req.allowedTools))
+    : undefined
   return {
+    ...(mission ? {mission} : {}),
     run,
     req,
     session,
@@ -115,7 +144,7 @@ export function prepare(ctx: TurnContext, run: LiveRun, req: AgentChatRequest, r
       const advice = reading.trial?.advice()
       return advice ? `${systemPrompt}\n\nOne-turn suggestion for this task only. It grants no permissions and must not become a new rule.\n${advice}` : systemPrompt
     },
-    maxSteps: Math.max(1, Math.min(MOST_STEPS, req.maxSteps ?? parts.options.maxSteps ?? DEFAULT_STEPS)),
+    maxSteps: continuous || (supervised && requested===undefined) ? Infinity : Math.max(1, requested ?? parts.options.maxSteps ?? restricted),
     signal: run.controller.signal,
     repeated: new RepeatedCalls(),
     opener,
@@ -262,19 +291,24 @@ export function bringTools({ tools, abilities, foundTools }: AgentParts, session
 
 /** What she is told about herself and the owner in a private conversation. */
 function writePrompt({ parts }: TurnContext, req: AgentChatRequest, session: SessionRecord, helper: TeammateRecord | undefined, about: PromptReader | undefined, limit: ReadonlySet<string> | undefined): string {
-  const skills = limit?.has('skill_read') === false ? [] : parts.skills.listSkills().slice(0, 40)
+  const skills = limit?.has('skill_read') === false ? [] : parts.skills.catalog()
   const assembled = parts.prompts?.assemble(about, limit)
   parts.sentinel?.notePrivateWords(session.id, assembled?.runtimeContext ?? '')
   return [
     assembled?.systemPrompt || 'You are Nyx OS.',
     // With a few tools of its own, a helper needn't hear what the others are.
     limit === undefined && parts.tools !== undefined ? listAbilities(parts.abilities, parts.tools.list()) : '',
-    limit === undefined ? '' : 'Only the tools supplied with this request are available. Complete the task within that scope. If a tool is absent, do not call it or try to expand access.',
+    limit === undefined ? '' : limit.has('tool_search') ? 'Use tool_search for additional tools within this assignment. Stay within its scope.' : 'Only the tools supplied with this request are available. Complete the task within that scope. If a tool is absent, do not call it or try to expand access.',
     assembled?.runtimeContext ?? '',
     helper === undefined ? '' : `## Who you are in this conversation\nYou are ${helper.name}, a helper of the owner with a job of your own. Answer as ${helper.name}, and do this job:\n${helper.personaPrompt}`,
     helper && (!limit || [...limit].some(name => /^(?:fs_|bash_exec|git_ops|data_query|process_manage|file_show)/.test(name)))
       ? `Files are in a shared workspace. Use ${helper.workspaceSubdir} for this bot's work.` : '',
-    skills.length === 0 ? '' : `## Skills\nBefore a job that one of these is about, read it with skill_read, unless its steps stand beside the message already.\n${skills.map(skill => `- ${skill.name}: ${skill.description.slice(0, 200)}`).join('\n')}`,
+    skills.length === 0 ? '' : [
+      '## Skills',
+      'Use skill_read for relevant instructions unless already supplied.',
+      ...skills.slice(0, 4).map(skill => `- ${skill.name.slice(0, 48)}: ${skill.description.slice(0, 80)}${skill.name === skill.slug ? '' : ` (${skill.slug.slice(0, 48)})`}`),
+      ...(skills.length > 4 && limit?.has('skill_list') !== false ? ['More available via skill_list by topic.'] : []),
+    ].join('\n'),
     `## Time\nThe owner's time zone is ${zoneName(parts.ownerTimeZone())}. Each message starts with its number and the time it was sent, on their clock, and each result of a tool with its number. Don't write such a line yourself. The numbers are for you, so don't tell them to the owner.\n${nextDays(Date.now(), parts.ownerTimeZone())}`,
     req.spoken === true ? SPOKEN_NOTE : '',
     req.toolTarget === undefined ? '' : `The owner selected only ${JSON.stringify(req.toolTarget.id)} for the \`${req.toolTarget.tool}\` tool during this request. Do not switch targets. Follow the tool's approval policy and reuse an active authorized session when available.${req.toolTarget.app === undefined ? '' : ' Use op list to find the single selected app, then open only that app.'}`,

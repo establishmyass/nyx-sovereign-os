@@ -5,7 +5,8 @@
 
 import { createHash } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
-import { extname } from 'node:path'
+import { Readable } from 'node:stream'
+import { basename, extname } from 'node:path'
 import { pipeline } from 'node:stream'
 import { LostCellsError, type ArtifactRecord, type NyxAgentService, type TrackerRecord } from '@nyx-os/agent'
 import { writeJson, writeText, type Disposer, type NyxHttpServer, type NyxKernel } from '@nyx-os/kernel'
@@ -59,7 +60,7 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       const { library } = agent()
       // The workspace can be starting. The rest is here all the same.
       const files = await agent().listFiles(60).catch(() => [])
-      writeJson(res, 200, { ok: true, items: [...library.listTrackers().map(tracker), ...library.listPages().map(page)], files })
+      writeJson(res, 200, { ok: true, deliveries:library.deliveries(), items: [...library.listTrackers().map(tracker), ...library.listPages().map(page)], files })
     }),
     get('/api/library/item', (url, res) => {
       const { library } = agent()
@@ -79,8 +80,13 @@ export function registerLibraryRoutes(kernel: NyxKernel, http: NyxHttpServer): D
       if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This is gone.' }); return }
       writeText(res, 200, file.type, file.content, { 'content-disposition': asFile(file.name, 'attachment'), 'content-security-policy': PAGE_CSP })
     }),
+    post('/api/library/remove-delivery', body => ({removed:agent().library.removeDelivery(text(body.id))})),
     get('/api/library/file', async (url, res) => {
-      const file = await agent().openFile(url.searchParams.get('path') ?? '').catch(() => undefined)
+      const path=url.searchParams.get('path') ?? ''
+      const id=url.searchParams.get('delivery')
+      const bytes=id===null ? undefined : agent().library.delivery(id,path)
+      const file = id===null ? await agent().openFile(path).catch(() => undefined)
+        : bytes ? {name:basename(path),size:bytes.length,content:Readable.from([bytes])} : undefined
       if (file === undefined) { writeJson(res, 404, { ok: false, error: 'This file is gone.' }); return }
       // Serve the bytes we checked, even if the workspace changes during this request.
       const expected = url.searchParams.get('sha256')

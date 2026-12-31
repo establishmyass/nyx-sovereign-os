@@ -145,7 +145,8 @@ describe('bot conversation boundaries', () => {
     const ready = Promise.withResolvers<void>()
     pause = true
     tools.register(defineTool({ name: 'pause', description: 'Wait.', parameters: {}, execute: async () => { started.resolve(); await ready.promise; return 'Done.' } }))
-    const start = (message: string) => agent.chat({ sessionId: main, actor, message })
+    // Request the same optional schema on both turns to check the scope after a switch.
+    const start = (message: string) => agent.chat({ sessionId: main, actor, message: message + ' (bash_exec)' })
     const first = start(botFirst ? '@Scout wait' : 'Wait')
     await started.promise
     const second = start(botFirst ? 'Next question' : '@Scout next question')

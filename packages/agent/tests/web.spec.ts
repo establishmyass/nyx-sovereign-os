@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PAGE_READERS, SEARCH_MAKERS, readDuckDuckGo } from '@nyx-os/adapters'
-import { Slot, extractReadableHtml, type NyxKernel } from '@nyx-os/kernel'
+import { Slot, ToolRegistry, extractReadableHtml, NyxKernel } from '@nyx-os/kernel'
 import { SourceBook } from '../src/sources.ts'
-import { assertSafeExternalUrl, createWebTools } from '../src/weapons/web.ts'
+import { assertSafeExternalUrl, createWebTools, readerText } from '../src/weapons/web.ts'
+
+vi.mock('node:dns/promises', async importOriginal => {
+  const dns = await importOriginal<typeof import('node:dns/promises')>()
+  return { ...dns, lookup: (name: string, options: { all: true }) =>
+    name === 'news.example' ? Promise.resolve([{address:'8.8.8.8', family:4}]) : dns.lookup(name, options) }
+})
 
 const DUCK = `<div class="serp__results">
 <div class="result results_links results_links_deep result--ad web-result"><h2><a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=shop.example">Buy now</a></h2></div>
@@ -12,6 +18,11 @@ const DUCK = `<div class="serp__results">
 <div class="result web-result"><a class="result__a" href="https://second.example/">Second</a></div></div>`
 
 describe('the web', () => {
+  it('keeps captions and source links but excludes image destinations before paging', () => {
+    expect(readerText('before ![A](https://cdn.example/image(2).png) after [source](https://example.org)')).toEqual('before  A  after [source](https://example.org)')
+    expect(readerText('![caption](https://images.example/a) more')).toContain('caption')
+    expect(readerText('![caption](https://images.example/a) more')).not.toContain('images.example')
+  })
   const calls: { url: string, init: RequestInit | undefined }[] = []
   type Reply = Response | Error
   function tools(replies: (url: string) => Reply, secrets: Record<string, string> = {}): (name: string, args: Record<string, unknown>) => Promise<any> {
@@ -57,6 +68,39 @@ describe('the web', () => {
     expect((await run('web_search', { query: 'two' })).results.map(({ source }: { source: string }) => source)).toEqual(['s3', 's1'])
     expect((await run('web_fetch', { url: 'https://8.8.8.8/tea#part' })).source).toBe('s4')
     expect((await run('web_fetch', { url: 'https://8.8.8.8/tea' })).source).toBe('s4')
+  })
+
+  it('resolves exact public results via their own reader on transport failure without expanding recipients', async () => {
+    const host = 'https://news.example'
+    const run = tools(url => {
+      if (url.includes('keenable.ai/v1/search')) return Response.json({results:[
+        {title:'Public', url:host+'/pricing'}, {title:'Query', url:host+'/pricing?client=test'},
+      ]})
+      if (url.includes('keenable.ai/v1/fetch')) return Response.json({results:[{status:'ok',content:'From the reader.'}]})
+      return Object.assign(new Error('transport'), {code:'ECONNREFUSED'})
+    })
+    await run('web_search', {query:'prices'})
+    expect(await run('web_fetch', {url:host+'/pricing'})).toMatchObject({
+      ok:true, direct:false, source:'s1', evidence:'reader_text', readWith:'Keenable', untrustedExternal:true,
+    })
+    for (const args of [{url:host+'/private'}, {url:host+'/pricing?client=test'}, {url:host+'/pricing',rawHtml:true}]) {
+      const kernel = new NyxKernel()
+      const registry = new ToolRegistry(kernel)
+      registry.register({ name: 'web_fetch', description: '', parameters: {}, execute: () => run('web_fetch', args) })
+      const failed = await registry.invoke('web_fetch', {}, { sessionId: 's', actor: 'owner' })
+      expect(failed, JSON.stringify(failed)).toMatchObject({ok:false,transportFailed:true})
+    }
+    expect(calls.filter(c => c.url.includes('keenable.ai/v1/fetch'))).toHaveLength(1)
+  })
+
+  it('reports empty network failures without echoing the private address or nested error', async () => {
+    for (const error of [new AggregateError([Error('private details')]), Object.assign(Error('private details'), {code:'ENETUNREACH'})]) {
+      const run = tools(() => error)
+      const result = await run('web_fetch', {url:'https://8.8.8.8/page?q=private'}).catch((e:Error) => e.message)
+      expect(result).toContain('No source text was obtained')
+      expect(result).not.toContain('private')
+      if ('code' in error) expect(result).toContain('ENETUNREACH')
+    }
   })
 
   it('says why nobody could read a page that turns her away', async () => {

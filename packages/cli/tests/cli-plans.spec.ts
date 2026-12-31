@@ -122,7 +122,7 @@ describe('Subscription CLI plans end-to-end integration', () => {
     // 3. Run a real multi-step agent chat turn that invokes fs_write through Nyx's native harness!
     const chat = await activeOs.agent.chat({
       sessionId: 'chat-sub-1',
-      message: 'Please CREATE_PROOF_FILE now.',
+      message: 'Please CREATE_PROOF_FILE now with fs_write.',
     })
     expect(chat.routeUsed).toBe('claude-plan/sonnet')
     expect(chat.steps).toBe(2)

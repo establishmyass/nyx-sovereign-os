@@ -335,6 +335,15 @@ process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tok
       })
       expect(r3.text).toContain('resume=false;leaked=false')
       expect(invocations).toHaveLength(4)
+      const astra = { route: 'codex-plan/gpt-6.3-astra', sessionId: 'evaluations', reasoningEffort: 'medium' as const }
+      const start = await llm.complete({ ...astra, messages: [m1] })
+      const more = [m1, { ...m2, content: start.text }, m3]
+      await llm.complete({ ...astra, messages: more })
+      expect(invocations[4]?.args.slice(-5)).toEqual(['--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '-'])
+      expect(invocations[5]?.args).toEqual(['exec', 'resume', 'thr_abc123', '--json', '--skip-git-repo-check', '--model', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"', '-'])
+      await llm.complete({ ...astra, reasoningEffort: 'max', messages: more })
+      expect(invocations[6]?.args).not.toContain('resume')
+      expect(invocations[6]?.args).toContain('model_reasoning_effort="xhigh"')
     } finally {
       handle.close()
     }

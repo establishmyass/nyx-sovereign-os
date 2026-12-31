@@ -87,28 +87,35 @@ export function createFindTools(parts: AgentParts, registry: ToolRegistry, absen
   return [
     defineTool({
       name: 'tool_search',
-      description: `Get more tools: with the name of an ability, such as "mail", all of its tools, and with a few words about what you want to do, the ones that fit best. You can use them from your next step on, unless \`missing\` says what one still needs. Without a query you get everything that you can do, with what is connected and what is missing.`,
+      description: 'Find tools by name, ability or purpose. Matches become callable next step unless a prerequisite is missing. Omit the query for an overview.',
       parameters: {
-        query: { type: 'string', description: 'The name of an ability or a tool, or a few English words, such as "count my workouts".' },
-        limit: { type: 'integer', description: '10 without it, 25 at most.' },
+        query: { type: 'string', description: 'Tool name, category or task (中文 / English).' },
+        limit: { type: 'integer', description: 'Up to 25 matches, default 4.' },
+        offset: { type: 'integer', description: 'Use nextOffset to continue.' },
       },
       execute: async (args, callCtx) => {
-        const usable = inFront(registry.list().filter(tool => callCtx.allowedTools?.has(tool.name) !== false))
+        // The consultation channel is offered directly to a live worker.
+        // It is never a discoverable user capability, even on a restricted tool list.
+        const usable = inFront(registry.list().filter(tool => tool.name !== 'ask_nyx' && callCtx.allowedTools?.has(tool.name) !== false))
         // A helper with a few tools of its own needn't hear what the others are.
         const others = callCtx.allowedTools === undefined ? absent : []
         const query = String(args.query ?? '').normalize('NFKC').trim().slice(0, 4000)
         if (query === '') return showAbilities(abilities, usable, others, callCtx)
-        const off = callCtx.allowedTools === undefined ? registry.listAll().filter(({ name }) => abilities.offReason(name) !== undefined) : []
+        const off = callCtx.allowedTools === undefined ? registry.listAll().filter(({ name }) => name !== 'ask_nyx' && abilities.offReason(name) !== undefined) : []
         const known = [...usable.filter(tool => tool.name !== 'tool_search'), ...others.map(({ tool, needs }) => ({ ...tool, missing: () => needs })), ...off.map(tool => ({ ...tool, missing: () => abilities.offReason(tool.name) }))]
-        const limit = typeof args.limit === 'number' ? args.limit : 10
-        const schemas = known.map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>))
+        const limit = typeof args.limit === 'number' ? Math.max(1, Math.min(25, Math.floor(args.limit))) : 4
+        const offset = typeof args.offset === 'number' ? Math.max(0, Math.floor(args.offset)) : 0
         const ability = abilityNamed(abilities, query)
-        const its = ability === undefined ? [] : schemas.filter(({ name }) => abilities.ofTool(name)?.id === ability)
-        // One with more tools than fit at once, such as many plugins, needs better words.
-        const found = its.length > 0 ? its.slice(0, Math.max(limit, 16)) : searchToolSchemas(schemas, query, limit, name => abilityWords(abilities, name, query))
+        const exact = known.find(tool => tool.name === query)
+        // An exact name or category lookup never needs to materialize every parameter schema.
+        const matches = exact ? [exact] : ability
+          ? known.filter(({ name }) => abilities.ofTool(name)?.id === ability)
+          : searchToolSchemas(known.map(tool => toolToJsonSchema(tool as NyxTool<never, unknown>)), query, limit, name => abilityWords(abilities, name, query), offset, true)
+        const page = exact || ability ? matches.slice(offset, offset + limit + 1) : matches
+        const found = page.slice(0, limit)
         parts.foundTools.add(callCtx.sessionId, found.map(({ name }) => name))
-        const hits = await Promise.all(found.map(async ({ name, description }) => ({ name, description, ...await stateOf(known.find(tool => tool.name === name) ?? { name }, callCtx) })))
-        return { found: hits, ...(its.length > found.length ? { more: `${its.length - found.length} more: ${its.slice(found.length).map(({ name }) => name).join(', ')}. Search for one by its name.` } : {}), note: hits.length === 0 ? 'Nothing fits. Try other words, or no query to see everything.' : `You can call these now${hits.some(hit => 'missing' in hit) ? ', except where something is missing' : ''}.` }
+        const hits = await Promise.all(found.map(async ({ name, description }) => ({ name, description: description.slice(0, 240), ...await stateOf(known.find(tool => tool.name === name) ?? { name }, callCtx) })))
+        return { found: hits, ...(page.length > limit ? { nextOffset: offset + limit } : {}), note: hits.length === 0 ? 'Nothing fits. Try other words, or no query to see everything.' : `You can call these now${hits.some(hit => 'missing' in hit) ? ', except where something is missing' : ''}.` }
       },
     }),
     defineTool({

@@ -361,13 +361,14 @@ async function connectProgram(name: string, config: McpServerConfig, doors: Plug
   }
 }
 
-/** The connections to all plugins. Each one stays open for the next question. */
+/** Share a client during a burst, then release it. An old request cannot evict a replacement. */
 export class PluginClients {
   private readonly doors: PluginDoors
+  private readonly leases = new Map<string, { users: number, timer?: NodeJS.Timeout }>()
   private readonly services = new Map<string, HttpClient>()
   private readonly programs = new Map<string, { readonly client: Promise<PooledStdioClient>, readonly stop: AbortController }>()
 
-  constructor(doors: PluginDoors) {
+  constructor(doors: PluginDoors, private readonly idleMs = 300_000) {
     this.doors = doors
   }
 
@@ -392,17 +393,37 @@ export class PluginClients {
 
   /** End the connection to a plugin. What still waits for an answer gets none. */
   evict(name: string): void {
+    clearTimeout(this.leases.get(name)?.timer)
+    this.leases.delete(name)
     this.services.delete(name)
     this.programs.get(name)?.stop.abort()
     this.programs.delete(name)
   }
 
   closeAll(): void {
+    for (const name of this.leases.keys()) this.evict(name)
     this.services.clear()
     for (const name of this.programs.keys()) this.evict(name)
   }
 
   private async ask(name: string, transport: McpTransportKind, config: McpServerConfig, method: string, params: Record<string, unknown>): Promise<unknown> {
+    const lease: { users: number, timer?: NodeJS.Timeout } = this.leases.get(name) ?? { users: 0 }
+    this.leases.set(name, lease)
+    clearTimeout(lease.timer)
+    lease.users++
+    try {
+      return await this.dispatch(name, transport, config, method, params)
+    } finally {
+      if (--lease.users === 0 && this.leases.get(name) === lease) {
+        lease.timer = setTimeout(() => {
+          if (!lease.users && this.leases.get(name) === lease) this.evict(name)
+        }, this.idleMs)
+        lease.timer.unref()
+      }
+    }
+  }
+
+  private async dispatch(name: string, transport: McpTransportKind, config: McpServerConfig, method: string, params: Record<string, unknown>): Promise<unknown> {
     if (transport === 'http') {
       const service = this.services.get(name) ?? new HttpClient(name, config, this.doors)
       this.services.set(name, service)

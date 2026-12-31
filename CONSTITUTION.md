@@ -33,7 +33,14 @@ The frontier model itself is the primary source of intelligence. Tools and plugi
   - Multi-step data/logic -> execute in Code/Shell sandbox.
   - No-API websites -> fall back to containerized browser with human Take over.
   - Heavy repo engineering -> delegate to external coding agents (Claude Code, Codex, etc.).
-- **Progressive disclosure**: Never dump dozens of tool schemas into the default system prompt. Keep only minimal high-leverage primitives loaded; discover and mount plugins, MCPs, and `SKILL.md` on demand.
+
+### Small core, capabilities on demand
+
+Keep the full catalog local and expose a small discovery interface. Give the model enough information to choose its next action reliably. A short name, purpose and usable reference can save a lookup. For an obvious next action, providing a small schema directly may save a whole round trip. Keep the default context bounded as the catalog grows. The model can discover the rest in the owner's language without trigger phrases or a setup form.
+
+Return only relevant matches. Load schemas and skill instructions for the current task. Start an adapter or connect to a service only when needed. Reuse it while work is active, then release idle resources. An explicitly enabled background service has its own lifetime. Discovery grants no authority. Check the bot, target and current permissions at execution. The owner can always stop or redirect work.
+
+Choose how much to show by comparing successful completion, time to first useful action and total cost across the whole task, including discovery, retries and cache reuse. See the [acceptance cases](docs/architecture.md#on-demand-acceptance).
 
 ## 4. Two-Speed Architecture (Hot-Swappable Capability Slots)
 Fast-moving verticals iterate monthly. Never hard-wire a single vendor or library into Nyx. Define thin, stable contracts and mount the best implementation as an adapter, over MCP or as a sidecar:

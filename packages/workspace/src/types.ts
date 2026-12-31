@@ -98,6 +98,8 @@ export interface Workspace {
   /** Whether nothing of Nyx herself can be reached from there: no memory, no key, no sign-in, no network of the owner. */
   isSeparate(): boolean
   /** Do the work of a tool. What comes back can hold anything that a program there wrote. */
+  /** A foreground shell with no network or app bridges. Never fall back to run on failure. */
+  runOffline?(args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<unknown>
   run(job: JobName, args: Readonly<Record<string, unknown>>, signal?: AbortSignal, guard?: FileChangeGuard): Promise<unknown>
   /** Read only the original workspace path, with the same safety checks as the guarded write. */
   inspectChange(change: FileChange, signal?: AbortSignal): Promise<FileChangeState>

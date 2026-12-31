@@ -65,7 +65,7 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
-  it('works for her after the owner\'s yes, is asked about what leaves the workspace, and brings a branch back', async () => {
+  it('works for her after the owner\'s yes, reports unapproved publishing to Nyx, and brings a branch back', async () => {
     expect(os.tools.list().some(({ name }) => name === 'coding_agent')).toBe(false)
     await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
     expect(os.tools.list().some(({ name }) => name === 'coding_agent')).toBe(true)
@@ -77,11 +77,10 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(asked[0]).toMatchObject({ sessionId: 'talk', toolName: 'coding_agent', reason: expect.stringContaining('Nyx wants to give Standin a copy of the project "site", so Standin Inc gets to see it.') as string })
     expect(existsSync(door.plugins)).toBe(false)
     os.sentinel.decidePending(asked[0]?.code ?? '', 'approve')
-    await expect.poll(() => asked.length, PATIENT).toBe(2)
-    const [question] = os.sentinel.pendingApprovals()
-    expect(question).toMatchObject({ toolName: expect.stringContaining('coding_agent_step') as string, reason: 'Nyx wants to send something to other people.', detail: expect.stringContaining('Standin wants to do this in its copy of the project:\nnpm publish') as string })
-    os.sentinel.decidePending(question?.code ?? '', 'deny')
     expect((await chat).text).toBe('It is on a branch.')
+    expect(asked).toHaveLength(1)
+    expect(os.sentinel.pendingApprovals()).toEqual([])
+    expect(os.sentinel.recentAudit()).toContainEqual(expect.objectContaining({toolName:'coding_agent_step',decision:'refer-to-nyx'}))
 
     const [job] = os.coding.list()
     expect(job).toMatchObject({ state: 'done', branch: `agent/${job?.id}` })
@@ -92,6 +91,8 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(job?.report).not.toContain('standin-key')
     const heard = answersIn(model.requests.at(-1) as StandinRequest).join()
     expect(heard).toContain('Run the tests')
+    expect(heard).toContain('Not allowed: Publish it')
+    expect(heard).toContain('No action taken')
     expect(heard).not.toMatch(/nyx_[\w-]{40}/)
     expect(heard).not.toContain('key-for-the-agent')
     expect(os.sentinel.hasOutsideText('talk')).toBe(true)
@@ -176,7 +177,7 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     expect(os.coding.list()[0]?.task).not.toContain('ghp_abc')
   })
 
-  it('asks the owner once for a project, and after that only about what leaves the workspace', async () => {
+  it('keeps project access separate from publishing and reports each refusal to Nyx', async () => {
     await api('/api/keys/save', { name: 'CODING_STANDIN_KEY', value: 'key-for-the-agent' })
     yes()
     const run = async (args: object): Promise<any> => JSON.parse((await os.tools.invoke('coding_agent', args as Record<string, unknown>, { sessionId: 'talk', actor: 'nyx' })).output.replace(/^<<<.*>>>$/gm, ''))
@@ -188,9 +189,12 @@ describe('a coding agent among everything else that she does', { timeout: 20_000
     for (const args of [{ op: 'list' }, { op: 'wait', id }, { op: 'stop', id }, { op: 'go_on', id, task: DO({ ask: { kind: 'execute', title: 'Test', rawInput: { command: 'npm test' } } }) }]) await run(args)
     expect(asked).toHaveLength(1)
     const push = DO({ ask: { kind: 'execute', title: 'Push', rawInput: { command: 'git push' } } })
-    await run({ op: 'go_on', id, task: push })
-    await run({ op: 'go_on', id, task: push })
-    expect(asked).toHaveLength(3)
+    for (let i=0;i<2;i++) {
+      const job = await run({op:'go_on',id,task:push})
+      expect(job.note).toContain('Not allowed: Push')
+    }
+    expect(os.sentinel.recentAudit().filter(row=>row.toolName==='coding_agent_step' && row.decision==='refer-to-nyx')).toHaveLength(2)
+    expect(asked).toHaveLength(1)
     // A command that nobody could judge in time.
     const before = Date.now()
     await run({ op: 'go_on', id, task: DO({ ask: { kind: 'execute', title: 'x', rawInput: { command: `rm -${'rf'.repeat(3900)}!` } } }) })

@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/auth",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Owner sign-in with a password and an authenticator app, and a separate revocable key for every device.",
   "type": "module",
   "license": "MIT",

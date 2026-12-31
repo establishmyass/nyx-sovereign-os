@@ -87,11 +87,11 @@ describe('the few tools that are always there, and the way to the others', () =>
     expect(prompt()).toContain('tool_search')
   })
 
-  it('sends fourteen tools with a message that needs none, and one line for every other ability', async () => {
+  it('sends only discovery with a message that needs none, and one line for every other ability', async () => {
     await boot()
     await say('hello')
     expect(seen(-1)).toEqual(ALWAYS_THERE)
-    expect(ALWAYS_THERE).toHaveLength(14)
+    expect(ALWAYS_THERE).toEqual(['tool_search'])
     expect(JSON.stringify(model.requests.at(-1)?.tools).length + prompt().length).toBeLessThan(21_500)
     const lines = [...prompt().matchAll(/^- ([a-z-]+): /gm)].map(([, id]) => id)
     // Every ability that is on and has more to offer stands there, and what is off is only named.
@@ -99,9 +99,19 @@ describe('the few tools that are always there, and the way to the others', () =>
     expect(lines).toEqual(more)
     expect(more.length).toBeGreaterThan(10)
     expect(prompt()).toMatch(/switched off: .*Your other computers/)
-    // Everything that she has is reached from there, in one step.
+    // Follow each continuation to prove that the complete catalog is still reachable.
     const reached = new Set(ALWAYS_THERE)
-    for (const id of more) for (const { name } of (JSON.parse((await os.tools.invoke('tool_search', { query: id }, { sessionId: 'x', actor: 'owner' })).output) as { found: { name: string }[] }).found) reached.add(name)
+    for (const id of more) {
+      let offset: number | undefined = 0
+      while (offset !== undefined) {
+        const result = await os.tools.invoke('tool_search', { query: id, offset }, { sessionId: 'x', actor: 'owner' })
+        const page = JSON.parse(result.output) as { found: { name: string }[], nextOffset?: number }
+        expect(page.found.length).toBeLessThanOrEqual(4)
+        for (const { name } of page.found) reached.add(name)
+        if (page.nextOffset !== undefined) expect(page.nextOffset).toBe(offset + 4)
+        offset = page.nextOffset
+      }
+    }
     expect(os.tools.list().filter(({ behind }) => behind === undefined).map(({ name }) => name).filter(name => !reached.has(name))).toEqual([])
   })
 
@@ -111,7 +121,7 @@ describe('the few tools that are always there, and the way to the others', () =>
     await boot()
     await say(message)
     expect(seen(-1)).toContain(tool)
-    expect(seen(-1).slice(0, 14)).toEqual(ALWAYS_THERE)
+    expect(seen(-1).slice(0, ALWAYS_THERE.length)).toEqual(ALWAYS_THERE)
     expect(seen(-1).length).toBeLessThan(26)
   })
 
@@ -150,6 +160,36 @@ describe('the few tools that are always there, and the way to the others', () =>
     await boot()
     await say('And now?')
     expect(seen(-1)).toEqual([...ALWAYS_THERE, 'draft_list'])
+  })
+
+  it('paginates large plugin catalogs within scope without exposing names or mounting the next page', async () => {
+    await boot([{ toolCalls: [{ name: 'tool_search', arguments: { query: 'plugins', limit: 1 } }] }])
+    const names = Array.from({ length: 200 }, (_, i) => 'mcp_stock_item' + String(i).padStart(3, '0'))
+    let ran = 0
+    for (const name of names) os.tools.register(defineTool({
+      name, description: name.endsWith('193') ? 'Inspect warehouse inventory. 库存核对。' : 'Read a catalog item.',
+      parameters: {}, execute: () => { ran++; return 'Ok.' },
+    }))
+    await say('What plugins are there?')
+    expect(seen(0)).toEqual(['tool_search'])
+    expect(seen(1)).toHaveLength(2)
+    expect(JSON.stringify(model.requests[1]?.messages)).not.toContain('mcp_stock_item199')
+    const search = async (query: string, offset = 0, allowedTools?: Set<string>) => {
+      const reply = await os.tools.invoke('tool_search', { query, limit: 1, offset }, { sessionId: 'search-only', actor: 'owner', ...(allowedTools ? { allowedTools } : {}) })
+      return JSON.parse(reply.output) as { found: { name: string }[], nextOffset?: number }
+    }
+    const scoped = new Set(['tool_search', 'mcp_stock_item010', 'mcp_stock_item199'])
+    expect(await search('plugins', 0, scoped)).toMatchObject({ found: [{ name: 'mcp_stock_item010' }], nextOffset: 1 })
+    const last = await search('plugins', 1, scoped)
+    expect(last.found.map(t => t.name)).toEqual(['mcp_stock_item199'])
+    expect(last.nextOffset).toBeUndefined()
+    for (const query of ['warehouse inventory', '库存核对', 'mcp_stock_item193']) {
+      expect((await search(query)).found[0]?.name).toBe('mcp_stock_item193')
+      expect(JSON.stringify(await search(query, 0, scoped))).not.toContain('item193')
+    }
+    await say('Hello')
+    expect(seen(-1)).toEqual(['tool_search'])
+    expect(ran).toBe(0)
   })
 
   it('expires speculative tools after a topic switch, but can rediscover them on demand', async () => {

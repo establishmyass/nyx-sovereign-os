@@ -1,7 +1,7 @@
 {
   "name": "nyx-desktop",
   "productName": "Nyx",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Nyx desktop client with a tray icon, keyboard shortcut and voice calls.",
   "private": true,
   "type": "module",

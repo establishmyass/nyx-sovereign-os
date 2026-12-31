@@ -148,14 +148,14 @@ export class Slot<M extends SlotMaker = SlotMaker> {
    * Ask one after the other, until one of them brings something. `undefined` from `ask` means that it has nothing.
    * One that asked for time gets it, as long as another one is there. `isTrial` when the owner wants to know now.
    */
-  async firstOf<T>(ask: (maker: M, key: string) => Promise<T | undefined>, signal?: AbortSignal, isTrial = false): Promise<FirstAnswer<M, T>> {
+  async firstOf<T>(ask: (maker: M, key: string) => Promise<T | undefined>, signal?: AbortSignal, isTrial = false, eligible?: (maker: M) => boolean): Promise<FirstAnswer<M, T>> {
     const problems: string[] = []
-    const { ready } = this
+    const ready = eligible ? this.ready.filter(eligible) : this.ready
     const waits = (maker: M): boolean => !isTrial && (this.troubleOf(maker)?.until ?? 0) > Date.now()
     const isAnyFree = ready.some(maker => !waits(maker))
     for (const maker of ready) {
       const key = this.keyOf(maker)
-      if (isAnyFree && waits(maker)) { problems.push(this.troubleOf(maker)?.words ?? ''); continue }
+      if ((isAnyFree || eligible) && waits(maker)) { problems.push(this.troubleOf(maker)?.words ?? ''); continue }
       try {
         const answer = await ask(maker, key)
         this.troubles.delete(maker.id)

@@ -58,7 +58,7 @@ export {
 } from './prompt.ts'
 export {
   ToolRegistry,
-  defineTool,
+  defineTool, ToolTransportError,
   toolToJsonSchema,
   type NyxTool,
   type NyxToolCallContext,

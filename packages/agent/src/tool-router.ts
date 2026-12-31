@@ -1,33 +1,14 @@
 /**
- * Which tools she sees. A few that nearly every job needs are always there. The others stand behind one line for each
+ * Only discovery is permanent in an unrestricted chat. Other tools stand behind one line for each
  * ability, and come when she asks for them, when the message is about them, or when a text in front of her names them.
  * Discoveries stay for a turn. Only recent actual calls carry over to follow-ups.
  * @module @nyx-os/agent/tool-router
  */
 
 import type { AbilityRegistry, NyxTool, NyxToolSchema } from '@nyx-os/kernel'
-import { isFromPlugin } from './abilities.ts'
 
-/** In this order, so that a provider can keep the start of every request. */
-export const ALWAYS_THERE: readonly string[] = [
-  'tool_search',
-  'web_search',
-  'web_fetch',
-  'bash_exec',
-  'fs_read',
-  'fs_write',
-  'fs_edit',
-  'file_show',
-  'memory_recall',
-  'memory_remember',
-  'memory_learn',
-  'context_fold',
-  'schedule_manage',
-  'goal_start',
-  'goal_answer',
-  'goal_list',
-  'project_task',
-]
+/** The only permanent schema in an unrestricted chat. */
+export const ALWAYS_THERE: readonly string[] = ['tool_search']
 /** A helper or a plan with so few tools of its own sees all of them. */
 const FEW = 18
 /** More than this at once, and the ones that came first go again. */
@@ -75,16 +56,14 @@ export function inFront<T extends Known>(tools: readonly T[]): T[] {
   return tools.filter(({ behind }) => behind === undefined || !names.has(behind))
 }
 
-/**
- * What she sees for the next step. `isLimited`: only some tools are allowed here. `hasPlace`: whether a tool belongs to
- * an ability. She would never hear of one that doesn't, so it is there.
- */
-export function selectTools<T extends Known>(usable: readonly T[], found: ReadonlySet<string>, isLimited: boolean, hasPlace: (name: string) => boolean): T[] {
+/** An explicit scope without discovery has to be self-contained. */
+export function selectTools<T extends Known>(usable: readonly T[], found: ReadonlySet<string>, isLimited: boolean): T[] {
   const tools = inFront(usable)
-  if (isLimited && tools.length <= FEW) return tools
+  if ((isLimited && tools.length <= FEW) || !tools.some(t => t.name === 'tool_search')) return tools
   const byName = new Map(tools.map(tool => [tool.name, tool]))
-  const homeless = tools.map(({ name }) => name).filter(name => !hasPlace(name) && !ALWAYS_THERE.includes(name) && !found.has(name))
-  return [...ALWAYS_THERE, ...homeless, ...found].flatMap(name => byName.get(name) ?? [])
+  // Provider prefix caches depend on schema order. Reading two files in reverse
+  // order on a follow-up should not invalidate the entire history.
+  return [...ALWAYS_THERE, ...[...found].sort()].flatMap(name => byName.get(name) ?? [])
 }
 
 /** Tools whose names stand in a text that she reads, such as a skill or a rule of the owner. */
@@ -97,11 +76,16 @@ export function toolsNamedIn(text: string, tools: readonly Known[]): string[] {
 export function toolsForMessage(message: string, abilities: AbilityRegistry, tools: readonly NyxTool<never, unknown>[]): string[] {
   const words = ` ${message.slice(0, 4000).toLowerCase()} `
   const there = inFront(tools)
-  return abilities.list().filter(({ id }) => abilities.isOn(id)).flatMap(({ tools: names, words: about }) => {
+  return abilities.list().filter(({ id }) => abilities.isOn(id)).flatMap(({ id, tools: names, words: about }) => {
     const its = there.filter(({ name }) => names?.test(name) === true)
+    // A topic is only a prefetch hint. Never expand every MCP schema on a generic mention of plugins.
+    if (id === 'plugins') return []
+    // Reading a file is one common first step. Limit the hint to the reader, even in a large workspace.
+    if (id === 'workspace' && /\b(?:files?|folders?|directories)\b|文件|文档|目录/.test(words) && about?.test(words) !== true) {
+      return its.filter(tool => tool.name === 'fs_read').map(tool => tool.name)
+    }
     if (its.length <= MOST_OF_ONE && about?.test(words) === true) return its.map(({ name }) => name)
-    // With many plugins, only the ones that the message names.
-    return its.filter(({ name }) => { const [, plugin = ''] = isFromPlugin(name) ? /^mcp_([a-z\d]{3,})_/.exec(name) ?? [] : []; return plugin !== '' && words.includes(plugin) }).slice(0, MOST_OF_ONE).map(({ name }) => name)
+    return []
   })
 }
 
@@ -140,6 +124,8 @@ export function searchToolSchemas(
   limit: number = 10,
   /** More words about a tool, such as the name of its ability. */
   aboutTool: (name: string) => string = () => '',
+  offset = 0,
+  includeNext = false,
 ): NyxToolSchema[] {
   const words = [...new Set(queryWords(query.slice(0, 4000)))].filter(word => word.length > 1 && !FILLER.has(word))
   const scores = new Map<string, number>()
@@ -149,17 +135,18 @@ export function searchToolSchemas(
     const stem = ` ${word.length > 4 ? word.replace(/(?:ing|es|s)$/, '') : word}`
     const cjk = CJK.test(word)
     const fits = (text: string): number => text.includes(` ${word} `) ? 1.5 : text.includes(cjk ? word : stem) ? 1 : 0
-    const found = texts.map(({ name, inName, about, details }) => ({ name, score: 3 * fits(inName) || fits(about) || 0.5 * fits(details) })).filter(({ score }) => score > 0)
+    const found = texts.map(({ name, inName, about, details }) => ({ name, score: (inName.startsWith(stem + ' ') ? 5 : 3) * fits(inName) || fits(about) || 0.5 * fits(details) })).filter(({ score }) => score > 0)
     // A word that stands nearly everywhere says little.
     for (const { name, score } of found) scores.set(name, (scores.get(name) ?? 0) + score * Math.log2(1 + texts.length / found.length))
   }
   return allSchemas
     .filter(schema => scores.has(schema.name))
-    .sort((a, b) => (scores.get(b.name) ?? 0) - (scores.get(a.name) ?? 0))
-    .slice(0, Math.max(1, Math.min(25, limit)))
+    .sort((a, b) => (scores.get(b.name) ?? 0) - (scores.get(a.name) ?? 0) || Number(ENTRY_POINT.test(b.name)) - Number(ENTRY_POINT.test(a.name)))
+    .slice(offset, offset + Math.max(1, Math.min(25, limit)) + Number(includeNext))
 }
 
 // ICU is already part of Node. Split only the query, not every tool's JSON schema.
+const ENTRY_POINT = /_(?:search|list)$/
 const CJK = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u
 let segmenter: Intl.Segmenter | undefined
 function queryWords(query: string): string[] {

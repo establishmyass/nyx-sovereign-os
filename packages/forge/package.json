@@ -1,6 +1,6 @@
 {
   "name": "@nyx-os/forge",
-  "version": "5.0.0",
+  "version": "5.1.0",
   "description": "Mail and calendars, plugins (MCP), services with a key, and drafts that wait for a yes.",
   "type": "module",
   "license": "MIT",

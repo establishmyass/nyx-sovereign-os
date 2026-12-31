@@ -7,6 +7,7 @@
  * @module @nyx-os/agent/live-runs
  */
 
+import type { Coordinator } from './turn/coordinator.ts'
 import { scopedWork, workReferences } from './turn/remembered.ts'
 import { randomUUID } from 'node:crypto'
 import { MACHINE_CHATS, helperOfChat, isOwnerActor } from '@nyx-os/kernel'
@@ -51,6 +52,14 @@ export interface LiveRun {
   readonly beside: Map<string, OpenStep>
   /** Messages of the owner that it took up, and hasn't answered yet. */
   heard: LiveRun[]
+  selectiveStop?: string
+  scoped?: boolean
+  /** Process-local reference to a live owner turn. Never hydrate it from a message or a saved task. */
+  coordinator?: Coordinator
+  worker?: boolean
+  needsOwner?: string
+  // Tool names only. A worker cannot hide a referral in its free-form report.
+  notRun?: Set<string>
   /** What was said about its work somewhere else, and that it hasn't read. */
   readonly passed: Words[]
   /** What came of other work, and that has to wait for the end of a step. */
@@ -69,6 +78,7 @@ export interface LiveRun {
   workLimitMs: number
   /** Everything up to this message is in the conversation. What follows comes from the run's stream. */
   baseMessageId: number | undefined
+  outcome?: import('./turn/mission.ts').Outcome
   status: RunStatus
   /** The owner deleted the conversation, so nothing of this run may be written down any more. */
   isForgotten?: boolean
@@ -126,12 +136,22 @@ export class LiveRuns implements TurnContext {
   /** Stop everything that runs or waits in a conversation. */
   stopSession(sessionId: string): boolean {
     const runs = this.of(sessionId)
-    for (const run of runs) run.controller.abort(new Error('Stopped by the owner.'))
+    for (const run of runs) {
+      delete run.selectiveStop
+      run.controller.abort(new Error('Stopped by the owner.'))
+    }
     return runs.length > 0
   }
 
   stop(runId: string): boolean {
     const run = this.runs.get(runId) ?? [...this.runs.values()].find(({ heard }) => heard.some(({ id }) => id === runId))
+    if (run && run.heard.length && run.durable && run.req.audience === 'private' &&
+        !run.controller.signal.aborted && run.heard.every(other => other.durable)) {
+      // In-flight operations may serve either goal. Suspend them all first.
+      this.parts.runs.separate([run.id,...run.heard.map(other => other.id)], runId)
+      run.selectiveStop = runId
+      this.announce(runId)
+    }
     run?.controller.abort(new Error('Stopped by the owner.'))
     return run !== undefined
   }
@@ -263,6 +283,9 @@ export class LiveRuns implements TurnContext {
     }
     const full = { ...req, sessionId: session.id, actor, audience, ...(helper === undefined ? {} : { teammateId: helper.id }) }
     const run = newRun({ id: `run_${randomUUID()}`, parentId: req.parentRunId ?? '', waitedForBy: req.forRunId ?? req.parentRunId ?? '', durable: req.durable === true, req: full })
+    const parent = this.runs.get(run.waitedForBy)
+    if (parent?.coordinator && !parent.controller.signal.aborted && session.id.startsWith(parent.sessionId+':sub:') &&
+        (actor === 'subagent' || actor.startsWith('teammate:'))) run.coordinator = parent.coordinator
     runs.add({
       id: run.id,
       ...receipt,
@@ -298,8 +321,48 @@ export class LiveRuns implements TurnContext {
     return run.answer.promise
   }
 
+  /** Keep the original queue position and listeners. Never replay a cancelled
+   * tool call and never complete another request as a side effect of Stop. */
+  private async work(run: LiveRun, req: AgentChatRequest, resumed?: Resumed): Promise<AgentChatResult> {
+    try { return await this.workOnce(run, req, resumed) }
+    catch (error) {
+      if (!run.selectiveStop) throw error
+      const stopped = run.selectiveStop
+      const group = [run,...run.heard]
+      const remaining = group.filter(r => r.id !== stopped)
+      const first = remaining[0]!
+      for (const r of run.heard) if (r.id === stopped) {
+        r.answer.resolve({sessionId:r.sessionId,runId:r.id,text:'',thinking:'',routeUsed:'',steps:0})
+      }
+      if (this.parts.isStopping || run.isForgotten) {
+        for (const r of remaining) if (r !== run) r.answer.resolve({sessionId:r.sessionId,runId:r.id,text:'',thinking:'',routeUsed:'',steps:0})
+        throw error
+      }
+      const next = newRun({id:first.id,parentId:first.parentId,waitedForBy:first.waitedForBy,
+        durable:first.durable,req:{...first.req,sessionId:first.sessionId}})
+      next.heard = remaining.slice(1)
+      next.scoped = true
+      next.baseMessageId = this.parts.store.listMessages(next.sessionId,1)[0]?.id
+      this.runs.set(next.id,next)
+      this.hub.open(next.id,1)
+      this.hub.publish(next.id,{type:'resumed'})
+      const abort = () => next.controller.abort(first.req.signal?.reason)
+      first.req.signal?.addEventListener('abort',abort,{once:true})
+      if (first.req.signal?.aborted) abort()
+      try {
+        const task = this.work(next,next.req,{messageSaved:true,round:1})
+        if (first !== run) {
+          void task.then(first.answer.resolve,first.answer.reject)
+          await task
+          throw error
+        }
+        return await task
+      } finally { first.req.signal?.removeEventListener('abort',abort) }
+    }
+  }
+
   /** The turn of a run, and what follows from how it ends. */
-  private work(run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Promise<AgentChatResult> {
+  private workOnce(run: LiveRun, req: AgentChatRequest, resumed: Resumed | undefined): Promise<AgentChatResult> {
     return this.execute(run, req, resumed).then((result) => {
       const isHeardByLater = run.heard.length > 0
       const done = { ...result, text: [...run.untold, result.text].filter(Boolean).join('\n\n'), ...(isHeardByLater ? { leftToTell: run.untold.join('\n\n') } : {}) }
@@ -313,8 +376,13 @@ export class LiveRuns implements TurnContext {
         result.steps > 0 && result.routeUsed && result.text.trim()) {
         this.parts.kernel.emit('agent:private-app-reply', undefined)
       }
-      return done
+      return { ...done, ...(run.needsOwner ? {needsOwner:run.needsOwner} : {}),
+        ...(run.notRun?.size ? {notRun:[...run.notRun]} : {}) }
     }, (reason: unknown) => {
+      if (run.selectiveStop) {
+        if (run.selectiveStop === run.id) this.publish(run,req,{type:'failed',status:'stopped',error:'Stopped by the owner.'})
+        throw reason
+      }
       // Whatever broke off when the time was over, that is why.
       const error: unknown = run.controller.signal.reason instanceof TookTooLongError ? run.controller.signal.reason : reason
       const problem = explainLlmProblem(error)
@@ -331,7 +399,7 @@ export class LiveRuns implements TurnContext {
       // Who waits for the answer, like a chat app, gets the plain words too.
       throw problem === undefined ? error : new Error(message, { cause: error })
     }).finally(() => {
-      for (const other of run.heard) {
+      for (const other of run.selectiveStop ? [] : run.heard) {
         // It goes on with this run after the start, and whoever waits for its answer has to know that.
         if (this.parts.isStopping && run.durable) other.answer.reject(new Error('Nyx is shutting down.'))
         else other.answer.resolve({ sessionId: run.sessionId, runId: other.id, text: '', thinking: '', routeUsed: '', steps: 0 })
@@ -349,14 +417,13 @@ export class LiveRuns implements TurnContext {
 
   /** A synchronous subscriber may stop the process as soon as it sees the answer. */
   private commitAnswered(answered: readonly LiveRun[]): void {
-    this.parts.runs.complete(answered.map(run => run.id))
-    for (const run of answered) run.status = 'done'
+    this.parts.runs.complete(answered.map(run => run.id), Date.now(), answered.map(run => run.outcome ?? 'done'))
+    for (const run of answered) run.status = run.outcome ?? 'done'
   }
 
   /** The answer goes to the message that the owner wrote last. The ones before it hear that it stands there. */
-  private tellHeard(run: LiveRun, result: AgentChatResult): void {
-    const { heard } = run
-    run.heard = []
+  private tellHeard(run: LiveRun, result: AgentChatResult, keep = 0): void {
+    const heard = run.heard.splice(keep)
     for (const other of heard) {
       const isLast = other === heard.at(-1)
       if (isLast) this.announceAnswer(run, other, result.text)
@@ -403,11 +470,12 @@ export class LiveRuns implements TurnContext {
   }
 
   /** An answer stands, but a step of the run is still open. */
-  answered(run: LiveRun, req: AgentChatRequest, result: AgentChatResult): void {
-    // The main run stays open while its background steps are still running.
-    this.commitAnswered(run.heard)
+  answered(run: LiveRun, req: AgentChatRequest, result: AgentChatResult, keep = 0): void {
+    // A progress update does not complete owner requests that still need review.
+    if (keep && run.heard.length <= keep) return
+    this.commitAnswered(run.heard.slice(keep))
     this.publish(run, req, { type: 'answered' })
-    if (run.heard.length > 0) this.tellHeard(run, result)
+    if (run.heard.length > 0) this.tellHeard(run, result, keep)
     else run.untold.push(result.text)
     this.writeNews(run)
   }
@@ -504,10 +572,14 @@ export class LiveRuns implements TurnContext {
     }
     run.clock = new WorkClock()
     const waiting = this.runs.get(run.waitedForBy)
-    const own = this.parts.options.maxWorkMs ?? DEFAULT_WORK_MS
+    const unlimited = (!!waiting && run.coordinator?.continuous===true && req.maxSteps===undefined) ||
+      (req.actor === 'goal' && req.maxSteps === Infinity) || run.parentId === '' && isOwnerActor(req.actor ?? 'owner') && req.audience === 'private' &&
+      !MACHINE_CHATS.test(run.sessionId) && req.maxSteps === undefined && !req.exactTools
+    const own = this.parts.options.maxWorkMs ?? (unlimited ? Infinity : DEFAULT_WORK_MS)
     run.workLimitMs = waiting === undefined ? own : Math.max(0, Math.min(own, waiting.workLimitMs - waiting.clock.workedMs))
     this.setStatus(run, 'running')
     const result = await this.runTurn(this, run, req, resumed)
+    signal.throwIfAborted()
     this.commitAnswered([run, ...run.heard])
     return result
   }
@@ -524,7 +596,12 @@ export class LiveRuns implements TurnContext {
       const { partOf } = JSON.parse(stored.requestJson) as StoredRequest
       if (partOf !== undefined && this.runs.has(partOf)) {
         // The run that had read this message goes on, and answers it.
-        runs.setStatus(stored.id, 'done')
+        const primary=this.runs.get(partOf)!
+        const child=newRun({ id:stored.id, parentId:stored.parentId, waitedForBy:'', durable:stored.durable,
+          req:{ ...JSON.parse(stored.requestJson),sessionId:stored.sessionId } })
+        child.status='running'
+        runs.setStatus(stored.id,'running')
+        primary.heard.push(child)
         continue
       }
       if (!stored.durable || now - stored.updatedAt > RESUME_WITHIN_MS) {
@@ -554,9 +631,10 @@ export class LiveRuns implements TurnContext {
   private resume(stored: StoredRun): void {
     const { kernel, runs, store } = this.parts
     runs.noteResume(stored)
-    const { allowedTools, partOf: _partOf, ...request } = JSON.parse(stored.requestJson) as StoredRequest
+    const { allowedTools, partOf: _partOf, scoped, ...request } = JSON.parse(stored.requestJson) as StoredRequest
     const req = { ...request, sessionId: stored.sessionId, ...(allowedTools === undefined ? {} : { allowedTools: new Set(allowedTools) }) }
     const run = newRun({ id: stored.id, parentId: stored.parentId, waitedForBy: '', durable: true, req })
+    run.scoped = !!scoped
     run.baseMessageId = stored.messageSaved ? store.listMessages(stored.sessionId, 1)[0]?.id : undefined
     void this.enqueue(run, req, { messageSaved: stored.messageSaved, round: stored.resumes + 1 }).then((done) => {
       // Whoever waited for this answer before the restart is gone, so the channels deliver it themselves.

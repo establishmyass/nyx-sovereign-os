@@ -52,6 +52,7 @@ const STEPS = {
   schedule_manage: ['Plan something', 'activity', 'prompt'],
   tool_search: ['Look for the right tool', 'spark', 'query'],
   attached_file: ['Import file', 'file'],
+  ask_nyx: ['Consult Nyx', 'spark', 'question'],
   subagent_delegate: ['Delegate to a bot', 'spark', 'task'],
   teammate_handoff: ['Delegate to a bot', 'spark', 'task'],
   goal_start: ['Start a goal', 'activity', 'title'],
@@ -214,7 +215,9 @@ export function createTurn(options = {}) {
   const steps = []
   /** Keep server exceptions visible even when a row of steps is folded. @type {Set<string>} */
   const serverNotes = new Set()
-  /** Pages that she really read, with their titles. */
+  /** @type {Set<string>} Search results are leads. A page download never proves a trial. */
+  const leads = new Set()
+  /** Pages with actual text, with their titles. */
   const pages = new Map()
   /** Where the ids lead that she puts behind her claims. A saved answer holds the addresses already. @type {Map<string, string>} */
   const sources = new Map()
@@ -222,7 +225,7 @@ export function createTurn(options = {}) {
   const made = new Map()
   /** Only a successful creation result can add a shortcut to a bot. @type {Set<string>} */
   const created = new Set()
-  /** Files that she gave, by their path. @type {Map<string, [string, number]>} */
+  /** Files by version or live path. @type {Map<string, [string, string, number, string]>} */
   const files = new Map()
   /** Things that she prepared and that wait for the owner's yes. */
   const drafts = new Map()
@@ -335,14 +338,19 @@ export function createTurn(options = {}) {
         if (item !== undefined) made.set(item, [title === undefined ? String(step.args.title ?? made.get(item)?.[0] ?? '') : JSON.parse(title), item.startsWith('trk_') ? 'tracker' : String(step.args.kind ?? made.get(item)?.[1] ?? '')])
       }
       if (ok && step.name === 'file_show') {
-        const { file, name, size } = JSON.parse(/\{.*\}/s.exec(output)?.[0] ?? '{}')
-        if (typeof file === 'string') files.set(file, [String(name), Number(size)])
+        const { file, name, size, delivery = '' } = JSON.parse(/\{.*\}/s.exec(output)?.[0] ?? '{}')
+        if (typeof file === 'string') files.set(delivery || file, [file, String(name), Number(size), String(delivery)])
       }
       if (ok) for (const [, id = '', url = ''] of output.matchAll(/"source":\s*"(s\d+)",\s*"(?:url|finalUrl)":\s*"(https?:[^"\\]+)"/g)) sources.set(id, url)
+      if (ok && step.name === 'web_search') {
+        for (const [, url] of output.matchAll(/"source":\s*"s\d+",\s*"url":\s*"(https?:[^"\\]+)"/g)) {
+          if (url && URL.canParse(url)) leads.add(url)
+        }
+      }
       if (ok && step.name === 'web_fetch') {
         const url = /"finalUrl":\s*"(https?:[^"\\]+)"/.exec(output)?.[1]
         const title = /"title":\s*"((?:[^"\\]|\\.)*)"/.exec(output)?.[1]
-        if (url !== undefined && /"ok":\s*true/.test(output)) pages.set(url, title === undefined ? '' : JSON.parse(`"${title}"`))
+        if (url !== undefined && URL.canParse(url) && /"ok":\s*true/.test(output) && /"evidence":\s*"(?:page_text|reader_text)"/.test(output)) pages.set(url, title === undefined ? '' : JSON.parse(`"${title}"`))
       }
     },
 
@@ -377,11 +385,15 @@ export function createTurn(options = {}) {
       for (const id of created) el.append(h('a.made', { href: botUrl(id), data: { nav: '1', createdBot: id }, hidden: true }))
       showCreatedBots(el)
       for (const [id, [title, kind]] of made) el.append(libraryCard(id, title, kind))
-      for (const [path, [name, size]] of files) el.append(fileCard(path, name, size))
+      for (const [path, name, size, delivery] of files.values()) el.append(fileCard(path, name, size, delivery))
       for (const [id] of [...drafts].sort((a, b) => a[1] - b[1])) el.append(draftSlot(id))
       if (turn.text === '') return
+      const cited = Array.from(leads).filter(url => !pages.has(url) && (turn.text.includes(url) ||
+        [...sources].some(([id, href]) => href === url && turn.text.includes('[' + id + ']'))))
+      if (cited.length) el.append(h('div.pages', {}, h('span', {}, t('Search extracts only')), cited.slice(0,8).map(url =>
+        h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url }, new URL(url).hostname))))
       if (pages.size > 0) {
-        el.append(h('div.pages', {}, h('span', {}, 'Sources'), [...pages].slice(0, 8).map(([url, title]) =>
+        el.append(h('div.pages', {}, h('span', {}, t('Page text retrieved')), [...pages].slice(0, 8).map(([url, title]) =>
           h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: title || url }, new URL(url).hostname.replace(/^www\./, '')))))
       }
       const tools = h('div.tools', {}, iconButton('copy', 'Copy the answer', () => copy(turn.text)))

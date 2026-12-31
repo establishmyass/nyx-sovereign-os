@@ -99,6 +99,11 @@ export class ContextNotes {
     `)
   }
 
+  /** A folded conversation continues to need its context tools. Do not load the notes just to check. */
+  hasNotes(sessionId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM context_notes WHERE session_id = ? LIMIT 1').get(sessionId) !== undefined
+  }
+
   /** In the order in which they stand in the conversation. */
   list(sessionId: string): ContextNote[] {
     return (this.db.prepare('SELECT from_id, up_to, parts_json, text, context_refs, source_kinds FROM context_notes WHERE session_id = ? ORDER BY from_id').all(sessionId) as unknown as NoteRow[])
