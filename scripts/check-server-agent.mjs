@@ -20,7 +20,14 @@ vault.setSecret('CODING_STANDIN_KEY', 'key-of-the-agent')
 const abilities = new AbilityRegistry(settings, kernel)
 const asked = []
 const charged = []
-for (const [name, service] of Object.entries({ settings, vault, abilities, tools: new ToolRegistry(kernel), sentinel: { hasYes: () => true }, router: { isUsedUp: () => false, noteCost: ({ costUsd }) => { charged.push(costUsd); return true } } })) kernel.provide(name, service)
+// Only the synthetic 'check' session is known to have no shared spending cap.
+// Unknown sessions still fail the paid-agent check, and each receipt is metered.
+const router = {
+  isUsedUp: () => false,
+  hasHardLimit: sessionId => sessionId === 'check' ? false : undefined,
+  noteCost: ({ costUsd }) => { charged.push(costUsd); return true },
+}
+for (const [name, service] of Object.entries({ settings, vault, abilities, tools: new ToolRegistry(kernel), sentinel: { hasYes: () => true }, router })) kernel.provide(name, service)
 kernel.intercept('tools:pre-execute', async (request, next) => { asked.push(request.args.command); return request.args.command === 'git push' ? { allow: false, reason: 'No', args: request.args } : next(request) })
 // Stands for the provider of the key. Only the app gets here, so what the agent asks has to come through the door for keys.
 const keys = []
