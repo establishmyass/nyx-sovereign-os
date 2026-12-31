@@ -60,31 +60,49 @@ export function searchChats(db: DatabaseSync, query: string, limit: number, { wo
   // What an earlier search brought is only a copy.
   const where = `(${places.join(' OR ')}) AND message_id <> ? AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.id = message_id AND tool_name IN ('memory_recall', 'session_recall'))`
   const about = [...work, ...(exact?.length ? [JSON.stringify(exact)] : []), asked]
-  const found = [...searchSigns(db, query, most, where, about), ...searchWords(db, query, most, where, about)]
-  return found.filter((hit, index) => found.findIndex(({ messageId }) => messageId === hit.messageId) === index).slice(0, most)
-}
-
-/** First what holds all of the words, then what holds some, each with the best match first. */
-function searchWords(db: DatabaseSync, query: string, most: number, where: string, about: readonly (string | number)[]): ChatHit[] {
   const all = [...new Set(query.replace(SIGNS, ' ').toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [])]
   const telling = all.filter(word => !FILLERS.has(word))
-  const words = (telling.length > 0 ? telling : all).slice(0, MOST_WORDS)
-  if (words.length === 0) return []
-  const search = db.prepare(`
-    SELECT session_id AS sessionId, message_id AS messageId, snippet(messages_fts, 0, '[', ']', '...', 18) AS snippet
-    FROM messages_fts WHERE messages_fts MATCH ? AND ${where} ORDER BY rank, message_id DESC LIMIT ?
-  `)
-  return (words.length === 1 ? [' OR '] : [' AND ', ' OR '])
-    .flatMap(joined => search.all(words.map(word => `"${word}"`).join(joined), ...about, most).map(row => ({ ...row }) as unknown as ChatHit))
-}
-
-/** The message that holds the most pairs of signs comes first. */
-function searchSigns(db: DatabaseSync, query: string, most: number, where: string, about: readonly (string | number)[]): ChatHit[] {
+  const words = (telling.length > 0 ? telling : all).slice(0, MOST_WORDS).map(word => `"${word}"`)
   const pairs = [...new Set((query.match(SIGNS) ?? []).flatMap((run) => {
     const signs = [...run]
     return signs.length === 1 ? signs : signs.slice(1).map((sign, index) => `${signs[index]}${sign}`)
   }))].slice(0, MOST_WORDS)
-  if (pairs.length === 0) return []
+
+  const matches = words.length > 1 ? [words.join(' AND '), words.join(' OR ')] : words
+  const found: ChatHit[] = []
+  const seen = new Set<number>()
+  function add(hits: readonly ChatHit[]): boolean {
+    for (const hit of hits) {
+      if (seen.has(hit.messageId)) continue
+      seen.add(hit.messageId)
+      found.push(hit)
+      if (found.length === most) return true
+    }
+    return false
+  }
+
+  // Intersect before either single-script limit, trying all words before any word.
+  if (pairs.length) {
+    for (const match of matches) {
+      if (add(searchSigns(db, pairs, most, `messages_fts MATCH ? AND ${where}`, [match, ...about]))) return found
+    }
+    if (add(searchSigns(db, pairs, most, where, about))) return found
+  }
+
+  if (!matches.length) return found
+  const search = db.prepare(`
+    SELECT session_id AS sessionId, message_id AS messageId, snippet(messages_fts, 0, '[', ']', '...', 18) AS snippet
+    FROM messages_fts WHERE messages_fts MATCH ? AND ${where} ORDER BY rank, message_id DESC LIMIT ?
+  `)
+  for (const match of matches) {
+    const hits = search.all(match, ...about, most).map(row => ({ ...row }) as unknown as ChatHit)
+    if (add(hits)) break
+  }
+  return found
+}
+
+/** The message that holds the most pairs of signs comes first. */
+function searchSigns(db: DatabaseSync, pairs: readonly string[], most: number, where: string, about: readonly (string | number)[]): ChatHit[] {
   const rows = db.prepare(`
     SELECT session_id AS sessionId, message_id AS messageId, content, ${pairs.map(() => '(instr(content, ?) > 0)').join(' + ')} AS fit
     FROM messages_fts WHERE fit > 0 AND ${where} ORDER BY fit DESC, message_id DESC LIMIT ?
