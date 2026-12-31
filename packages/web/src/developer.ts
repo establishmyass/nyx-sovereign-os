@@ -1,7 +1,7 @@
 /** Owner-only project jobs over the existing paired-computer link. No filesystem paths or commands cross it. */
 import { createHash, randomUUID } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
-import { openPrivateDatabase, type AbilityRegistry, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
+import { defineTool, openPrivateDatabase, type ToolRegistry, type AbilityRegistry, type Disposer, type NyxHttpServer, type NyxKernel, type SettingsStore } from '@nyx-os/kernel'
 import type { NyxMeshService } from '@nyx-os/mesh'
 import type { NyxAuthService } from '@nyx-os/auth'
 import { readPolicy } from '@nyx-os/sentinel'
@@ -383,7 +383,66 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       res.end(bytes)
     }}),
   )
-  return async (body: JsonBody, req: IncomingMessage) => {
+  // Only a live, authenticated main-chat turn can act on a project. Never put
+  // the sign-in identity or the worker grant in model arguments or chat history.
+  const owners = new Map<string, string>()
+  function bindRun(id: string, principal: string, result: Promise<unknown>) {
+    if (!signedIn(principal)) return
+    owners.set(id, principal)
+    const release = () => owners.delete(id)
+    void result.then(release, release)
+  }
+  const tools = kernel.get<ToolRegistry>('tools')
+  if (tools) disposers.push(tools.register(defineTool({
+    name: 'project_task',
+    description: 'For explicit Nyx repository work on a granted computer. List first. Ask only for missing facts or an ambiguous target. Start once with the full goal, then keep chatting. Guide adds instructions, replace discards this round, feedback continues a finished patch. Stop on request and wait for stopped status before claiming it stopped. Never choose a workflow in a form.',
+    touches: ['devices', 'private-data'],
+    // Looking up status and cancelling do not grant the worker any new work.
+    groupOf: args => args.action === 'list' || args.action === 'stop' ? undefined : {group:'devices',site:'nyx-project'},
+    parameters: {
+      action: {type:'string', required:true, enum:['list','start','guide','replace','feedback','stop']},
+      project: {type:'string', description:'Project reference from list when several are available.'},
+      id: {type:'string', description:'Existing job from list, required for changes.'},
+      revision: {type:'integer', description:'Current revision from list, required for changes.'},
+      prompt: {type:'string', description:'Owner direction. Keep prior constraints on replacement unless superseded.'},
+      reviewTogether: {type:'boolean', description:'True only when asked to see the first draft together. False when asked to continue independently. Otherwise omit.'},
+    },
+    execute: async (args, ctx) => {
+      const run = ctx.runId ?? ''
+      const actor = owners.get(run)
+      if (!actor || !ctx.callId || ctx.sessionId !== 'app-main' || ctx.helperId || !ctx.actor.startsWith('web-app:') ||
+          ctx.toolTarget || closing || !signedIn(actor)) return reject(unavailable)
+      ctx.signal?.throwIfAborted()
+      const action = text(args.action)
+      const prompt = text(args.prompt).trim()
+      const job = jobs.list().find(j => j.id === args.id)
+      if (action !== 'list' && action !== 'start' && (!job || job.revision !== args.revision)) return reject(invalid)
+      const mode = args.reviewTogether === undefined ? undefined : args.reviewTogether ? 'together' : 'auto'
+      if (job && (action === 'stop' || action === 'guide' || action === 'replace')) {
+        jobs.change(job.id, args.revision, action, prompt, mode)
+        tick()
+        return {id:job.id, status:action === 'stop' ? 'stopping' : 'queued'}
+      }
+      const available = await projects()
+      ctx.signal?.throwIfAborted()
+      if (closing || actor !== owners.get(run) || !signedIn(actor)) return reject(unavailable)
+      const ref = (p: Project) => digest(JSON.stringify([p.node,p.pairedAt,p.base,p.grant])).slice(0,16)
+      const choices = available.map(p => ({project:ref(p), name:p.name, computer:p.machine, commit:p.base.slice(0,9)}))
+      if (action === 'list') return {projects:choices, jobs:jobs.list().slice(0,10).map(j => ({
+        id:j.id, revision:j.revision, status:j.status, project:ref(j.project), goal:j.prompt.slice(0,180)
+      }))}
+      if (!prompt || (action !== 'start' && action !== 'feedback')) return reject(invalid)
+      const target = action === 'feedback' && job ? ref(job.project) : args.project
+      const project = !target && available.length === 1 ? available[0] : available.find(p=>ref(p)===target)
+      if (!project) return {started:false, projects:choices, reason:choices.length ? 'Ask which project.' : 'No live project grant.'}
+      const parent = action === 'feedback' ? text(args.id) : ''
+      const id = jobs.create(actor, digest(JSON.stringify([ctx.runId,ctx.callId])), prompt, project, parent,
+        project.assisted ? mode ?? (parent ? job?.mode : undefined) ?? 'auto' : undefined)
+      tick()
+      return {id, status:'queued'}
+    },
+  })))
+  const start = async (body: JsonBody, req: IncomingMessage) => {
     const actor = owner(req)
     if (body.sessionId !== 'app-main' || typeof body.project !== 'object' || !body.project) return reject(unavailable)
     const pick = body.project as JsonBody
@@ -394,4 +453,5 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
     tick()
     return { taskId }
   }
+  return Object.assign(start, { bindRun })
 }

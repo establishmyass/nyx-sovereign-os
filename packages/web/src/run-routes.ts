@@ -45,7 +45,7 @@ export function keepStreamAlive(res: ServerResponse, sse: { send(event: string, 
   res.once('close', () => { clearInterval(timer) })
 }
 
-export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number, developer?: (body: JsonBody, req: IncomingMessage) => Promise<object>): Disposer[] {
+export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBodyBytes: number, developer?: ReturnType<typeof import('./developer.ts').registerDeveloper>): Disposer[] {
   const agent = (): NyxAgentService => kernel.require<NyxAgentService>('agent')
   const sentinel = (): NyxSentinelService => kernel.require<NyxSentinelService>('sentinel')
 
@@ -160,6 +160,9 @@ export function registerRunRoutes(kernel: NyxKernel, http: NyxHttpServer, maxBod
       }
       try {
         const run = agent().startRun(request)
+        if (developer && sessionId === 'app-main' && run.result && !helper && !computerId) {
+          developer.bindRun(run.runId, http.principalOf(req)?.id ?? '', run.result)
+        }
         return { runId: run.runId, sessionId: run.sessionId }
       } catch (error) {
         throw new RequestError(error instanceof Error ? error.message : String(error), 409)

@@ -24,6 +24,9 @@ export const ALWAYS_THERE: readonly string[] = [
   'context_fold',
   'schedule_manage',
   'goal_start',
+  'goal_answer',
+  'goal_list',
+  'project_task',
 ]
 /** A helper or a plan with so few tools of its own sees all of them. */
 const FEW = 18
