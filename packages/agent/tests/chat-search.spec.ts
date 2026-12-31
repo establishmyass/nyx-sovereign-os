@@ -61,6 +61,20 @@ describe('finding what was said', () => {
     store.close()
   })
 
+  it('ranks complete bilingual matches within an exact bot chat only', () => {
+    const { store, say } = chat()
+    const bot = 'app-with-scout--main'
+    const scope = { chats: false, work: [], exact: [bot] }
+    const query = 'Astra Linux 部署'
+    const complete = say(bot, 'Astra Linux 部署成功')
+    const partial = say(bot, 'Astra 部署草稿')
+    say('app-with-scout--other', 'Astra Linux 部署指南')
+    say('app-1', 'Astra Linux 部署完成')
+    expect(store.searchMessages(query, 1, scope).map(hit => hit.messageId)).toEqual([complete])
+    expect(store.searchMessages(query, 15, scope).map(hit => hit.messageId)).toEqual([complete, partial])
+    store.close()
+  })
+
   it('finds a bilingual hit beyond both single-script limits after exclusions', () => {
     const { store, say } = chat()
     const both = say('s', 'Astra finished the production rollout 部署成功')
