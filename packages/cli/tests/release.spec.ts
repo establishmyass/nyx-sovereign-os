@@ -73,20 +73,22 @@ describe('a release', () => {
     }
   })
 
-  it('keeps the signed testing channel distinct from the stable tag all the way to the QR download', () => {
-    const tag = '5.0-dev-testing'
+  it.each([
+    ['5.0-dev-testing', '5.0.0'],
+    ['5.1-dev-testing', '5.1.0'],
+  ] as const)('keeps %s distinct from stable all the way to the QR download', (tag, version) => {
     writeFileSync(at('files/nyx-android.apk'), 'apk')
-    for (const old of DESKTOP) writeFileSync(at('files/' + old.replace('4.2.0', '5.0.0')), 'client')
+    for (const old of DESKTOP) writeFileSync(at('files/' + old.replace('4.2.0', version)), 'client')
     expect(release({ tag, macos: 'false' }).status).toBe(0)
     const args = readFileSync(at('asked'), 'utf8').trimEnd().split('\n')
     expect(args.slice(0, 3)).toEqual(['release', 'create', tag])
     expect(args).toContain('--prerelease')
     expect(args).not.toContain('--latest')
-    expect(readFileSync(at('notes'), 'utf8')).toContain('/5.0-dev-testing/install.sh | NYX_BRANCH=5.0-dev-testing bash')
+    expect(readFileSync(at('notes'), 'utf8')).toContain(`/${tag}/install.sh | NYX_BRANCH=${tag} bash`)
     const installer = readFileSync(join(import.meta.dirname, '../../../install.sh'), 'utf8')
     const block = installer.slice(installer.indexOf('  local release='), installer.indexOf("  nyx_say '  Building images"))
     mkdirSync(at('deploy/vps'), { recursive: true })
-    writeFileSync(at('package.json'), JSON.stringify({ version: '5.0.0', private: true }, null, 2))
+    writeFileSync(at('package.json'), JSON.stringify({ version, private: true }, null, 2))
     writeFileSync(at('deploy/vps/RELEASE_TAG'), tag + '\n')
     const run = () => execFileSync('bash', ['-ec', [
       'NYX_REPO=https://github.com/establishmyass/nyx-sovereign-os.git',
@@ -95,14 +97,16 @@ describe('a release', () => {
       'manifest() {', block, '}', 'manifest',
     ].join('\n')], { cwd: folder })
     run()
-    expect(readFileSync(at('request'), 'utf8')).toContain('/releases/download/5.0-dev-testing/SHA256SUMS.txt')
-    for (const [platform, file] of [['Android', 'nyx-android.apk'], ['Linux', 'nyx-desktop-5.0.0-linux-amd64.AppImage']] as const) {
-      expect(downloadPage(platform, at('deploy/vps/.release'), '5.0.0').html).toContain('/releases/download/' + tag + '/' + file + '"')
+    expect(readFileSync(at('request'), 'utf8')).toContain(`/releases/download/${tag}/SHA256SUMS.txt`)
+    for (const [platform, file] of [['Android', 'nyx-android.apk'], ['Linux', `nyx-desktop-${version}-linux-amd64.AppImage`]] as const) {
+      expect(downloadPage(platform, at('deploy/vps/.release'), version).html).toContain('/releases/download/' + tag + '/' + file + '"')
     }
-    writeFileSync(at('deploy/vps/RELEASE_TAG'), '../unexpected')
-    run()
-    expect(readFileSync(at('request'), 'utf8')).toContain('/releases/download/v5.0.0/SHA256SUMS.txt')
-    expect(release({ tag: 'v5.0.0-dev-testing', macos: 'false' }).status).toBe(1)
+    for (const invalid of ['../unexpected', tag === '5.1-dev-testing' ? '5.0-dev-testing' : '5.1-dev-testing']) {
+      writeFileSync(at('deploy/vps/RELEASE_TAG'), invalid)
+      run()
+      expect(readFileSync(at('request'), 'utf8')).toContain(`/releases/download/v${version}/SHA256SUMS.txt`)
+    }
+    expect(release({ tag: `v${version}-dev-testing`, macos: 'false' }).status).toBe(1)
   })
 
   it('lists all required clients and their checksums', () => {

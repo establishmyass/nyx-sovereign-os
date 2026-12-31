@@ -6,8 +6,8 @@ set -euo pipefail
 
 # Exactly the assets for the requested version, even if a previous build left files here.
 channel=()
-if [[ "$GITHUB_REF_NAME" == 5.0-dev-testing ]]; then
-  version=5.0.0
+if [[ "$GITHUB_REF_NAME" == 5.0-dev-testing || "$GITHUB_REF_NAME" == 5.1-dev-testing ]]; then
+  version=${GITHUB_REF_NAME%-dev-testing}.0
   channel+=(--prerelease)
 else
   [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid release tag.'; exit 1; }
@@ -52,14 +52,16 @@ mv -fT -- "$sums" SHA256SUMS.txt
 
 at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
 {
-  if [[ "$GITHUB_REF_NAME" == 5.0-dev-testing ]]; then
-    echo 'Development preview. Keep a separate encrypted backup and recovery key before upgrading from 4.2.'
+  if (( ${#channel[@]} )); then
+    echo 'Development preview. Keep a separate encrypted backup and recovery key before upgrading.'
+    echo
+    echo '开发测试版。升级前请另存加密备份和恢复密钥。下方命令安装本次预览版。'
     echo
     echo '```bash'
     echo "curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/install.sh | NYX_BRANCH=$GITHUB_REF_NAME bash"
     echo '```'
     echo
-    echo 'The Android preview uses the regular signing identity and app data. To return to 4.2, restore the pre-upgrade backup on a separate installation.'
+    echo 'The Android preview uses the regular signing identity and app data. To return to an older release, restore the pre-upgrade backup on a separate installation.'
     echo
   fi
   echo "Apps for your own Nyx server. See the [desktop installation guide]($at/apps/desktop/README.md)."
@@ -67,7 +69,11 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   if [ "$version" = 5.1.0 ]; then
     echo '## What changed in 5.1'
     echo
-    echo "Read the [on-demand tools, skills and model routing notes]($at/docs/5.1.md)."
+    echo '- Grant a bot one or eight hours in an isolated server workspace. Its workers ask Nyx first. Offline commands can change or delete files in that folder.'
+    echo '- 工作区授权支持 1 或 8 小时。协作 Agent 优先向 Nyx 请示。建议在可恢复的项目副本中试用，模型调用与公开检索仍可联网。'
+    echo '- Check financial units and the contents of exported summaries before sharing. 发布或转发预算前，请核对计量单位和项目名称。'
+    echo
+    echo "[工作区授权 / Workspace access]($at/docs/5.1-workspace.md) · [Orchestration]($at/docs/5.1-p0.md) · [On-demand tools and model routing]($at/docs/5.1.md)"
     echo
   elif [ "$version" = 5.0.0 ]; then
     echo '## What changed in 5.0'
@@ -116,7 +122,9 @@ at="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
   echo 'To verify your downloads, save `SHA256SUMS.txt` in the same folder and run `sha256sum --check --ignore-missing SHA256SUMS.txt`.'
   echo
   echo "You can also [build them yourself]($at/apps/desktop/README.md)."
-  if [ "$version" = 5.0.0 ]; then
+  if (( ${#channel[@]} )); then
+    echo 'Use the pinned installer above to select this testing build.'
+  elif [ "$version" = 5.0.0 ]; then
     echo 'Upgrading from 4.2 requires a backup and the new 5.0 installer. The old updater lacks the new rollback checks.'
   else
     echo 'Run `nyx update` to update your server.'
