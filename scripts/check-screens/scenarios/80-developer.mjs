@@ -57,6 +57,7 @@ export default async function ({ page, home, until, api, answer, restart }) {
     assert.equal((await read()).revision,2)
     assert.deepEqual(calls,['修复 Android 下载页链接','Handle download anchors and test the change'])
     await page.press('nyx-core ·')
+    await page.sees('last 4 patches')
     await page.sees('Test APK')
     await page.sees('Receipt')
     await page.shot('80-receipt')
@@ -98,7 +99,32 @@ export default async function ({ page, home, until, api, answer, restart }) {
     assert.deepEqual(downloaded.receipt.files,job.files)
     assert.equal(downloaded.receipt.checks.vitest.afterCount,23)
     for(const k of ['prompt','note','diff','owner','project','grant','node','key']) assert(!(k in downloaded.receipt))
+    await page.sees('最近 4 份补丁')
     await page.shot('80-workspace')
+    await page.press('继续修改')
+    await page.fill('项目指令','保留这条尚未发送的意见')
+    assert.equal(await page.run(`document.querySelector('dialog[open] button[type=submit]').disabled`),false)
+    grant.revoke()
+    await page.press('刷新')
+    await page.sees('暂时无法确认原授权')
+    const card = await page.run(`(() => {
+      const article = document.querySelector('dialog[open] article')
+      return {
+        text:article.textContent,
+        buttons:[...article.querySelectorAll('button')].map(b=>b.textContent),
+        downloads:[...article.querySelectorAll('a')].map(a=>a.download),
+        disabled:document.querySelector('dialog[open] button[type=submit]').disabled,
+        draft:document.querySelector('dialog[open] textarea').value
+      }
+    })()`)
+    assert.match(card.text,/重新授权无法恢复旧缓存/)
+    assert.match(card.text,/下载并审阅补丁/)
+    assert(!card.buttons.includes('继续修改'))
+    assert(card.buttons.includes('审阅补丁'))
+    assert(card.downloads.includes('Nyx-Developer.patch'))
+    assert(card.downloads.includes('Nyx-Developer-receipt.json'))
+    assert(card.disabled)
+    assert.equal(card.draft,'保留这条尚未发送的意见')
     await page.press('关闭')
   } finally {
     grant.revoke()

@@ -53,7 +53,7 @@ node apps/desktop/scripts/developer.mjs https://nyx.example /path/to/Nyx-Develop
 1. 在主 Bot 选择「项目任务」，核对设备、项目、提交和到期时间。例如「让服务器返回任务最近一次进度的时间，在 Web 端用中英文显示，并补测试」。关闭面板能继续聊天。相同设备同一时间只执行一个开发任务。
 2. 执行中可以停止，或者「修改指令」使旧版本失效并重新开始。断线后只核对回执，不自动重发或转派。若服务器超过 60 秒没有续约，执行端会中止运行中的任务。未收到回执时先检查原电脑。
 3. 在「检查详情」核对修改前后结果，点「审阅补丁」。任务根据实际变更选择检查。检查通过后提供补丁。涉及 Android 时才同时交付测试 APK。通过「验收回执」可下载 JSON，包含基线提交、模型、检查结果和文件摘要，省略指令、笔记、文件内容和设备信息。
-4. 如需进一步修改，点「继续修改」。执行端从这份已验证补丁继续，新任务绑定原授权、提交、任务 ID、修订号和补丁摘要。原任务仍可下载。当前授权在内存中保留最近 4 份已完成补丁，过期、撤权或进程重启后无法再沿用，需重新授权。新补丁包含本轮和之前保留的全部改动，只需应用最终选中的一份。
+4. 如需进一步修改，点「继续修改」。执行端从这份已验证补丁继续，新任务绑定原授权、提交、任务 ID、修订号和补丁摘要。原任务仍可下载。当前授权在内存中保留最近 4 份已完成补丁，授权过期、撤销或执行端重启后缓存失效。重新授权无法恢复旧缓存。如需保留改动，请下载并审阅补丁，按下一步应用并提交后，授权新提交并开始新任务。新补丁包含本轮和之前保留的全部改动，只需应用最终选中的一份。
 5. 检查 SHA-256。在与回执相同的干净提交上用 `git apply --check /path/to/Nyx-Developer.patch` 复验，审阅后用 `git apply /path/to/Nyx-Developer.patch` 应用。检查和确认合并仍由项目负责人控制。提交后重新授权，新任务才会基于新提交。
 
 | 改动 | 执行端实际检查 |
@@ -83,6 +83,6 @@ Choose **Project tasks** in the main Bot. Confirm the machine and revision. Keep
 
 **Receipt** downloads a JSON record of the base, model, checks and artifact hashes without prompts, file contents or machine identifiers. Changes to Android instrumentation tests also compile the device test package. They still need a device run.
 
-**Review patch** displays the proposed diff. **Request changes** starts a separate task from the verified patch on the original grant. The worker holds the last four completed patches in memory until expiry, revocation or worker exit. The new patch is cumulative. Apply only one reviewed patch to a clean matching checkout using git apply --check first. No automatic merge or push occurs. Reauthorize after committing a new base.
+**Review patch** displays the proposed diff. **Request changes** starts a separate task from the verified patch on the original grant. The worker holds the last four completed patches in memory until expiry, revocation or worker exit. A new grant cannot restore the old cache. To keep the changes after cache loss, download, review, apply and commit the patch, then authorize that commit for a new task. The new patch from **Request changes** is cumulative. Apply only one reviewed patch to a clean matching checkout using git apply --check first. No automatic merge or push occurs. Reauthorize after committing a new base.
 
 Codex may send code to its service. Its workspace-write restrictions cannot guarantee full host read isolation. Use a dedicated account without release keys. The server keeps private artifacts for about 24 hours, excluding them from standard backups. The per-worker test signing identity under ~/.local/state/nyx-developer must be retained for in-place Android test updates. Different signers may require a fresh install. Previously saved downloads remain after revocation.
