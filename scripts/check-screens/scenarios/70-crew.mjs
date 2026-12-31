@@ -87,7 +87,10 @@ export default async function ({ page, api, answer, until }) {
     const [helper] = (await api('/api/crew')).helpers
     if (helper.look.shape !== 'hexagon' || helper.look.color !== 'mint') throw new Error(`Another face: ${JSON.stringify(helper.look)}`)
     await page.open(`/helpers?id=${helper.id}`)
+    await page.press('Daily spending limit')
     await page.sees('Used today')
+    await page.sees('0 means no limit of its own.')
+    await page.press('Cancel')
     await page.shot('76-helper')
     await page.press('Talk with Coach')
     await page.sees('no lost week')

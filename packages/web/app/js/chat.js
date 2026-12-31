@@ -281,7 +281,7 @@ export function chatScreen() {
     let unavailable = false
     const mine = (await db.outbox(() => { unavailable = true })).filter((/** @type {any} */ message) => message.sessionId === sessionId)
     if (closed) return
-    for (const old of now.querySelectorAll('.waiting')) old.remove()
+    for (const old of now.querySelectorAll('.waiting:not(.empty)')) old.remove()
     if (unavailable) now.append(h('p.waiting.state', { role: 'status' }, 'Some pending messages could not be unlocked on this device.'))
     for (const run of queued) now.append(Object.assign(ownerBubble(run.message, [], h('div.state', {}, 'Queued')), { className: 'mine waiting' }))
     for (const message of mine) {
@@ -290,8 +290,12 @@ export function chatScreen() {
         message.problem === undefined || message.problem === 'Check the earlier message first.' ? '' : h('button.small', { type: 'button', onclick: () => { void retry(message) } }, 'Try again'),
         h('button.small.plain', { type: 'button', onclick: async () => { await db.dropFromOutbox(message.clientKey); await showWaiting(); void flush() } }, 'Remove'))), { className: 'mine waiting' }))
     }
-    if (!archived && !goals.el.childElementCount && messages.length === 0 && now.childElementCount === 0) now.append(welcome())
-    else now.querySelector('.empty')?.remove()
+    // A link to older results is not work in this chat. Preserve a live welcome
+    // during background refreshes so that focus and pointer gestures survive.
+    const greeting = now.querySelector('.empty.waiting')
+    if (!archived && !goals.hasCards() && messages.length === 0 && now.childElementCount === (greeting ? 1 : 0)) {
+      if (!greeting) now.append(welcome())
+    } else greeting?.remove()
   }
 
   function welcome() {

@@ -140,6 +140,7 @@ export function goalCards(sessionId, onChange = () => {}) {
   let generation = 0
   let closed = false
   let last = ''
+  let hasCards = false
   async function refresh() {
     const current = ++generation
     try {
@@ -149,6 +150,7 @@ export function goalCards(sessionId, onChange = () => {}) {
       if (serialized === last) return
       last = serialized
       const shown = [...data.goals, ...data.results.slice(0, 3)]
+      hasCards = shown.length > 0
       el.replaceChildren(...shown.map(goal => goalFold(goal, opened, refresh, true)))
       if (data.otherResults || data.results.length > 3) el.append(link('/activity?results=1', label('Find earlier results', '找回以前的成果')))
       onChange()
@@ -156,5 +158,5 @@ export function goalCards(sessionId, onChange = () => {}) {
   }
   const offs = ['goals:changed', 'online', 'sentinel:approval-requested', 'sentinel:approval-resolved'].map(name => live.on(name, refresh))
   void refresh()
-  return { el, refresh, close() { closed = true; for (const off of offs) off() } }
+  return { el, refresh, hasCards: () => hasCards, close() { closed = true; for (const off of offs) off() } }
 }

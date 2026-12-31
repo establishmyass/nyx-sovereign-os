@@ -68,7 +68,7 @@ export default async function ({ page }) {
     await page.sees('website')
     await page.shot('78-coding-zh')
     const left = await page.run('(() => { const walk = document.createTreeWalker(document.getElementById(\'app\'), NodeFilter.SHOW_TEXT); const all = []; while (walk.nextNode()) if (!walk.currentNode.parentElement.closest(\'[dir=auto], option, code, pre\') && walk.currentNode.parentElement.checkVisibility()) all.push(walk.currentNode.data); return all })()')
-    const english = left.filter(text => /[A-Za-z]{3}/.test(text.replace(/\b(?:Nyx|Claude|Code|Codex|Antigravity|FreeHand|Gemini|CLI|ChatGPT|OpenAI|Anthropic|Google)\b/g, '')))
+    const english = left.filter(text => /[A-Za-z]{3}/.test(text.replace(/\b(?:Linux|GPT|Astra|Nyx|Claude|Code|Codex|Antigravity|FreeHand|Gemini|CLI|ChatGPT|OpenAI|Anthropic|Google)\b/g, '')))
     if (english.length > 0) throw new Error(`Still English in the Chinese app:\n${english.join('\n')}`)
   } finally {
     await page.run('localStorage.removeItem(\'nyx.lang\')')

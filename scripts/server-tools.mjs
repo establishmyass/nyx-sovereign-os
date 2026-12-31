@@ -72,19 +72,40 @@ export async function signIn(secret) {
 const replies = []
 export const model = await startDeepSeekStandin({ port: 4010, host: '0.0.0.0', replies: () => replies.shift() ?? { content: 'Nothing to add.' } })
 /** Write to her and wait for the end of her answer. */
-export async function sayIn(sessionId, text, ...answers) {
+export const sayIn = (sessionId, text, ...answers) => exchange(sessionId, text, answers)
+async function exchange(sessionId, text, answers, review) {
   replies.push(...answers)
   const sent = await call('/api/messages', { text, sessionId })
   if (!sent.data.ok) throw new Error(`The message was refused: ${sent.text}`)
   return until('Her answer', async () => {
     const { data } = await call(`/api/conversation?sessionId=${sessionId}`)
+    if (data.openRuns.length && review) await review(sent.data.runId)
     return data.openRuns.length === 0 ? data.messages : undefined
   }).catch(async (error) => { throw new Error(`${error.message}\nOpen: ${JSON.stringify((await call('/api/approvals')).data.pending)}`) })
 }
 export const say = (text, ...answers) => sayIn('check', text, ...answers)
 /** Deployment checks exercise the connected workspace, unless explicitly checking the offline worker. */
-export const runs = async (command, answer = 'Done.', timeoutMs = 120_000, network = true) => {
-  const messages = await say('Go on.', { toolCalls: [{ name: 'bash_exec', arguments: { command, timeoutMs, network } }] }, { content: answer })
+export const runs = async (command, answer = 'Done.', timeoutMs = 120_000, network = true, requirePrompt = false) => {
+  // A connected step in a mixed-context chat needs an explicit request from
+  // the stand-in model, then a separate, single-use decision by the test owner.
+  const args = { command, timeoutMs, network, ...(network ? { requestApproval: true } : {}) }
+  const expected = Object.entries(args).map(([key, value]) => `${key}: ${value}`).join('\n')
+  let reviewed = false
+  const review = async runId => {
+    if (!runId || reviewed) return
+    const { pending } = (await call('/api/approvals')).data
+    const item = pending.find(row => row.runId === runId && row.sessionId === 'check')
+    if (!item) return
+    check(item.toolName === 'bash_exec' && item.detail === expected && item.reason.includes('private data and outside content'),
+      'the exact simulated network action waits for explicit permission')
+    const choice = await call('/api/approvals/decide', { code: item.code, decision: 'approve' })
+    check(choice.data.decided === true, 'only this request was confirmed')
+    reviewed = true
+  }
+  const messages = await exchange('check', 'Go on.', [
+    { toolCalls: [{ name: 'bash_exec', arguments: args }] }, { content: answer },
+  ], network ? review : undefined)
+  if (requirePrompt) check(reviewed, 'the workspace privacy confirmation was required')
   return messages.findLast(message => message.role === 'tool').content
 }
 /** A step in her browser, and what she reads afterwards. */

@@ -3,6 +3,7 @@ export const title = 'She works on a goal by herself, asks the owner in Activity
 const use = (name, args) => ({ toolCalls: [{ name, arguments: args }] })
 
 export default async function ({ page, api, answer, until }) {
+  await api('/api/autonomy/preset', { id: 'ask-first' })
   const goals = async () => (await api('/api/activity')).goals
   const isNow = (title, status) => until(`"${title}" is ${status}`, async () => (await goals()).some(goal => goal.title === title && goal.status === status))
   for (const size of ['phone', 'desktop']) {
@@ -13,6 +14,14 @@ export default async function ({ page, api, answer, until }) {
     await page.openArchive('goals')
     await page.write('Can you get the popup ready?')
     await page.sees('Start a goal')
+    // The owner's answer about the permit is separate from permission to write the menu.
+    const menu = await until('One-time menu write', async () => {
+      const goal = (await goals()).find(row => row.title === 'Popup on January 21')
+      return goal && (await api('/api/approvals')).pending.find(item =>
+        item.sessionId === 'goal:' + goal.id + ':turn:1' && item.toolName === 'fs_write' &&
+        item.detail === 'path: popup/menu.md\ncontent: # Menu\n\n- Pulled pork\n- Black bean tacos\n')
+    })
+    if (!(await api('/api/approvals/decide', { code: menu.code, decision: 'approve' })).decided) throw new Error('Menu approval failed.')
     await isNow('Popup on January 21', 'asking')
     await page.open('/settings?page=log')
     await page.sees('Popup on January 21')

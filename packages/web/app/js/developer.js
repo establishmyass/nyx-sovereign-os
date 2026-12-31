@@ -182,7 +182,8 @@ export function developerPanel() {
             (waiting?t('Stopping…','正在停止…'):t('Stop task','停止任务'))+name)
         }))
       }
-      launch.textContent = job ? job.project.name + ' · ' + state(job.status) : title
+      if (job) launch.replaceChildren(h('span',{dir:'auto'},job.project.name),' · ',state(job.status))
+      else launch.textContent = title
       launch.title = job ? where(job.project) : title
       if (discover) {
         message.textContent = ''
