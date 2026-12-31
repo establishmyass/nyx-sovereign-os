@@ -3,11 +3,11 @@ import { existsSync, realpathSync } from 'node:fs'
 import { delimiter, dirname, join, relative } from 'node:path'
 
 const source = /^packages\/([a-z][a-z-]*)\/(src|tests)\/.+\.(ts|js|mjs|json|txt|py)$/
-const android = /^apps\/android\/src\/(main|developer|test)\/.+\.(java|xml|txt|json|kt|png|webp)$/
-const desktop = /^apps\/desktop\/(src|tests|assets|scripts)\/.+\.(js|cjs|mjs|css|html|cs|py|png|ico|json|md)$/
+const android = /^apps\/android\/src\/(main|developer|test|androidTest)\/.+\.(java|js|xml|txt|json|kt|png|webp)$/
+const desktop = /^apps\/desktop\/(src|tests|assets|scripts)\/.+\.(js|cjs|mjs|css|html|cs|py|sh|png|ico|json|md)$/
 const web = /^packages\/web\/app\/.+\.(js|css|html|svg|webmanifest|png|json)$/
 const tools = /^(?:scripts\/(?:check-[a-z-]+\/|acceptance\/|try-day\/)?[a-zA-Z0-9_/-]+|deploy\/vps\/[a-zA-Z0-9_/-]+)\.(?:js|mjs|sh|py|json)$/
-const forbidden = /(?:^|\/)(?:\.|node_modules\/|dist\/|build\/|local\.properties$)|(?:^|\/)[^/]*(?:signing|sign-android|release|credential|keystore)[^/]*$/i
+const forbidden = /(?:^|\/)(?:\.|node_modules\/|dist\/|build\/|local\.properties$)|(?:^|\/)[^/]*(?:signing|sign-android|release\.sh|credential|keystore)[^/]*$/i
 
 /** @param {string[]} files */
 export function checkPlan(files) {
@@ -17,11 +17,11 @@ export function checkPlan(files) {
   const extra = []
   for (const file of files) {
     const pkg = source.exec(file)?.[1]
-    if (!/^[A-Za-z0-9_./-]+$/.test(file) || forbidden.test(file)) throw Error('Protected project file. Review the requested scope.')
+    if (!/^[A-Za-z0-9_@./-]+$/.test(file) || forbidden.test(file)) throw Error('Protected project file. Review the requested scope.')
     if (android.test(file)) areas.add('android')
     else if (desktop.test(file)) areas.add('desktop')
     else if (file === 'packages/slots/computer-protocol.json') { areas.add('server'); packages.add('adapters'); areas.add('desktop') }
-    else if (pkg || web.test(file)) {
+    else if (pkg || web.test(file) || file === 'packages/web/app-files.d.ts') {
       const name = pkg || 'web'
       packages.add(name)
       if (name === 'web') areas.add('web')
@@ -29,7 +29,7 @@ export function checkPlan(files) {
       else if (name !== 'web' || file.startsWith('packages/web/src/')) areas.add('server')
       if (file.endsWith('.spec.ts')) extra.push(file)
     } else if (/^sidecars\/egress\/.+\.(go|json)$/.test(file)) areas.add('go')
-    else if (tools.test(file) || ['install.sh','uninstall.sh'].includes(file)) areas.add('tools')
+    else if (tools.test(file) || /^apps\/android\/tests\/[a-z-]+\.(?:mjs|sh)$/.test(file) || ['install.sh','uninstall.sh'].includes(file)) areas.add('tools')
     else if (/^(?:docs\/.+|(?:apps|packages)\/[a-z-]+\/README|deploy\/vps\/README|README(?:\.zh-CN)?)\.md$/.test(file)) areas.add('docs')
     else throw Error('Unsupported path. Infrastructure, credentials and dependency changes need separate review.')
   }
@@ -68,7 +68,7 @@ function dependencies(root, desktop) {
   return args
 }
 
-export function checkCommand(project, folder, _plan, step) {
+export function checkCommand(project, folder, step) {
   const args = ['--die-with-parent','--unshare-all','--new-session','--clearenv','--ro-bind','/usr','/usr',
     '--symlink','usr/bin','/bin','--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64',
     '--ro-bind-data','0','/etc/hosts','--proc','/proc','--dev','/dev','--tmpfs','/tmp','--dir','/tmp/home','--bind',folder,'/work',
@@ -129,7 +129,7 @@ export function stepsFor(plan, folder) {
     steps.push({name:'desktop-tests',args:['--test','--test-reporter=tap','--test-concurrency=2','apps/desktop/tests/*.test.js']})
   }
   if (has('go')) steps.push({name:'go',args:[]})
-  if (has('android')) steps.push({name:'android',args:[]})
+  if (has('android')) steps.push({name:'android',args:plan.files.some(f=>f.startsWith('apps/android/src/androidTest/')) ? ['assembleReleaseAndroidTest'] : []})
   return steps
 }
 

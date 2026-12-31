@@ -2,7 +2,7 @@
 
 ## 中文
 
-这是 Linux 与 Android 的独立内测渠道。服务端管理登录、任务回执和下载。已配对的 Linux 执行端负责修改、测试和签署测试包。可以在另一台电脑或服务器所在的 Linux 主机上运行执行端。手机是客户端，无需开放手机的操作权限。
+在主 Bot 中提出跨模块开发任务，Nyx 在你指定的 Linux 电脑上修改一份已提交代码的副本，执行检查并交回补丁。你可以在手机上看差异、提出修改意见，或在原仓库的独立分支里复验。任务不会改动工作区，也不会自动合并、推送或发布。
 
 ### 先启动服务器
 
@@ -20,38 +20,69 @@ node packages/cli/dist/bin.js up --host 127.0.0.1 --port 3080
 
 在桌面打开 http://127.0.0.1:3080 ，按提示用密码和动态口令登录。之后在相同环境只运行最后一行。Ctrl+C 停服。联网使用时，给这台服务配置受信任的 HTTPS 域名和支持 WebSocket 的反向代理，保留原有域名和请求来源，转发 `/nyx/computer`，允许完整下载 APK。手机与电脑使用同一 HTTPS 地址。请让 3080 仅在服务器本机可访问。
 
-### 选择执行端
+### 准备一台执行端
 
-1. 在可信的 Linux 环境准备 Git、tar、Bubblewrap、Codex CLI 和 Nyx Git 仓库。需要可用的非特权用户命名空间。先在执行端运行 `codex login`，用自己的 ChatGPT 账户登录并运行 `codex login status` 确认。不需要将登录凭证传给 Nyx Server。开发任务固定用 GPT-6.3 Astra，推理档位 Medium，消耗该 ChatGPT 账户的额度。主 Bot 的一般聊天单独设置模型。
-2. 准备 JDK 21、Android SDK 37、Build Tools 37.0.0 和 Gradle 9.9.4。配置 `JAVA_HOME`、`ANDROID_HOME`、`GRADLE_HOME` 和 `GRADLE_USER_HOME`（默认 ~/.gradle）。也可设置 `NYX_ANDROID_KIT` 指向含 jdk、sdk、gradle-9.9.4、gradle-cache 四个目录的工具包。先在自己审阅过的仓库里运行一次下方命令，准备本地依赖。远程任务的 Gradle 构建使用离线模式。
-3. 从继承了上述变量的终端启动 AppImage。设置 → 能力中开启电脑操作和编程助手，在权限中允许使用设备。设置 → 电脑里配对，桌面系统密钥环需要解锁。打开 Nyx 托盘菜单，选“授权 Nyx 项目”，在本机选择 Nyx Git 根目录，核对服务器和提交。授权 30 分钟，可随时在托盘撤销。
-4. 也可以在 Linux 主机上从解压的服务器目录运行第二条命令。按提示输入配对码。该进程只接受项目任务，连接只向外发起，不需要图形桌面。Ctrl+C 或到期后撤销。关闭后在服务器设置中移除此临时电脑。再次启动需要新配对码。
+在你信任的 Linux 电脑或服务器主机上准备 Git、tar、Bubblewrap（需要非特权用户命名空间）、Node.js 24、pnpm 11.28.5、Codex CLI。选择完整的 Nyx Git 根目录。可以直接解压随内测版提供的 `Nyx-Developer-project.zip`，保留隐藏的 `.git`。这是带一个本地提交的项目副本，没有远程仓库。普通源码 ZIP 不含 Git 元数据。
+
+在项目根目录运行以下命令。先审阅准备授权的提交，检查没有密钥和私人文件。执行端只读取授权时选定的提交，未提交的修改不会进入任务。依赖应与该提交的锁文件一致。
 
 ```bash
-(cd /path/to/nyx/apps/android && "$GRADLE_HOME/bin/gradle" --no-daemon testReleaseUnitTest assembleDeveloper)
-node apps/desktop/scripts/developer.mjs https://nyx.example /path/to/nyx 30
+git status --short --branch
+git rev-parse HEAD
+pnpm install --frozen-lockfile --ignore-scripts
+(cd apps/desktop && pnpm install --frozen-lockfile --ignore-scripts)
+codex login
+codex login status
 ```
 
-### 第一次开发
+- 项目任务使用本机已登录的 ChatGPT 账户和 GPT-6.3 Astra Medium。每次开始、重做或发出修改意见会消耗该账户额度。不要上传登录文件。主 Bot 的普通聊天可以单独配置模型。
+- 只有改动 Android 时才需要 JDK 21、SDK 37、Build Tools 37.0.0 和 Gradle 9.9.4。设置 JAVA_HOME、ANDROID_HOME、GRADLE_HOME 和 GRADLE_USER_HOME，先在可信的项目根目录运行一次 `(cd apps/android && "$GRADLE_HOME/bin/gradle" --no-daemon testReleaseUnitTest assembleDeveloper assembleReleaseAndroidTest)`，为断网检查准备依赖。也支持用 NYX_ANDROID_KIT 指向含 jdk、sdk、gradle-9.9.4 和 gradle-cache 的目录。
+- 改 Go 组件时需 Go 1.26。若桌面启动器找不到本机 Node 或 Go，可用 NYX_NODE_BINARY 和 NYX_GO_BINARY 指定可信的可执行文件绝对路径。授权时避免使用含有私密文件的系统账户。Codex 可能将相关源码发送给模型服务，工作区写入限制不能保证本机其他文件完全不可读。
+- 在服务器设置中打开电脑操作和编程助手，允许使用设备。执行端到服务器只需出站 HTTPS 和 WSS。两种接入方式任选一种。
 
-在主 Bot 输入框选择「项目任务」，确认电脑、项目和提交。可以试「给 Android 下载链接补一个回归测试，确保子路径不会被识别成下载页」。关掉面板可以继续聊天。修改指令会停止旧版本，从同一提交的干净副本重新执行。离线时保留状态，仅核对回执。超过 60 秒没有服务器续约，电脑会中止进行中的任务。如果显示未收到回执，请先检查原电脑，确认后才重新提交。
+**桌面方式**　在继承上述环境的终端中执行 `chmod +x Nyx-Developer-x86_64.AppImage && ./Nyx-Developer-x86_64.AppImage`。在设置 → 电脑中配对，保持系统密钥环解锁。在 Nyx 托盘选择「授权 Nyx 项目」，选 Git 根目录，核对服务器和提交。默认授权 30 分钟。托盘随时可以撤销。
 
-任务仅接受 Android 源码、资源和单元测试的补丁。在首次授权前检查仓库中已提交的内容。Codex 可能把相关代码发送给模型服务，并使用其标准工作区写入沙箱。它仍然是本机的 CLI，建议用独立的 Linux 用户运行，工作区写入限制无法保证其他本机文件的读取隔离。构建使用另一层 Bubblewrap 隔离。不要在执行环境放正式签名密钥。
+**仅项目方式**　在 Linux 电脑上解压 Server ZIP，从解压的 Server 目录运行下方命令。将地址和路径替换为实际值，按提示输入新配对码。该进程只接受项目任务。最后一个参数是授权时长，允许 1–60 分钟。Ctrl+C 或到期撤权，在服务器设置中移除临时电脑。再次启动需要新配对码。
 
-完成后查看修改前后测试结果，打开「审阅补丁」，可下载 APK 和 Git 补丁。核对 SHA-256。应用前确保目录干净、提交与回执一致，使用 `git apply --check Nyx-Developer.patch`，审阅通过后才执行 `git apply Nyx-Developer.patch`。Nyx 不自动合并或推送。回执和文件在服务端保留约 24 小时，不随 Nyx 备份迁移。撤权会终止运行，已经下载的文件仍由持有者管理。
+```bash
+node apps/desktop/scripts/developer.mjs https://nyx.example /path/to/Nyx-Developer-project 30
+```
 
-测试包名为 `os.nyx.android.developer`，桌面数据单独放在 Nyx Developer 目录。每个执行端保留自己的测试签名，默认放在 `~/.local/state/nyx-developer`，遵循 XDG_STATE_HOME，可用 NYX_DEVELOPER_STATE 指定父目录。换电脑或删除测试签名后，Android 可能要求先卸载原测试包。请保护测试签名。不同签名的 APK 无法互相覆盖。正式应用和正式签名不参与。
+### 如何协作
+
+1. 在主 Bot 选择「项目任务」，核对设备、项目、提交和到期时间。例如「让服务器返回任务最近一次进度的时间，在 Web 端用中英文显示，并补测试」。关闭面板能继续聊天。相同设备同一时间只执行一个开发任务。
+2. 执行中可以停止，或者「修改指令」使旧版本失效并重新开始。断线后只核对回执，不自动重发或转派。若服务器超过 60 秒没有续约，执行端会中止运行中的任务。未收到回执时先检查原电脑。
+3. 在「检查详情」核对修改前后结果，点「审阅补丁」。任务根据实际变更选择检查。检查通过后提供补丁。涉及 Android 时才同时交付测试 APK。通过「验收回执」可下载 JSON，包含基线提交、模型、检查结果和文件摘要，省略指令、笔记、文件内容和设备信息。
+4. 如需进一步修改，点「继续修改」。执行端从这份已验证补丁继续，新任务绑定原授权、提交、任务 ID、修订号和补丁摘要。原任务仍可下载。当前授权在内存中保留最近 4 份已完成补丁，过期、撤权或进程重启后无法再沿用，需重新授权。新补丁包含本轮和之前保留的全部改动，只需应用最终选中的一份。
+5. 检查 SHA-256。在与回执相同的干净提交上用 `git apply --check /path/to/Nyx-Developer.patch` 复验，审阅后用 `git apply /path/to/Nyx-Developer.patch` 应用。检查和确认合并仍由项目负责人控制。提交后重新授权，新任务才会基于新提交。
+
+| 改动 | 执行端实际检查 |
+| --- | --- |
+| Server 和 Agent Core | 编译工作区，运行涉及包的 Vitest。CLI 默认选 app、abilities、coding、goals，加上本次改动的测试文件 |
+| Web | 编译工作区，检查前端类型并执行 Web 测试 |
+| Desktop | 检查桌面类型并运行 Node 单元测试 |
+| Android | 运行单元测试，改动后构建、验证并签署 Developer APK。设备测试源码有改动时另编译设备测试包 |
+| Go 出口服务 | 断网运行 go test |
+| 文档和辅助脚本 | 文档非空和脚本语法检查，不会执行安装或发布操作 |
+
+改动多个模块时合并检查。类型检查与单元测试不替代设备实测。构建在独立 Bubblewrap 环境中运行，仅读取本机准备的工具和依赖。CI、签名、机密、依赖清单和构建配置需要单独审阅。补丁上限 2 MiB，测试 APK 上限 64 MiB。Server 保留回执和产物约 24 小时，不随常规备份迁移。撤权无法收回已下载文件。测试包名是 `os.nyx.android.developer`。每个执行端使用独立测试密钥，默认存放在 `~/.local/state/nyx-developer`，可通过 NYX_DEVELOPER_STATE 指定父目录。不同测试签名不能覆盖安装，请保留测试密钥并把正式签名放在其他环境。
 
 ## English
 
-Start the Linux server using the first command block with Node.js 24 and unzip. Preserve relative symlinks. Use a separate test home. Sign in with a password and TOTP. On later starts keep the same environment and run only the last line. Stop with Ctrl+C. For a phone on another network, use a trusted HTTPS domain with a reverse proxy to loopback, preserve the request origin and enable WebSocket upgrades on `/nyx/computer`. Keep port 3080 private.
+Use the first shell block for a Linux server with Node.js 24. Keep port 3080 on loopback, set up a password and TOTP and publish through your own trusted HTTPS reverse proxy with WebSocket upgrades on `/nyx/computer`. On subsequent starts keep the same environment and use the last command. Ctrl+C stops the server. Install the test APK on the phone. The phone is a client.
 
-Use a trusted Linux PC or the Linux server host as your worker. Install Git, tar, Bubblewrap with user namespaces, Codex CLI, JDK 21, Android SDK 37 with Build Tools 37.0.0 and Gradle 9.9.4. Set JAVA_HOME, ANDROID_HOME, GRADLE_HOME and GRADLE_USER_HOME. Warm the dependency cache using the first line of the second command block in a reviewed Nyx checkout. Sign in locally with `codex login` and confirm with `codex login status`. Developer jobs use the worker's ChatGPT allowance with GPT-6.3 Astra Medium. Configure chat separately.
+Use a trusted Linux machine as the worker. Install Git, tar, Bubblewrap with user namespaces, Node.js 24, pnpm 11.28.5 and Codex CLI. Run the second shell block in the Git root of a reviewed Nyx checkout. The optional Developer project ZIP includes a single commit and no remotes. Keep its hidden .git directory. Match the installed dependencies to the lockfiles. Uncommitted edits stay out of tasks. The worker uses its signed-in ChatGPT allowance with GPT-6.3 Astra Medium. Chat is configured separately. Each start, restart or review request uses the account allowance.
 
-Enable computer control and coding agents under Settings → Capabilities, allow device access and pair a computer. Launch the AppImage with these environment variables and an unlocked desktop keyring. Select **Allow Nyx project** in the tray, verify the server, repository and commit, then grant 30 minutes. For a headless worker, run the second command in the second block in the extracted server directory. Enter a fresh six-digit pairing code. This project-only worker uses one outbound connection. Stop with Ctrl+C, then remove the temporary computer in Settings.
+For Android changes only, set JAVA_HOME, ANDROID_HOME, GRADLE_HOME and GRADLE_USER_HOME for JDK 21, SDK 37 with Build Tools 37.0.0 and Gradle 9.9.4. Warm the Gradle dependency cache by running testReleaseUnitTest, assembleDeveloper and assembleReleaseAndroidTest once in apps/android. Go changes require Go 1.26. NYX_NODE_BINARY and NYX_GO_BINARY can point to trusted local executables.
 
-In the main Bot select **Project tasks**, verify the target and describe one Android change. Keep chatting while work continues. Replacing instructions restarts from the pinned commit and invalidates the old revision. Losing contact never reroutes or automatically dispatches the task again. A worker without a lease renewal for 60 seconds cancels running work. Check the original machine before retrying a task with an unknown outcome.
+Enable computer control and coding agents, and allow devices. Launch the executable Linux AppImage with these environment variables, pair with an unlocked desktop keyring, and choose **Allow Nyx project** in the tray. Check the server and commit. Grant 30 minutes and revoke at any time. Alternatively run the last shell block from an extracted Server ZIP on the worker with your HTTPS origin, Git root and 1–60 minute lifetime. Enter a fresh six-digit pairing code. This outbound worker only handles project jobs. Stop with Ctrl+C and remove the temporary computer from Settings.
 
-Only approve trusted servers and reviewed repositories. Codex can send project content to its service. Its workspace-write sandbox limits writes and does not guarantee private host files cannot be read. Use a dedicated OS user and keep release keys elsewhere. Offline Gradle runs separately in Bubblewrap. Only Android sources, resources and unit test changes are accepted. Review the patch and test results before applying it to a clean checkout of the same commit. Verify the download hashes, use `git apply --check Nyx-Developer.patch` then manually apply the reviewed patch. There is no automatic merge or push. Server receipts, patches and test APKs expire after about 24 hours and are excluded from Nyx backups. Revoking a grant cannot recall earlier downloads.
+Choose **Project tasks** in the main Bot. Confirm the machine and revision. Keep chatting while a task runs. **Edit instructions** stops and restarts an active task. Disconnects never automatically replay or reroute a task. An active worker loses its lease after 60 seconds without renewal. Check the original computer before retrying an unconfirmed job.
 
-The test APK uses `os.nyx.android.developer` and a per-worker test signing identity under `~/.local/state/nyx-developer` by default. Changing test identities may require uninstalling the older test APK and losing its local data. The AppImage uses the Nyx Developer data directory. Neither uses your production identity.
+**Checks** shows the results for the actual modified modules. Server, Agent Core and Web run a workspace build and affected package tests. CLI defaults to four suites and any changed spec files. Web includes frontend type checks. Desktop runs type checks and Node tests. Android changes run unit tests and produce a test APK. Go runs offline tests. Documentation and scripts receive file and syntax checks. Build policy, dependency, signing and CI changes stay outside this path. Tests run offline under Bubblewrap. Review production and device behavior independently.
+
+**Receipt** downloads a JSON record of the base, model, checks and artifact hashes without prompts, file contents or machine identifiers. Changes to Android instrumentation tests also compile the device test package. They still need a device run.
+
+**Review patch** displays the proposed diff. **Request changes** starts a separate task from the verified patch on the original grant. The worker holds the last four completed patches in memory until expiry, revocation or worker exit. The new patch is cumulative. Apply only one reviewed patch to a clean matching checkout using git apply --check first. No automatic merge or push occurs. Reauthorize after committing a new base.
+
+Codex may send code to its service. Its workspace-write restrictions cannot guarantee full host read isolation. Use a dedicated account without release keys. The server keeps private artifacts for about 24 hours, excluding them from standard backups. The per-worker test signing identity under ~/.local/state/nyx-developer must be retained for in-place Android test updates. Different signers may require a fresh install. Previously saved downloads remain after revocation.

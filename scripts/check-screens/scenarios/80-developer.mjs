@@ -58,6 +58,7 @@ export default async function ({ page, home, until, api, answer, restart }) {
     assert.deepEqual(calls,['修复 Android 下载页链接','Handle download anchors and test the change'])
     await page.press('nyx-core ·')
     await page.sees('Test APK')
+    await page.sees('Receipt')
     await page.shot('80-receipt')
     await page.press('Review patch')
     await page.sees('Android test fixture')
@@ -82,6 +83,21 @@ export default async function ({ page, home, until, api, answer, restart }) {
     await page.open('/?lang=zh')
     await page.press('nyx-core ·')
     await page.sees('检查详情')
+    await page.sees('验收回执')
+    const job=await read()
+    const downloaded=await page.run(`(async()=>{
+      const link=document.querySelector('dialog[open] a[download="Nyx-Developer-receipt.json"]')
+      const response=await fetch(link.href,{cache:'no-store'})
+      return {receipt:await response.json(),type:response.headers.get('Content-Type'),
+        cache:response.headers.get('Cache-Control'),disposition:response.headers.get('Content-Disposition')}
+    })()`)
+    assert.equal(downloaded.type,'application/json')
+    assert.equal(downloaded.cache,'no-store')
+    assert.match(downloaded.disposition,/Nyx-Developer-receipt\.json/)
+    assert.equal(downloaded.receipt.id,job.id)
+    assert.deepEqual(downloaded.receipt.files,job.files)
+    assert.equal(downloaded.receipt.checks.vitest.afterCount,23)
+    for(const k of ['prompt','note','diff','owner','project','grant','node','key']) assert(!(k in downloaded.receipt))
     await page.shot('80-workspace')
     await page.press('关闭')
   } finally {
