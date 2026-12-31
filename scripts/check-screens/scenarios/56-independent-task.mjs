@@ -1,6 +1,6 @@
 export const title = 'Start separate work and keep talking to the same bot'
 
-export default async function ({ page, api, answer, until }) {
+export default async function ({ page, api, answer, until, model }) {
   const job = '查询明早去上海的车次'
   answer(/\[Goal\] "查询明早去上海的车次", turn 1\./,
     { toolCalls: [{ name: 'goal_update', arguments: { state: 'waiting', text: '铁路公司明早公布余票，届时我会再查一次。', waitMinutes: 600 } }] },
@@ -17,9 +17,12 @@ export default async function ({ page, api, answer, until }) {
     await page.write('查一下明早的车次')
     await page.sees('去哪座城市？')
     if (await find()) throw new Error('Started before the destination was clear.')
-    answer(/上海，你自己查/, {toolCalls:[{name:'goal_start', arguments:{title:job,wish:job}}]}, {content:'我来查。'})
-    await page.write('上海，你自己查')
+    answer(/上海，虹桥站/, {toolCalls:[{name:'goal_start', arguments:{title:job,wish:job}}]}, {content:'我来查。'})
+    await page.write('上海，虹桥站')
     await until('Independent work started', async () => (await find())?.status === 'waiting', 40)
+    const request = model.requests.findLast(r=>r.messages.some(m=>m.role==='user' && String(m.content).includes('上海，虹桥站')))
+    const system = request?.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n')
+    if (!system?.includes('act by default within granted permissions') || !system.includes('goal_answer')) throw new Error('Missing working instructions in the model request.')
     if ((await find())?.limitUsd !== 0) throw new Error('Unexpected spending limit.')
     await page.sees(job)
     answer(/哈姆雷特的作者是谁/, { content: '《哈姆雷特》的作者是威廉·莎士比亚。' })

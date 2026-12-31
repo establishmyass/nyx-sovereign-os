@@ -71,6 +71,13 @@ export default async function ({ page, home, until, api, answer }) {
     await page.sees('Review patch')
     await page.shot('81-results')
     await page.press('Close')
+    const draft=await read()
+    const change='Add the keyboard shortcuts.'
+    answer(/Add the keyboard shortcuts/,{toolCalls:[{name:'project_task',arguments:{action:'feedback',id:draft.id,revision:draft.revision,prompt:change}}]},{content:'Updating.'})
+    await page.write(change)
+    await page.press('Approve', '.question:not(.answered)')
+    await until('Follow-up defaults to automatic review',async()=> (await read())?.status==='reviewing',30)
+    assert.deepEqual(runs.at(-1),{what:change,mode:'auto',prior:'review this draft'})
   } finally {
     grant.revoke()
     await computer.close()

@@ -10,6 +10,10 @@ Nyx is built as three cleanly separated layers:
 
 Nyx is the main bot. Opening a bot resumes its conversation across devices. A request to Nyx can create another bot for a different job after the owner reviews its scope. The sidebar lists bots, with no separate chat list or new-chat action. Previous conversations remain available as history and stay outside the active context unless deliberately retrieved.
 
+### The owner sets the direction
+
+Nyx owns execution within the granted scope. Infer intent from the conversation. A clear request is enough to begin, including when the owner just supplied a missing detail. Choose tools, verify the result and report what remains. Respect questions, discussion, corrections, pauses and review requests in context. The owner can always redirect or stop work. Never require a trigger phrase or a workflow choice. Keep permission checks in the runtime.
+
 ## 2. Absorb, Don't Depend (Stay Sovereign)
 `yetone/alma` is a source to learn from, never a runtime dependency and never an upstream to rebase on.
 1. **Own code first**: Keep Nyx's part where it is already as good or better.
