@@ -35,6 +35,48 @@ describe('finding what was said', () => {
     expect(store.searchMessages('屋顶价格')[0]).toMatchObject({ messageId: roof, snippet: expect.stringContaining('[屋顶]的价格') })
   })
 
+  it('ranks a bilingual match before newer Chinese hits and returns it only once', () => {
+    const { store, say } = chat()
+    const both = say('s', 'Astra 部署成功')
+    const other = say('s', '其他部署进行中')
+    const guide = say('s', '部署指南')
+    expect(store.searchMessages('Astra 部署', 1)).toEqual([{ sessionId: 's', messageId: both, snippet: 'Astra [部署]成功' }])
+    expect(store.searchMessages('Astra 部署').map(hit => hit.messageId)).toEqual([both, guide, other])
+    expect(store.searchMessages('部署').map(hit => hit.messageId)).toEqual([guide, other, both])
+    store.close()
+  })
+
+  it('ranks all words plus Chinese before partial matches without repeating messages', () => {
+    const { store, say } = chat()
+    const success = say('s', 'Astra Linux 部署成功')
+    const draft = say('s', 'Astra 部署草稿')
+    const guide = say('s', 'Linux 部署指南')
+    const query = 'Astra Linux 部署'
+    expect(store.searchMessages(query, 1)).toEqual([{ sessionId: 's', messageId: success, snippet: 'Astra Linux [部署]成功' }])
+    expect(store.searchMessages(query).map(hit => hit.messageId)).toEqual([success, guide, draft])
+
+    const signs = say('s', '部署说明')
+    const words = say('s', 'Astra Linux')
+    expect(store.searchMessages(query).map(hit => hit.messageId)).toEqual([success, guide, draft, signs, words])
+    store.close()
+  })
+
+  it('finds a bilingual hit beyond both single-script limits after exclusions', () => {
+    const { store, say } = chat()
+    const both = say('s', 'Astra finished the production rollout 部署成功')
+    for (let i = 0; i < 100; i += 1) {
+      say('s', 'Astra')
+      say('s', '部署指南')
+    }
+    say('s', 'Astral 部署')
+    say('goal:hidden', 'Astra 部署')
+    for (const toolName of ['memory_recall', 'session_recall']) say('s', 'Astra 部署', { role: 'tool', toolName })
+    const asked = say('s', 'Astra 部署')
+    const reach = { chats: true, work: [], asked }
+    expect(store.searchMessages('部署 astra', 1, reach).map(hit => hit.messageId)).toEqual([both])
+    store.close()
+  })
+
   it('looks into goals, plans and helpers only from the work that they belong to', () => {
     const { store, say } = chat()
     const goal = 'goal_0a1b2c3d-0000-4000-8000-000000000001'
@@ -82,7 +124,7 @@ describe('finding what was said', () => {
     const main = store.reachOf('app-main', false)
     for (const id of hidden) expect(reaches(main, id), id).toBe(false)
     const ledger = store.reachOf(own, true)
-    for (const q of ['orchid', '兰花']) {
+    for (const q of ['orchid', '兰花', 'orchid 兰花']) {
       const found = (reach?: typeof main) => store.searchMessages(q, 50, reach).map(hit => hit.messageId).sort((a, b) => a - b)
       expect(found(main)).toEqual([request, answer, delivery, anonymous])
       expect(found(ledger)).toEqual([privateChat, helper])
