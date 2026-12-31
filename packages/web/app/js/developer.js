@@ -92,6 +92,7 @@ export function developerPanel() {
     h('small',{},t('The server keeps receipts and patches for 24 hours. Android changes also produce a test APK. Review before applying.','服务器保留回执和补丁 24 小时。修改 Android 时还会生成测试 APK。应用前请先审阅。')))
   document.body.append(panel,review)
   function selected() { return projects.find(p => p.grant === picker.value) }
+  const occupied = p => p && jobs.some(j=>j.project.node===p.node && !ended.has(j.status))
   function showTarget() {
     const p = editing?.project ?? feedback?.project ?? selected()
     cancel.hidden = !editing && !feedback
@@ -104,10 +105,14 @@ export function developerPanel() {
         : t('One Codex call. Review the checked draft together and request changes when ready.','调用一次 Codex。检查后先交给你看，你可以继续提修改意见。')
     input.placeholder = guiding ? t('What should Nyx also consider?','还有什么要求？') : t('What should change in Nyx?','你想怎样改进 Nyx？')
     submit.textContent = guiding ? t('Add direction and resume','补充并继续') : feedback ? t('Send feedback','发送修改意见') : editing ? t('Stop and restart','停止并重新执行') : t('Start task','开始任务')
-    submit.disabled = sending || !input.value.trim() || !p || p.until <= Date.now() ||
+    submit.disabled = sending || !input.value.trim() || !p || p.until <= Date.now() || (!editing && occupied(p)) ||
       (guiding && editing.prompt.length + input.value.trim().length + 2 > 12000)
     picker.disabled = sending || !projects.length
     input.disabled = cancel.disabled = sending
+    if (!editing && occupied(p)) {
+      description.textContent = t('This computer is busy. Add direction on the active task, or wait for it to finish.','这台电脑正在工作。可向当前任务补充要求，或等它完成后再开始。')
+      return
+    }
     if (guiding) {
       const tooLong = editing.prompt.length + input.value.trim().length + 2 > 12000
       description.textContent = tooLong ? t('Combined instructions exceed 12,000 characters. Shorten or replace them.','合计超过 12,000 字符，请缩短或替换指令。')
@@ -200,6 +205,7 @@ export function developerPanel() {
         if (!reviewFor(j)?.available) { renderHistory(); return }
         reset()
         feedback = j
+        mode.value = j.mode ?? 'together'
         form.hidden = false
         showTarget()
         input.focus()
@@ -251,7 +257,7 @@ export function developerPanel() {
   function renderHistory() {
     const now = Date.now()
     const reviews = jobs.map(j => reviewFor(j, now))
-    const current = JSON.stringify([jobs.map(({updated,...rest})=>rest), reviews])
+    const current = JSON.stringify([jobs.map(({updated:_updated,...rest})=>rest), reviews])
     if (current !== previous) {
       const expanded = new Set()
       for (const article of history.querySelectorAll('article')) {
@@ -301,8 +307,10 @@ export function developerPanel() {
         picker.value = projects.some(p=>p.grant===prior) ? prior : (!prior && !input.value && projects.length===1 ? projects[0].grant : '')
         message.textContent = ''
       }
-      form.hidden = !data.enabled || (!projects.length && !editing && !feedback)
+      const activeOnly = projects.length>0 && projects.every(occupied) && !editing && !feedback && !input.value
+      form.hidden = !data.enabled || activeOnly || (!projects.length && !editing && !feedback)
       help.textContent = !data.enabled ? t('Check computer control, coding agents and device permissions in Settings.','请检查设置中的电脑操作、编程助手和设备权限。')
+        : activeOnly ? t('Work continues in the background. Use the task below to steer or stop.','任务正在后台进行。可在下方补充要求、改向或停止。')
         : !projects.length && jobs.some(j => j.status === 'done') ? t('Check the original computer and grant before starting a new task.', '开始新任务前，请先检查原电脑和原授权。')
         : !projects.length ? t('Pair your Linux computer and choose “Allow Nyx project” from its tray menu, then refresh.','配对 Linux 电脑后，在其托盘菜单选择“授权 Nyx 项目”，再刷新。')
         : t('Work continues when you close this panel.','关闭此面板后，任务继续运行。')
