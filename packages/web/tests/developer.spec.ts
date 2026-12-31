@@ -52,6 +52,36 @@ describe('project task receipts', () => {
   const whole = {...project,protocol:2}
   const passed = {before:'passed',after:'passed'}
   const code = {state:'done', ...passed, areas:['core'],checks:{build:passed,vitest:{...passed,afterCount:5,debug:'private'}},files:[files[1]]}
+  it('exports only verification fields for the completed revision',async()=>{
+    answer = async q => q.op==='read' ? result(q) : {
+      ...code, note:'private note', diff:'private diff', areas:['core','/private/path'],
+      checks:{...code.checks, '/private/command':passed}, files:[{...files[1],path:'/private/patch'}],
+    }
+    const id = service.create('owner','client-key','private prompt',whole)
+    expect(service.file(id,1,'receipt')).toBeUndefined()
+    service.change(id,1,'replace','private replacement')
+    await service.tick()
+    expect(service.file(id,1,'receipt')).toBeUndefined()
+    expect(service.file(randomUUID(),2,'receipt')).toBeUndefined()
+    const receipt = JSON.parse(service.file(id,2,'receipt')!.toString())
+    expect(receipt).toEqual({
+      schemaVersion:1, id, revision:2, base:whole.base, model:whole.model, effort:'medium',
+      areas:['core'], checks:{build:passed,vitest:{...passed,afterCount:5}}, ...passed,
+      updated:service.list()[0]!.updated, files:[files[1]],
+    })
+    vi.useFakeTimers()
+    vi.setSystemTime(receipt.updated + 86400000)
+    expect(service.file(id,2,'receipt')).toBeUndefined()
+  })
+  it('does not copy legacy test messages or paths into receipts',async()=>{
+    answer = async q => q.op==='read' ? result(q) : {state:'done',files,before:'/private/path',after:'private log'}
+    const id = submit()
+    await service.tick()
+    expect(JSON.parse(service.file(id,1,'receipt')!.toString())).toEqual({
+      schemaVersion:1, id, revision:1, base:project.base, model:project.model, effort:'medium',
+      areas:[], checks:{}, before:'unknown', after:'unknown', updated:service.list()[0]!.updated, files,
+    })
+  })
   it('accepts a verified patch without an APK, preserves it across review, and binds feedback to its grant',async()=>{
     answer = async q => q.op==='read' ? result(q) : code
     const id = service.create('owner','key','core task',whole)
@@ -74,6 +104,7 @@ describe('project task receipts', () => {
     expect(sent.filter(q=>q.op==='start').at(-1)?.parent).toEqual({id,revision:1,sha256:files[1]?.sha256})
     expect(service.file(id,1,'patch')).toEqual(blobs.patch)
     expect(service.file(revised,1,'patch')).toEqual(blobs.patch)
+    expect(JSON.parse(service.file(revised,1,'receipt')!.toString()).parent).toEqual({id,revision:1,sha256:files[1]?.sha256})
   })
   it.each([
     {areas:[]}, {areas:['web']}, {areas:['android'],checks:{android:passed}},
@@ -84,6 +115,7 @@ describe('project task receipts', () => {
     const id = service.create('owner','key','core task',whole)
     await service.tick()
     expect(service.list()[0]?.status).toBe('failed')
+    expect(service.file(id,1,'receipt')).toBeUndefined()
     expect(service.file(id,1,'patch')).toBeUndefined()
     expect(sent.some(q=>q.op==='read')).toBe(false)
   })
@@ -148,6 +180,7 @@ describe('project task receipts', () => {
     await service.tick()
     expect(sent.map(q=>q.op)).toEqual(['start','stop','stop'])
     expect(service.list()[0]?.status).toBe('stopped')
+    expect(service.file(id,1,'receipt')).toBeUndefined()
   })
   it('resumes a verified file from the missing offset after a restart without redispatching',async()=>{
     const id = submit()

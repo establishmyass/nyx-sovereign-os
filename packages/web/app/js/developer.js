@@ -137,8 +137,9 @@ export function developerPanel() {
         input.focus()
       }},t('Request changes','继续修改')))
     }
+    const download = kind => '/api/developer/download?' + new URLSearchParams({ id:j.id,revision:j.revision,kind })
     for (const file of j.files) {
-      const url = '/api/developer/download?' + new URLSearchParams({ id:j.id,revision:j.revision,kind:file.kind })
+      const url = download(file.kind)
       if (file.kind === 'patch') actions.append(h('button.small',{type:'button',onclick:async()=>{
         try {
           const response = await fetch(url,{cache:'no-store',credentials:'same-origin',redirect:'error'})
@@ -152,6 +153,10 @@ export function developerPanel() {
       }},t('Review patch','审阅补丁')))
       actions.append(h('a.button.small',{href:url,download:'Nyx-Developer.'+file.kind},
         file.kind === 'apk' ? t('Test APK','测试 APK') : t('Patch','补丁')))
+      if (j.status === 'done' && file.kind === 'patch') {
+        actions.append(h('a.button.small',{href:download('receipt'),download:'Nyx-Developer-receipt.json'},
+          t('Receipt','验收回执')))
+      }
     }
     return h('article',{},
       h('div.dev-actions',{},h('b',{role:'status'},state(j.status)),h('small',{},j.id.slice(0,8)+' · v'+j.revision)),
