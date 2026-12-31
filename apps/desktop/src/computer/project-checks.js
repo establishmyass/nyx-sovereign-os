@@ -104,6 +104,51 @@ const syntax = [
   "}",
 ].join('\n')
 
+// Keep acceptance independent of the staged tests and their runner.
+const recall = `
+process.exitCode = 1
+const { DatabaseSync } = require('node:sqlite')
+import('/work/packages/agent/dist/chat-search.js').then(({ searchChats }) => {
+  function check(queries, full, partials) {
+    const db = new DatabaseSync(':memory:')
+    db.exec('CREATE TABLE messages(id INTEGER PRIMARY KEY, tool_name TEXT);' +
+      'CREATE VIRTUAL TABLE messages_fts USING fts5(content, session_id UNINDEXED, message_id UNINDEXED)')
+    const message = db.prepare('INSERT INTO messages(tool_name) VALUES (?)')
+    const index = db.prepare('INSERT INTO messages_fts VALUES (?, ?, ?)')
+    const bot = 'app-with-ledger--main'
+    const chat = 'app-main'
+    function add(content, session = chat, tool = null) {
+      const id = message.run(tool).lastInsertRowid
+      index.run(content, session, id)
+      return id
+    }
+    const best = add(full, bot)
+    const other = add(partials[0])
+    for (const session of ['app-with-other--main', bot + ':sub:abc', 'goal:hidden']) add(full, session)
+    for (const tool of ['memory_recall', 'session_recall']) add(full, chat, tool)
+    const asked = add(full)
+    const reach = { chats: true, work: [], asked }
+    const allowed = { ...reach, exact: [bot] }
+    function expect(query, limit, scope, expected) {
+      const hits = searchChats(db, query, limit, scope)
+      if (!Array.isArray(hits) || hits.length !== expected.length ||
+          expected.some((id, i) => hits[i].messageId !== id || hits[i].sessionId !== (id === best ? bot : chat))) {
+        throw Error()
+      }
+    }
+    expect(queries[0], 10, reach, [other])
+    expect(queries[0], 10, allowed, [best, other])
+    for (let i = 0; i < 300; i++) for (const content of partials) add(content, bot)
+    for (const query of queries) expect(query, 1, allowed, [best])
+    db.close()
+  }
+  check(['Astra Linux 部署', '部署 LINUX ASTRA'], 'Astra Linux 部署成功',
+    ['Astra 部署草稿', 'Linux 部署指南', 'Astra Linux', '部署说明'])
+  check(['Astra 部署'], 'Astra 服务部署成功', ['部署指南', 'Astra'])
+  process.exitCode = 0
+}).catch(() => { console.error('Recall check failed.') })
+`
+
 /** @param {ReturnType<typeof checkPlan>} plan */
 export function stepsFor(plan, folder) {
   const steps = []
@@ -114,6 +159,9 @@ export function stepsFor(plan, folder) {
   }
   if (plan.packages.length) {
     steps.push({name:'build',args:[tsc,'-b','tsconfig.build.json']})
+    if (plan.files.includes('packages/agent/src/chat-search.ts') || plan.files.includes('packages/agent/tests/chat-search.spec.ts')) {
+      steps.push({name:'recall',args:['-e',recall]})
+    }
     if (plan.files.some(f => f.includes('/tests/') && f.endsWith('.ts'))) steps.push({name:'types',args:[tsc,'--noEmit','-p','tsconfig.tests.json']})
     if (has('web')) steps.push({name:'web',args:[tsc,'-p','packages/web/tsconfig.app.json']})
     // Privileged installation and host integration tests belong to a separate acceptance run.
