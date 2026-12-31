@@ -40,6 +40,8 @@ export default async function ({ page, home, until, api }) {
     await until('Review running',async()=> (await read())?.status==='reviewing',30)
     await page.sees('Nyx 正在独立复查',30)
     await page.press('nyx-dev ·')
+    await page.sees('任务正在后台进行')
+    assert.equal(await page.run("document.querySelector('dialog[open] form').hidden"),true)
     await page.press('补充要求')
     await page.fill('项目指令','也要覆盖混合中英文的情况')
     await page.shot('81-guide')
@@ -68,6 +70,9 @@ export default async function ({ page, home, until, api }) {
     await page.sees('Working together')
     await page.sees('Request changes')
     await page.shot('81-results')
+    await page.press('Request changes')
+    assert.equal(await page.run("document.querySelector('dialog[open] select[aria-label=\"How to work\"]').value"),'together')
+    await page.press('Close')
   } finally {
     grant.revoke()
     await computer.close()
