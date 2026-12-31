@@ -176,11 +176,15 @@ export class DeveloperJobs {
     this.save(job)
     return job.id
   }
-  change(id: string, revision: unknown, action: unknown, prompt: string): void {
+  change(id: string, revision: unknown, action: unknown, prompt: string, mode?: unknown): void {
     const j = this.load(id)
     if (!j || j.revision !== revision || terminal.has(j.status) || j.status === 'stopping') return reject(invalid)
     if (action === 'stop') j.status = 'stopping'
     else if ((action === 'replace' || (action==='guide' && j.project.assisted)) && prompt && this.allowed(j) && j.project.until > Date.now()) {
+      if (mode!==undefined) {
+        if (!j.project.assisted || (mode!=='auto' && mode!=='together')) return reject(invalid)
+        j.mode = mode
+      }
       const next = action==='guide' ? j.prompt+'\n\n'+prompt : prompt
       if (next.length > 12000) return reject('Instructions exceed 12000 characters.')
       if (action==='guide') j.carryFrom = j.revision
@@ -363,7 +367,7 @@ export function registerDeveloper(kernel: NyxKernel, http: NyxHttpServer, path: 
       await sendJson(res, async () => {
         const body = await readJson(req, 60000)
         owner(req)
-        jobs.change(text(body.id),body.revision,body.action,text(body.prompt))
+        jobs.change(text(body.id),body.revision,body.action,text(body.prompt),body.mode)
         tick()
         return {}
       })

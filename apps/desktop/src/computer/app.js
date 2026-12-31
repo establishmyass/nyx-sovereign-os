@@ -94,8 +94,8 @@ export async function openComputer({ settings, window, changed, zh = false, tryA
         type:'question',defaultId:1,cancelId:1,buttons: zh ? ['授权 30 分钟','取消'] : ['Allow for 30 minutes','Cancel'],
         message: zh ? '允许此服务器在本机发起 Nyx 全项目开发任务？' : 'Allow this server to start development tasks across Nyx here?',
         detail: [server,repo.root,repo.base.slice(0,12),'Codex · GPT-6.3 Astra · Medium',zh
-          ? '仅授权你信任的服务器和项目。任务使用本机 ChatGPT 额度，Codex 可读取项目内容。每次从该提交的副本开始，允许跨模块修改源码与测试。服务器保留补丁和 Android 测试包 24 小时。不会自动合并。在托盘菜单中可随时撤销并停止任务。'
-          : 'Only approve a trusted server and project. Codex can read project content and uses your local ChatGPT account. Each task starts from this commit. Changes can span source and tests in multiple modules. The server keeps Android test APKs and patches for 24 hours. No automatic merge. Revoke from the tray to stop work.'].join('\\n\\n')
+          ? '仅授权你信任的服务器和项目。任务使用本机 ChatGPT 额度，Codex 可读取项目内容。独立推进最多调用两次，一起工作调用一次。每次从该提交的副本开始，允许跨模块修改源码与测试。服务器保留补丁和 Android 测试包 24 小时。不会自动合并。在托盘菜单中可随时撤销并停止任务。'
+          : 'Only approve a trusted server and project. Codex can read project content and uses your local ChatGPT account. Independent work uses up to two Codex calls, collaboration uses one. Each task starts from this commit. Changes can span source and tests in multiple modules. The server keeps Android test APKs and patches for 24 hours. No automatic merge. Revoke from the tray to stop work.'].join('\\n\\n')
       })
       if (response !== 0 || !same()) return
       project = grantProject(repo)

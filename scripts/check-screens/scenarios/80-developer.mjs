@@ -13,6 +13,7 @@ export default async function ({ page, home, until, api, answer, restart }) {
   const calls = []
   const grant = grantProject({name:'nyx-core',base:'a'.repeat(40)},5,async (_p,what,signal,report,prior)=>{
     calls.push(what)
+    report({review:{draft:'passed',failed:[],outcome:'unchanged'}})
     if (calls.length===3) assert.equal(prior.patch.toString(),'Android test fixture')
     if (calls.length===4) {
       report({areas:['server','web'],checks:{build:{before:'passed',after:'passed'},web:{before:'passed',after:'passed'},

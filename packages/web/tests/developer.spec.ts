@@ -86,9 +86,10 @@ describe('project task receipts', () => {
     expect(()=>service.change(id,2,'guide','x'.repeat(12000))).toThrow()
     await service.tick()
     expect(sent.at(-1)).toMatchObject({prompt:'first\n\nsecond',revision:2,mode:'together',carryFrom:1})
-    service.change(id,2,'replace','new direction')
+    expect(()=>service.change(id,2,'replace','new direction','other')).toThrow()
+    service.change(id,2,'replace','new direction','auto')
     await service.tick()
-    expect(sent.at(-1)).toMatchObject({prompt:'new direction',revision:3,mode:'together'})
+    expect(sent.at(-1)).toMatchObject({prompt:'new direction',revision:3,mode:'auto'})
     expect(sent.at(-1)?.carryFrom).toBeUndefined()
   })
   it.each(['editing','reviewing','checking','receiving'])('stops during %s without waiting for a blocked RPC or accepting its late result',async phase=>{
