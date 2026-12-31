@@ -60,7 +60,17 @@ const parts = []
 const telegram = await startTelegramStandin()
 const model = await startDeepSeekStandin({
   replies: (request) => {
-    const asked = request.messages.findLastIndex(message => message.role === 'user')
+    // A planner request is a separate model turn. Progress reminders do not
+    // replace the original user message in the scripted executor conversation.
+    if (String(request.messages[0]?.content).includes('You are the planner for one private conversation')) {
+      const { stage, owner, proposedReply } = JSON.parse(String(request.messages.at(-1)?.content))
+      const planning = stage === 'plan'
+      return { content: JSON.stringify({
+        states: owner.map(() => planning ? 'continue' : proposedReply ? 'done' : 'needs_review'),
+        next: planning ? 'Complete the current task and verify the result.' : '',
+      }) }
+    }
+    const asked = request.messages.findLastIndex(message => message.role === 'user' && !String(message.content).trimStart().startsWith('[Work in progress.'))
     // With a picture it is a list of parts.
     const words = [request.messages[asked]?.content ?? ''].flat().map(part => part.text ?? part).join('\n')
     const part = parts.findLast(item => item.pattern.test(words))

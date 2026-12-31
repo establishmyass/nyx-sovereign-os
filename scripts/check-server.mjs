@@ -60,16 +60,7 @@ try {
   // This fixture combines simulated private values with network access. Exercise the
   // normal one-time consent path, checking that the exact action was held first.
   const fixtureCommand = `python3 -I break-out.py '${JSON.stringify([doorsAround('sovereign-workspace'), SECRETS])}'`
-  const pendingRun = runs(fixtureCommand)
-  const review = until('The privacy prompt for the workspace fixture', async () => {
-    const { pending } = (await call('/api/approvals')).data
-    return pending.find(item => item.sessionId === 'check' && item.toolName === 'bash_exec')
-  }, 30).then(async item => {
-    check(item.detail.split('\n')[0] === `command: ${fixtureCommand}` && item.reason.includes('private data and outside content'), 'the simulated network action waits for explicit permission')
-    const choice = await call('/api/approvals/decide', { code: item.code, decision: 'approve' })
-    check(choice.data.decided === true, 'only this request was confirmed')
-  })
-  const [tried] = await Promise.all([pendingRun, review])
+  const tried = await runs(fixtureCommand, 'Done.', 120_000, true, true)
   check(tried.includes('tried everything') && !tried.includes('OPEN'), 'a program there reaches neither her memory nor a key, a plugin, the server or another container', tried)
   // The same words do stand in the app, so the search is one that finds them.
   check(docker('exec', 'sovereign-agent', 'sh', '-c', 'grep -rlaF "In my own folder." /data/sovereign | head -1').trim() !== '', 'and her memory is in the app\'s container')

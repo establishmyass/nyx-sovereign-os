@@ -33,7 +33,8 @@ export default async function ({ page, api, answer }) {
       await page.openArchive('web_search')
       await page.write('How often should I water my orchid?')
       await page.sees('About once a week')
-      await page.sees('Sources')
+      await page.sees('Search extracts only')
+      await page.sees('Page text retrieved')
       // Each claim leads to its page, first by what the steps said, and then as it is saved.
       const links = () => page.run('[...document.querySelectorAll("a.source")].map(link => link.innerText + " " + link.href).join(", ")')
       const wanted = '1 https://example.com/, 1 https://example.com/, 2 https://example.org/'

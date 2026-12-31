@@ -41,7 +41,7 @@ export default async function ({ page, api, answer, model, until, restart }) {
   await page.run(`(() => { const real = window.fetch; window.fetch = async (path, options) => { const answer = await real(path, options); return path === '/api/autonomy/presets' ? new Response(JSON.stringify({ ...await answer.json(), active: '' })) : answer } })()`)
   await page.run('dispatchEvent(new CustomEvent("nyx:go", { detail: "/settings?page=permissions" }))')
   await page.sees('You chose none of these yet')
-  await page.sees('As usual: Ask')
+  await page.sees('Default · Ask first')
 
   // A list shows the words of an answer, without what only the chat can show.
   const line = await page.run('import("/app/js/chats.js").then(chats => chats.plain("Quiet [s1, s2], and near [s3](https://example.com/a).\\n\\n| Day | Open |\\n|---|:--|\\n| Friday | yes |"))')

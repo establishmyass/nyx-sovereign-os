@@ -34,9 +34,18 @@ export async function checkExternalLink(nyx, folder, until) {
 
 /** She answers like this. @param {{ messages: readonly { role: string, content?: unknown }[] }} request */
 export function answerOf({ messages }) {
-  const asked = messages.findLastIndex(({ role }) => role === 'user')
-  if (!String(JSON.stringify(messages[asked]?.content)).includes('Write a title')) return { content: 'Hello.' }
-  const [now, steps] = [String(messages.at(-1)?.content ?? ''), messages.slice(asked).filter(({ role }) => role === 'tool').length]
+  // The orchestrator sends its own plan/review turns and inserts progress reminders after tools.
+  if (String(messages[0]?.content).includes('You are the planner for one private conversation')) {
+    const { stage, proposedReply } = JSON.parse(String(messages.at(-1)?.content))
+    return { content: JSON.stringify(stage === 'plan'
+      ? { states: ['continue'], next: 'Finish writing the title and check the saved screen.' }
+      : { states: [proposedReply === 'It is saved.' ? 'done' : 'blocked'] }) }
+  }
+  const asked = messages.findLastIndex(({ role, content }) => role === 'user' && String(JSON.stringify(content)).includes('Write a title'))
+  if (asked < 0) return { content: 'Hello.' }
+  const observations = messages.slice(asked).filter(({ role }) => role === 'tool')
+  const now = String(observations.at(-1)?.content ?? '')
+  const steps = observations.length
   const id = (kind, name) => new RegExp(`\\[(\\w+) ${kind} \\\\?"${name}`).exec(now)?.[1] ?? 'missing'
   const screen = Number(/"?screen"?\D{1,12}(\d+)/.exec(now)?.[1] ?? 0)
   const use = args => ({ toolCalls: [{ name: 'computer', arguments: args }] })

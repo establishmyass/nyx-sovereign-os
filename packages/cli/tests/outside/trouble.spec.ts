@@ -33,7 +33,13 @@ describe('trouble, from outside', () => {
     expect((await nyx.messages(chat))).toHaveLength(2)
   })
 
-  it('continues a length cut-off without waiting for the owner or losing the beginning', async () => {
+  it('preserves the beginning on a length cut-off and continues automatically from 5.1', async () => {
+    // The upgrade job also exercises the previous release through this same public API.
+    if (process.env.NYX_OUTSIDE_BIN && /^Nyx OS v(?:4[.]2|5[.]0)[.]0$/m.test(nyx.run('version').out)) {
+      inOrder({ content: 'A very long', finishReason: 'length' })
+      expect(await talk('Write a book')).toMatch(/^A very long[\s\S]*go on/)
+      return
+    }
     inOrder({ content: 'A very long', finishReason: 'length' }, {content:' story.'})
     expect(await talk('Write a book')).toBe('A very long story.')
   })
