@@ -55,6 +55,7 @@ final class Address {
         try {
             int colon = server.lastIndexOf(':');
             boolean hasPort = colon >= 0 && !server.endsWith("]");
+            if (server.endsWith(":")) throw new WrongAddress(Problem.NO_ADDRESS);
             String name = hasPort ? server.substring(0, colon) : server;
             if (!name.startsWith("[")) name = IDN.toASCII(name);
             URI address = new URI("https://" + name.toLowerCase(Locale.ROOT) + (hasPort ? server.substring(colon) : ""));

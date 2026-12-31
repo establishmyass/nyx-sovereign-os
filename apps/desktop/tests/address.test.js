@@ -27,6 +27,21 @@ test('reads the address as people type it', () => {
   assert.equal(readServerAddress('http://127.0.0.1:3080/'), 'http://127.0.0.1:3080')
 })
 
+test('rejects empty, zero and out-of-range server ports', () => {
+  for (const typed of ['nyx.example:', 'https://[2001:db8::7]:/sign-in', 'nyx.example:?next=1',
+    'nyx.example:#top', 'https://nyx.example:0', 'nyx.example:0000', 'localhost:0', '[::1]:65536']) {
+    assert.throws(() => readServerAddress(typed), /^Error: That doesn't look like an address\./, typed)
+  }
+})
+
+test('reads valid ports and ignores colons after the server', () => {
+  assert.equal(readServerAddress('https://[2001:db8::7]/a:b?x=:0#:'), 'https://[2001:db8::7]')
+  assert.equal(readServerAddress('[::1]:80'), 'http://[::1]')
+  assert.equal(readServerAddress('münchen.example:443'), 'https://xn--mnchen-3ya.example')
+  assert.equal(readServerAddress('nyx.example:0001'), 'https://nyx.example:1')
+  assert.equal(readServerAddress('nyx.example:65535'), 'https://nyx.example:65535')
+})
+
 test('refuses addresses that would give the sign-in away', () => {
   for (const address of ['', 'http://nyx.example.com', 'http://192.168.1.5:3080', 'file:///etc/passwd', 'https://me:secret@nyx.example.com', 'two words']) {
     assert.throws(() => readServerAddress(address), Error, address)

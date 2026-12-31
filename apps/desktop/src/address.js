@@ -16,7 +16,11 @@ export function readServerAddress(typed) {
   const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(words)
   let url
   try {
-    url = new URL(hasScheme ? words : `https://${words}`)
+    const input = hasScheme ? words : `https://${words}`
+    url = new URL(input)
+    // URL drops an empty port and normalizes all-zero ports to "0".
+    const server = input.slice(input.indexOf('://') + 3).replace(/^\/+/, '').split(/[/?#]/, 1)[0]
+    if (server.endsWith(':') || url.port === '0') throw new Error('Invalid port')
     // Nyx on this same computer usually has no certificate.
     if (!hasScheme && LOCAL.has(url.hostname)) url = new URL(`http://${words}`)
   } catch {
