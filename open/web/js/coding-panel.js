@@ -1,6 +1,13 @@
 // Code Patches — Calm Diff & Collapsible Signed Receipt View
-import { apiFetch, showToast } from './api.js';
+import { apiFetch, isAbortError, showToast } from './api.js';
 import { t } from './i18n.js';
+import { loadingState, runAction, ViewLife } from './view-life.js';
+
+const JOB_STATUS = ['queued', 'running', 'verified', 'unverified', 'failed', 'stopped'];
+
+function jobStatusText(status) {
+  return JOB_STATUS.includes(status) ? t(`code.status.${status}`) : String(status || '');
+}
 
 export class CodingPanelView {
   constructor(app) {
@@ -12,13 +19,32 @@ export class CodingPanelView {
     this.applying = false;
     this.showNewModal = false;
     this.workspaceDirs = [];
+    this.confirmUnverifiedId = '';
+    this.loaded = false;
+    this.root = null;
+    this._life = new ViewLife();
+    this._detailToken = 0;
+  }
+
+  unmount() {
+    this._life.stop();
+    this._detailToken += 1;
+    this.showNewModal = false;
+    this.confirmUnverifiedId = '';
     this.root = null;
   }
 
   async mount(container, selectJobId = null) {
     this.root = container;
-    if (selectJobId) this.selectedId = selectJobId;
+    if (selectJobId && selectJobId !== this.selectedId) {
+      this.selectedId = selectJobId;
+      this.activity = [];
+    }
+    this.render();
+    const token = this._life.start();
     await Promise.all([this.reload(), this.loadWorkspaceDirs()]);
+    if (!this._life.isCurrent(token)) return;
+    this.loaded = true;
     if (!this.selectedId && this.jobs.length > 0) {
       this.selectedId = this.jobs[0].id;
     }
@@ -28,16 +54,29 @@ export class CodingPanelView {
     this.render();
   }
 
+  async selectJob(id) {
+    this.selectedId = id;
+    this.activity = [];
+    this.confirmUnverifiedId = '';
+    this.render();
+    await this.loadJobDetail(id);
+    this.render();
+  }
+
+  // Only the newest selection may fill the detail pane.
   async loadJobDetail(id) {
+    const token = ++this._detailToken;
     if (!id) {
       this.activeJob = null;
       return;
     }
+    let job;
     try {
-      this.activeJob = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(id)}`);
+      job = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(id)}`);
     } catch {
-      this.activeJob = this.jobs.find((j) => j.id === id) || null;
+      job = this.jobs.find((j) => j.id === id) || null;
     }
+    if (token === this._detailToken) this.activeJob = job;
   }
 
   async loadWorkspaceDirs() {
@@ -51,10 +90,10 @@ export class CodingPanelView {
 
   async reload() {
     try {
-      const resp = await apiFetch('/api/v1/coding/jobs');
+      const resp = await apiFetch('/api/v1/coding/jobs', { signal: this._life.signal });
       this.jobs = resp.jobs || [];
     } catch (err) {
-      showToast(err.message, true);
+      if (!isAbortError(err)) showToast(err.message, true);
     }
   }
 
@@ -106,7 +145,9 @@ export class CodingPanelView {
 
     const list = document.createElement('div');
     list.className = 'cairn-list';
-    if (this.jobs.length === 0) {
+    if (!this.loaded && this.jobs.length === 0) {
+      list.appendChild(loadingState());
+    } else if (this.jobs.length === 0) {
       const p = document.createElement('div');
       p.className = 'muted';
       p.textContent = t('code.noJobs');
@@ -121,16 +162,11 @@ export class CodingPanelView {
         const title = document.createElement('strong');
         title.textContent = j.title;
         const st = document.createElement('span');
-        st.className = `step-badge ${j.status === 'verified' ? 'done' : (j.status === 'running' ? 'in_progress' : '')}`;
-        st.textContent = j.status;
+        st.className = `step-badge ${j.status === 'verified' ? 'done' : (j.status === 'running' ? 'in_progress' : (j.status === 'failed' ? 'failed' : ''))}`;
+        st.textContent = jobStatusText(j.status);
         r1.append(title, st);
         item.appendChild(r1);
-        item.addEventListener('click', async () => {
-          this.selectedId = j.id;
-          this.activity = [];
-          await this.loadJobDetail(j.id);
-          this.render();
-        });
+        item.addEventListener('click', () => this.selectJob(j.id));
         list.appendChild(item);
       }
     }
@@ -161,6 +197,28 @@ export class CodingPanelView {
     if (this.showNewModal) this.root.appendChild(this.renderNewModal());
   }
 
+  async applyJob(job, acceptUnverified = false) {
+    if (this.applying) return;
+    this.applying = true;
+    this.render();
+    try {
+      const res = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(job.id)}/apply`, {
+        method: 'POST',
+        timeoutMs: 120000,
+        body: acceptUnverified ? { acceptUnverified: true } : {}
+      });
+      if (res.job && this.selectedId === job.id) this.activeJob = res.job;
+      showToast(acceptUnverified ? t('code.applyUnverifiedOk') : t('code.applyOk'));
+      await this.reload();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      this.applying = false;
+      this.confirmUnverifiedId = '';
+      this.render();
+    }
+  }
+
   renderJobDetail(job) {
     const wrap = document.createElement('div');
     wrap.style.display = 'flex';
@@ -182,11 +240,11 @@ export class CodingPanelView {
       stopBtn.type = 'button';
       stopBtn.className = 'btn btn-sm btn-danger';
       stopBtn.textContent = t('code.stopJob');
-      stopBtn.addEventListener('click', async () => {
+      stopBtn.addEventListener('click', () => runAction(stopBtn, async () => {
         await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(job.id)}/stop`, { method: 'POST' });
         await this.reload();
         this.render();
-      });
+      }));
       actions.appendChild(stopBtn);
     }
     if (job.patch && job.receipt && !job.appliedAt) {
@@ -195,19 +253,12 @@ export class CodingPanelView {
       applyBtn.className = 'btn btn-sm btn-teal';
       applyBtn.disabled = this.applying;
       applyBtn.textContent = this.applying ? '...' : t('code.applyPatch');
-      applyBtn.addEventListener('click', async () => {
-        this.applying = true;
-        this.render();
-        try {
-          const res = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(job.id)}/apply`, { method: 'POST' });
-          this.activeJob = res.job || this.activeJob;
-          showToast(t('code.applyOk'));
-          await this.reload();
-        } catch (err) {
-          showToast(err.message, true);
-        } finally {
-          this.applying = false;
+      applyBtn.addEventListener('click', () => {
+        if (job.status === 'unverified') {
+          this.confirmUnverifiedId = job.id;
           this.render();
+        } else {
+          this.applyJob(job);
         }
       });
       actions.appendChild(applyBtn);
@@ -238,8 +289,33 @@ export class CodingPanelView {
 
     const meta = document.createElement('div');
     meta.className = 'muted mono';
-    meta.textContent = `${job.repoPath} · ${job.status}`;
+    meta.textContent = `${job.repoPath} · ${jobStatusText(job.status)}`;
     top.appendChild(meta);
+
+    if (this.confirmUnverifiedId === job.id && !job.appliedAt) {
+      const ask = document.createElement('div');
+      ask.className = 'approval-card';
+      ask.style.marginTop = '10px';
+      const txt = document.createElement('div');
+      txt.style.marginBottom = '10px';
+      txt.textContent = t('code.unverifiedWarn');
+      const row = document.createElement('div');
+      row.className = 'row';
+      const yes = document.createElement('button');
+      yes.type = 'button';
+      yes.className = 'btn btn-sm btn-danger';
+      yes.disabled = this.applying;
+      yes.textContent = t('code.applyUnverified');
+      yes.addEventListener('click', () => this.applyJob(job, true));
+      const no = document.createElement('button');
+      no.type = 'button';
+      no.className = 'btn btn-sm';
+      no.textContent = t('action.cancel');
+      no.addEventListener('click', () => { this.confirmUnverifiedId = ''; this.render(); });
+      row.append(yes, no);
+      ask.append(txt, row);
+      top.appendChild(ask);
+    }
 
     if (job.summary) {
       const sum = document.createElement('p');

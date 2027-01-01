@@ -1,8 +1,9 @@
 // Files — Calm Encrypted Cloud Drive
-import { apiFetch, showToast } from './api.js';
+import { apiFetch, isAbortError, showToast } from './api.js';
 import { t } from './i18n.js';
 import { copyText, renderMarkdown } from './markdown.js';
 import { createQrElement } from './qr.js';
+import { loadingState, runAction, ViewLife } from './view-life.js';
 
 function fmtSize(n) {
   const v = Number(n || 0);
@@ -25,30 +26,73 @@ export class DriveView {
     this.createdShare = null;
     this.previewItem = null;
     this.showMkdirBar = false;
+    this.uploading = false;
+    this.loaded = false;
+    this.extrasError = '';
+    this.root = null;
+    this._life = new ViewLife();
+  }
+
+  unmount() {
+    this._life.stop();
+    this.newDavToken = null;
+    this.showDavModal = false;
+    this.shareTarget = null;
+    this.createdShare = null;
+    this.previewItem = null;
     this.root = null;
   }
 
   async mount(container) {
     this.root = container;
-    await this.loadDir(this.currentPath);
+    this.render();
+    this.loadExtras();
+    await this.openDir(this.currentPath);
+  }
+
+  async openDir(path) {
+    await this.loadDir(path);
     this.render();
   }
 
+  // Lists one folder. Only the newest request counts, so quick clicks cannot show an older folder.
   async loadDir(p) {
+    const token = this._life.start();
     try {
-      const [dirResp, shResp, davResp] = await Promise.all([
-        apiFetch(`/api/v1/drive/list?path=${encodeURIComponent(p)}`),
-        apiFetch('/api/v1/drive/shares'),
-        apiFetch('/api/v1/drive/webdav-tokens')
-      ]);
-      this.currentPath = dirResp.path || p;
-      this.aiAccess = dirResp.aiAccess || 'none';
-      this.items = dirResp.items || [];
-      this.shares = shResp.shares || [];
-      this.davTokens = davResp.tokens || [];
+      const resp = await apiFetch(`/api/v1/drive/list?path=${encodeURIComponent(p)}`, { signal: this._life.signal });
+      if (!this._life.isCurrent(token)) return;
+      this.currentPath = resp.path || p;
+      this.aiAccess = resp.aiAccess || 'none';
+      this.items = resp.items || [];
     } catch (err) {
-      showToast(err.message, true);
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
     }
+    if (this._life.isCurrent(token)) this.loaded = true;
+  }
+
+  // Share links and WebDAV passwords load on their own, and never hold up browsing.
+  async loadExtras() {
+    const [shares, tokens] = await Promise.all([
+      apiFetch('/api/v1/drive/shares').catch((err) => err),
+      apiFetch('/api/v1/drive/webdav-tokens').catch((err) => err)
+    ]);
+    if (!(shares instanceof Error)) this.shares = shares.shares || [];
+    if (!(tokens instanceof Error)) this.davTokens = tokens.tokens || [];
+    const failed = [shares, tokens].find((r) => r instanceof Error);
+    this.extrasError = failed ? failed.message : '';
+    this.render();
+  }
+
+  async reload() {
+    await Promise.all([this.loadDir(this.currentPath), this.loadExtras()]);
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.reload();
+      this.render();
+    });
   }
 
   render() {
@@ -77,10 +121,7 @@ export class DriveView {
       btn.type = 'button';
       btn.className = `nav-btn${this.currentPath === sp.path ? ' active' : ''}`;
       btn.textContent = sp.label;
-      btn.addEventListener('click', async () => {
-        await this.loadDir(sp.path);
-        this.render();
-      });
+      btn.addEventListener('click', () => this.openDir(sp.path));
       left.appendChild(btn);
     }
 
@@ -109,11 +150,10 @@ export class DriveView {
       upBtn.type = 'button';
       upBtn.className = 'btn btn-sm';
       upBtn.textContent = '↑';
-      upBtn.addEventListener('click', async () => {
+      upBtn.addEventListener('click', () => {
         const parts = this.currentPath.split('/').filter(Boolean);
         parts.pop();
-        await this.loadDir(parts.length ? `/${parts.join('/')}` : '/');
-        this.render();
+        this.openDir(parts.length ? `/${parts.join('/')}` : '/');
       });
       crumb.appendChild(upBtn);
     }
@@ -147,10 +187,10 @@ export class DriveView {
             body: { path: this.currentPath, aiAccess: accSel.value }
           });
           showToast(t('set.saved'));
-          await this.loadDir(this.currentPath);
-          this.render();
+          await this.openDir(this.currentPath);
         } catch (err) {
           showToast(err.message, true);
+          this.render();
         }
       });
       actions.appendChild(accSel);
@@ -177,7 +217,8 @@ export class DriveView {
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
     upBtn.className = 'btn btn-sm btn-primary';
-    upBtn.textContent = t('drive.upload');
+    upBtn.disabled = this.uploading;
+    upBtn.textContent = this.uploading ? t('cmd.uploadingFile') : t('drive.upload');
     upBtn.addEventListener('click', () => upInput.click());
 
     actions.append(mkdirBtn, upInput, upBtn);
@@ -221,7 +262,9 @@ export class DriveView {
       requestAnimationFrame(() => nameIn.focus());
     }
 
-    if (this.items.length === 0) {
+    if (!this.loaded) {
+      right.appendChild(loadingState());
+    } else if (this.items.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
       const p = document.createElement('p');
@@ -246,8 +289,7 @@ export class DriveView {
         link.textContent = `${it.isDir ? '📁' : '📄'} ${it.name}`;
         link.addEventListener('click', async () => {
           if (it.isDir) {
-            await this.loadDir(it.path);
-            this.render();
+            await this.openDir(it.path);
           } else {
             await this.openPreview(it);
           }
@@ -287,11 +329,10 @@ export class DriveView {
           del.type = 'button';
           del.className = 'btn btn-sm btn-ghost';
           del.textContent = t('action.delete');
-          del.addEventListener('click', async () => {
-            await apiFetch(`/api/v1/drive/item?path=${encodeURIComponent(it.path)}`, { method: 'DELETE' });
-            await this.loadDir(this.currentPath);
-            this.render();
-          });
+          del.addEventListener('click', () => this.act(del, () => apiFetch(
+            `/api/v1/drive/item?path=${encodeURIComponent(it.path)}`,
+            { method: 'DELETE' }
+          )));
           rightCell.appendChild(del);
         }
         row.append(leftCell, rightCell);
@@ -326,16 +367,21 @@ export class DriveView {
         rev.type = 'button';
         rev.className = 'btn btn-sm btn-ghost';
         rev.textContent = t('set.revoke');
-        rev.addEventListener('click', async () => {
-          await apiFetch(`/api/v1/drive/shares/${encodeURIComponent(s.token)}`, { method: 'DELETE' });
-          await this.loadDir(this.currentPath);
-          this.render();
-        });
+        rev.addEventListener('click', () => this.act(rev, () => apiFetch(
+          `/api/v1/drive/shares/${encodeURIComponent(s.token)}`,
+          { method: 'DELETE' }
+        )));
         acts.append(cp, rev);
         row.append(txt, acts);
         shCard.appendChild(row);
       }
       right.appendChild(shCard);
+    }
+    if (this.extrasError) {
+      const note = document.createElement('div');
+      note.className = 'muted';
+      note.textContent = `${t('drive.extrasFailed')}: ${this.extrasError}`;
+      right.appendChild(note);
     }
 
     layout.append(left, right);
@@ -348,9 +394,14 @@ export class DriveView {
   }
 
   async uploadFiles(fileList) {
-    if (!fileList || fileList.length === 0) return;
-    const base = this.currentPath === '/' ? '/Personal' : this.currentPath;
-    for (const file of Array.from(fileList)) {
+    if (!fileList || fileList.length === 0 || this.uploading) return;
+    const from = this.currentPath;
+    const base = from === '/' ? '/Personal' : from;
+    const files = Array.from(fileList);
+    let saved = 0;
+    this.uploading = true;
+    this.render();
+    for (const file of files) {
       const target = `${base}/${file.name}`;
       try {
         await apiFetch(`/api/v1/drive/upload?path=${encodeURIComponent(target)}`, {
@@ -361,12 +412,16 @@ export class DriveView {
           },
           body: file
         });
+        saved += 1;
       } catch (err) {
         showToast(`${file.name}: ${err.message}`, true);
       }
     }
-    showToast(t('set.saved'));
-    await this.loadDir(base);
+    this.uploading = false;
+    if (saved === files.length) showToast(t('drive.uploadOk'));
+    else showToast(`${t('drive.uploadFailed')}: ${files.length - saved}/${files.length}`, true);
+    // Show the result, unless the owner has moved on to another folder or view meanwhile.
+    if (this.root && this.currentPath === from) await this.loadDir(saved > 0 ? base : from);
     this.render();
   }
 
@@ -543,8 +598,8 @@ export class DriveView {
               passcode: passIn.value.trim()
             }
           });
-          await this.loadDir(this.currentPath);
           this.render();
+          await this.loadExtras();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -604,8 +659,8 @@ export class DriveView {
           body: { label: lblIn.value.trim() || 'Desktop' }
         });
         lblIn.value = '';
-        await this.loadDir(this.currentPath);
         this.render();
+        await this.loadExtras();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -637,11 +692,10 @@ export class DriveView {
       rev.type = 'button';
       rev.className = 'btn btn-sm btn-ghost';
       rev.textContent = t('set.revoke');
-      rev.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/drive/webdav-tokens/${encodeURIComponent(tk.id)}`, { method: 'DELETE' });
-        await this.loadDir(this.currentPath);
-        this.render();
-      });
+      rev.addEventListener('click', () => this.act(rev, () => apiFetch(
+        `/api/v1/drive/webdav-tokens/${encodeURIComponent(tk.id)}`,
+        { method: 'DELETE' }
+      )));
       row.append(lbl, rev);
       card.appendChild(row);
     }

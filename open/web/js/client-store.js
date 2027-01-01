@@ -37,14 +37,36 @@ class ClientStore {
     return value;
   }
 
+  // Stores a value the server just confirmed. A read that started earlier could still carry the
+  // old value, so it is cancelled.
+  commit(key, value) {
+    this._abort(key);
+    return this.set(key, value);
+  }
+
   invalidate(key) {
     this._ts.set(key, 0);
   }
 
+  invalidateAll() {
+    for (const key of this._ts.keys()) this._ts.set(key, 0);
+  }
+
+  delete(key) {
+    this._abort(key);
+    this._data.delete(key);
+    this._ts.delete(key);
+  }
+
+  _abort(key) {
+    const prev = this._inflight.get(key);
+    if (!prev) return;
+    this._inflight.delete(key);
+    prev.ctrl.abort();
+  }
+
   clear() {
-    for (const ctrl of this._inflight.values()) {
-      try { ctrl.abort(); } catch {}
-    }
+    for (const { ctrl } of this._inflight.values()) ctrl.abort();
     this._inflight.clear();
     this._data.clear();
     this._ts.clear();
@@ -94,45 +116,50 @@ class ClientStore {
     }
   }
 
-  // Returns cached data immediately if present, and revalidates in background when stale or forced.
-  // Cancels any previous in-flight request for the same key.
+  // Returns cached data at once and revalidates in the background when it is stale. Subscribers of
+  // the key are told when the fresh value lands. With `force` (or `waitFresh`) the caller gets the
+  // fresh network value, or the error, and never the old cache.
   async swr(key, fetcher, opts = {}) {
     const maxAgeMs = opts.maxAgeMs ?? 15000;
-    const force = Boolean(opts.force);
+    const waitFresh = Boolean(opts.force || opts.waitFresh);
     const hasCached = this.has(key);
-    const stale = force || !hasCached || this.ageMs(key) >= maxAgeMs;
+    const stale = waitFresh || !hasCached || this.ageMs(key) >= maxAgeMs;
 
-    const runFetch = async () => {
-      const prev = this._inflight.get(key);
-      if (prev) {
-        try { prev.abort(); } catch {}
-      }
-      const ctrl = new AbortController();
-      this._inflight.set(key, ctrl);
-      try {
-        const fresh = await fetcher(ctrl.signal);
-        if (this._inflight.get(key) === ctrl) {
-          this._inflight.delete(key);
-          this.set(key, fresh);
-          if (typeof opts.onFresh === 'function') opts.onFresh(fresh);
-        }
-        return fresh;
-      } catch (err) {
-        if (this._inflight.get(key) === ctrl) {
-          this._inflight.delete(key);
-        }
-        if (err && err.name === 'AbortError') return this.get(key);
-        throw err;
-      }
-    };
-
-    if (hasCached && !opts.waitFresh) {
-      if (stale) {
-        runFetch().catch(() => {});
-      }
+    if (hasCached && !waitFresh) {
+      if (stale) this._fetch(key, fetcher, opts).catch(() => {});
       return this.get(key);
     }
-    return runFetch();
+    return this._fetch(key, fetcher, opts);
+  }
+
+  _fetch(key, fetcher, opts) {
+    this._abort(key);
+    const entry = { ctrl: new AbortController(), promise: null };
+    this._inflight.set(key, entry);
+    entry.promise = (async () => {
+      let fresh;
+      try {
+        fresh = await fetcher(entry.ctrl.signal);
+      } catch (err) {
+        if (this._inflight.get(key) === entry) {
+          this._inflight.delete(key);
+          throw err;
+        }
+        return this._superseded(key);
+      }
+      if (this._inflight.get(key) !== entry) return this._superseded(key);
+      this._inflight.delete(key);
+      this.set(key, fresh);
+      if (typeof opts.onFresh === 'function') opts.onFresh(fresh);
+      return fresh;
+    })();
+    return entry.promise;
+  }
+
+  // A cancelled read resolves with whatever replaced it.
+  _superseded(key) {
+    const next = this._inflight.get(key);
+    return next ? next.promise : this.get(key);
   }
 }
 

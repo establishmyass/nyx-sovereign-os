@@ -73,6 +73,12 @@ final class Address {
         return next == '/' || next == '?' || next == '#';
     }
 
+    /** One-time backup links: the first request uses the link up, so it has to be the real download. */
+    static boolean isBackupDownload(String url, String origin) {
+        return isOnServer(url, origin)
+                && url.substring(origin.length()).startsWith("/api/v1/backup/download/");
+    }
+
     static boolean mayOpenOutside(String url) {
         if (url == null || url.isEmpty() || hasControlChars(url)) return false;
         String lower = url.toLowerCase(Locale.ROOT);

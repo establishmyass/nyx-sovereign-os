@@ -32,4 +32,13 @@ public final class AddressTest {
                 Address.resolveClaimUrl("https://nyx.example.top", "abc123")
         );
     }
+
+    @Test
+    public void recognizesOneTimeBackupLinksOnTheOwnServerOnly() {
+        String origin = "https://nyx.example.top";
+        assertTrue(Address.isBackupDownload(origin + "/api/v1/backup/download/abc", origin));
+        assertFalse(Address.isBackupDownload(origin + "/api/v1/drive/download?path=/a", origin));
+        assertFalse(Address.isBackupDownload("https://evil.example/api/v1/backup/download/abc", origin));
+        assertFalse(Address.isBackupDownload(origin + ".evil.com/api/v1/backup/download/abc", origin));
+    }
 }

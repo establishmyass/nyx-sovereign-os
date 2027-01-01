@@ -3,6 +3,7 @@ import { apiFetch, showToast } from './api.js';
 import { sha3_512Hex, signApprovalProof } from './auth.js';
 import { t } from './i18n.js';
 import { renderMarkdown } from './markdown.js';
+import { loadingState, runAction } from './view-life.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -29,10 +30,15 @@ export class CairnBoardView {
     this.root = null;
     this._onPointerMove = null;
     this._onPointerUp = null;
+    this._projectToken = 0;
+    this._listToken = 0;
+    this.loaded = false;
   }
 
   unmount() {
     this._unbindPanZoom();
+    this._projectToken += 1;
+    this.showNewModal = false;
     this.root = null;
   }
 
@@ -49,7 +55,10 @@ export class CairnBoardView {
 
   async mount(container) {
     this.root = container;
+    this.render();
     await Promise.all([this.loadList(), this.loadWorkspaceDirs()]);
+    if (this.root !== container) return;
+    this.loaded = true;
     if (!this.selectedId && this.projects.length > 0) {
       this.selectedId = this.projects[0].id;
     }
@@ -75,24 +84,41 @@ export class CairnBoardView {
   }
 
   async loadList() {
+    const token = ++this._listToken;
     try {
       const resp = await apiFetch('/api/v1/cairn/projects');
+      if (token !== this._listToken) return;
       this.projects = resp.projects || [];
     } catch (err) {
       showToast(err.message, true);
     }
   }
 
+  // Quick clicks race each other: only the newest one may fill the board.
   async loadProject(id) {
+    const token = ++this._projectToken;
+    const shown = this.activeProject ? this.activeProject.id : null;
+    this.selectedId = id;
     try {
-      this.activeProject = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(id)}`);
-      this.selectedId = id;
-      this.pan = { x: 0, y: 0, scale: 1 };
-      const busy = this.activeProject && (this.activeProject.reason || (this.activeProject.intents || []).some((i) => !i.to && i.worker));
+      const project = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(id)}`);
+      if (token !== this._projectToken) return;
+      this.activeProject = project;
+      if (shown !== id) {
+        this.pan = { x: 0, y: 0, scale: 1 };
+        this.activity = [];
+      }
+      const busy = project && (project.reason || (project.intents || []).some((i) => !i.to && i.worker));
       this.app.setGlobalSigilState(busy ? 'exploring' : 'idle');
     } catch (err) {
+      if (token !== this._projectToken) return;
+      this.selectedId = shown;
       showToast(err.message, true);
     }
+  }
+
+  async reload() {
+    await this.loadList();
+    if (this.selectedId) await this.loadProject(this.selectedId);
   }
 
   onSSE(type, data) {
@@ -141,7 +167,9 @@ export class CairnBoardView {
 
     const list = document.createElement('div');
     list.className = 'cairn-list';
-    if (this.projects.length === 0) {
+    if (!this.loaded && this.projects.length === 0) {
+      list.appendChild(loadingState());
+    } else if (this.projects.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted';
       empty.textContent = t('cairn.noProjects');
@@ -167,7 +195,9 @@ export class CairnBoardView {
         item.append(row1, meta);
         item.addEventListener('click', async () => {
           this.selectedNode = null;
-          await this.loadProject(p.id);
+          const loading = this.loadProject(p.id);
+          this.render();
+          await loading;
           this.render();
         });
         list.appendChild(item);
@@ -232,6 +262,7 @@ export class CairnBoardView {
       // Compact bottom guidance bar inside graph
       const hintBar = document.createElement('form');
       hintBar.className = 'row';
+      hintBar.dataset.formScope = this.activeProject.id;
       hintBar.style.padding = '10px 14px';
       hintBar.style.borderTop = '1px solid var(--border-subtle)';
       hintBar.style.background = 'var(--bg-1)';
@@ -248,11 +279,13 @@ export class CairnBoardView {
         ev.preventDefault();
         const content = hintIn.value.trim();
         if (!content) return;
+        const pid = this.activeProject.id;
         try {
-          this.activeProject = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(this.activeProject.id)}/hint`, {
+          const updated = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(pid)}/hint`, {
             method: 'POST',
             body: { content }
           });
+          if (this.activeProject && this.activeProject.id === pid) this.activeProject = updated;
           hintIn.value = '';
           this.render();
         } catch (err) {
@@ -355,14 +388,15 @@ export class CairnBoardView {
       toggleBtn.className = 'btn btn-sm';
       const nextStatus = proj.status === 'active' ? 'stopped' : 'active';
       toggleBtn.textContent = t(proj.status === 'active' ? 'cairn.pause' : 'cairn.resume');
-      toggleBtn.addEventListener('click', async () => {
-        this.activeProject = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(proj.id)}/status`, {
+      toggleBtn.addEventListener('click', () => runAction(toggleBtn, async () => {
+        const updated = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(proj.id)}/status`, {
           method: 'POST',
           body: { status: nextStatus }
         });
+        if (this.activeProject && this.activeProject.id === proj.id) this.activeProject = updated;
         await this.loadList();
         this.render();
-      });
+      }));
       actions.appendChild(toggleBtn);
     }
 
@@ -585,7 +619,7 @@ export class CairnBoardView {
     det.className = 'disclosure';
     det.style.padding = '10px 12px';
     const sum = document.createElement('summary');
-    sum.textContent = 'Evidence digest';
+    sum.textContent = t('cairn.evidence');
     const meta = document.createElement('div');
     meta.className = 'digest-box';
     meta.textContent = kind === 'fact'
@@ -688,6 +722,7 @@ export class CairnBoardView {
           }
         }
         this.showNewModal = false;
+        this._projectToken += 1;
         this.selectedId = created.id;
         this.activeProject = created;
         await this.loadList();

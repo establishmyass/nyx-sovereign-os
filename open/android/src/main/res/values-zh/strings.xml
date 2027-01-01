@@ -31,4 +31,6 @@
     <string name="alert_approval_title">待处理 Sentinel PQ 签名审批</string>
     <string name="alert_cairn_title">Cairn 安全评估状态更新</string>
     <string name="alert_coding_title">隔离代码修补任务已完成</string>
+    <string name="download_started">已开始下载，文件保存在“下载”目录。</string>
+    <string name="download_failed">无法下载此文件。</string>
 </resources>

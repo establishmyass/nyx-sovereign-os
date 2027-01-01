@@ -6,14 +6,14 @@ export function getShellInfo() {
     return {
       kind: 'android',
       label: 'Android APK Shell',
-      version: window.nyxAndroid.version || '6.0.0'
+      version: window.nyxAndroid.version || ''
     };
   }
   if (window.nyxDesktop) {
     return {
       kind: 'desktop',
       label: 'Linux AppImage Shell',
-      version: window.nyxDesktop.version || '6.0.0'
+      version: window.nyxDesktop.version || ''
     };
   }
   return null;

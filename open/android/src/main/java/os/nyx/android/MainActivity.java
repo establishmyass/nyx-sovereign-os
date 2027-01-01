@@ -23,7 +23,9 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Toast;
 
+import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
@@ -34,7 +36,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.Collections;
+import java.util.Date;
+import java.util.Locale;
 
 public final class MainActivity extends Activity {
     static final String EXTRA_INITIAL_URL = "nyx_initial_url";
@@ -46,6 +51,8 @@ public final class MainActivity extends Activity {
     private String server;
     private WebView web;
     private View unreachable;
+    private ScriptHandler bridgeScript;
+    private boolean forgetHistory;
     private ValueCallback<Uri[]> filePickerCb;
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -94,32 +101,17 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
 
-        // Single-origin native bridge for Settings & Native Shell badge
-        WebViewCompat.addWebMessageListener(
-                web,
-                "nyxShellChannel",
-                Collections.singleton(server),
-                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
-                    if (!isMainFrame) return;
-                    try {
-                        JSONObject obj = new JSONObject(String.valueOf(message.getData()));
-                        if ("settings".equals(obj.optString("op"))) {
-                            runOnUiThread(() -> startActivity(new Intent(this, SettingsActivity.class)));
-                        }
-                    } catch (Exception ignored) {
-                        // ignore
-                    }
-                }
-        );
-
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(web, readBridgeScript(), Collections.singleton(server));
-        }
+        bindBridge();
 
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 String url = req.getUrl().toString();
+                if (Address.isBackupDownload(url, server)) {
+                    String day = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(new Date());
+                    download(url, "nyx-backup-" + day + ".nyxpqbak", "application/octet-stream");
+                    return true;
+                }
                 if (Address.isOnServer(url, server)) return false;
                 if (Address.mayOpenOutside(url)) {
                     try {
@@ -145,6 +137,11 @@ public final class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 CookieManager.getInstance().flush();
+                if (forgetHistory && Address.isOnServer(url, server)) {
+                    // Back must not lead to the previous server.
+                    forgetHistory = false;
+                    view.clearHistory();
+                }
             }
         });
 
@@ -164,25 +161,13 @@ public final class MainActivity extends Activity {
         });
 
         web.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            if (url == null || !Address.isOnServer(url, server)) return;
-            try {
-                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                String cookie = CookieManager.getInstance().getCookie(url);
-                if (cookie != null && !cookie.isEmpty()) {
-                    req.addRequestHeader("Cookie", cookie);
-                }
-                if (userAgent != null && !userAgent.isEmpty()) {
-                    req.addRequestHeader("User-Agent", userAgent);
-                }
-                String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                req.setTitle(fileName);
-                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                if (dm != null) dm.enqueue(req);
-            } catch (Exception ignored) {
-                // ignore if download manager unavailable
+            if (url == null) return;
+            if (!Address.isOnServer(url, server)) {
+                // blob: and data: URLs exist only inside the page; the download manager cannot read them.
+                toast(R.string.download_failed);
+                return;
             }
+            download(url, URLUtil.guessFileName(url, contentDisposition, mimetype), mimetype);
         });
 
         String startUrl = resolveLaunchUrl(getIntent());
@@ -190,14 +175,79 @@ public final class MainActivity extends Activity {
         AlertService.sync(this);
     }
 
+    /** Single-origin native bridge for Settings and the native shell badge. */
+    private void bindBridge() {
+        WebViewCompat.addWebMessageListener(
+                web,
+                "nyxShellChannel",
+                Collections.singleton(server),
+                (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                    if (!isMainFrame) return;
+                    try {
+                        JSONObject obj = new JSONObject(String.valueOf(message.getData()));
+                        if ("settings".equals(obj.optString("op"))) {
+                            runOnUiThread(() -> startActivity(new Intent(this, SettingsActivity.class)));
+                        }
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                }
+        );
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            bridgeScript = WebViewCompat.addDocumentStartJavaScript(web, readBridgeScript(), Collections.singleton(server));
+        }
+    }
+
+    /** Moves the page, the bridge and the alert stream to the server the owner chose. */
+    private boolean adoptServer() {
+        String next = prefs.server();
+        if (next.isEmpty() || next.equals(server)) return false;
+        WebViewCompat.removeWebMessageListener(web, "nyxShellChannel");
+        if (bridgeScript != null) {
+            bridgeScript.remove();
+            bridgeScript = null;
+        }
+        server = next;
+        forgetHistory = true;
+        unreachable.setVisibility(View.GONE);
+        bindBridge();
+        AlertService.sync(this);
+        return true;
+    }
+
+    /** Hands a same-origin file to the system download manager, signed in with the session cookie. */
+    private void download(String url, String fileName, String mimeType) {
+        try {
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) req.addRequestHeader("Cookie", cookie);
+            req.addRequestHeader("User-Agent", Server.userAgent());
+            if (mimeType != null && !mimeType.isEmpty()) req.setMimeType(mimeType);
+            req.setTitle(fileName);
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) throw new IllegalStateException("no download manager");
+            dm.enqueue(req);
+            toast(R.string.download_started);
+        } catch (Exception e) {
+            toast(R.string.download_failed);
+        }
+    }
+
+    private void toast(int textRes) {
+        Toast.makeText(this, textRes, Toast.LENGTH_LONG).show();
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        String url = resolveLaunchUrl(intent);
-        if (web != null && Address.isOnServer(url, server)) {
-            web.loadUrl(url);
-        }
+        if (web == null) return;
+        boolean switched = adoptServer();
+        // Coming back through the launcher or a notification keeps the open page and its drafts.
+        boolean opensPage = intent.hasExtra(EXTRA_INITIAL_URL) || Intent.ACTION_SEND.equals(intent.getAction());
+        if (switched || opensPage) web.loadUrl(resolveLaunchUrl(intent));
     }
 
     private String resolveLaunchUrl(Intent intent) {
@@ -257,7 +307,7 @@ public final class MainActivity extends Activity {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buf = new byte[2048];
             for (int n = in.read(buf); n != -1; n = in.read(buf)) out.write(buf, 0, n);
-            return out.toString(StandardCharsets.UTF_8.name());
+            return Bridge.render(out.toString(StandardCharsets.UTF_8.name()), BuildConfig.VERSION_NAME);
         } catch (IOException e) {
             return "";
         }

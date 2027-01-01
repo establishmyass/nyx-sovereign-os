@@ -71,6 +71,18 @@ final class Server {
         }
     }
 
+    /** Reads a JSON object from the server with the owner's session. */
+    static JSONObject getJson(String server, String path, String cookie) throws IOException, JSONException {
+        HttpURLConnection conn = open(server, path, cookie);
+        try {
+            int code = conn.getResponseCode();
+            if (code != 200) throw new IOException("HTTP " + code);
+            return new JSONObject(readBody(conn.getInputStream()));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
     static void signOut(String server, String cookie) {
         if (server == null || server.isEmpty() || cookie == null) return;
         HttpURLConnection conn = null;

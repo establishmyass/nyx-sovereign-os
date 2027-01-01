@@ -16,7 +16,19 @@ final class Prefs {
     }
 
     void setServer(String origin) {
-        sp.edit().putString("server", origin == null ? "" : origin).apply();
+        String next = origin == null ? "" : origin;
+        SharedPreferences.Editor edit = sp.edit().putString("server", next);
+        // The stream position belongs to one server.
+        if (!next.equals(server())) edit.remove("stream_boot").remove("stream_seq");
+        edit.apply();
+    }
+
+    StreamPosition streamPosition() {
+        return new StreamPosition(sp.getString("stream_boot", ""), sp.getLong("stream_seq", 0));
+    }
+
+    void saveStreamPosition(StreamPosition pos) {
+        sp.edit().putString("stream_boot", pos.boot()).putLong("stream_seq", pos.seq()).apply();
     }
 
     boolean alertsEnabled() {
