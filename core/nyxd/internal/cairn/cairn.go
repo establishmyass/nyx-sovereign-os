@@ -3,6 +3,7 @@ package cairn
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -32,7 +33,8 @@ type Fact struct {
 	ProofExcerpt string `json:"proofExcerpt,omitempty"`
 	CreatedBy    string `json:"createdBy"`
 	CreatedAt    int64  `json:"createdAt"`
-	Severity     string `json:"severity,omitempty"` // optional security tag: info|low|medium|high|critical
+	Severity     string `json:"severity,omitempty"`  // optional security tag: info|low|medium|high|critical
+	GoalClaim    bool   `json:"goalClaim,omitempty"` // the worker believes the goal is met; only the reasoner may close the project
 }
 
 // Intent is a directed hyperedge from 1+ source Facts toward a concluded Fact.
@@ -45,6 +47,7 @@ type Intent struct {
 	Worker          string   `json:"worker,omitempty"` // non-empty while claimed or concluded
 	FailCount       int      `json:"failCount,omitempty"`
 	LastHeartbeatAt int64    `json:"lastHeartbeatAt,omitempty"`
+	RetryAt         int64    `json:"retryAt,omitempty"` // not claimable before this time
 	CreatedAt       int64    `json:"createdAt"`
 	ConcludedAt     int64    `json:"concludedAt,omitempty"`
 }
@@ -83,26 +86,29 @@ type Project struct {
 	NextFactNum      int           `json:"nextFactNum"`
 	NextIntentNum    int           `json:"nextIntentNum"`
 	LastReasonHash   string        `json:"lastReasonHash,omitempty"`
+	ReasonFailures   int           `json:"reasonFailures,omitempty"`
+	ReasonRetryAt    int64         `json:"reasonRetryAt,omitempty"`
+	LastReasonError  string        `json:"lastReasonError,omitempty"`
 	CreatedAt        int64         `json:"createdAt"`
 	UpdatedAt        int64         `json:"updatedAt"`
 }
 
 type ProjectSummary struct {
-	ID              string        `json:"id"`
-	Title           string        `json:"title"`
-	Status          ProjectStatus `json:"status"`
-	RepoPath        string        `json:"repoPath,omitempty"`
-	TargetScope     []string      `json:"targetScope,omitempty"`
-	BudgetUSD       float64       `json:"budgetUsd"`
-	SpentUSD        float64       `json:"spentUsd"`
-	FactCount       int           `json:"factCount"`
-	IntentCount     int           `json:"intentCount"`
-	WorkingIntents  int           `json:"workingIntents"`
-	OpenIntents     int           `json:"openIntents"`
-	HintCount       int           `json:"hintCount"`
-	Reasoning       bool          `json:"reasoning"`
-	CreatedAt       int64         `json:"createdAt"`
-	UpdatedAt       int64         `json:"updatedAt"`
+	ID             string        `json:"id"`
+	Title          string        `json:"title"`
+	Status         ProjectStatus `json:"status"`
+	RepoPath       string        `json:"repoPath,omitempty"`
+	TargetScope    []string      `json:"targetScope,omitempty"`
+	BudgetUSD      float64       `json:"budgetUsd"`
+	SpentUSD       float64       `json:"spentUsd"`
+	FactCount      int           `json:"factCount"`
+	IntentCount    int           `json:"intentCount"`
+	WorkingIntents int           `json:"workingIntents"`
+	OpenIntents    int           `json:"openIntents"`
+	HintCount      int           `json:"hintCount"`
+	Reasoning      bool          `json:"reasoning"`
+	CreatedAt      int64         `json:"createdAt"`
+	UpdatedAt      int64         `json:"updatedAt"`
 }
 
 type CreateProjectRequest struct {
@@ -127,6 +133,9 @@ type Board struct {
 	intentTimeout time.Duration
 	reasonTimeout time.Duration
 	onEvent       func(kind string, payload any)
+	onInactive    func(projectID string) // project left "active" ("" = all projects were replaced)
+	loadErr       error                  // set while the state on disk is unreadable; blocks saves over it
+	now           func() time.Time
 }
 
 func NewBoard(st *store.Store) (*Board, error) {
@@ -135,21 +144,10 @@ func NewBoard(st *store.Store) (*Board, error) {
 		projects:      make(map[string]*Project),
 		intentTimeout: 90 * time.Second,
 		reasonTimeout: 60 * time.Second,
+		now:           time.Now,
 	}
-	if st != nil {
-		var saved []*Project
-		if _, err := st.LoadJSON(cairnStateFile, &saved); err == nil {
-			for _, p := range saved {
-				// Release stale worker leases after restart so active intents can be reclaimed cleanly.
-				p.Reason = nil
-				for i := range p.Intents {
-					if p.Intents[i].To == nil {
-						p.Intents[i].Worker = ""
-					}
-				}
-				b.projects[p.ID] = p
-			}
-		}
+	if err := b.Reload(); err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -166,39 +164,63 @@ func (b *Board) SetWorkspaceRoot(root string) {
 	b.mu.Unlock()
 }
 
+// Reload reads all projects from disk. Only a missing file means "none": any other problem is returned,
+// the in-memory projects are kept, and the file on disk is never written over.
 func (b *Board) Reload() error {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.projects = make(map[string]*Project)
-	if b.store == nil {
-		return nil
-	}
 	var saved []*Project
-	if _, err := b.store.LoadJSON(cairnStateFile, &saved); err != nil {
-		return err
-	}
-	for _, p := range saved {
-		p.Reason = nil
-		for i := range p.Intents {
-			if p.Intents[i].To == nil {
-				p.Intents[i].Worker = ""
+	if b.store != nil {
+		_, err := b.store.LoadJSON(cairnStateFile, &saved)
+		for _, p := range saved {
+			if p == nil && err == nil {
+				err = errors.New("empty project entry")
 			}
 		}
+		if err != nil {
+			b.loadErr = fmt.Errorf("cairn: cannot read state/%s, refusing to continue without projects: %w", cairnStateFile, err)
+			defer b.mu.Unlock()
+			return b.loadErr
+		}
+	}
+	b.loadErr = nil
+	b.projects = make(map[string]*Project)
+	for _, p := range saved {
+		// Release stale worker leases after restart so active intents can be reclaimed cleanly.
+		releaseLeases(p)
 		b.projects[p.ID] = p
+	}
+	hook := b.onInactive
+	b.mu.Unlock()
+	if hook != nil {
+		hook("")
 	}
 	return nil
 }
 
-func (b *Board) saveLocked() {
+func releaseLeases(p *Project) {
+	p.Reason = nil
+	for i := range p.Intents {
+		if p.Intents[i].To == nil {
+			p.Intents[i].Worker = ""
+		}
+	}
+}
+
+func (b *Board) nowMs() int64 { return b.now().UnixMilli() }
+
+func (b *Board) saveLocked() error {
 	if b.store == nil {
-		return
+		return nil
+	}
+	if b.loadErr != nil {
+		return b.loadErr
 	}
 	list := make([]*Project, 0, len(b.projects))
 	for _, p := range b.projects {
 		list = append(list, p)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt > list[j].CreatedAt })
-	_ = b.store.SaveJSON(cairnStateFile, list)
+	return b.store.SaveJSON(cairnStateFile, list)
 }
 
 func (b *Board) emit(kind string, payload any) {
@@ -261,7 +283,7 @@ func (b *Board) CreateProject(req CreateProjectRequest) (Project, error) {
 		repoPath = resolved
 	}
 	rawID, _ := pqcrypto.RandomHex(5)
-	now := time.Now().UnixMilli()
+	now := b.nowMs()
 	p := &Project{
 		ID:               "proj_" + rawID,
 		Title:            title,
@@ -292,7 +314,11 @@ func (b *Board) CreateProject(req CreateProjectRequest) (Project, error) {
 
 	b.mu.Lock()
 	b.projects[p.ID] = p
-	b.saveLocked()
+	if err := b.saveLocked(); err != nil {
+		delete(b.projects, p.ID)
+		b.mu.Unlock()
+		return Project{}, err
+	}
 	cp := cloneProject(p)
 	b.mu.Unlock()
 	b.emit("cairn-project", cp)
@@ -305,7 +331,7 @@ func (b *Board) CreateProject(req CreateProjectRequest) (Project, error) {
 func (b *Board) ListProjects() []ProjectSummary {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.expireLeasesLocked(time.Now().UnixMilli())
+	b.expireLeasesLocked(b.nowMs())
 	out := make([]ProjectSummary, 0, len(b.projects))
 	for _, p := range b.projects {
 		working, open := 0, 0
@@ -342,7 +368,7 @@ func (b *Board) ListProjects() []ProjectSummary {
 func (b *Board) GetProject(id string) (Project, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.expireLeasesLocked(time.Now().UnixMilli())
+	b.expireLeasesLocked(b.nowMs())
 	p, ok := b.projects[id]
 	if !ok {
 		return Project{}, false
@@ -351,6 +377,11 @@ func (b *Board) GetProject(id string) (Project, bool) {
 }
 
 func (b *Board) SetStatus(id string, status ProjectStatus) (Project, error) {
+	switch status {
+	case StatusActive, StatusStopped, StatusCompleted:
+	default:
+		return Project{}, errors.New("cairn: status must be active, stopped, or completed")
+	}
 	b.mu.Lock()
 	p, ok := b.projects[id]
 	if !ok {
@@ -358,20 +389,59 @@ func (b *Board) SetStatus(id string, status ProjectStatus) (Project, error) {
 		return Project{}, errors.New("cairn: project not found")
 	}
 	p.Status = status
-	if status != StatusActive {
-		p.Reason = nil
-		for i := range p.Intents {
-			if p.Intents[i].To == nil {
-				p.Intents[i].Worker = ""
-			}
+	if status == StatusActive {
+		retryNow(p)
+	} else {
+		releaseLeases(p)
+	}
+	p.UpdatedAt = b.nowMs()
+	err := b.saveLocked()
+	cp := cloneProject(p)
+	hook := b.onInactive
+	b.mu.Unlock()
+	if status != StatusActive && hook != nil {
+		hook(id)
+	}
+	b.emit("cairn-project", cp)
+	return cp, err
+}
+
+// retryNow clears all backoff after the owner acted on a project.
+func retryNow(p *Project) {
+	p.ReasonFailures, p.ReasonRetryAt, p.LastReasonError = 0, 0, ""
+	for i := range p.Intents {
+		p.Intents[i].RetryAt = 0
+	}
+}
+
+// SetTargetScope records which live targets the owner authorized for a project; an empty list removes the scope.
+// Workers use it together with the time-limited Sentinel grant.
+func (b *Board) SetTargetScope(projectID string, targets []string, viaProxy string) (*Project, error) {
+	var clean []string
+	for _, t := range targets {
+		if t = strings.TrimSpace(t); t != "" && !slices.Contains(clean, t) {
+			clean = append(clean, t)
 		}
 	}
-	p.UpdatedAt = time.Now().UnixMilli()
-	b.saveLocked()
+	b.mu.Lock()
+	p, ok := b.projects[projectID]
+	if !ok {
+		b.mu.Unlock()
+		return nil, errors.New("cairn: project not found")
+	}
+	prev := *p
+	p.TargetScope = clean
+	p.ViaProxy = strings.TrimSpace(viaProxy)
+	p.UpdatedAt = b.nowMs()
+	if err := b.saveLocked(); err != nil {
+		*p = prev
+		b.mu.Unlock()
+		return nil, err
+	}
 	cp := cloneProject(p)
 	b.mu.Unlock()
 	b.emit("cairn-project", cp)
-	return cp, nil
+	return &cp, nil
 }
 
 // AddHint appends commander guidance in any project status (active, stopped, or completed).
@@ -393,10 +463,15 @@ func (b *Board) AddHint(projectID, content, creator string) (Project, error) {
 		ID:        fmt.Sprintf("h%03d", len(p.Hints)+1),
 		Content:   content,
 		Creator:   creator,
-		CreatedAt: time.Now().UnixMilli(),
+		CreatedAt: b.nowMs(),
 	})
-	p.UpdatedAt = time.Now().UnixMilli()
-	b.saveLocked()
+	retryNow(p)
+	p.UpdatedAt = b.nowMs()
+	if err := b.saveLocked(); err != nil {
+		p.Hints = p.Hints[:len(p.Hints)-1]
+		b.mu.Unlock()
+		return Project{}, err
+	}
 	cp := cloneProject(p)
 	b.mu.Unlock()
 	b.emit("cairn-project", cp)
@@ -428,7 +503,7 @@ func (b *Board) CreateIntent(projectID string, from []string, desc, creator stri
 		}
 		cleanFrom = append(cleanFrom, fid)
 	}
-	now := time.Now().UnixMilli()
+	now := b.nowMs()
 	in := Intent{
 		ID:          fmt.Sprintf("i%03d", p.NextIntentNum),
 		From:        cleanFrom,
@@ -443,7 +518,7 @@ func (b *Board) CreateIntent(projectID string, from []string, desc, creator stri
 	p.NextIntentNum++
 	p.Intents = append(p.Intents, in)
 	p.UpdatedAt = now
-	b.saveLocked()
+	_ = b.saveLocked()
 	cp := cloneProject(p)
 	b.mu.Unlock()
 	b.emit("cairn-project", cp)
@@ -454,18 +529,18 @@ func (b *Board) CreateIntent(projectID string, from []string, desc, creator stri
 func (b *Board) ClaimIntent(projectID, intentID, workerID string) (Intent, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := time.Now().UnixMilli()
+	now := b.nowMs()
 	b.expireLeasesLocked(now)
 	p, ok := b.projects[projectID]
 	if !ok || p.Status != StatusActive {
 		return Intent{}, false
 	}
 	for i := range p.Intents {
-		if p.Intents[i].ID == intentID && p.Intents[i].To == nil && p.Intents[i].Worker == "" {
+		if p.Intents[i].ID == intentID && p.Intents[i].To == nil && p.Intents[i].Worker == "" && p.Intents[i].RetryAt <= now {
 			p.Intents[i].Worker = workerID
 			p.Intents[i].LastHeartbeatAt = now
 			p.UpdatedAt = now
-			b.saveLocked()
+			_ = b.saveLocked()
 			return p.Intents[i], true
 		}
 	}
@@ -481,30 +556,44 @@ func (b *Board) HeartbeatIntent(projectID, intentID, workerID string) bool {
 	}
 	for i := range p.Intents {
 		if p.Intents[i].ID == intentID && p.Intents[i].To == nil && p.Intents[i].Worker == workerID {
-			p.Intents[i].LastHeartbeatAt = time.Now().UnixMilli()
+			p.Intents[i].LastHeartbeatAt = b.nowMs()
 			return true
 		}
 	}
 	return false
 }
 
-func (b *Board) ReleaseIntent(projectID, intentID, workerID string) {
+// ReleaseIntent gives an unfinished intent back without counting a failure. It becomes claimable again after delay.
+// The cost is booked even if the lease is already gone.
+func (b *Board) ReleaseIntent(projectID, intentID, workerID string, costDelta float64, delay time.Duration) {
 	b.mu.Lock()
 	p, ok := b.projects[projectID]
-	if ok {
-		for i := range p.Intents {
-			if p.Intents[i].ID == intentID && p.Intents[i].To == nil && p.Intents[i].Worker == workerID {
-				p.Intents[i].Worker = ""
-				p.UpdatedAt = time.Now().UnixMilli()
-				b.saveLocked()
-				cp := cloneProject(p)
-				b.mu.Unlock()
-				b.emit("cairn-project", cp)
-				return
-			}
+	if !ok {
+		b.mu.Unlock()
+		return
+	}
+	p.SpentUSD += costDelta
+	p.UpdatedAt = b.nowMs()
+	if in := ownedIntent(p, intentID, workerID); in != nil {
+		in.Worker = ""
+		if delay > 0 {
+			in.RetryAt = b.nowMs() + delay.Milliseconds()
 		}
 	}
+	_ = b.saveLocked()
+	cp := cloneProject(p)
 	b.mu.Unlock()
+	b.emit("cairn-project", cp)
+}
+
+// ownedIntent returns the open intent held by workerID, or nil.
+func ownedIntent(p *Project, intentID, workerID string) *Intent {
+	for i := range p.Intents {
+		if in := &p.Intents[i]; in.ID == intentID && in.To == nil && in.Worker == workerID {
+			return in
+		}
+	}
+	return nil
 }
 
 func (b *Board) EmitActivity(projectID, intentID, worker, phase, detail string) {
@@ -514,62 +603,72 @@ func (b *Board) EmitActivity(projectID, intentID, worker, phase, detail string) 
 		"worker":    worker,
 		"phase":     phase,
 		"detail":    detail,
-		"timestamp": time.Now().UnixMilli(),
+		"timestamp": b.nowMs(),
 	})
 }
 
-const maxIntentRetries = 2
+const (
+	maxIntentRetries    = 2 // unusable answers
+	maxTransientRetries = 6 // provider or network errors
+	maxEmptyPlans       = 4
+)
 
-// RecordIntentFailure increments FailCount and releases the intent for retry up to maxIntentRetries.
-// Once retries are exhausted, it concludes the intent with an info Fact so broken intents never spin forever.
-func (b *Board) RecordIntentFailure(projectID, intentID, workerID, reason string) {
+// backoff grows from 5 s to 15 min.
+func backoff(failures int) time.Duration {
+	return min(5*time.Second<<min(max(failures-1, 0), 10), 15*time.Minute)
+}
+
+// RecordIntentFailure counts a failed attempt and releases the intent for a delayed retry. Once retries are exhausted,
+// it concludes the intent with an info Fact so broken intents never spin forever.
+func (b *Board) RecordIntentFailure(projectID, intentID, workerID, reason string, transient bool, costDelta float64) {
 	b.mu.Lock()
 	p, ok := b.projects[projectID]
 	if !ok {
 		b.mu.Unlock()
 		return
 	}
-	for i := range p.Intents {
-		if p.Intents[i].ID == intentID && p.Intents[i].To == nil && p.Intents[i].Worker == workerID {
-			p.Intents[i].FailCount++
-			now := time.Now().UnixMilli()
-			if p.Intents[i].FailCount >= maxIntentRetries {
-				desc := fmt.Sprintf("[UNVERIFIED / MAX RETRIES REACHED] %s", strings.TrimSpace(reason))
-				fact := Fact{
-					ID:           fmt.Sprintf("f%03d", p.NextFactNum),
-					Description:  desc,
-					EvidenceSHA3: pqcrypto.Sum512Hex([]byte(desc)),
-					CreatedBy:    workerID,
-					CreatedAt:    now,
-					Severity:     "info",
-				}
-				p.NextFactNum++
-				p.Facts = append(p.Facts, fact)
-				toID := fact.ID
-				p.Intents[i].To = &toID
-				p.Intents[i].ConcludedAt = now
-			} else {
-				p.Intents[i].Worker = ""
+	now := b.nowMs()
+	p.SpentUSD += costDelta
+	p.UpdatedAt = now
+	if in := ownedIntent(p, intentID, workerID); in != nil {
+		in.FailCount++
+		limit := maxIntentRetries
+		if transient {
+			limit = maxTransientRetries
+		}
+		if in.FailCount >= limit {
+			desc := fmt.Sprintf("[UNVERIFIED / MAX RETRIES REACHED] %s", strings.TrimSpace(reason))
+			fact := Fact{
+				ID:           fmt.Sprintf("f%03d", p.NextFactNum),
+				Description:  desc,
+				EvidenceSHA3: pqcrypto.Sum512Hex([]byte(desc)),
+				CreatedBy:    workerID,
+				CreatedAt:    now,
+				Severity:     "info",
 			}
-			p.UpdatedAt = now
-			b.saveLocked()
-			cp := cloneProject(p)
-			b.mu.Unlock()
-			b.emit("cairn-project", cp)
-			return
+			p.NextFactNum++
+			p.Facts = append(p.Facts, fact)
+			in.To = &fact.ID
+			in.ConcludedAt = now
+		} else {
+			in.Worker = ""
+			in.RetryAt = now + backoff(in.FailCount).Milliseconds()
 		}
 	}
+	_ = b.saveLocked()
+	cp := cloneProject(p)
 	b.mu.Unlock()
+	b.emit("cairn-project", cp)
 }
 
 // ConcludeIntent atomically appends an immutable Fact stone and concludes the Intent edge.
 func (b *Board) ConcludeIntent(projectID, intentID, workerID, factDesc, severity string, costDelta float64) (Fact, error) {
-	return b.ConcludeIntentWithProof(projectID, intentID, workerID, factDesc, severity, "", false, costDelta)
+	return b.ConcludeIntentWithProof(projectID, intentID, workerID, factDesc, severity, "", false, false, costDelta)
 }
 
 // ConcludeIntentWithProof appends an immutable Fact backed by deterministic raw sandbox/HTTP proof evidence.
 // High/critical security claims without empirical raw proof are automatically downgraded to prevent LLM hallucinations.
-func (b *Board) ConcludeIntentWithProof(projectID, intentID, workerID, factDesc, severity, rawProof string, verifiedPoC bool, costDelta float64) (Fact, error) {
+func (b *Board) ConcludeIntentWithProof(projectID, intentID, workerID, factDesc, severity, rawProof string, verifiedPoC, goalClaim bool, costDelta float64) (Fact, error) {
 	factDesc = strings.TrimSpace(factDesc)
 	if factDesc == "" {
 		return Fact{}, errors.New("cairn: conclusion fact description required")
@@ -607,7 +706,7 @@ func (b *Board) ConcludeIntentWithProof(projectID, intentID, workerID, factDesc,
 		b.mu.Unlock()
 		return Fact{}, errors.New("cairn: intent not owned or already concluded")
 	}
-	now := time.Now().UnixMilli()
+	now := b.nowMs()
 	fact := Fact{
 		ID:           fmt.Sprintf("f%03d", p.NextFactNum),
 		Description:  factDesc,
@@ -617,15 +716,17 @@ func (b *Board) ConcludeIntentWithProof(projectID, intentID, workerID, factDesc,
 		CreatedBy:    workerID,
 		CreatedAt:    now,
 		Severity:     sev,
+		GoalClaim:    goalClaim,
 	}
 	p.NextFactNum++
 	p.Facts = append(p.Facts, fact)
 	toID := fact.ID
 	p.Intents[idx].To = &toID
 	p.Intents[idx].ConcludedAt = now
+	p.ReasonFailures, p.ReasonRetryAt = 0, 0 // real progress: plan again without delay
 	p.SpentUSD += costDelta
 	p.UpdatedAt = now
-	b.saveLocked()
+	_ = b.saveLocked()
 	cp := cloneProject(p)
 	b.mu.Unlock()
 	b.emit("cairn-project", cp)
@@ -633,6 +734,7 @@ func (b *Board) ConcludeIntentWithProof(projectID, intentID, workerID, factDesc,
 }
 
 // CompleteProject records a completion hyperedge from provingFacts -> "goal" and marks the project completed.
+// It needs at least one existing fact beyond origin and goal, and the worker must still hold the reason lease.
 func (b *Board) CompleteProject(projectID string, provingFacts []string, summary, workerID string, costDelta float64) (Project, error) {
 	b.mu.Lock()
 	p, ok := b.projects[projectID]
@@ -640,14 +742,27 @@ func (b *Board) CompleteProject(projectID string, provingFacts []string, summary
 		b.mu.Unlock()
 		return Project{}, errors.New("cairn: project not found")
 	}
-	if len(provingFacts) == 0 {
-		provingFacts = []string{"origin"}
+	if p.Status != StatusActive || p.Reason == nil || p.Reason.Worker != workerID {
+		b.mu.Unlock()
+		return Project{}, errors.New("cairn: only the current reasoner can complete an active project")
 	}
-	now := time.Now().UnixMilli()
+	var proving []string
+	for _, id := range provingFacts {
+		id = strings.TrimSpace(id)
+		if id != "origin" && id != "goal" && !slices.Contains(proving, id) &&
+			slices.ContainsFunc(p.Facts, func(f Fact) bool { return f.ID == id }) {
+			proving = append(proving, id)
+		}
+	}
+	if len(proving) == 0 {
+		b.mu.Unlock()
+		return Project{}, errors.New("cairn: completion cites no recorded fact")
+	}
+	now := b.nowMs()
 	goalID := "goal"
 	p.Intents = append(p.Intents, Intent{
 		ID:          fmt.Sprintf("i%03d", p.NextIntentNum),
-		From:        provingFacts,
+		From:        proving,
 		To:          &goalID,
 		Description: strings.TrimSpace(summary),
 		Creator:     workerID,
@@ -657,23 +772,34 @@ func (b *Board) CompleteProject(projectID string, provingFacts []string, summary
 	})
 	p.NextIntentNum++
 	p.Status = StatusCompleted
-	p.Reason = nil
+	releaseLeases(p)
 	p.SpentUSD += costDelta
 	p.UpdatedAt = now
-	b.saveLocked()
+	_ = b.saveLocked()
 	cp := cloneProject(p)
+	hook := b.onInactive
 	b.mu.Unlock()
+	if hook != nil {
+		hook(projectID)
+	}
 	b.emit("cairn-project", cp)
 	return cp, nil
+}
+
+func (b *Board) hasOpenIntent(projectID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, ok := b.projects[projectID]
+	return ok && slices.ContainsFunc(p.Intents, func(in Intent) bool { return in.To == nil })
 }
 
 func (b *Board) AcquireReason(projectID, workerID, trigger string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	now := time.Now().UnixMilli()
+	now := b.nowMs()
 	b.expireLeasesLocked(now)
 	p, ok := b.projects[projectID]
-	if !ok || p.Status != StatusActive || p.Reason != nil {
+	if !ok || p.Status != StatusActive || p.Reason != nil || p.ReasonRetryAt > now {
 		return false
 	}
 	p.Reason = &ReasonLease{
@@ -683,27 +809,66 @@ func (b *Board) AcquireReason(projectID, workerID, trigger string) bool {
 		LastHeartbeatAt: now,
 	}
 	p.UpdatedAt = now
-	b.saveLocked()
+	_ = b.saveLocked()
 	return true
 }
 
+// HeartbeatReason extends the reason lease. false means the worker lost it and must stop.
+func (b *Board) HeartbeatReason(projectID, workerID string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p, ok := b.projects[projectID]
+	if !ok || p.Status != StatusActive || p.Reason == nil || p.Reason.Worker != workerID {
+		return false
+	}
+	p.Reason.LastHeartbeatAt = b.nowMs()
+	return true
+}
+
+// ReleaseReason ends a successful planning pass over the graph identified by graphHash.
 func (b *Board) ReleaseReason(projectID, workerID, graphHash string, costDelta float64) {
+	b.endReason(projectID, workerID, costDelta, func(p *Project) {
+		p.ReasonFailures, p.ReasonRetryAt, p.LastReasonError = 0, 0, ""
+		p.LastReasonHash = graphHash
+	})
+}
+
+// AbandonReason gives the lease back after an interruption (shutdown, project stopped): no result, no failure.
+func (b *Board) AbandonReason(projectID, workerID string, costDelta float64) {
+	b.endReason(projectID, workerID, costDelta, func(*Project) {})
+}
+
+// FailReason ends a pass without a usable plan. The graph does not count as planned, so it is retried with growing delays.
+// A planner that answers but proposes nothing (emptyPlan) gives up after a few tries until new facts or hints arrive.
+func (b *Board) FailReason(projectID, workerID, graphHash, reason string, emptyPlan bool, costDelta float64) {
+	b.endReason(projectID, workerID, costDelta, func(p *Project) {
+		p.ReasonFailures++
+		p.ReasonRetryAt = b.nowMs() + backoff(p.ReasonFailures).Milliseconds()
+		p.LastReasonError = reason
+		if emptyPlan && p.ReasonFailures >= maxEmptyPlans {
+			p.LastReasonHash = graphHash
+			p.LastReasonError = reason + " — add a hint to continue"
+		}
+	})
+}
+
+func (b *Board) endReason(projectID, workerID string, costDelta float64, apply func(*Project)) {
 	b.mu.Lock()
 	p, ok := b.projects[projectID]
-	if ok && p.Reason != nil && p.Reason.Worker == workerID {
-		p.Reason = nil
-		if graphHash != "" {
-			p.LastReasonHash = graphHash
-		}
-		p.SpentUSD += costDelta
-		p.UpdatedAt = time.Now().UnixMilli()
-		b.saveLocked()
-		cp := cloneProject(p)
+	if !ok {
 		b.mu.Unlock()
-		b.emit("cairn-project", cp)
 		return
 	}
+	p.SpentUSD += costDelta
+	p.UpdatedAt = b.nowMs()
+	if p.Reason != nil && p.Reason.Worker == workerID {
+		p.Reason = nil
+		apply(p)
+	}
+	_ = b.saveLocked()
+	cp := cloneProject(p)
 	b.mu.Unlock()
+	b.emit("cairn-project", cp)
 }
 
 func (b *Board) expireLeasesLocked(nowMs int64) {
@@ -725,7 +890,7 @@ func (b *Board) expireLeasesLocked(nowMs int64) {
 		}
 	}
 	if changed {
-		b.saveLocked()
+		_ = b.saveLocked()
 	}
 }
 
