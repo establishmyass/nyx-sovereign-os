@@ -56,7 +56,16 @@ fn main() {
                     usage();
                 }
             }
-            let caps = sandbox::probe_capabilities();
+            let mut caps = sandbox::probe_capabilities();
+            let mut setup_json = String::new();
+            if caps.offline_capable {
+                // The namespaces can be available while a mount inside them is refused (for example
+                // a fresh /proc under systemd's ProtectKernelTunables=), so run the real thing once.
+                if let Err(err) = sandbox::self_test() {
+                    caps.offline_capable = false;
+                    setup_json = format!(",\"setup_error\":{}", json_escape(&err));
+                }
+            }
             let ws_json = if let Some(ref root) = root_opt {
                 match sandbox::workspace_identity(root) {
                     Ok((path, dev, ino)) => format!(
@@ -71,13 +80,14 @@ fn main() {
                 String::new()
             };
             println!(
-                "{{\"ok\":true,\"version\":\"6.0.0\",\"userns\":{},\"pidns\":{},\"netns\":{},\"loopback_only\":{},\"offline_capable\":{},\"no_new_privs\":{}{}}}",
+                "{{\"ok\":true,\"version\":\"6.0.0\",\"userns\":{},\"pidns\":{},\"netns\":{},\"loopback_only\":{},\"offline_capable\":{},\"no_new_privs\":{}{}{}}}",
                 caps.userns,
                 caps.pidns,
                 caps.netns,
                 caps.loopback_only,
                 caps.offline_capable,
                 caps.no_new_privs,
+                setup_json,
                 ws_json
             );
         }
@@ -189,8 +199,8 @@ fn main() {
             let mut mode_str = "offline".to_string();
             let mut proxy_url = String::new();
             let mut timeout_ms: u64 = 60_000;
-            let mut mem_mb: u64 = 512;
-            let mut max_pids: u64 = 128;
+            let mut mem_mb: u64 = sandbox::DEFAULT_MEM_MB;
+            let mut max_pids: u64 = sandbox::DEFAULT_MAX_PIDS;
             let mut cmd: Vec<String> = Vec::new();
 
             let mut i = 1;
@@ -221,11 +231,11 @@ fn main() {
                         i += 2;
                     }
                     "--mem-mb" if i + 1 < args.len() => {
-                        mem_mb = args[i + 1].parse().unwrap_or(512);
+                        mem_mb = args[i + 1].parse().unwrap_or(sandbox::DEFAULT_MEM_MB);
                         i += 2;
                     }
                     "--max-pids" if i + 1 < args.len() => {
-                        max_pids = args[i + 1].parse().unwrap_or(128);
+                        max_pids = args[i + 1].parse().unwrap_or(sandbox::DEFAULT_MAX_PIDS);
                         i += 2;
                     }
                     _ => usage(),
