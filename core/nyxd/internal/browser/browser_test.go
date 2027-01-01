@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -27,6 +28,9 @@ type mockCDPServer struct {
 	url          string
 	hasChallenge bool
 	inserted     []string
+	loader       int                                                     // bumped by every cross-document navigation
+	calls        []string                                                // methods in order of arrival
+	hook         func(method string, params json.RawMessage) (any, bool) // runs without the lock; may block
 }
 
 func newMockCDPServer(t *testing.T) *mockCDPServer {
@@ -125,14 +129,26 @@ func writeServerTextFrame(conn net.Conn, data []byte) {
 
 func (m *mockCDPServer) handleCall(method string, params json.RawMessage) any {
 	m.mu.Lock()
+	m.calls = append(m.calls, method)
+	hook := m.hook
+	m.mu.Unlock()
+	if hook != nil {
+		if res, ok := hook(method, params); ok {
+			return res
+		}
+	}
+	m.mu.Lock()
 	defer m.mu.Unlock()
 	switch method {
+	case "Page.getFrameTree":
+		return map[string]any{"frameTree": map[string]any{"frame": map[string]any{"url": m.url, "loaderId": fmt.Sprintf("loader-%d", m.loader)}}}
 	case "Page.navigate":
 		var p struct {
 			URL string `json:"url"`
 		}
 		_ = json.Unmarshal(params, &p)
 		m.url = p.URL
+		m.loader++
 		return map[string]any{"frameId": "1"}
 	case "Page.captureScreenshot":
 		return map[string]any{"data": base64.StdEncoding.EncodeToString([]byte("\xff\xd8\xff\xe0MOCKJPEG"))}
@@ -234,8 +250,11 @@ func TestSSRFGuardAndChallengeTakeOverAndBlindFill(t *testing.T) {
 	if _, err := mgr.OwnerInput(ctx, InputRequest{Kind: "click", X: 100, Y: 120}); err != nil {
 		t.Fatalf("OwnerInput should succeed during TakeOver: %v", err)
 	}
-	// Screenshot returns JPEG bytes over RFC 6455 framing
-	shot, err := mgr.Screenshot(ctx)
+	// The model gets no screenshot during Take-Over; the owner does, as JPEG bytes over RFC 6455 framing
+	if _, err := mgr.Screenshot(ctx); err == nil || !strings.Contains(err.Error(), "TAKEOVER_REQUIRED") {
+		t.Fatalf("expected AI screenshot to be refused during Take-Over, got %v", err)
+	}
+	shot, err := mgr.OwnerScreenshot(ctx, false)
 	if err != nil || len(shot) < 6 {
 		t.Fatalf("Screenshot failed: len=%d err=%v", len(shot), err)
 	}

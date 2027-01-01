@@ -290,6 +290,7 @@ func New(cfg Config) (*Server, error) {
 	mailSvc.SetDialContext(eg.AllTrafficExternalDialContext)
 	browserMgr := browser.New(cfg.HomeDir, st, safeSvc, gate)
 	browserMgr.SetProxyServer(eg.BrowserProxyURL())
+	browserMgr.SetProxyAuth(eg.RequireBrowserProxyAuth()) // before the first launch: the browser has to answer the proxy
 	browserMgr.SetProxyEnabledResolver(eg.IsOutboundEnabled)
 	browserMgr.SetGeoResolver(eg.LastExitCountry)
 	browserMgr.SetTimezoneResolver(eg.LastExitTimezone)
@@ -1075,7 +1076,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			"outboundPolicy": s.egress.GetOutboundPolicy(),
 			"policyError":    s.egress.PolicyError(),
 			"approvals":      s.sentinel.ListPending(),
-			"browser":        s.browser.Status(),
+			"browser":        s.browser.OwnerStatus(),
 		})
 
 	// Workspace project directories (for ergonomic relative picker in Cairn & Coding UI)
@@ -1619,7 +1620,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 
 	// Wave 3A: C++ Fingerprint-Kernel AI Browser (Multi-Profile + Xvfb Headful + Batch/Extract/Tabs + Take-Over + Safe Blind-Fill)
 	case p == "/api/v1/browser/status" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, s.browser.Status())
+		writeJSON(w, http.StatusOK, s.browser.OwnerStatus())
 	case p == "/api/v1/browser/navigate" && r.Method == http.MethodPost:
 		var body struct {
 			URL             string `json:"url"`
@@ -1630,7 +1631,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		st, md, err := s.browser.NavigateWithOptions(r.Context(), "owner", body.URL, browser.NavigateOptions{
+		st, md, err := s.browser.OwnerNavigateWithOptions(r.Context(), body.URL, browser.NavigateOptions{
 			ProfileID:       body.ProfileID,
 			WaitFor:         body.WaitFor,
 			ExtractMarkdown: body.ExtractMarkdown,
@@ -1646,7 +1647,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		writeJSON(w, http.StatusOK, st)
 	case p == "/api/v1/browser/screenshot" && r.Method == http.MethodGet:
 		annotated := r.URL.Query().Get("annotated") == "1" || strings.EqualFold(r.URL.Query().Get("annotated"), "true")
-		img, err := s.browser.ScreenshotWithOptions(r.Context(), annotated)
+		img, err := s.browser.OwnerScreenshot(r.Context(), annotated)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 			return
@@ -1659,7 +1660,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		st, err := s.browser.Act(r.Context(), "main", body)
+		st, err := s.browser.OwnerAct(r.Context(), body)
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "state": st})
 			return
@@ -1672,7 +1673,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		res, err := s.browser.BatchAct(r.Context(), "main", body.Steps)
+		res, err := s.browser.OwnerBatchAct(r.Context(), body.Steps)
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "result": res})
 			return
@@ -1686,14 +1687,14 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		ext, err := s.browser.Extract(r.Context(), "main", body.Mode, body.Selector)
+		ext, err := s.browser.OwnerExtract(r.Context(), body.Mode, body.Selector)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, ext)
 	case p == "/api/v1/browser/tabs" && r.Method == http.MethodGet:
-		tabs, err := s.browser.ListTabs(r.Context())
+		tabs, err := s.browser.OwnerListTabs(r.Context())
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -1712,11 +1713,11 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		var err error
 		switch strings.ToLower(strings.TrimSpace(body.Action)) {
 		case "new":
-			st, err = s.browser.NewTab(r.Context(), "main", body.URL)
+			st, err = s.browser.OwnerNewTab(r.Context(), body.URL)
 		case "switch":
-			st, err = s.browser.SwitchTab(r.Context(), body.TabID)
+			st, err = s.browser.OwnerSwitchTab(r.Context(), body.TabID)
 		case "close":
-			st, err = s.browser.CloseTab(r.Context(), body.TabID)
+			st, err = s.browser.OwnerCloseTab(r.Context(), body.TabID)
 		default:
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "action must be new, switch, or close"})
 			return
@@ -1743,7 +1744,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			if body.Profile.ID == "" && body.ProfileID != "" {
 				body.Profile.ID = body.ProfileID
 			}
-			saved, err := s.browser.SaveProfile(body.Profile)
+			saved, err := s.browser.OwnerSaveProfile(body.Profile)
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
@@ -1758,27 +1759,27 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		switch act {
 		case "switch":
-			st, err := s.browser.SwitchProfile(r.Context(), id)
+			st, err := s.browser.OwnerSwitchProfile(r.Context(), id)
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": st})
 		case "rotate_seed":
-			prof, err := s.browser.RotateSeed(r.Context(), id)
+			prof, err := s.browser.OwnerRotateSeed(r.Context(), id)
 			if err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": prof, "state": s.browser.Status()})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "profile": prof, "state": s.browser.OwnerStatus()})
 		case "reset_storage":
-			if err := s.browser.ResetProfileStorage(r.Context(), id); err != nil {
+			if err := s.browser.OwnerResetProfileStorage(r.Context(), id); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": s.browser.Status()})
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "state": s.browser.OwnerStatus()})
 		case "delete":
-			if err := s.browser.DeleteProfile(id); err != nil {
+			if err := s.browser.OwnerDeleteProfile(id); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 				return
 			}
@@ -1802,11 +1803,12 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		var body struct {
 			SafeItemID string `json:"safeItemId"`
 			Step       string `json:"step"`
+			Host       string `json:"host"` // the host the owner confirmed in the UI
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		res, err := s.browser.BlindFillStep(r.Context(), body.SafeItemID, body.Step)
+		res, err := s.browser.OwnerBlindFill(r.Context(), body.SafeItemID, body.Step, body.Host)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
 			return
@@ -1836,7 +1838,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		writeJSON(w, http.StatusOK, s.browser.SetTakeOver(body.Active, body.Reason))
 	case p == "/api/v1/browser/stop" && r.Method == http.MethodPost:
 		s.browser.Stop()
-		writeJSON(w, http.StatusOK, s.browser.Status())
+		writeJSON(w, http.StatusOK, s.browser.OwnerStatus())
 
 	// Wave 3B: Nyx Skydive Real-Time Paired Desktop Co-Pilot
 	case p == "/api/v1/skydive/devices" && r.Method == http.MethodGet:
@@ -1936,13 +1938,17 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			return
 		}
 		item, err := s.safe.Save(body)
+		if errors.Is(err, safe.ErrPersist) {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, item)
 	case strings.HasPrefix(p, "/api/v1/safe/items/"):
-		s.handleSafeItemRoute(w, r)
+		s.handleSafeItemRoute(w, r, dev)
 
 	// Post-Quantum Sovereign Drive & WebDAV Tokens
 	case p == "/api/v1/drive/list" && r.Method == http.MethodGet:
@@ -2185,7 +2191,7 @@ func mailErrorStatus(err error, fallback int) int {
 	return fallback
 }
 
-func (s *Server) handleSafeItemRoute(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSafeItemRoute(w http.ResponseWriter, r *http.Request, dev auth.DeviceSession) {
 	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/safe/items/")
 	parts := strings.Split(rest, "/")
 	id := parts[0]
@@ -2195,7 +2201,36 @@ func (s *Server) handleSafeItemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case action == "" && r.Method == http.MethodDelete:
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": s.safe.Delete(id)})
+		deleted, err := s.safe.Delete(id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+	case action == "card-reveal" && r.Method == http.MethodPost:
+		var body struct {
+			StepUpCode string `json:"stepUpCode"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		if it, ok := s.safe.Item(id); !ok || it.Kind != safe.KindCard {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "card not found"})
+			return
+		}
+		if err := s.auth.VerifyOwnerTOTP(body.StepUpCode); err != nil {
+			_, _ = s.store.AppendAudit(dev.Name, "safe.card_reveal", id, "denied", "step-up verification failed")
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "step_up_required"})
+			return
+		}
+		card, err := s.safe.RevealCard(id, dev.Name)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"cardholder": card.Holder, "number": card.Number, "expiry": card.Expiry(), "cvc": card.CVC, "billingZip": card.BillingZip,
+		})
 	case action == "note" && r.Method == http.MethodGet:
 		txt, err := s.safe.ReadOwnerNote(id)
 		if err != nil {
@@ -2637,6 +2672,10 @@ func (s *Server) handleSkydiveAgentHeartbeat(w http.ResponseWriter, r *http.Requ
 		WindowTitle string `json:"windowTitle"`
 		CursorX     int    `json:"cursorX"`
 		CursorY     int    `json:"cursorY"`
+		// Sent by agents that can execute input.
+		AgentVersion string                 `json:"agentVersion"`
+		Control      *skydive.ControlReport `json:"control"`
+		Acks         []skydive.ActionAck    `json:"acks"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -2668,9 +2707,12 @@ func (s *Server) handleSkydiveAgentHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 		data = raw
 	}
-	hb, err := s.skydive.PushFrame(devID, skydive.LiveFrame{
-		Data: data, MimeType: body.MimeType, Width: body.Width, Height: body.Height,
-		WindowTitle: body.WindowTitle, CursorX: body.CursorX, CursorY: body.CursorY,
+	hb, err := s.skydive.Heartbeat(devID, skydive.Heartbeat{
+		Frame: skydive.LiveFrame{
+			Data: data, MimeType: body.MimeType, Width: body.Width, Height: body.Height,
+			WindowTitle: body.WindowTitle, CursorX: body.CursorX, CursorY: body.CursorY,
+		},
+		AgentVersion: body.AgentVersion, Control: body.Control, Acks: body.Acks,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -2767,13 +2809,15 @@ func (s *Server) handleSkydiveDeviceRoute(w http.ResponseWriter, r *http.Request
 			Y        int    `json:"y"`
 			Text     string `json:"text"`
 			Key      string `json:"key"`
+			DeltaX   int    `json:"deltaX"`
+			DeltaY   int    `json:"deltaY"`
 			ViaVoice bool   `json:"viaVoice"`
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
 		act, err := s.skydive.QueueAction(id, dev.Name, skydive.DesktopAction{
-			Kind: body.Kind, X: body.X, Y: body.Y, Text: body.Text, Key: body.Key,
+			Kind: body.Kind, X: body.X, Y: body.Y, Text: body.Text, Key: body.Key, DeltaX: body.DeltaX, DeltaY: body.DeltaY,
 		}, body.ViaVoice)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})

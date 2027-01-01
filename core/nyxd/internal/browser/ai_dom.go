@@ -59,7 +59,7 @@ type ExtractResult struct {
 // domSnapshotJS pierces both standard open shadowRoot AND adryfish/fingerprint-chromium's C++
 // fakeShadowRoot (Closed Shadow DOM!) plus same-origin iframes, indexing up to 120 interactive elements
 // with viewport bounding boxes while strictly suspending on human-verification gates.
-const domSnapshotJS = `(() => {
+const domSnapshotJS = `(() => {` + sensitiveJS + `
   const challengeSelectors = [
     'iframe[src*="recaptcha"]',
     'iframe[src*="hcaptcha"]',
@@ -89,6 +89,25 @@ const domSnapshotJS = `(() => {
   const interactiveSelector = 'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="combobox"], [contenteditable="true"]';
   const elements = [];
   let ref = 0;
+
+  // The accessible name of a control. It never falls back to the current value of a field: that is how
+  // a filled password would reach the model. Only push buttons are captioned by their value.
+  function labelOf(el, tag, type, sensitive) {
+    const attr = (n) => el.getAttribute(n) || '';
+    const textOf = (n) => (n && !/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName) ? n.innerText || '' : '');
+    const field = tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+    let out = attr('aria-label');
+    if (!out && attr('aria-labelledby')) {
+      const scope = el.getRootNode();
+      out = attr('aria-labelledby').split(/\s+/).map((id) => textOf(scope.getElementById ? scope.getElementById(id) : null)).join(' ').trim();
+    }
+    if (!out && field && el.labels) out = Array.from(el.labels).map(textOf).join(' ').trim();
+    if (!out && field && el.closest) out = textOf(el.closest('label'));
+    if (!out) out = attr('title') || attr('placeholder');
+    if (!out && tag === 'input' && /^(button|submit|reset)$/.test(type)) out = el.value || '';
+    if (!out && !sensitive && tag !== 'input' && tag !== 'textarea' && tag !== 'select') out = el.innerText || '';
+    return (out || attr('name') || el.id || '').replace(/\s+/g, ' ').trim().slice(0, 96);
+  }
 
   function clearRefs(root, depth) {
     if (!root || depth > 5) return;
@@ -121,10 +140,12 @@ const domSnapshotJS = `(() => {
             el.setAttribute('data-nyx-ref', String(ref));
             const tag = (el.tagName || '').toLowerCase();
             const type = (el.getAttribute('type') || '').toLowerCase();
-            const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.innerText || el.value || el.name || el.id || '').replace(/\s+/g, ' ').trim().slice(0, 96);
+            const sensitive = nyxSens(el);
+            const label = labelOf(el, tag, type, sensitive);
             let val = '';
             if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-              val = type === 'password' ? (el.value ? '••••••••' : '') : String(el.value || '').slice(0, 80);
+              val = String(el.value || '');
+              val = sensitive ? (val ? '••••••••' : '') : val.slice(0, 80);
             }
             const item = {
               ref,
@@ -169,7 +190,8 @@ const domSnapshotJS = `(() => {
     textExcerpt: bodyText.slice(0, 3200),
     elements,
     hasChallenge,
-    challengeHint
+    challengeHint,
+    secrets: nyxSecrets()
   };
 })()`
 

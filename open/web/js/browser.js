@@ -20,6 +20,69 @@ export function mapContainClick(el, clientX, clientY, intrinsicW, intrinsicH) {
   };
 }
 
+// Safe items Nyx can type into a page for the owner.
+export function fillableItems(safeResp) {
+  return ((safeResp && safeResp.items) || []).filter((x) => x.kind === 'login' || (x.kind === 'card' && x.hasNumber));
+}
+
+export function fillItemLabel(item) {
+  return item.kind === 'card' ? `${item.label} · ${item.brand || ''} •••• ${item.last4 || ''}` : item.label;
+}
+
+// Connects the item picker, the step picker and the fill button. A card asks for a second click that
+// names the site; the server refuses the fill if the page is on another site by then.
+export function wireBlindFill({ items, select, stepSelect, button, pageUrl, step, onDone }) {
+  const current = () => items.find((x) => x.id === select.value) || items[0];
+  let armedHost = '';
+  let timer = null;
+  const reset = () => {
+    clearTimeout(timer);
+    armedHost = '';
+    const it = current();
+    const isCard = Boolean(it && it.kind === 'card');
+    stepSelect.style.display = isCard ? 'none' : '';
+    button.textContent = isCard ? t('br.cardFill') : t('br.blindFill');
+    button.classList.remove('btn-danger');
+  };
+  select.addEventListener('change', reset);
+  button.addEventListener('click', async () => {
+    const it = current();
+    if (!it) return;
+    const body = { safeItemId: it.id, step: step() };
+    if (it.kind === 'card') {
+      if (!armedHost) {
+        try {
+          armedHost = new URL(pageUrl()).hostname;
+        } catch {
+          armedHost = '';
+        }
+        if (!armedHost) {
+          showToast(t('br.blindFillNone'), true);
+          return;
+        }
+        button.textContent = `${t('br.cardFillConfirm')} ${armedHost}`;
+        button.classList.add('btn-danger');
+        timer = setTimeout(reset, 8000);
+        return;
+      }
+      body.host = armedHost;
+    }
+    reset();
+    button.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/browser/blind-fill', { method: 'POST', body });
+      if (res.ok) showToast(`${t('br.blindFillOk')}: ${(res.filled || []).join(', ')}`);
+      else showToast(t('br.blindFillNone'), true);
+      if (onDone) onDone();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  reset();
+}
+
 export class BrowserView {
   constructor(app) {
     this.app = app;
@@ -89,7 +152,7 @@ export class BrowserView {
       this.state = st || { available: false, running: false, elements: [], tabs: [] };
       this.profiles = (profResp && profResp.profiles) || [];
       this.activeProfileId = (profResp && profResp.activeProfileId) || 'default';
-      this.logins = ((safeResp && safeResp.items) || []).filter((x) => x.kind === 'login');
+      this.logins = fillableItems(safeResp);
       this.shotTick = Date.now();
     } catch (err) {
       showToast(err.message, true);
@@ -379,7 +442,7 @@ export class BrowserView {
         for (const lg of this.logins) {
           const opt = document.createElement('option');
           opt.value = lg.id;
-          opt.textContent = lg.label;
+          opt.textContent = fillItemLabel(lg);
           sel.appendChild(opt);
         }
         const stepSel = document.createElement('select');
@@ -397,18 +460,16 @@ export class BrowserView {
         const fillBtn = document.createElement('button');
         fillBtn.type = 'button';
         fillBtn.className = 'btn btn-sm btn-teal';
-        fillBtn.textContent = t('br.blindFill');
-        fillBtn.addEventListener('click', async () => {
-          try {
-            const res = await apiFetch('/api/v1/browser/blind-fill', {
-              method: 'POST',
-              body: { safeItemId: sel.value, step: this.blindStep }
-            });
-            showToast(`${t('br.blindFillOk')}: ${(res.filled || []).join(', ')}`);
+        wireBlindFill({
+          items: this.logins,
+          select: sel,
+          stepSelect: stepSel,
+          button: fillBtn,
+          pageUrl: () => this.state.url,
+          step: () => this.blindStep,
+          onDone: () => {
             this.shotTick = Date.now();
             this.render();
-          } catch (err) {
-            showToast(err.message, true);
           }
         });
         bar.append(sel, stepSel, fillBtn);

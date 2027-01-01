@@ -103,8 +103,13 @@ func TestVaultV4PQRoundtripAndTamperRejection(t *testing.T) {
 	// Tamper ciphertext byte
 	vaultFile := filepath.Join(dir, "vault.pq.json")
 	raw, _ := os.ReadFile(vaultFile)
-	raw = bytes.Replace(raw, []byte(`"version": 4`), []byte(`"version": 4 `), 1)
-	_ = os.WriteFile(vaultFile, append(raw[:len(raw)-5], 'X', '"', '}'), 0o600)
+	i := bytes.Index(raw, []byte(`"ciphertext": "`)) + len(`"ciphertext": "`) + 8
+	if raw[i] == 'A' {
+		raw[i] = 'B'
+	} else {
+		raw[i] = 'A'
+	}
+	_ = os.WriteFile(vaultFile, raw, 0o600)
 	if _, err := OpenVault(dir); err == nil {
 		t.Fatal("tampered vault opened")
 	}

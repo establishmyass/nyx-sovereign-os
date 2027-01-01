@@ -902,8 +902,9 @@ func (o *Orchestrator) allToolDefs() map[string]llm.ToolSchema {
 			Parameters: map[string]any{
 				"type": "object", "required": []string{"deviceId", "kind"},
 				"properties": map[string]any{
-					"deviceId": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string"},
+					"deviceId": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"click", "double_click", "move", "type", "key", "scroll"}},
 					"x": map[string]any{"type": "integer"}, "y": map[string]any{"type": "integer"},
+					"deltaX": map[string]any{"type": "integer", "description": "scroll: wheel steps, positive is right"}, "deltaY": map[string]any{"type": "integer", "description": "scroll: wheel steps, positive is down"},
 					"text": map[string]any{"type": "string"}, "key": map[string]any{"type": "string"},
 				},
 			},
@@ -2034,6 +2035,26 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 		// In a session that holds untrusted text, every input to a live page can carry data out, including plain key
 		// presses: Tab and Enter submit a form just as a click does. One approval covers the whole call and shows
 		// exactly what would run.
+		origin := o.browser.CurrentOrigin()
+		bindScript := func(act *browser.ActionRequest) {
+			act.ExpectedOrigin = "" // never taken from the model
+			if act.Kind == "eval_js" {
+				act.ExpectedOrigin = origin
+			}
+		}
+		bindScript(&reqObj.ActionRequest)
+		navigates := false
+		for i := range reqObj.Steps {
+			navigates = navigates || reqObj.Steps[i].Kind == "navigate"
+			bindScript(&reqObj.Steps[i])
+			if navigates {
+				// The origin after a navigation inside the batch cannot be known yet.
+				if reqObj.Steps[i].Kind == "eval_js" && o.sentinel != nil && o.sentinel.HasUntrustedData(sessionID) {
+					return "blocked: run the script in its own call after the page has loaded, so the owner can see where it runs", nil, false
+				}
+				reqObj.Steps[i].ExpectedOrigin = ""
+			}
+		}
 		approveActs := func(acts []browser.ActionRequest) error {
 			if o.sentinel == nil || !o.sentinel.HasUntrustedData(sessionID) {
 				return nil
@@ -2050,7 +2071,7 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 				return nil
 			}
 			return o.sentinel.Evaluate(ctx, sessionID, "browser_act", "Tainted session mutating live browser page (P4 anti-exfiltration)",
-				"On "+o.browser.CurrentOrigin()+":\n"+strings.Join(shown, "\n"), tc.Arguments, []sentinel.Touch{sentinel.TouchExternalSend})
+				"On "+origin+":\n"+strings.Join(shown, "\n"), tc.Arguments, []sentinel.Touch{sentinel.TouchExternalSend})
 		}
 		if len(reqObj.Steps) > 0 {
 			for _, stp := range reqObj.Steps {
@@ -2200,12 +2221,13 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 		if o.browser == nil {
 			return "error: isolated browser unavailable", nil, false
 		}
-		if o.sentinel != nil && o.sentinel.HasUntrustedData(sessionID) {
+		// A card asks for its own approval on every fill, naming the host.
+		if o.sentinel != nil && o.sentinel.HasUntrustedData(sessionID) && !o.browser.IsCard(strArg("safeItemId")) {
 			if err := o.sentinel.Evaluate(ctx, sessionID, "browser_blind_fill", "Blind-fill credentials into browser page from tainted session", strArg("safeItemId"), tc.Arguments, []sentinel.Touch{sentinel.TouchExternalSend}); err != nil {
 				return "blocked: " + err.Error(), nil, false
 			}
 		}
-		res, err := o.browser.BlindFill(ctx, strArg("safeItemId"))
+		res, err := o.browser.BlindFillFor(ctx, sessionID, strArg("safeItemId"), "auto")
 		if err != nil {
 			return "blocked/error: " + err.Error(), nil, false
 		}
@@ -2265,14 +2287,21 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 		}
 		xF, _ := args["x"].(float64)
 		yF, _ := args["y"].(float64)
+		dxF, _ := args["deltaX"].(float64)
+		dyF, _ := args["deltaY"].(float64)
 		act, err := o.skydive.QueueAction(strArg("deviceId"), "nyx.skydive", skydive.DesktopAction{
-			Kind: strArg("kind"), X: int(xF), Y: int(yF), Text: strArg("text"), Key: strArg("key"),
+			Kind: strArg("kind"), X: int(xF), Y: int(yF), Text: strArg("text"), Key: strArg("key"), DeltaX: int(dxF), DeltaY: int(dyF),
 		}, false)
 		if err != nil {
 			return "blocked/error: " + err.Error(), nil, false
 		}
-		raw, _ := json.Marshal(act)
-		return string(raw), nil, true
+		// "Queued" says nothing about the desktop. Wait for what the computer reports.
+		res, err := o.skydive.WaitAction(ctx, strArg("deviceId"), act.ID)
+		if err != nil {
+			return "error: " + redact(err.Error()), nil, false
+		}
+		raw, _ := json.Marshal(res)
+		return redact(string(raw)), nil, res.Status == "done"
 	default:
 		return "error: unknown tool " + tc.Name, nil, false
 	}

@@ -261,7 +261,70 @@ func (m *Manager) ListProfiles() ([]FingerprintProfile, string) {
 	return list, m.activeProfileID
 }
 
-func (m *Manager) SaveProfile(in FingerprintProfile) (FingerprintProfile, error) {
+// The profile methods come in pairs: the plain name is the AI path (refused during Owner Take-Over),
+// Owner* is for the owner's own clients.
+
+func (m *Manager) SaveProfile(in FingerprintProfile) (out FingerprintProfile, err error) {
+	_, err = m.aiOp(context.Background(), func(context.Context) error {
+		out, err = m.saveProfileOp(in, "nyx")
+		return err
+	})
+	return out, err
+}
+
+func (m *Manager) OwnerSaveProfile(in FingerprintProfile) (out FingerprintProfile, err error) {
+	_, err = m.ownerOp(context.Background(), func(context.Context) error {
+		out, err = m.saveProfileOp(in, "owner")
+		return err
+	})
+	return out, err
+}
+
+func (m *Manager) SwitchProfile(ctx context.Context, id string) (State, error) {
+	return m.aiOp(ctx, func(ctx context.Context) error { return m.switchProfileOp(ctx, id) })
+}
+
+func (m *Manager) OwnerSwitchProfile(ctx context.Context, id string) (State, error) {
+	return m.ownerOp(ctx, func(ctx context.Context) error { return m.switchProfileOp(ctx, id) })
+}
+
+func (m *Manager) RotateSeed(ctx context.Context, id string) (out FingerprintProfile, err error) {
+	_, err = m.aiOp(ctx, func(ctx context.Context) error {
+		out, err = m.rotateSeedOp(ctx, id, "nyx")
+		return err
+	})
+	return out, err
+}
+
+func (m *Manager) OwnerRotateSeed(ctx context.Context, id string) (out FingerprintProfile, err error) {
+	_, err = m.ownerOp(ctx, func(ctx context.Context) error {
+		out, err = m.rotateSeedOp(ctx, id, "owner")
+		return err
+	})
+	return out, err
+}
+
+func (m *Manager) ResetProfileStorage(ctx context.Context, id string) error {
+	_, err := m.aiOp(ctx, func(context.Context) error { return m.resetProfileOp(id) })
+	return err
+}
+
+func (m *Manager) OwnerResetProfileStorage(ctx context.Context, id string) error {
+	_, err := m.ownerOp(ctx, func(context.Context) error { return m.resetProfileOp(id) })
+	return err
+}
+
+func (m *Manager) DeleteProfile(id string) error {
+	_, err := m.aiOp(context.Background(), func(context.Context) error { return m.deleteProfileOp(id) })
+	return err
+}
+
+func (m *Manager) OwnerDeleteProfile(id string) error {
+	_, err := m.ownerOp(context.Background(), func(context.Context) error { return m.deleteProfileOp(id) })
+	return err
+}
+
+func (m *Manager) saveProfileOp(in FingerprintProfile, actor string) (FingerprintProfile, error) {
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
 		id = fmt.Sprintf("prof_%d", time.Now().Unix()%1000000)
@@ -273,9 +336,7 @@ func (m *Manager) SaveProfile(in FingerprintProfile) (FingerprintProfile, error)
 	now := time.Now().UnixMilli()
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	prev, existed := m.profiles[id]
-	if existed {
+	if prev, existed := m.profiles[id]; existed {
 		if in.Seed == 0 {
 			in.Seed = prev.Seed
 		}
@@ -287,54 +348,62 @@ func (m *Manager) SaveProfile(in FingerprintProfile) (FingerprintProfile, error)
 	p.UpdatedAt = now
 	m.profiles[p.ID] = p
 	m.saveProfilesLocked()
-	if m.activeProfileID == p.ID {
+	active := m.activeProfileID == p.ID
+	if active {
 		cp := p
 		m.state.ActiveProfile = &cp
+	}
+	m.mu.Unlock()
+	if active {
+		// Stop a running browser so the edited seed, platform, timezone or proxy apply on next launch.
 		if m.cdp != nil {
-			// Restart running browser so edited seed, platform, timezone, or proxy take effect immediately.
-			m.stopLocked()
+			m.stopOp()
 		}
-		m.emitStateLocked()
+		m.emitState()
 	}
 	if m.store != nil {
-		_, _ = m.store.AppendAudit("owner", "browser.profile_save", p.ID, "allowed", fmt.Sprintf("platform=%s brand=%s seed=%d", p.Platform, p.Brand, p.Seed))
+		_, _ = m.store.AppendAudit(actor, "browser.profile_save", p.ID, "allowed", fmt.Sprintf("platform=%s brand=%s seed=%d", p.Platform, p.Brand, p.Seed))
 	}
 	return p, nil
 }
 
-func (m *Manager) SwitchProfile(ctx context.Context, id string) (State, error) {
+func (m *Manager) switchProfileOp(ctx context.Context, id string) error {
 	id = strings.TrimSpace(id)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	p, ok := m.profiles[id]
+	change := m.activeProfileID != id
+	m.mu.Unlock()
 	if !ok {
-		return m.state, fmt.Errorf("browser: profile %q not found", id)
+		return fmt.Errorf("browser: profile %q not found", id)
 	}
 	wasRunning := m.cdp != nil
-	if m.activeProfileID != id {
-		m.stopLocked()
+	if change {
+		m.stopOp()
+	}
+	m.mu.Lock()
+	if change {
 		m.activeProfileID = id
 		m.saveProfilesLocked()
 	}
-	cp := p
-	m.state.ActiveProfile = &cp
+	m.state.ActiveProfile = &p
+	m.mu.Unlock()
 	if wasRunning {
-		if err := m.ensureRunningLocked(ctx); err != nil {
-			return m.state, err
+		if err := m.ensureRunningOp(ctx); err != nil {
+			return err
 		}
 	}
-	m.emitStateLocked()
-	return m.state, nil
+	m.emitState()
+	return nil
 }
 
-func (m *Manager) RotateSeed(ctx context.Context, id string) (FingerprintProfile, error) {
+func (m *Manager) rotateSeedOp(ctx context.Context, id, actor string) (FingerprintProfile, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if strings.TrimSpace(id) == "" {
 		id = m.activeProfileID
 	}
 	p, ok := m.profiles[id]
 	if !ok {
+		m.mu.Unlock()
 		return FingerprintProfile{}, fmt.Errorf("browser: profile %q not found", id)
 	}
 	oldSeed := p.Seed
@@ -344,60 +413,75 @@ func (m *Manager) RotateSeed(ctx context.Context, id string) (FingerprintProfile
 	p.UpdatedAt = time.Now().UnixMilli()
 	m.profiles[id] = p
 	m.saveProfilesLocked()
-	if m.activeProfileID == id {
+	active := m.activeProfileID == id
+	if active {
 		cp := p
 		m.state.ActiveProfile = &cp
+	}
+	m.mu.Unlock()
+	if active {
 		wasRunning := m.cdp != nil
-		m.stopLocked()
+		m.stopOp()
 		if wasRunning {
-			_ = m.ensureRunningLocked(ctx)
+			_ = m.ensureRunningOp(ctx)
 		}
-		m.emitStateLocked()
+		m.emitState()
 	}
 	if m.store != nil {
-		_, _ = m.store.AppendAudit("owner", "browser.rotate_seed", id, "allowed", fmt.Sprintf("seed=%d", p.Seed))
+		_, _ = m.store.AppendAudit(actor, "browser.rotate_seed", id, "allowed", fmt.Sprintf("seed=%d", p.Seed))
 	}
 	return p, nil
 }
 
-func (m *Manager) ResetProfileStorage(ctx context.Context, id string) error {
+func (m *Manager) resetProfileOp(id string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if strings.TrimSpace(id) == "" {
 		id = m.activeProfileID
 	}
-	if _, ok := m.profiles[id]; !ok {
+	_, ok := m.profiles[id]
+	active := m.activeProfileID == id
+	dir := m.profileDirLocked(id)
+	m.mu.Unlock()
+	if !ok {
 		return fmt.Errorf("browser: profile %q not found", id)
 	}
-	if m.activeProfileID == id {
-		m.stopLocked()
-		m.emitStateLocked()
+	if active {
+		m.stopOp()
+		m.emitState()
 	}
-	dir := m.profileDirLocked(id)
-	_ = os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("browser: could not clear profile storage: %w", err)
+	}
 	return os.MkdirAll(filepath.Join(dir, "xdg"), 0o700)
 }
 
-func (m *Manager) DeleteProfile(id string) error {
+func (m *Manager) deleteProfileOp(id string) error {
 	id = strings.TrimSpace(id)
 	if id == "" || id == "default" {
 		return errors.New("browser: cannot delete default profile")
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.profiles[id]; !ok {
+	_, ok := m.profiles[id]
+	active := m.activeProfileID == id
+	m.mu.Unlock()
+	if !ok {
 		return fmt.Errorf("browser: profile %q not found", id)
 	}
-	if m.activeProfileID == id {
-		m.stopLocked()
+	if active {
+		m.stopOp()
+	}
+	m.mu.Lock()
+	if active {
 		m.activeProfileID = "default"
 		def := m.activeProfileLocked()
 		m.state.ActiveProfile = &def
 	}
 	delete(m.profiles, id)
 	m.saveProfilesLocked()
-	_ = os.RemoveAll(m.profileDirLocked(id))
-	m.emitStateLocked()
+	dir := m.profileDirLocked(id)
+	m.mu.Unlock()
+	_ = os.RemoveAll(dir)
+	m.emitState()
 	return nil
 }
 
@@ -443,7 +527,7 @@ func buildLaunchArgsWithTZ(port int, prof FingerprintProfile, profileDir, proxyS
 		"--webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--force-webrtc-ip-handling-policy",
 		"--enforce-webrtc-ip-permission-check",
-		"--disable-features=DnsOverHttps,AsyncDns,MediaRouter,DialMediaRouteProvider,NetworkTimeServiceQuerying,OptimizationHints,Translate,AutofillServerCommunication,CertificateTransparencyComponentUpdater",
+		"--disable-features=DnsOverHttps,AsyncDns,MediaRouter,DialMediaRouteProvider,NetworkTimeServiceQuerying,OptimizationHints,Translate,AutofillServerCommunication,CertificateTransparencyComponentUpdater,BackForwardCache",
 		fmt.Sprintf("--window-size=%d,%d", prof.ViewportW, prof.ViewportH),
 		"--lang=" + locale,
 		"--accept-lang=" + acceptLang,

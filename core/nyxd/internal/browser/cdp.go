@@ -43,9 +43,9 @@ func (c *cdpClient) SetEventHandler(fn func(method string, params json.RawMessag
 }
 
 type cdpRequest struct {
-	ID     int64 `json:"id"`
+	ID     int64  `json:"id"`
 	Method string `json:"method"`
-	Params any   `json:"params,omitempty"`
+	Params any    `json:"params,omitempty"`
 }
 
 type cdpResponse struct {
@@ -127,6 +127,7 @@ func (c *cdpClient) Close() error {
 	if c.closed.Swap(true) {
 		return nil
 	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
 	_ = c.writeFrame(0x8, nil)
 	err := c.conn.Close()
 	<-c.done
@@ -136,6 +137,10 @@ func (c *cdpClient) Close() error {
 func (c *cdpClient) Call(ctx context.Context, method string, params any, out any) error {
 	if c.closed.Load() {
 		return errors.New("cdp: connection closed")
+	}
+	// A cancelled operation (Owner Take-Over) must not reach the browser any more.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	id := c.nextID.Add(1)
 	ch := make(chan cdpResponse, 1)

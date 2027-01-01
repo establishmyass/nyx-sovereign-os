@@ -209,6 +209,7 @@ export class NyxEventStream {
     bind('skydive-frame');
     bind('skydive-annotation');
     bind('skydive-halted');
+    bind('skydive-action');
     bind('pulse-update');
     bind('cairn-project');
     bind('cairn-activity');

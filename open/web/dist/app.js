@@ -208,6 +208,9 @@ const ZH = {
   'br.stop': '关闭',
   'br.blindFill': '盲填账密',
   'br.blindFillOk': '已安全填入',
+  'br.blindFillNone': '此页面没有可填写的匹配字段',
+  'br.cardFill': '填入银行卡',
+  'br.cardFillConfirm': '再次点击即把银行卡填入',
   'br.stepAuto': '全部字段',
   'br.stepUser': '仅账号',
   'br.stepPass': '仅密码',
@@ -251,6 +254,10 @@ const ZH = {
   'sky.noDevices': '暂无已配对设备。',
   'sky.haltedToast': '已停止屏幕协同',
   'sky.noDisplayMedia': '屏幕共享需要 HTTPS 桌面浏览器',
+  'sky.controlHint': '如需同时允许鼠标与键盘操控，请在那台电脑上运行：',
+  'sky.shareViewOnly': '浏览器共享仅可观看；如需操控请先配对电脑。',
+  'sky.resume': '解除急停',
+  'sky.actionFailed': '操作未完成',
 
   'pulse.title': '目标与记忆',
   'pulse.goalsTitle': '长程目标',
@@ -434,7 +441,7 @@ const ZH = {
   'set.auditFail': '校验失败',
 
   'safe.title': '保险箱',
-  'safe.desc': '加密保管账号密码、档案与私密笔记，明文绝不进入模型。',
+  'safe.desc': '加密保管账号密码、银行卡、档案与私密笔记，密码与卡号绝不进入模型。',
   'safe.empty': '保险箱里还没有内容。',
   'safe.tab.all': '全部',
   'safe.tab.login': '账号',
@@ -468,6 +475,17 @@ const ZH = {
   'safe.fieldNoteBody': '正文',
   'safe.allowAiNote': '允许 Nyx 回答问题时参考此笔记',
   'safe.keepSecretPlaceholder': '已加密保存 — 留空则保持不变',
+  'safe.fieldTotpHint': 'Base32 密钥或完整的 otpauth:// 地址',
+  'safe.fieldSites': '允许 Nyx 申请填卡的网站（可选）',
+  'safe.fieldSitesHint': '每次填写都会先征求你的同意。其他网站只能由你在浏览器视图中手动填入。',
+  'safe.cardSites': 'Nyx 可申请填写',
+  'safe.cardNoSites': '仅你本人可填写此卡',
+  'safe.cardReveal': '查看卡片',
+  'safe.cardExpiry': '有效期',
+  'safe.cardCvc': '安全码',
+  'safe.cardZip': '邮编',
+  'safe.stepUpCode': 'Nyx 验证器中的 6 位动态码',
+  'safe.cardHides': '自动隐藏倒计时',
 
   'drive.title': '云盘',
   'drive.spaces': '目录',
@@ -819,6 +837,9 @@ const EN = {
   'br.stop': 'Stop',
   'br.blindFill': 'Fill login',
   'br.blindFillOk': 'Filled securely',
+  'br.blindFillNone': 'No matching field found on this page',
+  'br.cardFill': 'Fill card',
+  'br.cardFillConfirm': 'Click again to fill the card on',
   'br.stepAuto': 'All fields',
   'br.stepUser': 'Username',
   'br.stepPass': 'Password',
@@ -862,6 +883,10 @@ const EN = {
   'sky.noDevices': 'No paired devices yet.',
   'sky.haltedToast': 'Screen co-pilot stopped',
   'sky.noDisplayMedia': 'Screen sharing requires a desktop browser over HTTPS',
+  'sky.controlHint': 'To also allow mouse and keyboard, start it on that computer with:',
+  'sky.shareViewOnly': 'A browser screen share is view-only. Pair the computer to allow control.',
+  'sky.resume': 'Lift stop',
+  'sky.actionFailed': 'Action not completed',
 
   'pulse.title': 'Tasks & Memory',
   'pulse.goalsTitle': 'Goals',
@@ -1045,7 +1070,7 @@ const EN = {
   'set.auditFail': 'Verification failed',
 
   'safe.title': 'Safe',
-  'safe.desc': 'Private logins, profiles, and notes. Passwords never enter AI context.',
+  'safe.desc': 'Private logins, cards, profiles, and notes. Passwords and card numbers never enter AI context.',
   'safe.empty': 'Nothing saved in your Safe yet.',
   'safe.tab.all': 'All',
   'safe.tab.login': 'Logins',
@@ -1079,6 +1104,17 @@ const EN = {
   'safe.fieldNoteBody': 'Note',
   'safe.allowAiNote': 'Allow Nyx to recall this note',
   'safe.keepSecretPlaceholder': 'Saved — leave blank to keep',
+  'safe.fieldTotpHint': 'Base32 key or the full otpauth:// address',
+  'safe.fieldSites': 'Sites Nyx may ask to fill this card on (optional)',
+  'safe.fieldSitesHint': 'Nyx asks you every time. On any other site only you can fill the card, from the browser view.',
+  'safe.cardSites': 'Nyx may ask on',
+  'safe.cardNoSites': 'Only you can fill this card',
+  'safe.cardReveal': 'Show card',
+  'safe.cardExpiry': 'Expiry',
+  'safe.cardCvc': 'CVC',
+  'safe.cardZip': 'ZIP',
+  'safe.stepUpCode': '6-digit code from your Nyx authenticator',
+  'safe.cardHides': 'Hides in',
 
   'drive.title': 'Files',
   'drive.spaces': 'Folders',
@@ -1475,6 +1511,7 @@ class NyxEventStream {
     bind('skydive-frame');
     bind('skydive-annotation');
     bind('skydive-halted');
+    bind('skydive-action');
     bind('pulse-update');
     bind('cairn-project');
     bind('cairn-activity');
@@ -3878,6 +3915,69 @@ function mapContainClick(el, clientX, clientY, intrinsicW, intrinsicH) {
   };
 }
 
+// Safe items Nyx can type into a page for the owner.
+function fillableItems(safeResp) {
+  return ((safeResp && safeResp.items) || []).filter((x) => x.kind === 'login' || (x.kind === 'card' && x.hasNumber));
+}
+
+function fillItemLabel(item) {
+  return item.kind === 'card' ? `${item.label} · ${item.brand || ''} •••• ${item.last4 || ''}` : item.label;
+}
+
+// Connects the item picker, the step picker and the fill button. A card asks for a second click that
+// names the site; the server refuses the fill if the page is on another site by then.
+function wireBlindFill({ items, select, stepSelect, button, pageUrl, step, onDone }) {
+  const current = () => items.find((x) => x.id === select.value) || items[0];
+  let armedHost = '';
+  let timer = null;
+  const reset = () => {
+    clearTimeout(timer);
+    armedHost = '';
+    const it = current();
+    const isCard = Boolean(it && it.kind === 'card');
+    stepSelect.style.display = isCard ? 'none' : '';
+    button.textContent = isCard ? t('br.cardFill') : t('br.blindFill');
+    button.classList.remove('btn-danger');
+  };
+  select.addEventListener('change', reset);
+  button.addEventListener('click', async () => {
+    const it = current();
+    if (!it) return;
+    const body = { safeItemId: it.id, step: step() };
+    if (it.kind === 'card') {
+      if (!armedHost) {
+        try {
+          armedHost = new URL(pageUrl()).hostname;
+        } catch {
+          armedHost = '';
+        }
+        if (!armedHost) {
+          showToast(t('br.blindFillNone'), true);
+          return;
+        }
+        button.textContent = `${t('br.cardFillConfirm')} ${armedHost}`;
+        button.classList.add('btn-danger');
+        timer = setTimeout(reset, 8000);
+        return;
+      }
+      body.host = armedHost;
+    }
+    reset();
+    button.disabled = true;
+    try {
+      const res = await apiFetch('/api/v1/browser/blind-fill', { method: 'POST', body });
+      if (res.ok) showToast(`${t('br.blindFillOk')}: ${(res.filled || []).join(', ')}`);
+      else showToast(t('br.blindFillNone'), true);
+      if (onDone) onDone();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  reset();
+}
+
 class BrowserView {
   constructor(app) {
     this.app = app;
@@ -3947,7 +4047,7 @@ class BrowserView {
       this.state = st || { available: false, running: false, elements: [], tabs: [] };
       this.profiles = (profResp && profResp.profiles) || [];
       this.activeProfileId = (profResp && profResp.activeProfileId) || 'default';
-      this.logins = ((safeResp && safeResp.items) || []).filter((x) => x.kind === 'login');
+      this.logins = fillableItems(safeResp);
       this.shotTick = Date.now();
     } catch (err) {
       showToast(err.message, true);
@@ -4237,7 +4337,7 @@ class BrowserView {
         for (const lg of this.logins) {
           const opt = document.createElement('option');
           opt.value = lg.id;
-          opt.textContent = lg.label;
+          opt.textContent = fillItemLabel(lg);
           sel.appendChild(opt);
         }
         const stepSel = document.createElement('select');
@@ -4255,18 +4355,16 @@ class BrowserView {
         const fillBtn = document.createElement('button');
         fillBtn.type = 'button';
         fillBtn.className = 'btn btn-sm btn-teal';
-        fillBtn.textContent = t('br.blindFill');
-        fillBtn.addEventListener('click', async () => {
-          try {
-            const res = await apiFetch('/api/v1/browser/blind-fill', {
-              method: 'POST',
-              body: { safeItemId: sel.value, step: this.blindStep }
-            });
-            showToast(`${t('br.blindFillOk')}: ${(res.filled || []).join(', ')}`);
+        wireBlindFill({
+          items: this.logins,
+          select: sel,
+          stepSelect: stepSel,
+          button: fillBtn,
+          pageUrl: () => this.state.url,
+          step: () => this.blindStep,
+          onDone: () => {
             this.shotTick = Date.now();
             this.render();
-          } catch (err) {
-            showToast(err.message, true);
           }
         });
         bar.append(sel, stepSel, fillBtn);
@@ -4659,7 +4757,7 @@ class BrowserView {
   }
 }
 
-return { mapContainClick, BrowserView };
+return { mapContainClick, fillableItems, fillItemLabel, wireBlindFill, BrowserView };
 })();
 
 // ── open/web/js/view-life.js ──────────────────────────────────────────────
@@ -10745,7 +10843,7 @@ return { PulseView };
 
 // ── open/web/js/safe.js ──────────────────────────────────────────────
 const __nyx_mod_safe = (() => {
-// Personal Safe — Calm Airy Vault with Edit, Live TOTP Countdown & Single Modal
+// Personal Safe — Calm Airy Vault with Edit, Live TOTP Countdown, Card Reveal & Single Modal
 const { apiFetch, showToast } = __nyx_mod_api;
 const { t } = __nyx_mod_i18n;
 const { copyText } = __nyx_mod_markdown;
@@ -10762,6 +10860,7 @@ class SafeView {
     this.totpMap = {};
     this._totpTimer = null;
     this.root = null;
+    this._closeReveal = null;
   }
 
   unmount() {
@@ -10769,6 +10868,9 @@ class SafeView {
       clearInterval(this._totpTimer);
       this._totpTimer = null;
     }
+    this.openedNote = null;
+    this.editingNoteBody = '';
+    if (this._closeReveal) this._closeReveal();
     this.root = null;
   }
 
@@ -10820,7 +10922,7 @@ class SafeView {
   async reload() {
     try {
       const resp = await apiFetch('/api/v1/safe/items');
-      this.items = (resp.items || []).filter((i) => i.kind !== 'card');
+      this.items = resp.items || [];
     } catch (err) {
       showToast(err.message, true);
     }
@@ -10836,7 +10938,7 @@ class SafeView {
 
     const tabs = document.createElement('div');
     tabs.className = 'space-tabs';
-    for (const k of ['all', 'login', 'profile', 'note']) {
+    for (const k of ['all', 'login', 'card', 'profile', 'note']) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `space-tab${this.filter === k ? ' active' : ''}`;
@@ -10874,7 +10976,7 @@ class SafeView {
       b.addEventListener('click', () => {
         this.editingItem = null;
         this.editingNoteBody = '';
-        this.showAddKind = 'login';
+        this.showAddKind = this.filter === 'all' ? 'login' : this.filter;
         this.render();
       });
       empty.append(p, sub, b);
@@ -10918,6 +11020,10 @@ class SafeView {
       detail.textContent = [item.site, item.username].filter(Boolean).join('\n');
     } else if (item.kind === 'profile') {
       detail.textContent = [item.fullName, item.email, item.phone, item.city].filter(Boolean).join('\n');
+    } else if (item.kind === 'card') {
+      const exp = item.expMonth && item.expYear ? `${item.expMonth}/${item.expYear}` : '';
+      const sites = (item.allowedSites || []).length ? `${t('safe.cardSites')}: ${item.allowedSites.join(', ')}` : t('safe.cardNoSites');
+      detail.textContent = [item.hasNumber ? `${item.brand || ''} •••• ${item.last4 || ''}` : '', [item.holder, exp].filter(Boolean).join(' · '), sites].filter(Boolean).join('\n');
     } else {
       detail.textContent = t('safe.sealedNote');
     }
@@ -10954,6 +11060,15 @@ class SafeView {
         }
       });
       actions.appendChild(totpBtn);
+    }
+
+    if (item.kind === 'card' && item.hasNumber) {
+      const showBtn = document.createElement('button');
+      showBtn.type = 'button';
+      showBtn.className = 'btn btn-sm btn-teal';
+      showBtn.textContent = t('safe.cardReveal');
+      showBtn.addEventListener('click', () => this.openCardReveal(item));
+      actions.appendChild(showBtn);
     }
 
     if (item.kind === 'note') {
@@ -11000,7 +11115,12 @@ class SafeView {
     delBtn.style.marginLeft = 'auto';
     delBtn.textContent = t('action.delete');
     delBtn.addEventListener('click', async () => {
-      await apiFetch(`/api/v1/safe/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      try {
+        await apiFetch(`/api/v1/safe/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      } catch (err) {
+        showToast(err.message, true);
+        return;
+      }
       delete this.totpMap[item.id];
       this.ensureTotpTicker();
       await this.reload();
@@ -11047,7 +11167,7 @@ class SafeView {
       const kindSeg = document.createElement('div');
       kindSeg.className = 'seg-row';
       kindSeg.style.marginBottom = '16px';
-      for (const k of ['login', 'profile', 'note']) {
+      for (const k of ['login', 'card', 'profile', 'note']) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `seg-btn${kind === k ? ' active' : ''}`;
@@ -11079,6 +11199,28 @@ class SafeView {
         false,
         isEdit && cur.hasTotp ? t('safe.keepSecretPlaceholder') : ''
       );
+      fields.totpSecret.title = t('safe.fieldTotpHint');
+    } else if (kind === 'card') {
+      const keep = t('safe.keepSecretPlaceholder');
+      fields.holder = mkIn(form, t('safe.fieldHolder'), 'text', false, '', cur.holder || '');
+      fields.number = mkIn(form, t('safe.fieldNumber'), 'password', !cur.hasNumber, cur.hasNumber ? `${keep} (•••• ${cur.last4 || ''})` : '');
+      fields.number.inputMode = 'numeric';
+      fields.expMonth = mkIn(form, t('safe.fieldExpMonth'), 'text', false, 'MM', cur.expMonth || '');
+      fields.expMonth.maxLength = 2;
+      fields.expYear = mkIn(form, t('safe.fieldExpYear'), 'text', false, 'YYYY', cur.expYear || '');
+      fields.expYear.maxLength = 4;
+      fields.cvc = mkIn(form, t('safe.fieldCvc'), 'password', false, cur.hasCvc ? keep : '');
+      fields.cvc.maxLength = 4;
+      fields.billingZip = mkIn(form, t('safe.fieldZip'), 'text', false, '', cur.billingZip || '');
+      fields.allowedSites = mkIn(form, t('safe.fieldSites'), 'text', false, 'shop.example.com, example.org', (cur.allowedSites || []).join(', '));
+      const hint = document.createElement('p');
+      hint.className = 'muted';
+      hint.textContent = t('safe.fieldSitesHint');
+      form.appendChild(hint);
+      // Keep the browser's own password manager and autofill away from card data.
+      for (const f of [fields.holder, fields.number, fields.expMonth, fields.expYear, fields.cvc, fields.billingZip]) {
+        f.autocomplete = f.type === 'password' ? 'new-password' : 'off';
+      }
     } else if (kind === 'profile') {
       fields.fullName = mkIn(form, t('safe.fieldFullName'), 'text', true, '', cur.fullName || '');
       fields.email = mkIn(form, t('safe.fieldEmail'), 'email', false, '', cur.email || '');
@@ -11121,6 +11263,7 @@ class SafeView {
       if (isEdit) body.id = cur.id;
       for (const [k, el] of Object.entries(fields)) {
         if (el.type === 'checkbox') body[k] = el.checked;
+        else if (k === 'allowedSites') body[k] = el.value.split(/[\s,]+/).filter(Boolean);
         else body[k] = el.value.trim();
       }
       try {
@@ -11140,6 +11283,109 @@ class SafeView {
     card.appendChild(form);
     backdrop.appendChild(card);
     return backdrop;
+  }
+
+  // Asks for a fresh authenticator code, then shows the card for one minute. The values live only in
+  // this dialog: they are not kept on the view and are gone when it closes.
+  openCardReveal(item) {
+    if (!this.root) return;
+    if (this._closeReveal) this._closeReveal();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    let timer = null;
+    const close = () => {
+      clearInterval(timer);
+      backdrop.remove();
+      if (this._closeReveal === close) this._closeReveal = null;
+    };
+    this._closeReveal = close;
+    backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) close(); });
+
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    const hdr = document.createElement('div');
+    hdr.className = 'card-header';
+    const h = document.createElement('h3');
+    h.className = 'card-title';
+    h.textContent = item.label;
+    const cls = document.createElement('button');
+    cls.type = 'button';
+    cls.className = 'btn btn-sm';
+    cls.textContent = t('action.close');
+    cls.addEventListener('click', close);
+    hdr.append(h, cls);
+
+    const form = document.createElement('form');
+    const code = mkIn(form, t('safe.stepUpCode'), 'text', true, '000000');
+    code.inputMode = 'numeric';
+    code.autocomplete = 'one-time-code';
+    code.maxLength = 6;
+    code.pattern = '[0-9]{6}';
+    const sub = document.createElement('button');
+    sub.type = 'submit';
+    sub.className = 'btn btn-primary';
+    sub.style.width = '100%';
+    sub.textContent = t('safe.cardReveal');
+    form.appendChild(sub);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      sub.disabled = true;
+      try {
+        const resp = await apiFetch(`/api/v1/safe/items/${encodeURIComponent(item.id)}/card-reveal`, {
+          method: 'POST',
+          body: { stepUpCode: code.value.trim() }
+        });
+        if (!backdrop.isConnected) return;
+        const box = document.createElement('div');
+        const rows = [
+          ['safe.fieldHolder', resp.cardholder, resp.cardholder],
+          ['safe.fieldNumber', resp.number, String(resp.number || '').replace(/(.{4})(?=.)/g, '$1 ')],
+          ['safe.cardExpiry', resp.expiry, resp.expiry],
+          ['safe.cardCvc', resp.cvc, resp.cvc],
+          ['safe.cardZip', resp.billingZip, resp.billingZip]
+        ];
+        for (const [key, raw, shown] of rows) {
+          if (!raw) continue;
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.style.justifyContent = 'space-between';
+          row.style.marginBottom = '10px';
+          const lab = document.createElement('span');
+          lab.className = 'muted';
+          lab.textContent = t(key);
+          const val = document.createElement('button');
+          val.type = 'button';
+          val.className = 'btn btn-sm btn-ghost mono';
+          val.title = t('action.copy');
+          val.textContent = shown;
+          val.addEventListener('click', () => copyText(raw));
+          row.append(lab, val);
+          box.appendChild(row);
+        }
+        const note = document.createElement('p');
+        note.className = 'muted';
+        box.appendChild(note);
+        let left = 60;
+        const tick = () => {
+          note.textContent = `${t('safe.cardHides')} ${left}s`;
+          if (left <= 0) close();
+          left -= 1;
+        };
+        tick();
+        timer = setInterval(tick, 1000);
+        form.replaceWith(box);
+      } catch (err) {
+        showToast(err.message, true);
+        code.value = '';
+        code.focus();
+        sub.disabled = false;
+      }
+    });
+
+    card.append(hdr, form);
+    backdrop.appendChild(card);
+    this.root.appendChild(backdrop);
+    code.focus();
   }
 
   renderNoteModal(note) {
@@ -12955,6 +13201,8 @@ class SkydiveView {
     if (type === 'skydive-device' || type === 'skydive-halted') {
       if (type === 'skydive-halted') showToast(t('sky.haltedToast'));
       this.reload().then(() => this.render());
+    } else if (type === 'skydive-action' && data && data.result) {
+      if (data.result.status !== 'done') showToast(`${t('sky.actionFailed')}: ${data.result.error || data.result.status}`, true);
     } else if (type === 'skydive-annotation' && data && data.annotation) {
       if (!this.selectedId || data.deviceId === this.selectedId) {
         this.annotations = this.annotations.concat([data.annotation]);
@@ -13107,8 +13355,12 @@ class SkydiveView {
       const cmd = document.createElement('div');
       cmd.className = 'digest-box';
       cmd.style.marginTop = '10px';
-      cmd.textContent = `nyx-skydive pair ${window.location.origin} ${this.pairCode.code}`;
-      card.append(codeEl, cmd);
+      cmd.style.whiteSpace = 'pre-wrap';
+      cmd.textContent = `nyx-skydive pair ${window.location.origin} ${this.pairCode.code}\nnyx-skydive run`;
+      const hint = document.createElement('div');
+      hint.className = 'muted';
+      hint.textContent = `${t('sky.controlHint')} nyx-skydive run --allow-control`;
+      card.append(codeEl, cmd, hint);
       wrap.appendChild(card);
     }
 
@@ -13137,14 +13389,21 @@ class SkydiveView {
       const armBtn = document.createElement('button');
       armBtn.type = 'button';
       armBtn.className = selDev.armed ? 'btn btn-sm btn-primary' : 'btn btn-sm';
-      armBtn.textContent = selDev.armed ? t('sky.armedOn') : t('sky.observeOnly');
+      // Lifting a stop only brings back the view; control has to be switched on again separately.
+      const canControl = Boolean(selDev.control && selDev.control.available);
+      armBtn.textContent = selDev.suspended ? t('sky.resume') : (selDev.armed ? t('sky.armedOn') : t('sky.observeOnly'));
+      armBtn.disabled = !selDev.suspended && !selDev.armed && !canControl;
       armBtn.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/skydive/devices/${encodeURIComponent(selDev.id)}/arm`, {
-          method: 'POST',
-          body: { armed: !selDev.armed, clearSuspend: true }
-        });
-        await this.reload();
-        this.render();
+        try {
+          await apiFetch(`/api/v1/skydive/devices/${encodeURIComponent(selDev.id)}/arm`, {
+            method: 'POST',
+            body: { armed: !selDev.suspended && !selDev.armed, clearSuspend: selDev.suspended }
+          });
+          await this.reload();
+          this.render();
+        } catch (err) {
+          showToast(err.message, true);
+        }
       });
 
       const stopBtn = document.createElement('button');
@@ -13172,6 +13431,16 @@ class SkydiveView {
       acts.append(armBtn, stopBtn, revBtn);
       ctrlBar.append(selWrap, acts);
       wrap.appendChild(ctrlBar);
+
+      if (!canControl) {
+        const why = document.createElement('div');
+        why.className = 'muted';
+        why.style.margin = '0 0 12px';
+        why.textContent = selDev.platform === 'browser-share'
+          ? t('sky.shareViewOnly')
+          : `${t('sky.controlHint')} nyx-skydive run --allow-control${selDev.control && selDev.control.reason ? ` (${selDev.control.reason})` : ''}`;
+        wrap.appendChild(why);
+      }
     }
 
     const stage = document.createElement('div');
@@ -13257,7 +13526,7 @@ const __nyx_mod_stage_panel = (() => {
 // Hosts Browser (<canvas> CDP Screencast + Take-Over + Stepwise Blind-Fill),
 // Cairn Live Findings, Coding Diff + 1-Click Apply, and Screen Co-Pilot right beside Chat.
 const { apiFetch, showToast } = __nyx_mod_api;
-const { mapContainClick } = __nyx_mod_browser;
+const { fillableItems, fillItemLabel, mapContainClick, wireBlindFill } = __nyx_mod_browser;
 const { clientStore } = __nyx_mod_client_store;
 const { t } = __nyx_mod_i18n;
 const { icon } = __nyx_mod_icons;
@@ -13355,7 +13624,7 @@ class StagePanel {
           clientStore.swr('safe', (signal) => apiFetch('/api/v1/safe/items', { signal }), { maxAgeMs: 20000 })
         ]);
         if (st) this.browserState = st;
-        this.logins = ((safeResp && safeResp.items) || []).filter((x) => x.kind === 'login');
+        this.logins = fillableItems(safeResp);
         if (this.browserState.running) {
           this._startScreencast();
         }
@@ -13792,7 +14061,7 @@ class StagePanel {
         for (const lg of this.logins) {
           const opt = document.createElement('option');
           opt.value = lg.id;
-          opt.textContent = lg.label;
+          opt.textContent = fillItemLabel(lg);
           sel.appendChild(opt);
         }
         const stepSel = document.createElement('select');
@@ -13811,17 +14080,13 @@ class StagePanel {
         const fillBtn = document.createElement('button');
         fillBtn.type = 'button';
         fillBtn.className = 'btn btn-sm btn-teal';
-        fillBtn.textContent = t('br.blindFill');
-        fillBtn.addEventListener('click', async () => {
-          try {
-            const res = await apiFetch('/api/v1/browser/blind-fill', {
-              method: 'POST',
-              body: { safeItemId: sel.value, step: this.blindStep }
-            });
-            showToast(`${t('br.blindFillOk')}: ${(res.filled || []).join(', ')}`);
-          } catch (err) {
-            showToast(err.message, true);
-          }
+        wireBlindFill({
+          items: this.logins,
+          select: sel,
+          stepSelect: stepSel,
+          button: fillBtn,
+          pageUrl: () => this.browserState.url,
+          step: () => this.blindStep
         });
         bfRow.append(sel, stepSel, fillBtn);
         ctrl.appendChild(bfRow);

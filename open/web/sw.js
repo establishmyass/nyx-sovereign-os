@@ -1,11 +1,11 @@
 // The cache name and every ?v= below are content hashes written by scripts/bundle-web.mjs.
-const CACHE_NAME = 'nyx-shell-d6f7a57997fe';
+const CACHE_NAME = 'nyx-shell-4e574df8829c';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
   '/css/app.css?v=6c588e03f8cf',
   '/js/theme.js?v=a3e7223c3290',
-  '/dist/app.js?v=7c6ab69dae70',
+  '/dist/app.js?v=5aaa512d824e',
   '/manifest.webmanifest'
 ];
 
