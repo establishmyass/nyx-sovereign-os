@@ -27,14 +27,15 @@ fn json_escape(s: &str) -> String {
 
 fn usage() -> ! {
     eprintln!(
-        "nyx-sandbox 6.0.0\n\
+        "nyx-sandbox {}\n\
          Usage:\n\
            nyx-sandbox check [--root <dir>]\n\
            nyx-sandbox read <root> <relpath>\n\
            nyx-sandbox write <root> <relpath>\n\
            nyx-sandbox list <root> [relpath]\n\
            nyx-sandbox audit <root> [relpath]\n\
-           nyx-sandbox exec --root <dir> [--cwd <rel>] [--mode offline|proxy] [--proxy <url>] [--timeout-ms <ms>] [--mem-mb <mb>] [--max-pids <n>] -- <cmd> [args...]"
+           nyx-sandbox exec --root <dir> [--cwd <rel>] [--mode offline|proxy] [--proxy <url>] [--timeout-ms <ms>] [--mem-mb <mb>] [--max-pids <n>] -- <cmd> [args...]",
+        env!("CARGO_PKG_VERSION")
     );
     process::exit(2);
 }
@@ -80,7 +81,8 @@ fn main() {
                 String::new()
             };
             println!(
-                "{{\"ok\":true,\"version\":\"6.0.0\",\"userns\":{},\"pidns\":{},\"netns\":{},\"loopback_only\":{},\"offline_capable\":{},\"no_new_privs\":{}{}{}}}",
+                "{{\"ok\":true,\"version\":\"{}\",\"userns\":{},\"pidns\":{},\"netns\":{},\"loopback_only\":{},\"offline_capable\":{},\"no_new_privs\":{}{}{}}}",
+                env!("CARGO_PKG_VERSION"),
                 caps.userns,
                 caps.pidns,
                 caps.netns,
