@@ -427,11 +427,12 @@ func (e *Engine) Start(req StartRequest) (Job, error) {
 	e.jobs[job.ID] = job
 	e.cancels[job.ID] = cancel
 	e.saveLocked()
+	queued := *job // the worker owns job from here on
 	e.mu.Unlock()
-	e.emit("coding-job", *job)
+	e.emit("coding-job", queued)
 
-	go e.runJob(ctx, job.ID, req.BudgetUSD)
-	return *job, nil
+	go e.runJob(ctx, queued.ID, req.BudgetUSD)
+	return queued, nil
 }
 
 func (e *Engine) runJob(ctx context.Context, id string, budgetUSD float64) {
@@ -451,6 +452,10 @@ func (e *Engine) runJob(ctx context.Context, id string, budgetUSD float64) {
 
 	e.mu.Lock()
 	job := e.jobs[id]
+	if job == nil { // the job list was replaced by a restore
+		e.mu.Unlock()
+		return
+	}
 	job.Status = JobRunning
 	job.UpdatedAt = time.Now().UnixMilli()
 	repoPath := job.RepoPath
