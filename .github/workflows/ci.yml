@@ -18,6 +18,8 @@ jobs:
           node-version: '24'
       - name: Verify Open-Core purity, PQ policy, Web compat and bilingual coverage
         run: node scripts/verify-open-core.mjs
+      - name: Enable unprivileged user namespaces on Ubuntu 24.04+ runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Test Rust nyx-sandbox
         run: cargo test --manifest-path core/nyx-sandbox/Cargo.toml
       - name: Vet and race-test Go core/nyxd and open/cli

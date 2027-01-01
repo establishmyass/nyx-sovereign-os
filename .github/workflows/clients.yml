@@ -47,7 +47,7 @@ jobs:
           curl -fsSL https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.11.1/bin" >> "$GITHUB_PATH"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
       - name: Test & assemble release APK
         working-directory: open/android
         run: gradle --no-daemon testReleaseUnitTest assembleRelease
@@ -55,16 +55,15 @@ jobs:
         working-directory: open/android
         env:
           NYX_APK_KEYSTORE_B64: ${{ secrets.NYX_APK_KEYSTORE_B64 }}
-          NYX_APK_KEYSTORE_PASS: ${{ secrets.NYX_APK_KEYSTORE_PASS }}
-          NYX_APK_KEY_ALIAS: ${{ secrets.NYX_APK_KEY_ALIAS }}
+          NYX_ANDROID_KEY_PASSWORD: ${{ secrets.NYX_ANDROID_KEY_PASSWORD || secrets.NYX_APK_KEYSTORE_PASS }}
         run: |
           set -euo pipefail
           UNSIGNED="$(ls build/outputs/apk/release/*-unsigned.apk | head -n 1)"
           if [[ -n "${NYX_APK_KEYSTORE_B64:-}" ]]; then
-            printf '%s' "$NYX_APK_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nyx-release.jks"
-            chmod 0600 "$RUNNER_TEMP/nyx-release.jks"
-            scripts/sign-apk.sh --keystore "$RUNNER_TEMP/nyx-release.jks" --alias "${NYX_APK_KEY_ALIAS:-nyx}" --in "$UNSIGNED" --out build/outputs/apk/release/nyx-android.apk
-            rm -f "$RUNNER_TEMP/nyx-release.jks"
+            printf '%s' "$NYX_APK_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nyx-release.p12"
+            chmod 0600 "$RUNNER_TEMP/nyx-release.p12"
+            scripts/sign-apk.sh "$RUNNER_TEMP/nyx-release.p12" "$UNSIGNED" build/outputs/apk/release/nyx-android.apk
+            rm -f "$RUNNER_TEMP/nyx-release.p12"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
