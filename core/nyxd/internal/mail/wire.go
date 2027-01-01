@@ -366,16 +366,8 @@ func parseRFC5322(raw string) (from, to, subject, dateStr, msgID, textBody strin
 	if err != nil {
 		return "", "", "(unparsed message)", "", "", raw
 	}
-	dec := new(mime.WordDecoder)
-	decodeHdr := func(h string) string {
-		if h == "" {
-			return ""
-		}
-		if d, err := dec.DecodeHeader(h); err == nil {
-			return d
-		}
-		return h
-	}
+	_, ctParams, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	decodeHdr := func(h string) string { return decodeHeader(h, ctParams["charset"]) }
 	from = decodeHdr(m.Header.Get("From"))
 	to = decodeHdr(m.Header.Get("To"))
 	subject = decodeHdr(m.Header.Get("Subject"))
@@ -407,7 +399,10 @@ func extractBody(r io.Reader, contentType, transferEnc string) string {
 				return txt
 			}
 			if strings.HasPrefix(pmt, "text/html") && htmlFallback == "" {
-				htmlFallback = stripHTML(txt)
+				htmlFallback = txt
+			}
+			if strings.HasPrefix(pmt, "multipart/") && strings.TrimSpace(txt) != "" {
+				return txt // e.g. multipart/mixed { multipart/alternative, attachments }
 			}
 		}
 		if htmlFallback != "" {
@@ -422,8 +417,9 @@ func extractBody(r io.Reader, contentType, transferEnc string) string {
 		src = quotedprintable.NewReader(r)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(src, 128*1024))
-	txt := string(raw)
-	if strings.HasPrefix(mediaType, "text/html") {
+	isHTML := strings.HasPrefix(mediaType, "text/html")
+	txt := decodeBody(raw, params["charset"], isHTML)
+	if isHTML {
 		return stripHTML(txt)
 	}
 	return strings.TrimSpace(txt)
