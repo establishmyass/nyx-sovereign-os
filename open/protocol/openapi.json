@@ -511,7 +511,7 @@
       "post": { "summary": "Register an owner browser getDisplayMedia Skydive session", "responses": { "200": { "description": "Browser session device" } } }
     },
     "/api/v1/skydive/agent/heartbeat": {
-      "post": { "summary": "Push latest desktop screen frame and poll pending armed actions & visual annotations", "responses": { "200": { "description": "Heartbeat response" } } }
+      "post": { "summary": "Push latest desktop screen frame, optional control report (control: available, backend, killSwitch, kinds, reason) and action answers (acks: id, ok, error); returns armed actions with ttlMs & visual annotations", "responses": { "200": { "description": "Heartbeat response" } } }
     },
     "/api/v1/skydive/agent/emergency-stop": {
       "post": { "summary": "Hardware Esc x2 physical kill-switch immediately disarming and suspending automation (P7)", "responses": { "200": { "description": "Halted device" } } }
@@ -529,7 +529,7 @@
       "post": { "summary": "Render a non-intrusive visual ring/box annotation on the user screen", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Annotation" } } }
     },
     "/api/v1/skydive/devices/{id}/action": {
-      "post": { "summary": "Enqueue an audited pointer/keyboard action on an armed desktop (voice rejected per P4)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Action queued" } } }
+      "post": { "summary": "Enqueue an audited action (click, double_click, move, type, key, scroll) on an armed desktop whose agent runs with --allow-control; expires after 5 s (voice rejected per P4)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Action queued" } } }
     },
     "/api/v1/skydive/devices/{id}/stop": {
       "post": { "summary": "Immediately halt and disarm a paired Skydive desktop", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Halted" } } }

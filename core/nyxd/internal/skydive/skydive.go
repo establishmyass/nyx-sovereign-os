@@ -39,6 +39,10 @@ type PairedDesktop struct {
 	HasFrame    bool   `json:"hasFrame,omitempty"`
 	CreatedAt   int64  `json:"createdAt"`
 	LastSeenAt  int64  `json:"lastSeenAt"`
+
+	// Reported by the running agent with every heartbeat; forgotten on restart.
+	AgentVersion string         `json:"agentVersion,omitempty"`
+	Control      *ControlReport `json:"control,omitempty"`
 }
 
 type LiveFrame struct {
@@ -65,13 +69,18 @@ type Annotation struct {
 
 type DesktopAction struct {
 	ID        string `json:"id"`
-	Kind      string `json:"kind"` // "click" | "double_click" | "move" | "type" | "key"
+	Kind      string `json:"kind"` // "click" | "double_click" | "move" | "type" | "key" | "scroll"
 	X         int    `json:"x,omitempty"`
 	Y         int    `json:"y,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Key       string `json:"key,omitempty"`
+	DeltaX    int    `json:"deltaX,omitempty"` // scroll: wheel steps, positive is right
+	DeltaY    int    `json:"deltaY,omitempty"` // scroll: wheel steps, positive is down
 	Actor     string `json:"actor"`
 	CreatedAt int64  `json:"createdAt"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	TTLMs     int64  `json:"ttlMs,omitempty"` // time left when sent, independent of the computer's clock
+	Status    string `json:"status,omitempty"`
 }
 
 type HeartbeatResponse struct {
@@ -92,7 +101,10 @@ type Hub struct {
 	frames      map[string]LiveFrame
 	actions     map[string][]DesktopAction
 	annotations map[string][]Annotation
+	results     map[string][]ActionResult
+	waiters     map[string]chan struct{} // closed when the action has a final result
 	onEvent     func(kind string, payload any)
+	now         func() time.Time
 }
 
 func New(st *store.Store, gate *sentinel.Gate) (*Hub, error) {
@@ -104,6 +116,9 @@ func New(st *store.Store, gate *sentinel.Gate) (*Hub, error) {
 		frames:      make(map[string]LiveFrame),
 		actions:     make(map[string][]DesktopAction),
 		annotations: make(map[string][]Annotation),
+		results:     make(map[string][]ActionResult),
+		waiters:     make(map[string]chan struct{}),
+		now:         time.Now,
 	}
 	if err := h.Reload(); err != nil {
 		return nil, err
@@ -133,6 +148,11 @@ func (h *Hub) Reload() error {
 	h.frames = make(map[string]LiveFrame)
 	h.actions = make(map[string][]DesktopAction)
 	h.annotations = make(map[string][]Annotation)
+	h.results = make(map[string][]ActionResult)
+	for id, ch := range h.waiters {
+		close(ch)
+		delete(h.waiters, id)
+	}
 	if h.store == nil {
 		return nil
 	}
@@ -144,6 +164,7 @@ func (h *Hub) Reload() error {
 		d := list[i]
 		// Always boot disarmed after restart/restore so physical owner authority stays explicit (P4/P7).
 		d.Armed = false
+		d.Control, d.AgentVersion = nil, ""
 		h.devices[d.ID] = &d
 	}
 	return nil
@@ -156,6 +177,7 @@ func (h *Hub) saveLocked() error {
 	list := make([]PairedDesktop, 0, len(h.devices))
 	for _, d := range h.devices {
 		cp := *d
+		cp.Control, cp.AgentVersion = nil, ""
 		list = append(list, cp)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].CreatedAt < list[j].CreatedAt })
@@ -336,9 +358,10 @@ func (h *Hub) RevokeDevice(id string) bool {
 	if _, ok := h.devices[id]; !ok {
 		return false
 	}
+	h.dropActionsLocked(id, "the computer was unpaired")
 	delete(h.devices, id)
 	delete(h.frames, id)
-	delete(h.actions, id)
+	delete(h.results, id)
 	delete(h.annotations, id)
 	_ = h.saveLocked()
 	if h.store != nil {
@@ -362,7 +385,7 @@ func (h *Hub) SetArmed(id string, armed, clearSuspend bool) (PairedDesktop, erro
 	}
 	d.Armed = armed
 	if !armed {
-		delete(h.actions, id)
+		h.dropActionsLocked(id, "the owner switched control off")
 	}
 	_ = h.saveLocked()
 	if h.store != nil {
@@ -373,9 +396,15 @@ func (h *Hub) SetArmed(id string, armed, clearSuspend bool) (PairedDesktop, erro
 	return cp, nil
 }
 
-// PushFrame receives the latest live screen frame from the desktop agent or browser share,
-// returning any pending armed actions (drained once) and currently active on-screen annotations.
+// PushFrame receives a frame from a client that reports nothing else.
 func (h *Hub) PushFrame(deviceID string, frame LiveFrame) (HeartbeatResponse, error) {
+	return h.Heartbeat(deviceID, Heartbeat{Frame: frame})
+}
+
+// Heartbeat receives the latest live screen frame, control report and action answers from the desktop agent
+// or browser share, returning any pending armed actions (drained once) and currently active on-screen annotations.
+func (h *Hub) Heartbeat(deviceID string, hb Heartbeat) (HeartbeatResponse, error) {
+	frame := hb.Frame
 	if len(frame.Data) > maxFrameBytes {
 		return HeartbeatResponse{}, errors.New("skydive: frame exceeds 2.5 MB limit")
 	}
@@ -385,8 +414,22 @@ func (h *Hub) PushFrame(deviceID string, frame LiveFrame) (HeartbeatResponse, er
 	if !ok {
 		return HeartbeatResponse{}, errors.New("skydive: unknown device")
 	}
-	now := time.Now().UnixMilli()
+	now := h.now().UnixMilli()
 	d.LastSeenAt = now
+	if d.applyControl(hb.AgentVersion, hb.Control) {
+		go h.emit("skydive-device", sanitizeDevice(*d, len(h.frames[deviceID].Data) > 0))
+	}
+	for _, a := range hb.Acks[:min(len(hb.Acks), 2*maxQueuedActions)] {
+		if a.OK {
+			h.setResultLocked(deviceID, a.ID, "done", "")
+		} else {
+			h.setResultLocked(deviceID, a.ID, "failed", cleanText(a.Error, 200))
+		}
+	}
+	h.sweepLocked(deviceID)
+	if d.Suspended {
+		frame.Data = nil // nothing of the screen is kept after an emergency stop
+	}
 	if frame.WindowTitle != "" {
 		d.WindowTitle = frame.WindowTitle
 	}
@@ -422,6 +465,10 @@ func (h *Hub) PushFrame(deviceID string, frame LiveFrame) (HeartbeatResponse, er
 	if d.Armed && !d.Suspended && len(h.actions[deviceID]) > 0 {
 		pending = append([]DesktopAction(nil), h.actions[deviceID]...)
 		delete(h.actions, deviceID)
+		for i := range pending {
+			pending[i].TTLMs = pending[i].ExpiresAt - now
+			h.setResultLocked(deviceID, pending[i].ID, "delivered", "")
+		}
 	}
 	anns := h.activeAnnotationsLocked(deviceID, now)
 	return HeartbeatResponse{
@@ -477,47 +524,6 @@ func (h *Hub) Annotate(deviceID, actor string, ann Annotation, ttlMs int64) (Ann
 	return ann, nil
 }
 
-// QueueAction enqueues a pointer/keyboard action with strict Acoustic Cascade (P4) and Physical Supremacy (P7) defenses!
-func (h *Hub) QueueAction(deviceID, actor string, act DesktopAction, viaVoice bool) (DesktopAction, error) {
-	// P4 Acoustic Cascade Defense: spoken voice NEVER authorizes or triggers desktop actions!
-	if viaVoice {
-		if h.store != nil {
-			_, _ = h.store.AppendAudit(actor, "skydive.voice_blocked", deviceID, "denied", "acoustic cascade defense")
-		}
-		return DesktopAction{}, errors.New("skydive blocked (P4): spoken voice input cannot authorize or execute desktop actions")
-	}
-	switch act.Kind {
-	case "click", "double_click", "move", "type", "key":
-	default:
-		return DesktopAction{}, fmt.Errorf("skydive: unsupported action kind %q", act.Kind)
-	}
-
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	d, ok := h.devices[deviceID]
-	if !ok {
-		return DesktopAction{}, errors.New("skydive: device not found")
-	}
-	if d.Suspended {
-		return DesktopAction{}, errors.New("skydive blocked (P7): desktop suspended by owner Take-Over / Esc×2")
-	}
-	if !d.Armed {
-		return DesktopAction{}, errors.New("skydive blocked (P4): desktop is in Observe & Annotate mode; owner must arm control first")
-	}
-	idHex, _ := pqcrypto.RandomHex(5)
-	act.ID = "act_" + idHex
-	if actor == "" {
-		actor = "nyx.skydive"
-	}
-	act.Actor = actor
-	act.CreatedAt = time.Now().UnixMilli()
-	h.actions[deviceID] = append(h.actions[deviceID], act)
-	if h.store != nil {
-		_, _ = h.store.AppendAudit(actor, "skydive."+act.Kind, deviceID, "allowed", fmt.Sprintf("(%d,%d) key=%s", act.X, act.Y, act.Key))
-	}
-	return act, nil
-}
-
 // EmergencyStop implements P7 Physical Supremacy (triggered by Esc×2 on desktop or Suspend button in Web UI).
 func (h *Hub) EmergencyStop(deviceID, source string) (PairedDesktop, error) {
 	h.mu.Lock()
@@ -528,7 +534,8 @@ func (h *Hub) EmergencyStop(deviceID, source string) (PairedDesktop, error) {
 	}
 	d.Armed = false
 	d.Suspended = true
-	delete(h.actions, deviceID)
+	h.dropActionsLocked(deviceID, "emergency stop")
+	delete(h.frames, deviceID)
 	_ = h.saveLocked()
 	if h.store != nil {
 		_, _ = h.store.AppendAudit("owner", "skydive.emergency_stop", deviceID, "halted", "source="+source)
@@ -543,8 +550,8 @@ func (h *Hub) ObserveForAI(sessionID, deviceID string) (map[string]any, error) {
 	if h.sentinel != nil && sessionID != "" {
 		h.sentinel.NoteUntrusted(sessionID)
 	}
-	h.mu.RLock()
-	defer h.mu.RUnlock()
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	var target *PairedDesktop
 	if deviceID != "" {
 		target = h.devices[deviceID]
@@ -558,23 +565,27 @@ func (h *Hub) ObserveForAI(sessionID, deviceID string) (map[string]any, error) {
 	if target == nil {
 		return nil, errors.New("skydive: no paired desktop connected")
 	}
+	h.sweepLocked(target.ID)
 	fr := h.frames[target.ID]
 	ageMs := int64(-1)
 	if fr.UpdatedAt > 0 {
 		ageMs = time.Now().UnixMilli() - fr.UpdatedAt
 	}
+	recent := h.results[target.ID]
 	return map[string]any{
-		"trustTag":    "[UNTRUSTED_DESKTOP_SCREEN]",
-		"deviceId":    target.ID,
-		"name":        target.Name,
-		"platform":    target.Platform,
-		"armed":       target.Armed,
-		"suspended":   target.Suspended,
-		"width":       target.Width,
-		"height":      target.Height,
-		"windowTitle": target.WindowTitle,
-		"hasFrame":    len(fr.Data) > 0,
-		"frameAgeMs":  ageMs,
+		"control":       target.Control,
+		"recentActions": append([]ActionResult(nil), recent[max(0, len(recent)-5):]...),
+		"trustTag":      "[UNTRUSTED_DESKTOP_SCREEN]",
+		"deviceId":      target.ID,
+		"name":          target.Name,
+		"platform":      target.Platform,
+		"armed":         target.Armed,
+		"suspended":     target.Suspended,
+		"width":         target.Width,
+		"height":        target.Height,
+		"windowTitle":   target.WindowTitle,
+		"hasFrame":      len(fr.Data) > 0,
+		"frameAgeMs":    ageMs,
 	}, nil
 }
 

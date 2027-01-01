@@ -2595,6 +2595,10 @@ func (s *Server) handleSkydiveAgentHeartbeat(w http.ResponseWriter, r *http.Requ
 		WindowTitle string `json:"windowTitle"`
 		CursorX     int    `json:"cursorX"`
 		CursorY     int    `json:"cursorY"`
+		// Sent by agents that can execute input.
+		AgentVersion string                 `json:"agentVersion"`
+		Control      *skydive.ControlReport `json:"control"`
+		Acks         []skydive.ActionAck    `json:"acks"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
@@ -2626,9 +2630,12 @@ func (s *Server) handleSkydiveAgentHeartbeat(w http.ResponseWriter, r *http.Requ
 		}
 		data = raw
 	}
-	hb, err := s.skydive.PushFrame(devID, skydive.LiveFrame{
-		Data: data, MimeType: body.MimeType, Width: body.Width, Height: body.Height,
-		WindowTitle: body.WindowTitle, CursorX: body.CursorX, CursorY: body.CursorY,
+	hb, err := s.skydive.Heartbeat(devID, skydive.Heartbeat{
+		Frame: skydive.LiveFrame{
+			Data: data, MimeType: body.MimeType, Width: body.Width, Height: body.Height,
+			WindowTitle: body.WindowTitle, CursorX: body.CursorX, CursorY: body.CursorY,
+		},
+		AgentVersion: body.AgentVersion, Control: body.Control, Acks: body.Acks,
 	})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -2725,13 +2732,15 @@ func (s *Server) handleSkydiveDeviceRoute(w http.ResponseWriter, r *http.Request
 			Y        int    `json:"y"`
 			Text     string `json:"text"`
 			Key      string `json:"key"`
+			DeltaX   int    `json:"deltaX"`
+			DeltaY   int    `json:"deltaY"`
 			ViaVoice bool   `json:"viaVoice"`
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
 		act, err := s.skydive.QueueAction(id, dev.Name, skydive.DesktopAction{
-			Kind: body.Kind, X: body.X, Y: body.Y, Text: body.Text, Key: body.Key,
+			Kind: body.Kind, X: body.X, Y: body.Y, Text: body.Text, Key: body.Key, DeltaX: body.DeltaX, DeltaY: body.DeltaY,
 		}, body.ViaVoice)
 		if err != nil {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error()})
