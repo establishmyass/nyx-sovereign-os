@@ -595,5 +595,9 @@ export const ZH = {
   'drive.uploadFailed': '未上传',
   'drive.extrasFailed': '无法加载分享链接',
   'mail.statusSending': '发送中...',
+  'mail.lastSync': '上次同步',
+  'mail.syncFailed': '同步失败',
+  'drive.shareStale': '文件已更改，链接已失效',
+  'cairn.plannerError': '规划器出错',
   'mail.noSubject': '（无主题）'
 };

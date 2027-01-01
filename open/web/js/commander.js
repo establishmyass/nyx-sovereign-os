@@ -1120,9 +1120,12 @@ export class CommanderView {
       const strong = document.createElement('strong');
       strong.textContent = `${t('cmd.approvalsTitle')}: ${app.toolName || app.tool || t('cmd.approvalAction')}`;
       const detail = document.createElement('div');
-      detail.className = 'muted';
-      detail.textContent = app.detail || app.reason || app.summary || '';
-      info.append(strong, detail);
+      detail.className = 'muted approval-detail';
+      detail.textContent = app.detail || app.summary || '';
+      const why = document.createElement('div');
+      why.className = 'muted';
+      why.textContent = app.reason || '';
+      info.append(strong, why, detail);
 
       const acts = document.createElement('div');
       acts.className = 'row';

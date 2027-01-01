@@ -597,6 +597,10 @@ const EN = {
   'drive.uploadFailed': 'Not uploaded',
   'drive.extrasFailed': 'Shared links could not be loaded',
   'mail.statusSending': 'Sending...',
+  'mail.lastSync': 'Last sync',
+  'mail.syncFailed': 'Sync failed',
+  'drive.shareStale': 'file changed, link no longer works',
+  'cairn.plannerError': 'planner problem',
   'mail.noSubject': '(No subject)'
 };
 

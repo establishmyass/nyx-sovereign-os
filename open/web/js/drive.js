@@ -355,7 +355,7 @@ export class DriveView {
         const url = `${window.location.origin}/s/${s.token}`;
         const txt = document.createElement('span');
         txt.className = 'mono';
-        txt.textContent = s.fileName;
+        txt.textContent = s.stale ? `${s.fileName} · ${t('drive.shareStale')}` : s.fileName;
         const acts = document.createElement('div');
         acts.className = 'row';
         const cp = document.createElement('button');

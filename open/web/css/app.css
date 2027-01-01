@@ -1187,3 +1187,11 @@ code, pre { font-family: var(--mono); }
 @media (hover: none) {
   .thread-del, .turn-meta { opacity: 1; }
 }
+
+/* Approval text can be a whole mail or script: keep its lines and let it scroll. */
+.approval-detail {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow-y: auto;
+}

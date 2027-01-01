@@ -377,7 +377,8 @@ export class CairnBoardView {
     const sub = document.createElement('div');
     sub.className = 'muted';
     const budgetText = proj.budgetUsd > 0 ? `$${Number(proj.spentUsd || 0).toFixed(3)} / $${Number(proj.budgetUsd).toFixed(2)}` : `$${Number(proj.spentUsd || 0).toFixed(3)}`;
-    sub.textContent = `${proj.status} · ${t('cairn.budget')}: ${budgetText}`;
+    sub.textContent = `${proj.status} · ${t('cairn.budget')}: ${budgetText}` +
+      (proj.lastReasonError ? ` · ${t('cairn.plannerError')}: ${proj.lastReasonError}` : '');
     info.append(title, sub);
 
     const actions = document.createElement('div');

@@ -601,6 +601,10 @@ const ZH = {
   'drive.uploadFailed': '未上传',
   'drive.extrasFailed': '无法加载分享链接',
   'mail.statusSending': '发送中...',
+  'mail.lastSync': '上次同步',
+  'mail.syncFailed': '同步失败',
+  'drive.shareStale': '文件已更改，链接已失效',
+  'cairn.plannerError': '规划器出错',
   'mail.noSubject': '（无主题）'
 };
 
@@ -1208,6 +1212,10 @@ const EN = {
   'drive.uploadFailed': 'Not uploaded',
   'drive.extrasFailed': 'Shared links could not be loaded',
   'mail.statusSending': 'Sending...',
+  'mail.lastSync': 'Last sync',
+  'mail.syncFailed': 'Sync failed',
+  'drive.shareStale': 'file changed, link no longer works',
+  'cairn.plannerError': 'planner problem',
   'mail.noSubject': '(No subject)'
 };
 
@@ -5100,7 +5108,8 @@ class CairnBoardView {
     const sub = document.createElement('div');
     sub.className = 'muted';
     const budgetText = proj.budgetUsd > 0 ? `$${Number(proj.spentUsd || 0).toFixed(3)} / $${Number(proj.budgetUsd).toFixed(2)}` : `$${Number(proj.spentUsd || 0).toFixed(3)}`;
-    sub.textContent = `${proj.status} · ${t('cairn.budget')}: ${budgetText}`;
+    sub.textContent = `${proj.status} · ${t('cairn.budget')}: ${budgetText}` +
+      (proj.lastReasonError ? ` · ${t('cairn.plannerError')}: ${proj.lastReasonError}` : '');
     info.append(title, sub);
 
     const actions = document.createElement('div');
@@ -7283,9 +7292,12 @@ class CommanderView {
       const strong = document.createElement('strong');
       strong.textContent = `${t('cmd.approvalsTitle')}: ${app.toolName || app.tool || t('cmd.approvalAction')}`;
       const detail = document.createElement('div');
-      detail.className = 'muted';
-      detail.textContent = app.detail || app.reason || app.summary || '';
-      info.append(strong, detail);
+      detail.className = 'muted approval-detail';
+      detail.textContent = app.detail || app.summary || '';
+      const why = document.createElement('div');
+      why.className = 'muted';
+      why.textContent = app.reason || '';
+      info.append(strong, why, detail);
 
       const acts = document.createElement('div');
       acts.className = 'row';
@@ -8923,7 +8935,7 @@ class DriveView {
         const url = `${window.location.origin}/s/${s.token}`;
         const txt = document.createElement('span');
         txt.className = 'mono';
-        txt.textContent = s.fileName;
+        txt.textContent = s.stale ? `${s.fileName} · ${t('drive.shareStale')}` : s.fileName;
         const acts = document.createElement('div');
         acts.className = 'row';
         const cp = document.createElement('button');
@@ -9404,6 +9416,12 @@ class MailView {
         lbl.className = 'plan-model-pick';
         lbl.style.cursor = 'default';
         lbl.textContent = acc.email;
+        if (acc.lastSyncError) {
+          lbl.textContent += ` · ${t('mail.syncFailed')}`;
+          lbl.title = acc.lastSyncError;
+        } else if (acc.lastSyncAt) {
+          lbl.title = `${t('mail.lastSync')}: ${new Date(acc.lastSyncAt).toLocaleString()}`;
+        }
         const delAcc = document.createElement('button');
         delAcc.type = 'button';
         delAcc.className = 'plan-model-rm';

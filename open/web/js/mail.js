@@ -124,6 +124,12 @@ export class MailView {
         lbl.className = 'plan-model-pick';
         lbl.style.cursor = 'default';
         lbl.textContent = acc.email;
+        if (acc.lastSyncError) {
+          lbl.textContent += ` · ${t('mail.syncFailed')}`;
+          lbl.title = acc.lastSyncError;
+        } else if (acc.lastSyncAt) {
+          lbl.title = `${t('mail.lastSync')}: ${new Date(acc.lastSyncAt).toLocaleString()}`;
+        }
         const delAcc = document.createElement('button');
         delAcc.type = 'button';
         delAcc.className = 'plan-model-rm';
