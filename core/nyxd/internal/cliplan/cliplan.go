@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"nyx.sovereign/core/nyxd/internal/egress"
@@ -30,12 +29,12 @@ import (
 )
 
 const (
-	plansStateFile          = "cli_plans.json"
-	antigravityTarballURL   = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz"
-	antigravityTarballSHA   = "67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0"
-	grokInstallScriptURL    = "https://x.ai/cli/install.sh"
-	signInSessionTimeout    = 10 * time.Minute
-	maxSignInOutputBytes    = 8192
+	plansStateFile        = "cli_plans.json"
+	antigravityTarballURL = "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz"
+	antigravityTarballSHA = "67034c90fbd89a50bf474a1031c2aef8a4af9233ee9bab085a103636cd417ff0"
+	npmRegistry           = "https://registry.npmjs.org/"
+	signInSessionTimeout  = 10 * time.Minute
+	maxSignInOutputBytes  = 8192
 )
 
 // VendorSpec defines one of the 4 native Code Plan subscription CLIs.
@@ -141,6 +140,13 @@ type persistedVendorState struct {
 	CustomModels     []string        `json:"customModels,omitempty"`
 	DiscoveredAt     int64           `json:"discoveredAt,omitempty"`
 	UpdatedAt        int64           `json:"updatedAt,omitempty"`
+	Discovery        *Discovery      `json:"discovery,omitempty"`
+}
+
+// Discovery tells where the model list of a plan comes from.
+type Discovery struct {
+	Source string `json:"source"` // "live" | "cached" | "failed"
+	Error  string `json:"error,omitempty"`
 }
 
 type SignInState struct {
@@ -171,6 +177,7 @@ type PlanStatus struct {
 	SupportedEfforts []string        `json:"supportedEfforts"`
 	CustomModels     []string        `json:"customModels,omitempty"`
 	DiscoveredAt     int64           `json:"discoveredAt,omitempty"`
+	Discovery        *Discovery      `json:"discovery,omitempty"`
 	SignIn           SignInState     `json:"signIn"`
 }
 
@@ -196,6 +203,7 @@ type Manager struct {
 	onEvent      func(kind string, payload any)
 	persisted    map[string]persistedVendorState
 	signIns      map[string]*activeSignIn
+	installing   map[string]bool
 	binOverrides map[string]string // test seam
 	forceNonce   bool              // test seam
 }
@@ -224,6 +232,7 @@ func New(homeDir string, st *store.Store, eg *egress.Router) (*Manager, error) {
 		codexRPC:     newCodexRPCClient(),
 		persisted:    make(map[string]persistedVendorState),
 		signIns:      make(map[string]*activeSignIn),
+		installing:   make(map[string]bool),
 		binOverrides: make(map[string]string),
 	}
 	m.sweepTempPromptFiles()
@@ -304,15 +313,22 @@ func (m *Manager) syncTransientAuthSecrets(vendor string) {
 	}
 }
 
+// sweepTempPromptFiles removes prompts and images that a crash left behind.
 func (m *Manager) sweepTempPromptFiles() {
+	dirs := []string{m.plansDir}
 	for _, id := range vendorOrder {
-		entries, err := os.ReadDir(m.vendorHome(id))
+		dirs = append(dirs, m.vendorHome(id))
+	}
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
 		}
 		for _, e := range entries {
-			if strings.HasPrefix(e.Name(), ".nyx-grok-prompt-") {
-				_ = os.Remove(filepath.Join(m.vendorHome(id), e.Name()))
+			for _, prefix := range []string{".nyx-grok-prompt-", ".nyx-cc-sys-", ".nyx-image-"} {
+				if strings.HasPrefix(e.Name(), prefix) {
+					_ = os.Remove(filepath.Join(dir, e.Name()))
+				}
 			}
 		}
 	}
@@ -545,6 +561,7 @@ func (m *Manager) Status(vendor string) (PlanStatus, error) {
 		SupportedEfforts: defaultVendorEfforts(vendor),
 		CustomModels:     append([]string(nil), ps.CustomModels...),
 		DiscoveredAt:     ps.DiscoveredAt,
+		Discovery:        ps.Discovery,
 		SignIn:           si,
 	}, nil
 }
@@ -599,50 +616,42 @@ func (m *Manager) DiscoverAll(ctx context.Context) []PlanStatus {
 	return m.List()
 }
 
-// DiscoverModels queries the installed CLI binary for its current version and dynamically available models.
+// DiscoverModels asks the installed CLI for its version and models. A failed query keeps the models
+// of the last successful one, and Discovery in the result says so.
 func (m *Manager) DiscoverModels(ctx context.Context, vendor string) (PlanStatus, error) {
-	if _, ok := vendorSpecs[vendor]; !ok {
+	spec, ok := vendorSpecs[vendor]
+	if !ok {
 		return PlanStatus{}, fmt.Errorf("cliplan: unknown vendor %q", vendor)
 	}
+	var cliVer string
+	var models []string
+	var details []PlanModelInfo
+	var cached, agSignedIn bool
+	var probeErr error
+
 	bin := m.findBinary(vendor)
 	if bin == "" {
-		return m.Status(vendor)
-	}
-	env, err := m.buildEnv(vendor)
-	if err != nil {
-		return m.Status(vendor)
-	}
-
-	var cliVer string
-	{
-		vctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		cmd := exec.CommandContext(vctx, bin, "--version")
-		cmd.Env = env
-		cmd.Dir = m.vendorHome(vendor)
-		if out, err := cmd.CombinedOutput(); err == nil {
-			for _, line := range strings.Split(stripANSI(string(out)), "\n") {
+		probeErr = fmt.Errorf("%s CLI (%s) is not installed", spec.Label, spec.Binary)
+	} else {
+		env, err := m.buildEnv(vendor)
+		if err != nil {
+			return m.Status(vendor)
+		}
+		if out, err := m.runQuick(ctx, 3*time.Second, vendor, bin, env, "--version"); err == nil {
+			for _, line := range strings.Split(out, "\n") {
 				if line = strings.TrimSpace(line); line != "" {
 					cliVer = line
 					break
 				}
 			}
 		}
-		cancel()
+		models, details, cached, probeErr = m.probeVendorModels(ctx, vendor, bin, env)
+		if vendor == "antigravity" {
+			_, err := m.runQuick(ctx, 2*time.Second, vendor, bin, env, "login", "--status")
+			agSignedIn = err == nil
+		}
 	}
 
-	discovered, details := m.probeVendorModels(ctx, vendor, bin, env)
-	agSignedIn := false
-	if vendor == "antigravity" {
-		sctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		scmd := exec.CommandContext(sctx, bin, "login", "--status")
-		scmd.Env = env
-		scmd.Dir = m.vendorHome(vendor)
-		if scmd.Run() == nil {
-			agSignedIn = true
-		}
-		cancel()
-	}
-	now := time.Now().UnixMilli()
 	m.mu.Lock()
 	ps := m.persisted[vendor]
 	if cliVer != "" {
@@ -651,13 +660,25 @@ func (m *Manager) DiscoverModels(ctx context.Context, vendor string) (PlanStatus
 	if agSignedIn {
 		ps.SignedIn = true
 	}
-	if len(discovered) > 0 {
-		ps.DiscoveredModels = discovered
+	if len(models) > 0 {
+		ps.DiscoveredModels = models
 	}
 	if len(details) > 0 {
 		ps.ModelDetails = details
 	}
-	ps.DiscoveredAt = now
+	disc := &Discovery{Source: "live"}
+	switch {
+	case probeErr == nil && !cached:
+		ps.DiscoveredAt = time.Now().UnixMilli()
+	case len(ps.DiscoveredModels) > 0:
+		disc.Source = "cached"
+	default:
+		disc.Source = "failed"
+	}
+	if probeErr != nil {
+		disc.Error = probeErr.Error()
+	}
+	ps.Discovery = disc
 	m.persisted[vendor] = ps
 	m.saveStateLocked()
 	m.mu.Unlock()
@@ -666,76 +687,78 @@ func (m *Manager) DiscoverModels(ctx context.Context, vendor string) (PlanStatus
 	return st, err
 }
 
-func (m *Manager) probeVendorModels(ctx context.Context, vendor, bin string, env []string) ([]string, []PlanModelInfo) {
-	var found []string
-	var details []PlanModelInfo
-	runQuick := func(args ...string) string {
-		qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(qctx, bin, args...)
-		cmd.Env = env
-		cmd.Dir = m.vendorHome(vendor)
-		out, _ := cmd.CombinedOutput()
-		return stripANSI(string(out))
+// runQuick runs a short CLI query and returns its output without terminal codes.
+func (m *Manager) runQuick(ctx context.Context, timeout time.Duration, vendor, bin string, env []string, args ...string) (string, error) {
+	qctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := groupCommand(qctx, bin, args...)
+	cmd.Env = env
+	cmd.Dir = m.vendorHome(vendor)
+	raw, err := cmd.CombinedOutput()
+	out := stripANSI(string(raw))
+	if err != nil {
+		call := vendorSpecs[vendor].Binary + " " + strings.Join(args, " ")
+		if qctx.Err() != nil {
+			return out, fmt.Errorf("%s did not answer in time", call)
+		}
+		return out, fmt.Errorf("%s failed: %w (%s)", call, err, trimTail(out, 200))
 	}
+	return out, nil
+}
 
+// probeVendorModels returns the models a CLI offers. cached is true when they come from a file the
+// CLI wrote earlier; err then says why the live query failed.
+func (m *Manager) probeVendorModels(ctx context.Context, vendor, bin string, env []string) (models []string, details []PlanModelInfo, cached bool, err error) {
 	switch vendor {
-	case "grokbuild":
-		out := runQuick("models")
+	case "grokbuild", "antigravity":
+		out, qerr := m.runQuick(ctx, 4*time.Second, vendor, bin, env, "models")
+		if qerr != nil {
+			return nil, nil, false, qerr
+		}
 		for _, line := range strings.Split(out, "\n") {
-			tok := strings.TrimSpace(line)
-			if tok == "" || strings.HasPrefix(tok, "#") || strings.Contains(tok, " ") {
-				// Also extract first token if table-formatted like "grok-4   ..."
-				fields := strings.Fields(tok)
-				if len(fields) > 0 && looksLikeModelID(fields[0]) {
-					found = append(found, fields[0])
-				}
-				continue
-			}
-			if looksLikeModelID(tok) {
-				found = append(found, tok)
+			if fields := strings.Fields(line); len(fields) > 0 && looksLikeModelID(fields[0]) {
+				models = append(models, fields[0])
 			}
 		}
 	case "cc":
 		// Dynamically parse quoted model aliases advertised under `--model` in `claude --help` (e.g. 'fable', 'opus', 'sonnet')
-		helpOut := runQuick("--help")
-		found = append(found, parseClaudeHelpModels(helpOut)...)
+		out, qerr := m.runQuick(ctx, 4*time.Second, vendor, bin, env, "--help")
+		if qerr != nil {
+			return nil, nil, false, qerr
+		}
+		models = parseClaudeHelpModels(out)
 	case "codex":
 		// Query live Codex account model catalog via `codex app-server` JSON-RPC (`model/list`),
 		// capturing per-model supportedReasoningEfforts & defaultReasoningEffort!
 		if m.detectSignedIn("codex") {
-			ids, dets := probeCodexAppServerModels(ctx, bin, env, m.vendorHome(vendor))
-			found = append(found, ids...)
-			details = append(details, dets...)
+			models, details = probeCodexAppServerModels(ctx, bin, env, m.vendorHome(vendor))
+			err = errors.New("codex app-server returned no models")
+		} else {
+			err = errors.New("sign in to Codex to list its models")
 		}
-		if len(found) == 0 {
-			if raw, err := os.ReadFile(filepath.Join(m.vendorHome(vendor), ".codex/models_cache.json")); err == nil {
-				ids, dets := parseCodexModelsCache(raw)
-				found = append(found, ids...)
-				details = append(details, dets...)
+		if len(models) > 0 {
+			return mergeModelLists("", models), details, false, nil
+		}
+		if raw, rerr := os.ReadFile(filepath.Join(m.vendorHome(vendor), ".codex/models_cache.json")); rerr == nil {
+			models, details = parseCodexModelsCache(raw)
+		}
+		if len(models) == 0 {
+			if raw, rerr := os.ReadFile(filepath.Join(m.vendorHome(vendor), ".codex/config.json")); rerr == nil {
+				models = extractModelIDsFromJSON(raw)
 			}
 		}
-		if len(found) == 0 {
-			if raw, err := os.ReadFile(filepath.Join(m.vendorHome(vendor), ".codex/config.json")); err == nil {
-				found = append(found, extractModelIDsFromJSON(raw)...)
-			}
-		}
-	case "antigravity":
-		out := runQuick("models")
-		for _, line := range strings.Split(out, "\n") {
-			fields := strings.Fields(strings.TrimSpace(line))
-			if len(fields) > 0 && looksLikeModelID(fields[0]) {
-				found = append(found, fields[0])
-			}
-		}
+		return mergeModelLists("", models), details, len(models) > 0, err
 	}
-	return mergeModelLists("", found), details
+	if len(models) == 0 {
+		return nil, nil, false, fmt.Errorf("%s listed no models", vendorSpecs[vendor].Binary)
+	}
+	return mergeModelLists("", models), details, false, nil
 }
 
 var (
-	reModelToken   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,63}$`)
-	reQuotedAlias  = regexp.MustCompile(`'([a-zA-Z][a-zA-Z0-9._-]{1,48})'`)
-	reClaudeModel  = regexp.MustCompile(`\bclaude-[a-z0-9][a-z0-9._-]{1,48}\b`)
+	reModelToken  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{1,63}$`)
+	reQuotedAlias = regexp.MustCompile(`'([a-zA-Z][a-zA-Z0-9._-]{1,48})'`)
+	reClaudeModel = regexp.MustCompile(`\bclaude-[a-z0-9][a-z0-9._-]{1,48}\b`)
 )
 
 func parseClaudeHelpModels(helpOut string) []string {
@@ -808,10 +831,9 @@ func probeCodexAppServerModels(ctx context.Context, bin string, env []string, ve
 	pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(pctx, bin, "app-server")
+	cmd := groupCommand(pctx, bin, "app-server")
 	cmd.Env = env
 	cmd.Dir = vendorHome
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -821,16 +843,12 @@ func probeCodexAppServerModels(ctx context.Context, bin string, env []string, ve
 	if err != nil {
 		return nil, nil
 	}
-	cmd.Stderr = io.Discard
-
 	if err := cmd.Start(); err != nil {
 		return nil, nil
 	}
 	defer func() {
 		_ = stdin.Close()
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+		_ = killGroup(cmd)
 		_ = cmd.Wait()
 	}()
 
@@ -1073,8 +1091,8 @@ func (m *Manager) RemoveCustomModel(vendor, modelID string) (PlanStatus, error) 
 
 // UpdateCLI upgrades an installed Code Plan CLI to the vendor's latest release and re-discovers models.
 func (m *Manager) UpdateCLI(ctx context.Context, vendor string) (PlanStatus, error) {
-	if _, err := m.Install(ctx, vendor); err != nil {
-		return m.Status(vendor)
+	if st, err := m.Install(ctx, vendor); err != nil {
+		return st, err
 	}
 	return m.DiscoverModels(ctx, vendor)
 }
@@ -1103,7 +1121,21 @@ func (m *Manager) Install(ctx context.Context, vendor string) (PlanStatus, error
 	if err != nil {
 		return PlanStatus{}, err
 	}
-	installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	m.mu.Lock()
+	busy := m.installing[vendor]
+	m.installing[vendor] = true
+	m.mu.Unlock()
+	if busy {
+		st, _ := m.Status(vendor)
+		return st, fmt.Errorf("an installation of %s is already running", spec.Label)
+	}
+	defer func() {
+		m.mu.Lock()
+		delete(m.installing, vendor)
+		m.mu.Unlock()
+	}()
+	// A closed browser tab must not leave a half-installed CLI behind.
+	installCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 
 	var installErr error
@@ -1115,7 +1147,7 @@ func (m *Manager) Install(ctx context.Context, vendor string) (PlanStatus, error
 	case "codex":
 		installErr = m.installNpmCLI(installCtx, "@openai/codex", "codex", env)
 	case "grokbuild":
-		installErr = m.installGrokCLI(installCtx, env)
+		installErr = m.installNpmCLI(installCtx, "@xai-official/grok", "grok", env)
 	}
 	if installErr != nil {
 		if m.store != nil {
@@ -1132,12 +1164,14 @@ func (m *Manager) Install(ctx context.Context, vendor string) (PlanStatus, error
 	return st, err
 }
 
+// installNpmCLI installs a vendor package. npm checks every downloaded archive against the SHA-512
+// digest in the registry metadata, and the fixed registry keeps local npm settings from replacing it.
 func (m *Manager) installNpmCLI(ctx context.Context, pkgName, binName string, env []string) error {
 	npmBin, err := exec.LookPath("npm")
 	if err != nil {
 		return errors.New("npm is not installed on host (install nodejs/npm first)")
 	}
-	cmd := exec.CommandContext(ctx, npmBin, "install", "-g", "--prefix", m.npmDir, "--no-audit", "--no-fund", pkgName)
+	cmd := groupCommand(ctx, npmBin, "install", "-g", "--prefix", m.npmDir, "--registry", npmRegistry, "--no-audit", "--no-fund", pkgName+"@latest")
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -1159,52 +1193,6 @@ func (m *Manager) installNpmCLI(ctx context.Context, pkgName, binName string, en
 	dstBin := filepath.Join(m.binDir, binName)
 	_ = os.Remove(dstBin)
 	return os.Symlink(srcBin, dstBin)
-}
-
-func (m *Manager) installGrokCLI(ctx context.Context, env []string) error {
-	client := m.egress.NewSmartExternalClient(90 * time.Second)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, grokInstallScriptURL, nil)
-	if err == nil {
-		req.Header.Set("User-Agent", "Nyx-Sovereign-OS/1.0")
-		if resp, err := client.Do(req); err == nil {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-			_ = resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 && len(body) > 32 {
-				scriptPath := filepath.Join(m.plansDir, "grok-install.sh")
-				if err := os.WriteFile(scriptPath, body, 0o700); err == nil {
-					defer os.Remove(scriptPath)
-					cmd := exec.CommandContext(ctx, "/bin/bash", scriptPath)
-					cmd.Env = append(append([]string(nil), env...),
-						"GROK_BIN_DIR="+m.binDir,
-						"INSTALL_DIR="+m.binDir,
-					)
-					out, runErr := cmd.CombinedOutput()
-					if runErr == nil && m.findBinary("grokbuild") != "" {
-						return nil
-					}
-					// If official script installed under $HOME/.local/bin or $HOME/.grok/bin, link it.
-					for _, cand := range []string{
-						filepath.Join(m.vendorHome("grokbuild"), ".local", "bin", "grok"),
-						filepath.Join(m.vendorHome("grokbuild"), ".grok", "bin", "grok"),
-					} {
-						if info, err := os.Stat(cand); err == nil && !info.IsDir() {
-							dst := filepath.Join(m.binDir, "grok")
-							_ = os.Remove(dst)
-							if err := os.Symlink(cand, dst); err == nil {
-								return nil
-							}
-						}
-					}
-					// Fall back to npm below if bash installer didn't place binary.
-					_ = out
-				}
-			}
-		}
-	}
-	if err := m.installNpmCLI(ctx, "@xai-official/grok", "grok", env); err != nil {
-		return fmt.Errorf("grok CLI install failed (official script & npm fallback): %w", err)
-	}
-	return nil
 }
 
 func (m *Manager) installAntigravity(ctx context.Context) error {
@@ -1307,10 +1295,9 @@ func (m *Manager) StartSignIn(vendor string) (SignInState, error) {
 	m.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), signInSessionTimeout)
-	cmd := exec.CommandContext(ctx, bin, spec.LoginArgs...)
+	cmd := groupCommand(ctx, bin, spec.LoginArgs...)
 	cmd.Env = env
 	cmd.Dir = m.vendorHome(vendor)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -1505,8 +1492,8 @@ func (a *activeSignIn) stop() {
 	if cancel != nil {
 		cancel()
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if cmd != nil {
+		_ = killGroup(cmd)
 	}
 }
 
@@ -1602,6 +1589,9 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 	if err != nil {
 		return CompleteError(err)
 	}
+	if err := checkImageSupport(vendor, req.Messages); err != nil {
+		return CompleteError(err)
+	}
 	m.syncTransientAuthSecrets(vendor)
 
 	_, model := llm.SplitRoute(req.Route)
@@ -1652,6 +1642,14 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 		},
 	)
 
+	// Images up to this message are named in the transcript instead of being sent.
+	imagesFrom := len(req.Messages)
+	var images []llm.ImageBlock
+	if acceptsImages(vendor) {
+		imagesFrom = firstForwardedImage(req.Messages)
+		images = forwardedImages(req.Messages)
+	}
+
 	var args []string
 	var stdinPayload string
 	var cleanupFiles []string
@@ -1697,12 +1695,19 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 				args = append(args, "--system-prompt", sysPrompt)
 			}
 		}
-		userMsg := FormatMessagesForCliWithNonce("", req.Messages, nonce)
+		content := make([]map[string]any, 0, len(images)+1)
+		for _, img := range images {
+			content = append(content, map[string]any{
+				"type":   "image",
+				"source": map[string]any{"type": "base64", "media_type": img.MimeType, "data": img.DataB64},
+			})
+		}
+		content = append(content, map[string]any{"type": "text", "text": formatTranscript("", req.Messages, nonce, imagesFrom)})
 		b, _ := json.Marshal(map[string]any{
 			"type": "user",
 			"message": map[string]any{
 				"role":    "user",
-				"content": userMsg,
+				"content": content,
 			},
 		})
 		stdinPayload = string(b) + "\n"
@@ -1719,11 +1724,19 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 			codexEff := m.clampVendorEffort("codex", model, eff)
 			args = append(args, "--effort", codexEff)
 		}
+		paths, err := writeImageFiles(m.plansDir, images)
+		cleanupFiles = append(cleanupFiles, paths...)
+		if err != nil {
+			return res, err
+		}
+		for _, path := range paths {
+			args = append(args, "--image="+path)
+		}
 		args = append(args, "-")
-		stdinPayload = FormatMessagesForCliWithNonce(sysPrompt, req.Messages, nonce)
+		stdinPayload = formatTranscript(sysPrompt, req.Messages, nonce, imagesFrom)
 
 	case "grokbuild":
-		prompt := FormatMessagesForCliWithNonce(sysPrompt, req.Messages, nonce)
+		prompt := formatTranscript(sysPrompt, req.Messages, nonce, imagesFrom)
 		tmpF, err := os.CreateTemp(m.plansDir, ".nyx-grok-prompt-*.txt")
 		if err != nil {
 			return res, fmt.Errorf("grok prompt file create failed: %w", err)
@@ -1774,17 +1787,16 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 		b, _ := json.Marshal(map[string]any{
 			"event": "user",
 			"message": map[string]any{
-				"content": FormatMessagesForCliWithNonce(sysPrompt, req.Messages, nonce),
+				"content": formatTranscript(sysPrompt, req.Messages, nonce, imagesFrom),
 			},
 		})
 		stdinPayload = string(b) + "\n"
 	}
 
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := groupCommand(ctx, bin, args...)
 	cmd.Env = env
 	// NEVER set cwd to vendorHome (which contains .codex/auth.json & .claude/.credentials.json)!
 	cmd.Dir = m.isolatedExecDir()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if stdinPayload != "" {
 		cmd.Stdin = strings.NewReader(stdinPayload)
 	}
@@ -1799,17 +1811,12 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 		return res, fmt.Errorf("%s CLI failed to launch: %w", spec.Binary, err)
 	}
 
-	// Ensure child process group is killed cleanly on context cancellation.
-	doneWatch := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			}
-		case <-doneWatch:
-		}
-	}()
+	// Closing the pipe also ends the read loop when a process that left the group keeps it open.
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = killGroup(cmd)
+		_ = stdout.Close()
+	})
+	defer stopWatch()
 
 	var cliErrMsg string
 	sc := bufio.NewScanner(stdout)
@@ -1841,9 +1848,12 @@ func (m *Manager) streamVendor(ctx context.Context, vendor string, req llm.Strea
 	}
 
 	waitErr := cmd.Wait()
-	close(doneWatch)
+	_ = killGroup(cmd) // helpers that outlived the CLI
 	parser.Flush()
 
+	if err := ctx.Err(); err != nil {
+		return res, fmt.Errorf("%s plan stopped: %w", spec.Label, err)
+	}
 	if cliErrMsg != "" {
 		return res, fmt.Errorf("%s plan error: %s", spec.Label, cliErrMsg)
 	}
