@@ -1,34 +1,36 @@
-const CACHE_NAME = 'nyx-shell-v8.0';
+// The cache name and every ?v= below are content hashes written by scripts/bundle-web.mjs.
+const CACHE_NAME = 'nyx-shell-92c72df73439';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/css/app.css?v=8.0.0',
-  '/js/theme.js?v=8.0.0',
-  '/dist/app.js?v=8.0.0',
+  '/css/app.css?v=bd3a6550c2e4',
+  '/js/theme.js?v=a3e7223c3290',
+  '/dist/app.js?v=8501d1135174',
   '/manifest.webmanifest'
 ];
 
+// All or nothing: if one file cannot be fetched, the previous worker and its cache stay in charge
+// and the browser tries again later.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) =>
       Promise.all(
         SHELL_ASSETS.map(async (url) => {
-          const resp = await fetch(new Request(url, { cache: 'no-cache' }));
-          if (resp && resp.ok) await cache.put(url, resp);
+          const resp = await fetch(new Request(url, { cache: 'reload' }));
+          if (!resp || !resp.ok) throw new Error(`${url}: HTTP ${resp && resp.status}`);
+          await cache.put(url, resp);
         })
       )
-    ).catch(() => {})
+    ).then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    ).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', (event) => {

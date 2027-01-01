@@ -2,7 +2,11 @@
 // Zero-dependency ESM bundler for open/web/js/* -> open/web/dist/app.js
 // Resolves relative ES module graph topologically and isolates each module inside its own closure
 // so module-local helpers never collide across views. Supports `--check` for CI verification.
+//
+// It also stamps content hashes into index.html and sw.js. The server lets clients keep ?v= files
+// for a year, so a changed file must get a changed URL. Stamps depend on file contents only.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +14,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ENTRY = path.join(ROOT, 'open/web/js/main.js');
 const OUT_FILE = path.join(ROOT, 'open/web/dist/app.js');
+const WEB = path.join(ROOT, 'open/web');
+const INDEX_FILE = path.join(WEB, 'index.html');
+const SW_FILE = path.join(WEB, 'sw.js');
 const checkOnly = process.argv.includes('--check');
 
 function modVar(absPath) {
@@ -131,15 +138,50 @@ for (const mod of ordered) {
 
 const bundle = chunks.join('\n');
 
-if (checkOnly) {
-  if (!fs.existsSync(OUT_FILE)) {
-    console.error(`bundle-web: missing ${path.relative(ROOT, OUT_FILE)} — run node scripts/bundle-web.mjs`);
-    process.exit(1);
+const hash = (...parts) => {
+  const h = createHash('sha3-256');
+  for (const part of parts) h.update(part).update('\0');
+  return h.digest('hex').slice(0, 12);
+};
+
+function stampAssets(text, versions, rel) {
+  let out = text;
+  for (const [asset, version] of Object.entries(versions)) {
+    const re = new RegExp(`(${asset.replace(/[.]/g, '\\.')}\\?v=)[0-9A-Za-z.]+`, 'g');
+    if (!re.test(out)) throw new Error(`${rel} does not reference ${asset}?v=`);
+    out = out.replace(re, `$1${version}`);
   }
-  const existing = fs.readFileSync(OUT_FILE, 'utf8');
-  if (existing !== bundle) {
-    console.error(`bundle-web: ${path.relative(ROOT, OUT_FILE)} is stale — run node scripts/bundle-web.mjs`);
-    process.exit(1);
+  return out;
+}
+
+const versions = {
+  '/dist/app.js': hash(bundle),
+  '/css/app.css': hash(fs.readFileSync(path.join(WEB, 'css/app.css'))),
+  '/js/theme.js': hash(fs.readFileSync(path.join(WEB, 'js/theme.js')))
+};
+const CACHE_RE = /(const CACHE_NAME = 'nyx-shell-)[^']*(';)/;
+const indexHtml = stampAssets(fs.readFileSync(INDEX_FILE, 'utf8'), versions, 'index.html');
+const swStamped = stampAssets(fs.readFileSync(SW_FILE, 'utf8'), versions, 'sw.js');
+if (!CACHE_RE.test(swStamped)) throw new Error('sw.js has no CACHE_NAME to stamp');
+const cacheVersion = hash(
+  indexHtml,
+  swStamped.replace(CACHE_RE, '$1$2'),
+  fs.readFileSync(path.join(WEB, 'manifest.webmanifest'))
+);
+const swJs = swStamped.replace(CACHE_RE, `$1${cacheVersion}$2`);
+const outputs = [[OUT_FILE, bundle], [INDEX_FILE, indexHtml], [SW_FILE, swJs]];
+
+if (checkOnly) {
+  for (const [file, want] of outputs) {
+    const rel = path.relative(ROOT, file);
+    if (!fs.existsSync(file)) {
+      console.error(`bundle-web: missing ${rel} — run node scripts/bundle-web.mjs`);
+      process.exit(1);
+    }
+    if (fs.readFileSync(file, 'utf8') !== want) {
+      console.error(`bundle-web: ${rel} is stale — run node scripts/bundle-web.mjs`);
+      process.exit(1);
+    }
   }
   execFileSync(process.execPath, ['--check', OUT_FILE], { stdio: 'inherit' });
   console.log(`bundle-web: OK (${ordered.length} modules, ${(Buffer.byteLength(bundle) / 1024).toFixed(1)} KB)`);
@@ -147,6 +189,6 @@ if (checkOnly) {
 }
 
 fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-fs.writeFileSync(OUT_FILE, bundle, 'utf8');
+for (const [file, text] of outputs) fs.writeFileSync(file, text, 'utf8');
 execFileSync(process.execPath, ['--check', OUT_FILE], { stdio: 'inherit' });
 console.log(`bundle-web: wrote ${path.relative(ROOT, OUT_FILE)} (${ordered.length} modules, ${(Buffer.byteLength(bundle) / 1024).toFixed(1)} KB)`);

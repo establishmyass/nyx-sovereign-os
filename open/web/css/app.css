@@ -269,7 +269,7 @@ code, pre { font-family: var(--mono); }
   width: 0; padding-left: 0; padding-right: 0; border-right-color: transparent;
 }
 .sidebar-backdrop {
-  display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.48); z-index: 40;
+  display: none; position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: rgba(0, 0, 0, 0.48); z-index: 40;
 }
 
 .sidebar-top {
@@ -453,6 +453,8 @@ code, pre { font-family: var(--mono); }
   background: var(--gold-soft); color: var(--gold-bright); font-size: 0.75rem;
 }
 
+[hidden] { display: none !important; }
+
 /* ── Main Canvas & Whisper-Quiet Header ──────────────────────────────────── */
 .main-area {
   flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
@@ -463,6 +465,7 @@ code, pre { font-family: var(--mono); }
 }
 .computer-stage {
   width: 0; flex-shrink: 0; overflow: hidden; border-left: 0 solid transparent;
+  background: var(--bg-1);
   background: color-mix(in srgb, var(--bg-1) 92%, var(--bg-0));
   display: flex; flex-direction: column;
   transition: width 0.22s var(--ease), border-color 0.2s;
@@ -505,6 +508,7 @@ code, pre { font-family: var(--mono); }
 .cairn-activity-bar {
   position: absolute; left: 14px; bottom: 14px; max-width: calc(100% - 170px);
   padding: 4px 11px; border-radius: 99px;
+  background: var(--bg-2);
   background: color-mix(in srgb, var(--bg-2) 92%, transparent);
   border: 1px solid var(--border); font-size: 0.73rem;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -577,6 +581,8 @@ code, pre { font-family: var(--mono); }
 }
 
 .view-body { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 24px 28px; animation: riseIn 0.2s var(--ease); }
+/* Each mounted view owns one slot; the slot itself takes no part in layout. */
+.view-slot { display: contents; }
 .view-body.chat-mode { padding: 0; overflow: hidden; display: flex; }
 
 .canvas-center { max-width: 760px; margin: 0 auto; width: 100%; display: flex; flex-direction: column; gap: 20px; }
@@ -641,6 +647,18 @@ code, pre { font-family: var(--mono); }
   transition: color 0.14s, border-color 0.14s;
 }
 .turn-copy-btn:hover { color: var(--text-0); border-color: var(--border-bright); }
+.turn-interrupted {
+  display: inline-block; margin-top: 8px; padding: 2px 9px; border-radius: 99px;
+  border: 1px solid var(--border-bright); color: var(--gold-bright); font-size: 0.74rem;
+}
+.plan-strip {
+  max-width: 740px; width: 100%; margin: 0 auto 10px; padding: 8px 14px; flex-shrink: 0;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--bg-1); font-size: 0.84rem;
+}
+.plan-strip > summary { cursor: pointer; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; }
+.plan-strip[open] { max-height: 42vh; overflow-y: auto; }
+.update-pill { width: 100%; justify-content: center; }
+.policy-banner { margin: 10px 16px 0; flex-shrink: 0; }
 .turn-error-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 11px 15px; border-radius: 15px;
@@ -921,6 +939,8 @@ code, pre { font-family: var(--mono); }
   display: flex; align-items: center; gap: 10px; padding: 9px 0;
   border-bottom: 1px solid var(--border-subtle); font-size: 0.86rem;
 }
+.tool-pill.done, .tool-pill.completed { color: var(--emerald); }
+.tool-pill.failed, .tool-pill.paused_owner { color: var(--rose); border-color: rgba(217, 130, 123, 0.45); }
 .plan-step:last-child { border-bottom: none; }
 
 /* ── Auth Screen (Calm Minimalist) ───────────────────────────────────────── */
@@ -1057,7 +1077,17 @@ code, pre { font-family: var(--mono); }
 .viewport-stage img, .skydive-stage img, .skydive-stage video {
   width: 100%; height: 100%; object-fit: contain; display: block; cursor: crosshair;
 }
-.annotation-overlay { position: absolute; inset: 0; pointer-events: none; }
+/* WebView 86/87 has no aspect-ratio: a 62.5% spacer gives the same 16:10 box. */
+@supports not (aspect-ratio: 16 / 10) {
+  .viewport-stage::before, .skydive-stage::before, .stage-viewport::before {
+    content: ''; display: block; width: 0; padding-top: 62.5%;
+  }
+  .viewport-stage > img, .viewport-stage > canvas, .skydive-stage > img, .skydive-stage > video,
+  .stage-viewport > img, .stage-viewport > canvas, .stage-viewport > video {
+    position: absolute; top: 0; left: 0;
+  }
+}
+.annotation-overlay { position: absolute; top: 0; right: 0; bottom: 0; left: 0; inset: 0; pointer-events: none; }
 .annotation-ring {
   position: absolute; width: 34px; height: 34px; border-radius: 50%;
   border: 3px solid var(--gold); transform: translate(-50%, -50%);
@@ -1085,7 +1115,7 @@ code, pre { font-family: var(--mono); }
 
 /* Command Palette */
 .palette-backdrop {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5);
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: rgba(0, 0, 0, 0.5);
   display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 80;
 }
 .palette-card {
@@ -1110,7 +1140,7 @@ code, pre { font-family: var(--mono); }
   border-radius: 14px; padding: 12px 14px; margin-bottom: 10px;
 }
 .modal-backdrop {
-  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.54);
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; background: rgba(0, 0, 0, 0.54);
   display: flex; align-items: center; justify-content: center; padding: 20px; z-index: 60;
 }
 .modal-card, .modal {
