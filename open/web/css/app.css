@@ -649,7 +649,7 @@ code, pre { font-family: var(--mono); }
 .turn-copy-btn:hover { color: var(--text-0); border-color: var(--border-bright); }
 .turn-interrupted {
   display: inline-block; margin-top: 8px; padding: 2px 9px; border-radius: 99px;
-  border: 1px solid var(--border-bright); color: var(--gold-bright); font-size: 0.74rem;
+  border: 1px solid var(--border-bright); color: var(--text-1); font-size: 0.74rem;
 }
 .plan-strip {
   max-width: 740px; width: 100%; margin: 0 auto 10px; padding: 8px 14px; flex-shrink: 0;
