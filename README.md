@@ -1,186 +1,55 @@
-<p align="center">
-  <img src="docs/pictures/nyx.svg" width="112" alt="Nyx">
-</p>
+# Nyx Sovereign OS 8.0 (Open-Core · Post-Quantum · Sovereign Personal AI OS)
 
-<h1 align="center">Nyx Sovereign OS</h1>
+[中文文档](README.zh-CN.md)
 
-<p align="center">
-  <strong>A sovereign personal AI operating system on your own server.</strong><br>
-  Zero external npm runtime dependencies · Rootless Podman isolation · Vault v3 blind autofill · API keys or CLI subscription plans
-</p>
+Nyx Sovereign OS is a native **Go 1.27 + Rust** single-owner post-quantum personal AI operating system with **Nyx Herself** as the sovereign main body — unifying her interactive living Orb & quiet film aesthetic, Personal Blind-Fill Safe, Post-Quantum Sovereign Drive (WebDAV), Sovereign Mail, AI Isolated Browser with Owner Take-Over, Nyx Skydive Real-Time Desktop Co-Pilot (`Esc × 2` physical kill-switch), Autonomous Pulse & Long-Horizon Goals, 1-Click Memory Rollback, plus clean-room **Cairn Fact-Intent Hypergraph** and **Isolated Concurrent Coding** specialist engines.
 
-<p align="center">
-  <a href="https://github.com/establishmyass/nyx-sovereign-os/releases/latest"><img src="https://img.shields.io/github/v/release/establishmyass/nyx-sovereign-os?label=release" alt="Latest Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/node-%3E%3D24-339933.svg" alt="Node >= 24"></a>
-  <a href="scripts/verify-pure-nyx.mjs"><img src="https://img.shields.io/badge/runtime%20npm%20deps-0-brightgreen.svg" alt="Zero Runtime Dependencies"></a>
-  <a href="deploy/vps/README.md"><img src="https://img.shields.io/badge/deploy-rootless%20Podman-892CA0.svg" alt="Rootless Podman"></a>
-</p>
+## Open-Core Licensing Boundary
 
-<p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
-</p>
+| Layer | Directory | License | Stack & Footprint |
+| --- | --- | --- | --- |
+| **Application Home Platform** | `open/web/`, `open/cli/`, `open/desktop/`, `open/android/`, `open/protocol/` | **MIT** | Quiet old-film bilingual Web Console (EN / 简体中文, zero external JS deps, 12 film colorways, Light/Dark paper themes, interactive living Nyx Orb, `⌘K` Command Palette, `/download` studio), static Go `nyx` CLI, Zero-FUSE `SHA3-512` Linux `.AppImage` + `.deb` (bundling GTK+WebKit shell + Rust `nyx-skydive`), zero-FCM Android `.apk`, OpenAPI 3.1 contract. Zero imports of `core/`. |
+| **Sovereign Core Server** | `core/nyxd/` | **Proprietary** | Pure Go 1.27 stdlib static binary (`CGO_ENABLED=0`, ~10 MB, ~10–15 MB idle RSS, zero external modules). |
+| **High-Assurance Sandbox Kernel** | `core/nyx-sandbox/` | **Proprietary** | Pure Rust stdlib stripped binary (~450 KB, zero crates): `CLONE_NEWUSER\|CLONE_NEWNET\|CLONE_NEWPID`, symlink confinement, `setsid` timeout kill, fail-closed offline exec, static vulnerability & non-PQ crypto scanner. |
 
-<p align="center">
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#architecture">Architecture</a> ·
-  <a href="#capabilities">Capabilities</a> ·
-  <a href="#security">Security</a> ·
-  <a href="#honest-limits">Honest Limits</a> ·
-  <a href="#build-from-source">Build</a> ·
-  <a href="#documentation">Docs</a>
-</p>
+## Post-Quantum Cryptography Suite (CNSA 2.0 / NIST Category 5)
 
----
+Zero classical-only asymmetric algorithms (`RSA`, `ECDSA`, `Ed25519`, `X25519`/`age`) exist anywhere in application code.
 
-Nyx is a personal AI assistant and autonomous workspace that runs on **your own server** (or computer), accessible from the web app (English & Chinese), desktop apps (Linux, Windows, macOS), Android, and connected chat services. Start with a conversation and turn on browser automation, email, coding agents, computer control, voice calls, and scheduled work whenever you need them.
+- **Backup Key Encapsulation**: `ML-KEM-1024` (FIPS 203) + `HKDF-SHA3-512` + `AES-256-GCM` chunked `.nyxpqbak` archives
+- **Digital Signatures**: `ML-DSA-87` (FIPS 204) for tamper-evident audit chains, archive headers, client manifests, Drive share links, and Coding verification receipts
+- **Browser Device Approvals**: Non-exportable 512-bit WebCrypto `HMAC-SHA-512` keys stored in IndexedDB
+- **Vault v4-PQ, Personal Safe & Cloud Drive**: `AES-256-GCM` with per-write/per-64KiB-chunk random salt + `HKDF-SHA3-512`
+- **Password KDF**: RFC 7914 `scrypt` (`N=131072, r=8, p=1`, 128 MiB) + `PBKDF2-HMAC-SHA3-512`
+- **Hashing & Transport**: `SHA3-512` (FIPS 202) and TLS 1.3 (`X25519MLKEM768` hybrid PQ key exchange)
 
-- **Your server holds the state.** Conversations, Git-versioned Markdown memory, Vault v3 credentials, and browser profiles live on your machine. There is no central Nyx account and no built-in usage telemetry — only the model, speech, search, and channel providers you explicitly connect receive requests.
-- **Own Core + Hot-Swappable Exoskeleton.** The Node 24 TypeScript core carries **zero external npm runtime dependencies** (`pnpm run verify:pure`), paired with a Go fail-closed egress router. Swap AI providers, subscription CLIs, search engines, coding agents, and MCP tools freely without lock-in.
-- **Built for real work with hard boundaries.** Designed for daily coding, research, mail, browser workflows, and server maintenance — combining isolated execution, spend limits, blind credential autofill, and explicit approval gates for irreversible actions.
+## Complete Product Capabilities (Waves 1–5)
 
-## Quick Start
+1. **Nyx Core, Living Interactive Orb, Quiet Film Aesthetic & Prompt Studio**: Hand-drawn organic Orb (`12` shapes, `12` quiet old-film colorways, `8` accessories, gaze tracking, poke/double-tap/long-press/rub physics, Quiet Charcoal Dark & Warm Paper Light themes), synced cross-device preferences, **Prompt & Persona Studio** (authoritative owner Global / Coding / Security prompts strictly isolated from external untrusted data), and P3 progressive tool disclosure (`tool_search`).
+2. **24/7 Unattended Autonomy, Task-Lifecycle Leases & Persistent P4 Taint Guard**: 3-mode Sentinel workspace authority (`Ask First`, `Timed 1h/8h/24h`, and device-signed `24/7 Autonomous`) with automatic in-flight task leases so overnight Goals never lock out mid-job, paired with persistent CaMeL-style P4 taint guards that halt workspace/memory/exfiltration triggers after ingesting untrusted web or mail text.
+3. **C++ Fingerprint-Kernel AI Browser (`fingerprint-chromium` + `Xvfb`) & Nyx Skydive Co-Pilot**: Headful `Xvfb` C++ anti-detect Chromium engine (`--fingerprint`, platform/brand/cores/timezone/locale spoofing, `AutoGeoAlign`, WebRTC/QUIC/local-DNS lockdown, multi-profile storage, multi-tab control, Set-of-Marks annotated vision, batched trusted CDP actions, host-bound Personal Safe Blind-Fill, and mandatory Owner Take-Over for CAPTCHA/2FA/payments); plus Nyx Skydive desktop co-pilot (`Esc × 2` physical kill-switch).
+4. **Personal Blind-Fill Safe, PQ Sovereign Drive & Sovereign Mail**: Encrypted logins + live TOTP, identity profiles, cards & private notes; 64 KiB chunk-encrypted Cloud Drive with RFC 4918 WebDAV mounting (`/webdav/`) and `ML-DSA-87` signed share links; pure-Go TLS IMAP/SMTP Sovereign Mail with untrusted content shielding and P5 duplicate-send guards.
+5. **Autonomous Pulse, Long-Horizon Goals & Memory 1-Click Rollback**: Recurring scheduled briefs, crash-resumable multi-checkpoint Goals with budget caps and `SHA3-512` deliverable receipts, and append-only Markdown memory revisions with 1-click rollback (`P6`).
+6. **Cairn Fact-Intent Hypergraph & Isolated Coding**: Concurrent OODA security investigation blackboard (including scoped `browser_recon`) + 4-way isolated Rust-sandbox auto-patching with `ML-DSA-87` signed verification receipts.
+7. **Dynamic Model Discovery & 4-Vendor Native Code Plans**: Zero hardcoded stale model lists — live `/v1/models` & CLI catalog syncing (`POST /api/v1/models/discover`) across Anthropic, OpenAI Chat/Responses, xAI Grok, Google Gemini, DeepSeek, OpenRouter, and Local Ollama/vLLM, PLUS native \$0-incremental-cost Code Plan subscriptions (`cc-plan/*`, `codex-plan/*`, `grokbuild-plan/*`, `antigravity-plan/*`) with isolated `0700` homes and automatic API-key stripping.
+8. **Kokoro-Inspired Smart Outbound Proxy (`preset:ai` + `preset:high-risk` + 100% Browser Proxy)**: Fail-closed SOCKS5/HTTP/HTTPS routing with UDP/QUIC blocking, dedicated 100%-proxied remote-DNS browser loopback channel (eliminating IP-vs-timezone leaks), Vault v4-PQ write-only proxy credentials scrubbed from `.nyxpqbak` backups, and live Exit-IP verification.
 
-### Requirements
-
-- **VPS**: A full Debian or Ubuntu server with `systemd`, cgroup v2, user namespaces, and at least 10 GB free disk (4 GB RAM with isolated Chromium, or 2 GB without it)
-- **Domain**: A domain or subdomain whose DNS records you can edit
-- **Authenticator**: A TOTP authenticator app on your phone
-- **AI Model**: An API key (DeepSeek, Anthropic, OpenAI, Google, xAI, OpenRouter, or a local/OpenAI-compatible endpoint) **or** an authenticated official subscription plan CLI (`claude-plan`, `codex-plan`, or `antigravity-plan`)
-
-### Install or Upgrade (VPS One-Line)
-
-Sign in to your server over SSH and run:
+## CLI Quick Reference
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/install.sh | bash
+nyx status
+nyx link
+nyx plan list
+nyx plan install cc && nyx plan login cc
+nyx proxy status
+printf '%s' 'PASS' | nyx proxy set --host <IP> --port <PORT> --protocol socks5 --user <USER> --password-stdin
+nyx proxy test
+nyx safe list
+nyx drive list /
+nyx browser status
+nyx skydive pair "Workstation"
+nyx pulse list
+nyx memory revisions
+nyx audit verify
+nyx backup --out nyx-backup.nyxpqbak
 ```
-
-What the installer does:
-
-1. **Rootless Podman by default**: Provisions a dedicated unprivileged `nyx-podman` account, socket-activated HTTPS via Caddy (ports 80/443), and UFW firewall protection (keeping your SSH port open).
-2. **Automatic Docker → Podman upgrade**: If an existing legacy Docker installation of Nyx is detected, the installer automatically takes a verified `age`-encrypted backup, migrates all persistent volumes (app data, workspace, browser profile, certificates, and settings) in-place to rootless Podman, rolls back cleanly to Docker if startup fails, and removes only legacy Nyx Docker resources after `/api/health` passes (leaving unrelated Docker containers untouched).
-3. **Private first sign-in**: Once HTTPS is live, the terminal prints a **private 10-minute sign-in link** and a **public QR code for app downloads**. Keep the terminal private (disable recording and clipboard sync). Open the link, verify your domain, set your password and authenticator, save the ten recovery codes, and connect a model.
-4. **Updating later**: Re-run the command above or run `nyx update`. For the first upgrade from **4.2 to 5.0**, [back up first](docs/5.0.md#before-switching-from-42) and use the one-line command above rather than the old 4.2 updater. To re-issue an expired first sign-in link, run `nyx link` over SSH.
-
-### Uninstall (VPS One-Line)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/establishmyass/nyx-sovereign-os/main/uninstall.sh | bash
-```
-
-Delegates to `nyx uninstall` on intact `/opt/nyx` installs (offering a **verified encrypted backup before deletion** or full purge), and cleanly removes partial Podman installs, legacy Docker installs, or standalone `systemd` installs — without touching SSH rules, shared host packages, or unrelated containers.
-
-### Clients & Other Installations
-
-| Target | How to get it |
-| --- | --- |
-| **Web App (EN / 中文)** | Open `https://<your-domain>` (installable PWA on desktop & iPhone/Android) |
-| **Desktop (Linux, Windows, macOS)** | [Latest Release](https://github.com/establishmyass/nyx-sovereign-os/releases/latest) (`AppImage`, `.deb`, `.exe`, `.zip`) · [Desktop Guide](apps/desktop/README.md) |
-| **Android** | [Latest Release](https://github.com/establishmyass/nyx-sovereign-os/releases/latest) (hybrid-signed `nyx-android.apk`) · [Android Guide](apps/android/README.md) |
-| **Local computer (no domain)** | [Run locally from source](docs/guide.md#on-your-own-computer) |
-| **Standalone `systemd` service** | [Without containers](deploy/vps/README.md#3-without-docker-systemd) |
-
-## Architecture
-
-Nyx separates its small, zero-dependency core from isolated execution containers over dedicated Unix domain sockets. Memory, Vault v3 keys, and sessions stay inside `sovereign-agent` and are never mounted into the workspace, browser, or desktop containers.
-
-```mermaid
-flowchart LR
-  Clients["Web · Desktop · Android · Chat Apps"] -->|HTTPS 443| Caddy["sovereign-caddy (Socket-Activated TLS)"]
-  Caddy --> Agent["sovereign-agent (Core · Vault v3 · Sentinel · Router · Memory)"]
-  Agent -->|workspace_door| Workspace["sovereign-workspace (Shell · Files · Coding Agents)"]
-  Agent -->|browser_door| Browser["sovereign-browser-vault (Chromium · Blind Autofill)"]
-  Agent -->|desktop_door| Desktop["sovereign-desktop (Offline GUI & Office)"]
-  Agent -->|care.sock| Care["nyx-server-care (Device-Signed Host Ops)"]
-  Agent -.->|Optional| Egress["sovereign-egress (Go Fail-Closed Proxy Router)"]
-  Workspace -.->|Optional| Egress
-  Browser -.->|Optional| Egress
-```
-
-See [docs/architecture.md](docs/architecture.md) for package boundaries and [CONSTITUTION.md](CONSTITUTION.md) for the core design principles.
-
-## Capabilities
-
-### Models, Subscription Plans & Smart Routing
-- **API Keys & Local Models**: Connect DeepSeek, Anthropic, OpenAI, Google, xAI, OpenRouter, or local OpenAI-compatible endpoints (such as Ollama or vLLM).
-- **Official CLI Subscription Plans**: Reuse authenticated official CLI subscriptions via `claude-plan`, `codex-plan`, and `antigravity-plan` alongside standard API keys.
-- **Role Routing & Budgets**: Assign models across 7 specialized roles, choose routing priorities (`balanced`, `quality`, `cost`, `speed`) or pin explicit routes, and enforce per-goal (`$3` / 40 turns by default) and daily spending caps.
-
-### Bots, Autonomous Goals & Background Work
-- **Multi-Bot Isolation**: Nyx is your main bot; create specialized bots on demand, each with one ongoing cross-device conversation, its own instructions, tool grants, memory scope, browser profile, and daily limit.
-- **Durable Execution & Schedules**: Track long-running jobs in Activity with restart checkpoints, schedule work by time, incoming email, or webhook, and verify completed files in Library via SHA-256 receipts.
-
-### Isolated Browser & Blind Autofill
-- **Containerized Chromium**: Inspect live pages on desktop or phone and click **Take over** anytime for CAPTCHAs, 2FA, or human verification.
-- **Blind Credential Injection**: Save website logins, payment cards, and contact profiles in Vault v3. `sign_in` and `fill_card` inject values directly into verified HTTPS forms without ever placing passwords or card numbers into model context.
-
-### Coding Agents, Workspace, MCP & Skills
-- **Isolated Workspace**: Run scripts, edit documents and spreadsheets, and build pages, trackers, and reports inside `sovereign-workspace` (or Linux Bubblewrap locally).
-- **Coding Agent Delegation (ACP)**: Delegate repository work on isolated project copies to [Claude Code, Codex, Antigravity, or FreeHand](docs/guide.md#coding-agents) without exposing your memory or Vault keys.
-- **MCP & Self-Evolving Skills**: Connect SHA-256-pinned MCP servers on demand, write plain-language `SKILL.md` playbooks, and review preference lessons learned from corrections (with opt-in auto-adoption for clean style rules).
-
-### Memory, Mail, Search & Messaging
-- **Git-Versioned Memory**: Inspect and edit Markdown memory files directly, review Git diffs and evidence links, restore previous versions, or erase facts cleanly.
-- **Email & Calendar**: Connect Gmail, Outlook, iCloud, Yahoo, Fastmail, or custom IMAP/SMTP & CalDAV (including dedicated mailboxes, sender-bound drafts, and read-only Sent checks on Gmail, Outlook, Yahoo, and AgentMail when SMTP final replies drop).
-- **Web Search**: Use [Keenable](https://keenable.ai), Tavily, Firecrawl, Brave, Exa, or your own SearXNG with automatic failover.
-- **Messaging Channels**: Connect Telegram, Discord, Slack, WhatsApp, Feishu, QQ, SMS, and X.
-
-### Voice, Screen Sharing & Computer Control
-- **Voice & Live Calls**: Configure local or hosted STT/TTS under **Settings → Voice**, or enable optional [WebRTC direct voice calls](docs/realtime.md) with interruptible speech-to-speech and approved **single-frame, timed, or continuous screen sharing** across Web, Desktop, and Android.
-- **Paired Computers**: Pair Linux, Windows, or macOS machines via the desktop app with per-app and timed grants. Local mouse or keyboard input always wins, and pressing **Escape** twice stops control immediately.
-
-## Security
-
-| Layer | Protection |
-| --- | --- |
-| **Runtime Isolation** | Rootless Podman (`nyx-podman`, `cap-drop=ALL`, `no-new-privileges`, explicit Chromium seccomp allowlist) on VPS; Bubblewrap on local Linux. Without isolation, every command requires confirmation. |
-| **Vault v3 Encryption** | `AES-256-GCM` with per-write 256-bit `HKDF-SHA512` subkeys and `scrypt` (128 MiB) passphrase KDF (128-bit post-quantum symmetric security) protecting API keys, logins, cards, contact profiles, attachments, and sealed pages. |
-| **Sentinel Gate** | Ask-first default permissions; explicit purchase approval even under Full access; untrusted content tainting; SHA-256 MCP tool schema pinning; financial, crypto/DeFi, and messaging risk classification; tool-free mail triage; strict group-chat isolation. |
-| **Egress Router** | Optional Go proxy router (`sovereign-egress`) decoupling server IP from outbound traffic per bot or site, blocking UDP/QUIC leaks and failing closed if a proxy is unreachable. |
-| **Access & Recovery** | Password + TOTP authenticator + 10 recovery codes; optional device-signed `nyx server-care`; `age`-encrypted backups with a separate host recovery key; private disclosure policy in [SECURITY.md](SECURITY.md). |
-
-## Honest Limits
-
-- **Single owner**: Nyx is designed for one owner. Shared chat rooms have no access to private memory, files, or personal tools.
-- **Payments**: There is no integrated payment processor. Browser purchases require explicit approval, and `fill_card` never auto-submits payment forms.
-- **Platform gaps**: WeChat and iMessage are not supported. On iPhone, use the installable web app.
-- **Desktop OS quirks**: Wayland computer control is limited to GNOME without screenshots; local workspace isolation requires Linux; Windows and macOS may display unsigned-package warnings on desktop builds.
-- **Direct WebRTC calls**: Direct voice/screen calls share device IP, microphone audio, and approved screen frames directly with the configured WebRTC service outside the server proxy, and do not access bot tools or chat history.
-
-## Build from Source
-
-Nyx is written in TypeScript and Go with **zero external npm runtime dependencies** in the server. Requires **Node 24+** and **pnpm 11**.
-
-```bash
-pnpm install
-pnpm run build
-pnpm run typecheck
-pnpm run lint
-pnpm run verify:pure     # verify zero external runtime deps, pinned Actions, and NOTICE
-pnpm run test
-```
-
-| Path | Contents |
-| --- | --- |
-| `packages/` | Core TypeScript services (`kernel`, `agent`, `memory`, `router`, `sentinel`, `auth`, `browser`, `workspace`, `coding`, `channels`, `voice`, `web/app`, `cli`, and more) |
-| `apps/desktop` | Native Linux, Windows, and macOS desktop app |
-| `apps/android` | Native hybrid-signed Android app |
-| `deploy/vps` | Rootless Podman orchestration, migration, firewall, recovery, and `sovereignctl` |
-| `sidecars/egress` | Fail-closed outbound network router in Go |
-| `scripts/` | End-to-end verification suites for VPS installs, browsers, mail servers, and releases |
-
-See [try Nyx without a model key](docs/guide.md#for-developers) for local development workflows.
-
-## Documentation
-
-- [User Guide](docs/guide.md) — Complete setup and daily usage manual
-- [What's New & Migration in 5.0](docs/5.0.md) — Release notes, 4.2 upgrade checklist, and verification areas
-- [VPS Deployment, Migration & Recovery](deploy/vps/README.md) — Rootless Podman, Docker migration, backups, egress, server care, and uninstall
-- [Architecture](docs/architecture.md) · [Direct Voice & Screen Sharing](docs/realtime.md) · [Upgrading to 4.2](docs/4.2.md)
-- [Desktop App](apps/desktop/README.md) · [Android App](apps/android/README.md)
-- [Constitution](CONSTITUTION.md) · [Security Policy](SECURITY.md) · [Issues & Feedback](https://github.com/establishmyass/nyx-sovereign-os/issues)
-
----
-
-Released under the [MIT License](LICENSE). A few files adapt MIT-licensed parts of [Alma](https://github.com/yetone/alma); see [NOTICE](NOTICE) for exact attribution.

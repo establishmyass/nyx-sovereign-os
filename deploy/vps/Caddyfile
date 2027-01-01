@@ -1,42 +1,31 @@
 {
-	# Only /data and /config are persistent. Leave the container trust store alone.
-	skip_install_trust
-	# A certificate only for the domain that the owner set in the app. Nyx knows which one that is.
 	on_demand_tls {
-		ask http://sovereign:3080/api/address/allowed
+		ask http://127.0.0.1:3080/api/address/allowed
 	}
 }
 
-# What each address below does. It has to stand before them.
-(nyx) {
-	encode gzip zstd
-
-	# Preserve each page's framing policy, including DENY for sign-in and SAMEORIGIN for documents.
-	header ?X-Content-Type-Options "nosniff"
-	header ?X-Frame-Options "DENY"
-	header ?Referrer-Policy "no-referrer"
-	header -Server
-	@secure protocol https
-	header @secure ?Strict-Transport-Security "max-age=31536000"
-
-	# Nyx handles authentication, webhooks and the public health check on the same origin.
-	reverse_proxy sovereign:3080
-}
-
-# The domain from .env.
-{$SOVEREIGN_DOMAIN:localhost} {
-	import nyx
-}
-
-# The domain from the app.
-https:// {
+__NYX_DOMAIN__ {
 	tls {
+		protocols tls1.3
 		on_demand
 	}
-	import nyx
-}
 
-# For sovereignctl, which asks here whether she answers. Docker opens this port only on the server itself.
-http://:3080 {
-	import nyx
+	encode zstd gzip
+
+	# Block external access to Caddy's internal on_demand_tls ask endpoint
+	@internalAsk path /api/address/*
+	respond @internalAsk 403
+
+	# Scope unbuffered streaming strictly to SSE so encode zstd/gzip compresses all /api/v1/* JSON & static assets!
+	@sse path /api/v1/events
+	reverse_proxy @sse 127.0.0.1:3080 {
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
+
+	reverse_proxy 127.0.0.1:3080 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+	}
 }

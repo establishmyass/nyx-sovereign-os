@@ -1,0 +1,73 @@
+name: Client Shells (Linux AppImage & Android APK)
+
+on:
+  push:
+    branches: [main]
+    paths: ['open/desktop/**', 'open/android/**', 'open/web/**', '.github/workflows/clients.yml']
+  pull_request:
+    paths: ['open/desktop/**', 'open/android/**', 'open/web/**', '.github/workflows/clients.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  linux-desktop:
+    name: Build Linux AppImage & deb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install GTK & WebKitGTK headers
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc pkg-config libwebkitgtk-6.0-dev libgtk-4-dev dpkg-dev
+      - name: Build and self-verify SHA3-512 AppImage & deb
+        run: open/desktop/build-linux.sh --out open/desktop/out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nyx-desktop-linux
+          path: open/desktop/out/*
+          if-no-files-found: error
+
+  android-apk:
+    name: Build & Unit-Test Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.gradle/caches
+          key: nyx-android-${{ hashFiles('open/android/build.gradle') }}
+      - name: Install Gradle 8.11.1 & Android SDK 35
+        run: |
+          set -euo pipefail
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.11.1/bin" >> "$GITHUB_PATH"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - name: Test & assemble release APK
+        working-directory: open/android
+        run: gradle --no-daemon testReleaseUnitTest assembleRelease
+      - name: Sign release APK when keystore secret is present
+        working-directory: open/android
+        env:
+          NYX_APK_KEYSTORE_B64: ${{ secrets.NYX_APK_KEYSTORE_B64 }}
+          NYX_APK_KEYSTORE_PASS: ${{ secrets.NYX_APK_KEYSTORE_PASS }}
+          NYX_APK_KEY_ALIAS: ${{ secrets.NYX_APK_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          UNSIGNED="$(ls build/outputs/apk/release/*-unsigned.apk | head -n 1)"
+          if [[ -n "${NYX_APK_KEYSTORE_B64:-}" ]]; then
+            printf '%s' "$NYX_APK_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nyx-release.jks"
+            chmod 0600 "$RUNNER_TEMP/nyx-release.jks"
+            scripts/sign-apk.sh --keystore "$RUNNER_TEMP/nyx-release.jks" --alias "${NYX_APK_KEY_ALIAS:-nyx}" --in "$UNSIGNED" --out build/outputs/apk/release/nyx-android.apk
+            rm -f "$RUNNER_TEMP/nyx-release.jks"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nyx-android-apk
+          path: open/android/build/outputs/apk/release/*.apk
+          if-no-files-found: error

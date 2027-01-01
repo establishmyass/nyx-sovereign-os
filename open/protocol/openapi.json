@@ -1,0 +1,664 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Nyx Sovereign OS Open Application Home Protocol",
+    "version": "8.0.0",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "description": "Public HTTP/SSE and Unix Admin Socket wire protocol between the MIT-licensed Nyx Application Home Platform (open/web, open/cli) and any conforming Nyx Sovereign OS core daemon."
+  },
+  "servers": [
+    {
+      "url": "https://{domain}",
+      "variables": {
+        "domain": {
+          "default": "localhost:3080"
+        }
+      }
+    }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "summary": "Core health, memory telemetry, sandbox isolation status, and active Post-Quantum crypto suite",
+        "responses": { "200": { "description": "Health payload" } }
+      }
+    },
+    "/api/v1/bootstrap": {
+      "get": {
+        "summary": "Single-RTT authenticated shell bootstrap hydrating preferences, sessions, models, plans, sentinel policy, outbound proxy, approvals, and browser status",
+        "parameters": [{ "name": "sessionId", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Bootstrap payload" } }
+      }
+    },
+    "/api/v1/workspace/dirs": {
+      "get": {
+        "summary": "List top-level project directories inside the isolated workspace root",
+        "responses": { "200": { "description": "Workspace directory list" } }
+      }
+    },
+    "/api/v1/downloads": {
+      "get": {
+        "summary": "Public ML-DSA-87 signed SHA3-512 manifest of available Android APK and Linux Desktop AppImage/deb client shells",
+        "responses": { "200": { "description": "Signed download manifest" } }
+      }
+    },
+    "/downloads/{filename}": {
+      "get": {
+        "summary": "Download a packaged client shell artifact (.apk, .AppImage, .deb) with X-Nyx-SHA3-512 integrity header",
+        "parameters": [{ "name": "filename", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Binary client shell artifact" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/api/address/allowed": {
+      "get": {
+        "summary": "Caddy on_demand_tls domain verification gate",
+        "parameters": [{ "name": "domain", "in": "query", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Allowed" }, "403": { "description": "Denied" } }
+      }
+    },
+    "/api/v1/auth/status": {
+      "get": {
+        "summary": "Owner enrollment and device session status",
+        "responses": { "200": { "description": "Auth state" } }
+      }
+    },
+    "/api/v1/auth/claim/inspect": {
+      "post": {
+        "summary": "Inspect a one-use 10-minute owner claim link to retrieve initial TOTP provisioning secret",
+        "responses": { "200": { "description": "TOTP secret and otpauth URI" }, "403": { "description": "Invalid or expired claim token" } }
+      }
+    },
+    "/api/v1/auth/claim/complete": {
+      "post": {
+        "summary": "Complete first-owner enrollment with password (scrypt 128 MiB) + TOTP and receive 10 recovery codes",
+        "responses": { "200": { "description": "Enrolled and session cookie issued" } }
+      }
+    },
+    "/api/v1/auth/signin": {
+      "post": {
+        "summary": "Sign in with owner password and TOTP or single-use recovery code",
+        "responses": { "200": { "description": "Authenticated" }, "401": { "description": "Rejected" } }
+      }
+    },
+    "/api/v1/auth/signout": {
+      "post": {
+        "summary": "Revoke current device session and clear cookie",
+        "responses": { "200": { "description": "Signed out" } }
+      }
+    },
+    "/api/v1/auth/devices": {
+      "get": {
+        "summary": "List active enrolled devices",
+        "responses": { "200": { "description": "Device list" } }
+      }
+    },
+    "/api/v1/auth/devices/enroll-approval": {
+      "post": {
+        "summary": "Provision a 512-bit post-quantum HMAC-SHA-512 approval key for the current browser device",
+        "responses": { "200": { "description": "One-time key material to import non-extractable into WebCrypto" } }
+      }
+    },
+    "/api/v1/auth/devices/{id}": {
+      "delete": {
+        "summary": "Revoke a specific device session",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Revoked" } }
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "summary": "Real-time Server-Sent Events stream (run, cairn-project, coding-job, sentinel-approval, workspace-grant)",
+        "responses": { "200": { "description": "text/event-stream" } }
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "summary": "Peek a chat session by id (non-mutating; lite=0 loads full history), or list user conversation threads with ?list=1",
+        "parameters": [
+          { "name": "id", "in": "query", "schema": { "type": "string" } },
+          { "name": "list", "in": "query", "schema": { "type": "string" } },
+          { "name": "lite", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Session state or session summary list" } }
+      },
+      "patch": {
+        "summary": "Rename a conversation thread",
+        "responses": { "200": { "description": "Renamed" } }
+      },
+      "delete": {
+        "summary": "Clear Commander chat session",
+        "parameters": [{ "name": "id", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Cleared" } }
+      }
+    },
+    "/api/v1/chat": {
+      "post": {
+        "summary": "Start an Antigravity-style Commander run (fast or plan mode)",
+        "responses": { "200": { "description": "Run started" } }
+      }
+    },
+    "/api/v1/runs/{id}/stop": {
+      "post": {
+        "summary": "Cancel an in-flight Commander run",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Stop status" } }
+      }
+    },
+    "/api/v1/cairn/projects": {
+      "get": {
+        "summary": "List Cairn Fact-Intent Hypergraph security assessment projects",
+        "responses": { "200": { "description": "Project summaries" } }
+      },
+      "post": {
+        "summary": "Create a new Cairn Fact-Intent Hypergraph assessment project",
+        "responses": { "200": { "description": "Created project" } }
+      }
+    },
+    "/api/v1/cairn/projects/{id}": {
+      "get": {
+        "summary": "Fetch full Fact-Intent Hypergraph state (Facts, Intents, Hints, OODA leases)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Project detail" } }
+      }
+    },
+    "/api/v1/cairn/projects/{id}/hint": {
+      "post": {
+        "summary": "Append a strategic Hint to steer Cairn reasoning (valid in any project status)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated project" } }
+      }
+    },
+    "/api/v1/cairn/projects/{id}/status": {
+      "post": {
+        "summary": "Update Cairn project status (active | stopped | completed)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated project" } }
+      }
+    },
+    "/api/v1/cairn/projects/{id}/target-scope": {
+      "post": {
+        "summary": "Authorize time-bounded live target probing via PQ device-signed Sentinel approval",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Scope lease granted" }, "403": { "description": "Invalid PQ approval proof" } }
+      }
+    },
+    "/api/v1/cairn/projects/{id}/remediate": {
+      "post": {
+        "summary": "One-click handoff of verified Cairn findings into an isolated Coding & Auto-Patch job",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Coding job created" } }
+      }
+    },
+    "/api/v1/coding/jobs": {
+      "get": {
+        "summary": "List isolated concurrent Coding & Auto-Patch jobs",
+        "responses": { "200": { "description": "Job list" } }
+      },
+      "post": {
+        "summary": "Launch a new isolated Coding sandbox job",
+        "responses": { "200": { "description": "Job created" } }
+      }
+    },
+    "/api/v1/coding/jobs/{id}": {
+      "get": {
+        "summary": "Inspect coding job status, diff stat, verification output, and ML-DSA-87 receipt",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Job detail" } }
+      }
+    },
+    "/api/v1/coding/jobs/{id}/stop": {
+      "post": {
+        "summary": "Stop a running coding job",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Stopped" } }
+      }
+    },
+    "/api/v1/coding/jobs/{id}/apply": {
+      "post": {
+        "summary": "Verify ML-DSA-87 receipt and SHA3-512 patch digest, dry-run git apply --check, and apply patch cleanly to workspace",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Patch applied" }, "409": { "description": "Receipt verification or git apply conflict" } }
+      }
+    },
+    "/api/v1/coding/jobs/{id}/patch": {
+      "get": {
+        "summary": "Download unified git patch for a completed coding job",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "text/plain unified diff" } }
+      }
+    },
+    "/api/v1/coding/jobs/{id}/receipt": {
+      "get": {
+        "summary": "Download ML-DSA-87 signed SHA3-512 verification receipt JSON",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Signed receipt JSON" } }
+      }
+    },
+    "/api/v1/sentinel/approvals": {
+      "get": {
+        "summary": "List pending Sentinel approval requests",
+        "responses": { "200": { "description": "Pending approvals" } }
+      }
+    },
+    "/api/v1/sentinel/approvals/decide": {
+      "post": {
+        "summary": "Approve or deny a Sentinel request (cryptographic HMAC-SHA-512 or ML-DSA-87 proof required for high-risk actions)",
+        "responses": { "200": { "description": "Decision recorded" }, "403": { "description": "Invalid proof" } }
+      }
+    },
+    "/api/v1/sentinel/workspace": {
+      "get": {
+        "summary": "Inspect sandbox workspace identity and active workspace grants",
+        "responses": { "200": { "description": "Workspace status" } }
+      }
+    },
+    "/api/v1/sentinel/workspace/grant": {
+      "post": {
+        "summary": "Grant a time-bounded (1h or 8h) workspace scope bound to workspaceId",
+        "responses": { "200": { "description": "Grant active" } }
+      }
+    },
+    "/api/v1/sentinel/workspace/revoke": {
+      "post": {
+        "summary": "Revoke an active workspace scope grant",
+        "responses": { "200": { "description": "Grant revoked" } }
+      }
+    },
+    "/api/v1/models": {
+      "get": {
+        "summary": "List configured AI providers, live discovered models, Code Plans, role routes, and SpendHold ledger",
+        "responses": { "200": { "description": "Models & ledger" } }
+      }
+    },
+    "/api/v1/models/discover": {
+      "post": {
+        "summary": "Dynamically query upstream provider Models APIs and installed Code Plan CLIs for live available models",
+        "responses": { "200": { "description": "Discovered model catalog" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/update": {
+      "post": {
+        "summary": "Upgrade an installed Code Plan CLI to the vendor latest version and re-discover models",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated plan status" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/discover": {
+      "post": {
+        "summary": "Probe installed Code Plan CLI version and live model catalog",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Plan status" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/models": {
+      "post": {
+        "summary": "Add or remove a custom model ID tag for a Code Plan subscription",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated plan status" } }
+      }
+    },
+    "/api/v1/models/config": {
+      "post": {
+        "summary": "Update Planner/Executor/CairnWorker model routes and daily USD budget",
+        "responses": { "200": { "description": "Updated" } }
+      }
+    },
+    "/api/v1/models/provider": {
+      "post": {
+        "summary": "Configure an AI provider endpoint and vault key binding",
+        "responses": { "200": { "description": "Saved" } }
+      }
+    },
+    "/api/v1/vault/keys": {
+      "get": {
+        "summary": "List key names in write-only Vault v4-PQ (plaintext values are never returned)",
+        "responses": { "200": { "description": "Key names" } }
+      }
+    },
+    "/api/v1/vault/set": {
+      "post": {
+        "summary": "Store a secret in Vault v4-PQ (AES-256-GCM + HKDF-SHA3-512)",
+        "responses": { "200": { "description": "Stored" } }
+      }
+    },
+    "/api/v1/vault/{key}": {
+      "delete": {
+        "summary": "Delete a secret from Vault v4-PQ",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Deleted" } }
+      }
+    },
+    "/api/v1/egress/outbound-policy": {
+      "get": {
+        "summary": "Fetch Kokoro-inspired smart outbound proxy policy and available AI / high-risk presets",
+        "responses": { "200": { "description": "Outbound proxy policy" } }
+      },
+      "post": {
+        "summary": "Save smart outbound proxy policy (upstream password sealed write-only in Vault v4-PQ)",
+        "responses": { "200": { "description": "Saved policy" } }
+      }
+    },
+    "/api/v1/egress/outbound-policy/test": {
+      "post": {
+        "summary": "Probe external exit IP strictly through the configured upstream outbound proxy",
+        "responses": { "200": { "description": "Verified exit IP and latency" } }
+      }
+    },
+    "/api/v1/plans": {
+      "get": {
+        "summary": "List all 4 native Code Plan subscriptions (cc, codex, grokbuild, antigravity)",
+        "responses": { "200": { "description": "Code plan statuses" } }
+      }
+    },
+    "/api/v1/plans/{vendor}": {
+      "get": {
+        "summary": "Inspect status of a single Code Plan vendor",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Code plan status" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/install": {
+      "post": {
+        "summary": "Download and install an official vendor Code Plan CLI into Nyx isolated user space",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Installed plan status" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/signin/start": {
+      "post": {
+        "summary": "Start headless OAuth or device-code sign-in for a Code Plan vendor",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Sign-in session state" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/signin/status": {
+      "get": {
+        "summary": "Poll active headless sign-in state, domain-allowlisted auth URL, and device code",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Sign-in state" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/signin/input": {
+      "post": {
+        "summary": "Submit an owner-pasted verification code or OAuth callback URL to the running sign-in CLI",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated sign-in state" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/signin/stop": {
+      "post": {
+        "summary": "Cancel a running Code Plan sign-in flow",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Stopped" } }
+      }
+    },
+    "/api/v1/plans/{vendor}/signout": {
+      "post": {
+        "summary": "Sign out a Code Plan vendor and wipe its isolated 0700 home directory",
+        "parameters": [{ "name": "vendor", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Signed out" } }
+      }
+    },
+    "/api/v1/egress/proxies": {
+      "get": {
+        "summary": "List configured upstream proxies and active target scope leases",
+        "responses": { "200": { "description": "Proxies & leases" } }
+      },
+      "post": {
+        "summary": "Create or update an upstream egress proxy profile",
+        "responses": { "200": { "description": "Saved" } }
+      }
+    },
+    "/api/v1/egress/proxies/{name}": {
+      "delete": {
+        "summary": "Delete an upstream egress proxy profile",
+        "parameters": [{ "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Deleted" } }
+      }
+    },
+    "/api/v1/security/audit": {
+      "get": {
+        "summary": "Fetch recent SHA3-512 + ML-DSA-87 audit chain entries and daemon public key",
+        "responses": { "200": { "description": "Audit log" } }
+      }
+    },
+    "/api/v1/security/audit/verify": {
+      "post": {
+        "summary": "Cryptographically verify every SHA3-512 link and ML-DSA-87 signature in the audit chain",
+        "responses": { "200": { "description": "Chain valid" }, "409": { "description": "Tamper detected" } }
+      }
+    },
+    "/api/v1/backup/export": {
+      "post": {
+        "summary": "Export a chunked Post-Quantum .nyxpqbak archive (ML-KEM-1024 or scrypt-128MiB + ML-DSA-87 signed header)",
+        "responses": { "200": { "description": "application/octet-stream .nyxpqbak" } }
+      }
+    },
+    "/api/v1/backup/restore": {
+      "post": {
+        "summary": "Verify and restore a .nyxpqbak archive, reloading state and revoking all pre-restore device sessions",
+        "responses": { "200": { "description": "Restored" } }
+      }
+    },
+    "/api/v1/memory": {
+      "get": {
+        "summary": "List or search bilingual Markdown memories",
+        "parameters": [{ "name": "q", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Memory items or hits" } }
+      },
+      "post": {
+        "summary": "Create or update a Markdown memory entry",
+        "responses": { "200": { "description": "Saved memory" } }
+      }
+    },
+    "/api/v1/memory/{id}": {
+      "delete": {
+        "summary": "Delete a Markdown memory entry (pre-delete snapshot preserved for rollback)",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Deleted" } }
+      }
+    },
+    "/api/v1/memory/revisions": {
+      "get": { "summary": "List append-only memory revision snapshots (P6)", "responses": { "200": { "description": "Memory revisions" } } }
+    },
+    "/api/v1/memory/rollback": {
+      "post": { "summary": "One-click rollback of any memory create, edit, or delete revision", "responses": { "200": { "description": "Restored memory" } } }
+    },
+    "/api/v1/preferences": {
+      "get": { "summary": "Fetch owner synced UI aesthetic & Nyx living orb look", "responses": { "200": { "description": "Owner preferences" } } },
+      "post": { "summary": "Save owner UI theme, film colorway, text scale, and Nyx orb appearance", "responses": { "200": { "description": "Saved preferences" } } }
+    },
+    "/api/v1/browser/status": {
+      "get": { "summary": "Inspect AI Isolated Browser state, URL, elements, and Owner Take-Over flag", "responses": { "200": { "description": "Browser state" } } }
+    },
+    "/api/v1/browser/navigate": {
+      "post": { "summary": "Navigate isolated headless Chromium to an SSRF-checked HTTPS URL", "responses": { "200": { "description": "Page snapshot" } } }
+    },
+    "/api/v1/browser/screenshot": {
+      "get": { "summary": "Fetch live JPEG screenshot of the isolated browser viewport", "responses": { "200": { "description": "image/jpeg" } } }
+    },
+    "/api/v1/browser/screencast": {
+      "post": { "summary": "Start or stop live ~12fps CDP Page.startScreencast JPEG push over SSE browser-frame events", "responses": { "200": { "description": "Screencast state" } } }
+    },
+    "/api/v1/browser/act": {
+      "post": { "summary": "Execute AI DOM interaction (blocked whenever Owner Take-Over is active)", "responses": { "200": { "description": "Updated state" } } }
+    },
+    "/api/v1/browser/input": {
+      "post": { "summary": "Forward direct human owner pointer/keyboard input during Take-Over", "responses": { "200": { "description": "Updated state" } } }
+    },
+    "/api/v1/browser/blind-fill": {
+      "post": { "summary": "Host-bound Personal Safe credential blind-fill strictly inside Go memory", "responses": { "200": { "description": "Filled fields summary" } } }
+    },
+    "/api/v1/browser/takeover": {
+      "post": { "summary": "Toggle Owner Take-Over (suspend AI automation or hand back control)", "responses": { "200": { "description": "Updated state" } } }
+    },
+    "/api/v1/browser/stop": {
+      "post": { "summary": "Stop headless Chromium and reclaim RAM", "responses": { "200": { "description": "Stopped state" } } }
+    },
+    "/api/v1/skydive/devices": {
+      "get": { "summary": "List paired Skydive desktops and browser screen-share sessions", "responses": { "200": { "description": "Devices" } } }
+    },
+    "/api/v1/skydive/pair": {
+      "post": { "summary": "Issue a 5-minute single-use 6-digit Skydive desktop pairing code", "responses": { "200": { "description": "Pair code" } } }
+    },
+    "/api/v1/skydive/pair/claim": {
+      "post": { "summary": "Claim a 6-digit Skydive pair code to receive a SHA3-512-authenticated agent token", "responses": { "200": { "description": "Paired device & one-time token" } } }
+    },
+    "/api/v1/skydive/browser-session": {
+      "post": { "summary": "Register an owner browser getDisplayMedia Skydive session", "responses": { "200": { "description": "Browser session device" } } }
+    },
+    "/api/v1/skydive/agent/heartbeat": {
+      "post": { "summary": "Push latest desktop screen frame and poll pending armed actions & visual annotations", "responses": { "200": { "description": "Heartbeat response" } } }
+    },
+    "/api/v1/skydive/agent/emergency-stop": {
+      "post": { "summary": "Hardware Esc x2 physical kill-switch immediately disarming and suspending automation (P7)", "responses": { "200": { "description": "Halted device" } } }
+    },
+    "/api/v1/skydive/agent/frame": {
+      "get": { "summary": "Serve latest Skydive desktop frame JPEG/PNG or active visual annotations metadata", "responses": { "200": { "description": "Image or metadata" } } }
+    },
+    "/api/v1/skydive/devices/{id}": {
+      "delete": { "summary": "Revoke a paired Skydive device", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Revoked" } } }
+    },
+    "/api/v1/skydive/devices/{id}/arm": {
+      "post": { "summary": "Toggle Observe-Only vs Armed co-pilot control on a paired desktop", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Updated device" } } }
+    },
+    "/api/v1/skydive/devices/{id}/annotate": {
+      "post": { "summary": "Render a non-intrusive visual ring/box annotation on the user screen", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Annotation" } } }
+    },
+    "/api/v1/skydive/devices/{id}/action": {
+      "post": { "summary": "Enqueue an audited pointer/keyboard action on an armed desktop (voice rejected per P4)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Action queued" } } }
+    },
+    "/api/v1/skydive/devices/{id}/stop": {
+      "post": { "summary": "Immediately halt and disarm a paired Skydive desktop", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Halted" } } }
+    },
+    "/api/v1/pulse": {
+      "get": { "summary": "List recurring Pulse schedules and Long-Horizon Autonomous Goals", "responses": { "200": { "description": "Schedules & goals" } } }
+    },
+    "/api/v1/pulse/schedules": {
+      "post": { "summary": "Create or update a recurring Pulse automation schedule", "responses": { "200": { "description": "Schedule" } } }
+    },
+    "/api/v1/pulse/schedules/{id}": {
+      "delete": { "summary": "Delete a recurring Pulse schedule", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/pulse/schedules/{id}/run": {
+      "post": { "summary": "Trigger a Pulse schedule immediately", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "202": { "description": "Running" } } }
+    },
+    "/api/v1/pulse/schedules/{id}/toggle": {
+      "post": { "summary": "Pause or resume a recurring Pulse schedule", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Updated schedule" } } }
+    },
+    "/api/v1/pulse/goals": {
+      "post": { "summary": "Launch a multi-checkpoint, budget-capped Long-Horizon Autonomous Goal", "responses": { "200": { "description": "Created goal" } } }
+    },
+    "/api/v1/pulse/goals/{id}": {
+      "delete": { "summary": "Delete a Long-Horizon Goal", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/pulse/goals/{id}/control": {
+      "post": { "summary": "Pause, resume, or stop a Long-Horizon Goal", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Updated goal" } } }
+    },
+    "/api/v1/safe/items": {
+      "get": { "summary": "List sanitized Personal Blind-Fill Safe metadata (zero raw secrets)", "responses": { "200": { "description": "Safe items" } } },
+      "post": { "summary": "Create or update an encrypted login, profile, card, or private note in Personal Safe", "responses": { "200": { "description": "Saved item metadata" } } }
+    },
+    "/api/v1/safe/items/{id}": {
+      "delete": { "summary": "Delete a Personal Safe item", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/safe/items/{id}/note": {
+      "get": { "summary": "Owner-authenticated decryption of a private note", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Decrypted note" } } }
+    },
+    "/api/v1/safe/items/{id}/totp": {
+      "post": { "summary": "Generate a live 6-digit RFC 6238 TOTP code for a saved website login", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Live TOTP code" } } }
+    },
+    "/api/v1/drive/list": {
+      "get": { "summary": "List folders and encrypted files inside Post-Quantum Sovereign Drive", "responses": { "200": { "description": "Directory listing" } } }
+    },
+    "/api/v1/drive/mkdir": {
+      "post": { "summary": "Create a folder with optional AI authorization policy", "responses": { "200": { "description": "Created folder" } } }
+    },
+    "/api/v1/drive/access": {
+      "post": { "summary": "Set folder-level AI access policy (none | read | read-write)", "responses": { "200": { "description": "Updated folder" } } }
+    },
+    "/api/v1/drive/upload": {
+      "post": { "summary": "Upload a file encrypted at rest with 64 KiB AES-256-GCM + HKDF-SHA3-512 chunks", "responses": { "200": { "description": "Uploaded entry" } } }
+    },
+    "/api/v1/drive/download": {
+      "get": { "summary": "Decrypt and download a Sovereign Drive file", "responses": { "200": { "description": "File content" } } }
+    },
+    "/api/v1/drive/item": {
+      "delete": { "summary": "Delete a Sovereign Drive file or folder", "parameters": [{ "name": "path", "in": "query", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/drive/shares": {
+      "get": { "summary": "List active ML-DSA-87 signed Drive share links", "responses": { "200": { "description": "Shares list" } } }
+    },
+    "/api/v1/drive/shares/{token}": {
+      "delete": { "summary": "Revoke an active Drive share link", "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Revoked" } } }
+    },
+    "/api/v1/drive/share": {
+      "post": { "summary": "Create an ML-DSA-87 signed expiring share link with optional passcode", "responses": { "200": { "description": "Signed share link" } } }
+    },
+    "/api/v1/drive/webdav-tokens": {
+      "get": { "summary": "List active WebDAV mount tokens", "responses": { "200": { "description": "Tokens" } } },
+      "post": { "summary": "Mint a dedicated WebDAV mount token (username: nyx)", "responses": { "200": { "description": "One-time token" } } }
+    },
+    "/api/v1/drive/webdav-tokens/{id}": {
+      "delete": { "summary": "Revoke a WebDAV mount token", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Revoked" } } }
+    },
+    "/webdav/{path}": {
+      "get": { "summary": "RFC 4918 WebDAV server (OPTIONS/PROPFIND/GET/PUT/MKCOL/MOVE/COPY/LOCK/DELETE)", "parameters": [{ "name": "path", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "WebDAV response" } } }
+    },
+    "/api/v1/share/{token}": {
+      "get": { "summary": "Inspect public ML-DSA-87 signed Drive share metadata", "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Share metadata" } } }
+    },
+    "/api/v1/mail/accounts": {
+      "get": { "summary": "List configured Sovereign Mail accounts", "responses": { "200": { "description": "Accounts" } } },
+      "post": { "summary": "Configure IMAP/SMTP TLS account (password sealed in Vault v4-PQ)", "responses": { "200": { "description": "Saved account" } } }
+    },
+    "/api/v1/mail/accounts/{id}": {
+      "delete": { "summary": "Remove a Sovereign Mail account", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/mail/sync": {
+      "post": { "summary": "Sync recent inbox messages over TLS IMAP", "responses": { "200": { "description": "Sync count" } } }
+    },
+    "/api/v1/mail/messages": {
+      "get": { "summary": "List cached inbox messages", "responses": { "200": { "description": "Messages" } } }
+    },
+    "/api/v1/mail/messages/{id}": {
+      "get": { "summary": "Fetch full body of a cached inbox message", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Message detail" } } }
+    },
+    "/api/v1/mail/drafts": {
+      "get": { "summary": "List email drafts and delivery status", "responses": { "200": { "description": "Drafts" } } },
+      "post": { "summary": "Create an email draft", "responses": { "200": { "description": "Created draft" } } }
+    },
+    "/api/v1/mail/drafts/resolve": {
+      "post": { "summary": "Resolve a P5 uncertain_delivery draft (confirm_sent | discard)", "responses": { "200": { "description": "Resolved draft" } } }
+    },
+    "/api/v1/mail/drafts/{id}": {
+      "delete": { "summary": "Delete an email draft", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
+    },
+    "/api/v1/mail/drafts/{id}/send": {
+      "post": { "summary": "Send an email draft via TLS SMTP (P5 uncertain-delivery guarded)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Sent" } } }
+    },
+    "/api/v1/browser/batch": {
+      "post": { "summary": "Execute up to 20 sequential trusted-CDP AI browser actions in a single call", "responses": { "200": { "description": "Batch result" } } }
+    },
+    "/api/v1/browser/extract": {
+      "post": { "summary": "Extract semantic markdown, links, tables, Shadow-DOM refs, passive network log, or live C++ fingerprint audit", "responses": { "200": { "description": "Structured extraction" } } }
+    },
+    "/api/v1/browser/tabs": {
+      "get": { "summary": "List open browser tabs", "responses": { "200": { "description": "Tab list" } } },
+      "post": { "summary": "Create, switch, or close browser tabs", "responses": { "200": { "description": "Browser state" } } }
+    },
+    "/api/v1/browser/profiles": {
+      "get": { "summary": "List isolated C++ fingerprint-chromium identity profiles", "responses": { "200": { "description": "Profile list" } } },
+      "post": { "summary": "Create, switch, rotate C++ seed, reset storage, or delete a fingerprint profile", "responses": { "200": { "description": "Updated profiles or state" } } }
+    },
+    "/api/v1/admin/link": {
+      "post": {
+        "summary": "Admin-socket-only endpoint to issue a fresh 10-minute first-owner claim link",
+        "responses": { "200": { "description": "Claim URL" }, "409": { "description": "Owner already enrolled" } }
+      }
+    }
+  }
+}

@@ -8,58 +8,51 @@ description: >-
   design principles (设计原则、架构决策、技术选型、边界审查).
 ---
 
-# Nyx Design Principles
+# Nyx Design Principles (v6 Open-Core Go + Rust + Post-Quantum)
 
 Durable principles that govern architecture, implementation, security, and
-trade-off decisions in `nyx-sovereign-os`. Authoritative sources:
-`CONSTITUTION.md`, `docs/architecture.md`, and `scripts/verify-pure-nyx.mjs`.
+trade-off decisions in `nyx-sovereign-os`. Authoritative verification gate:
+`node scripts/verify-open-core.mjs`, `go test -race ./...`, and `cargo test`.
 
 ## 1. Layer Placement Test (Where Code Belongs)
 
-Before writing code, classify the change into one of Nyx's three layers:
+Before writing code, classify the change into Nyx's Open-Core layers:
 
-1. **Own Core** (`packages/kernel`, `agent`, `memory`, `router`, `sentinel`):
-   Strictly minimal. Owns only five things: the turn, the conversation, memory,
-   approvals with budgets, and time. Never knows capability implementations or
-   vendors by name.
-2. **Super Exoskeleton / Freedom Zone** (`packages/slots`, `packages/adapters`,
-   `sidecars/`, plugins, MCP servers, skills):
-   Hot-swappable capability slots for fast-moving verticals (`search`, `reader`,
-   `mail-ways`, `coding-agents` via ACP, `voice`, `payments`, `computer`, plus
-   isolated browser and egress router). High creative freedom as long as slot
-   contracts, tests, and Sentinel boundaries pass.
-3. **Personalization** (Bots, Markdown memory, `SKILL.md` learning loop, living
-   face, voice, chat channels):
-   One bot = one ongoing conversation across devices. Explicit audience
-   isolation (`private:<bot>` vs `shared`). Transparent, versioned, rollbackable.
+1. **Open Application Platform (`open/`, MIT)**:
+   `open/web/`, `open/cli/`, `open/desktop/` (GTK/WebKit + Rust `nyx-skydive` +
+   Zero-FUSE `SHA3-512` AppImage stub), `open/android/`, and `open/protocol/`
+   (`openapi.json`). Must NEVER import `core/`.
+2. **Sovereign Own Core (`core/nyxd/internal/{pqcrypto,store,auth,sentinel,router,orchestrator}`)**:
+   Minimal durable core owning post-quantum crypto, encrypted state/memory,
+   owner authentication, Sentinel approvals & taint guards, budget-gated routing,
+   and turn/plan orchestration.
+3. **Sovereign Specialist Engines & Sandbox (`core/nyxd/internal/{browser,cairn,coding,cliplan,drive,egress,llm,mail,pulse,safe,skydive}`, `core/nyx-sandbox/`)**:
+   Hot-swappable capability modules and pure-Rust namespace isolation kernel
+   (`CLONE_NEWUSER|CLONE_NEWNET|CLONE_NEWPID`) enforced behind Sentinel & Egress boundaries.
 
-**Machine-enforced boundaries (`pnpm run verify:pure`):**
-- Only `packages/cli` wires `@nyx-os/adapters` into slots.
-- Files in `packages/adapters/src/` may import only `@nyx-os/kernel` and
-  `@nyx-os/slots` (so any adapter can be removed independently).
-- Only `packages/workspace` (plus the three allowlisted files in
-  `scripts/verify-pure-nyx.mjs`) may use `child_process`.
+**Machine-enforced boundaries (`node scripts/verify-open-core.mjs`):**
+- `open/` has zero imports of `core/`.
+- Zero classical-only asymmetric algorithms (`RSA`, `ECDSA`, `Ed25519`, `X25519`/`age`) in app code.
+- Zero external runtime dependencies in Go (`core/nyxd`, `open/cli`), Rust (`core/nyx-sandbox`), and Web (`open/web/`).
+- Strict CSP (`script-src 'self'`), WebView-86+ compatibility, 100% EN->ZH i18n parity, and 100% OpenAPI route coverage.
 
 ## 2. The Nine Durable Principles
 
 ### P1. Stay Sovereign — Zero Runtime Dependencies & Absorb, Don't Depend
-- Server packages under `packages/*` use Node 24 built-ins and `@nyx-os/*` only
-  (zero external runtime npm dependencies; Go stdlib only for `sidecars/egress`;
-  Electron stays strictly inside `apps/desktop`).
-- Treat external open-source projects (including `yetone/alma`) as inspiration,
-  never as an upstream to rebase on.
-- Absorb an external piece only if it is small, single-purpose, MIT/compatible,
-  comes with tests, and pulls in nothing large. Adapt it to Nyx's contracts,
-  add the `Parts adapted from ...` file header, and record it in `NOTICE`.
+- `core/nyxd` and `open/cli` use Go 1.27 stdlib only (`CGO_ENABLED=0`),
+  `core/nyx-sandbox` uses Rust stdlib only (zero crates), and `open/web` uses
+  vanilla ES modules only (zero npm runtime deps).
+- Treat external open-source projects as inspiration or cleanly attributed
+  system binaries (`NOTICE`), never as uncontrolled runtime dependency trees.
 - From closed products, take published ideas only—never code.
 
 ### P2. Outside Before Inside (Two-Speed Architecture)
-- Fast-moving integrations change monthly. Define a thin, stable contract in
-  `packages/slots` and implement it as an adapter, MCP server, plugin, or
-  sidecar.
+- Fast-moving integrations (LLM providers, Code Plan CLIs, browser kernels,
+  mail/drive transports) stay isolated in dedicated modules/drivers behind clean
+  interfaces; never leak vendor specifics into `pqcrypto`, `auth`, or `sentinel`.
 - Move logic into core *only* when a hard boundary cannot be enforced from
-  outside (e.g., Sentinel gate, budget circuit breaker, durable turn/goal
-  receipts).
+  outside (e.g., Sentinel taint/approval gate, budget circuit breaker, durable
+  turn/goal receipts).
 
 ### P3. Model-First & Unhobbling
 - Frontier models are the primary intelligence; tools empower them rather than
@@ -105,14 +98,14 @@ Before writing code, classify the change into one of Nyx's three layers:
   double-submit on missing proof.
 
 ### P6. Data Outlives Code (Compatibility & Rollback)
-- Every change to core state, SQLite schemas, Markdown memory, vault format, or
-  VPS deployment must preserve existing owner chats, memories, settings, drafts,
-  and backups, and support clean rollback (`age` maintenance snapshots and
-  `.nyxbak` exports).
-- Never silently reassign legacy bot ownership, shared audiences, or model
-  fallback choices during upgrades.
-- Every memory, rule, and `SKILL.md` edit writes an append-only version record
-  and supports one-click rollback and 30-day recovery / permanent purge.
+- Every change to `core/nyxd` state JSON files, Markdown memory, Vault v4-PQ,
+  or VPS deployment must preserve existing owner chats, memories, settings,
+  drafts, and backups, and support clean rollback via post-quantum `.nyxpqbak`
+  (`ML-KEM-1024` / `scrypt-PQ` + `ML-DSA-87`) exports.
+- Never silently reset owner credentials, preferences, or audit chains during
+  upgrades.
+- Every memory edit writes an append-only version record and supports one-click
+  rollback.
 
 ### P7. Single-Owner Sovereignty & Honest Boundaries
 - Nyx serves one owner per server, with no central Nyx account or built-in
@@ -125,12 +118,10 @@ Before writing code, classify the change into one of Nyx's three layers:
   provider behavior).
 
 ### P8. Minimal-Privilege, Rootless Operations
-- Fresh VPS installations run rootless Podman under dedicated unprivileged
-  `nyx-podman`, with systemd socket activation (`nyx-web.socket` -> Caddy) and
-  root-owned `/opt/nyx` and `.env` (parsed safely, never sourced as shell code).
-- When diagnosing OS or runtime issues, fix the root cause within the minimal
-  privilege boundary rather than relaxing security (e.g., pin Netavark < 1.9
-  bridge MACs unprivileged instead of reverting to rootful Docker).
+- Fresh VPS installations run unprivileged `nyx:nyx` under hardened systemd
+  (`ProtectSystem=strict`, `ProtectHome=true`, `PrivateTmp=true`, `UMask=0077`)
+  with Caddy TLS 1.3 + HTTP/3 reverse proxy, root-owned `/opt/nyx` binaries,
+  and pure-Rust `nyx-sandbox` user/PID/network namespaces (`CLONE_NEWUSER|CLONE_NEWNET|CLONE_NEWPID`).
 - Keep all GitHub Actions pinned by full 40-char commit SHA and preserve
   executable bits on all scripts.
 
@@ -153,12 +144,12 @@ Resolve tensions strictly in this order:
 
 Before finalizing any design or PR, verify:
 - [ ] **Layer fit:** Is it outside core unless a hard boundary requires core?
-- [ ] **Purity:** Zero new external runtime deps; `pnpm run verify:pure` passes.
+- [ ] **Purity:** Zero new external runtime deps; `node scripts/verify-open-core.mjs` passes.
 - [ ] **Authority & Isolation:** What does it `touch`? Does Sentinel enforce
-      `ask`/signing? Are bot, group-chat, and external-text boundaries intact?
+      `ask`/taint-guard/device-signing? Are external-text & exfil boundaries intact?
 - [ ] **Crash & Ambiguity:** What happens if the process is `SIGKILL`ed mid-step
       or a remote acknowledgment is lost?
 - [ ] **Upgrade & Rollback:** Does existing owner data migrate cleanly and roll
-      back without corruption?
-- [ ] **Bilingual UI (if web/app touched):** English + `packages/web/app/js/zh.js`
-      strings updated and audited.
+      back via `.nyxpqbak` without corruption or leaking proxy secrets?
+- [ ] **Bilingual UI (if web/app touched):** English (`open/web/js/i18n.js`) +
+      Chinese (`open/web/js/zh.js`) strings updated and audited.

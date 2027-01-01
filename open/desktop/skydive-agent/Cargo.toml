@@ -1,0 +1,14 @@
+[package]
+name = "nyx-skydive"
+version = "8.0.0"
+edition = "2021"
+license = "MIT"
+description = "Nyx Sovereign OS Skydive Linux Co-Pilot Agent (zero external crates, Esc x2 physical kill-switch)"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

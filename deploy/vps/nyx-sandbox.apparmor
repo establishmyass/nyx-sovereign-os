@@ -1,0 +1,8 @@
+# AppArmor profile allowing unprivileged nyx-sandbox to create user/network/PID namespaces
+# on Ubuntu 24.04 / 26.04 where kernel.apparmor_restrict_unprivileged_userns=1.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile nyx-sandbox /usr/local/bin/nyx-sandbox flags=(unconfined) {
+  userns,
+}

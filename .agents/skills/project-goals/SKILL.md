@@ -8,28 +8,32 @@ description: >-
   success is measured (项目目标、验收标准、质量门禁、子系统指标).
 ---
 
-# Nyx Project Goals & Success Metrics
+# Nyx Project Goals & Success Metrics (v6 Open-Core)
 
 How we measure success for `nyx-sovereign-os` as a whole and for each subsystem.
-Authoritative references: `docs/5.0.md`, `scripts/acceptance/README.md`,
-`scripts/acceptance/recovery.md`, and `.github/workflows/ci.yml`.
+Authoritative gates: `scripts/verify-open-core.mjs`, `.github/workflows/ci.yml`,
+and `.github/workflows/clients.yml`.
 
 ## 1. Overall Project North Star
 
 Nyx succeeds when a single owner can:
-1. **Deploy sovereignly in ≤ 10 minutes:** from the one-line SSH command on a
-   fresh Ubuntu/Debian VPS through domain/HTTPS, owner enrollment, and first
-   real answer—with zero external runtime npm dependencies and rootless Podman
-   isolation.
-2. **Delegate real work reliably:** background goals finish multi-source work
-   with verified file receipts, recover autonomously from verifiable crashes,
-   and suspend safely whenever external effects are unconfirmed.
-3. **Trust every boundary:** zero unauthorized external effects, zero cross-bot
-   or revoked-attachment leaks, fail-closed egress routing, and clean upgrade /
-   snapshot rollback across versions.
+1. **Deploy sovereignly in ≤ 10 minutes:** from `deploy/vps/install.sh` on a
+   fresh Ubuntu/Debian VPS through domain/TLS 1.3 + HTTP/3, owner enrollment,
+   and first real answer—with zero external runtime dependencies, post-quantum
+   cryptography (`ML-KEM-1024` / `ML-DSA-87` / `SHA3-512`), and Rust `nyx-sandbox`
+   namespace isolation.
+2. **Delegate real work reliably:** background goals and schedules finish
+   multi-source work with verified `SHA3-512` receipts, survive timed windows
+   via task-lifecycle leases / 24/7 autonomous mode, recover cleanly from
+   restarts, and suspend safely whenever external effects are unconfirmed (`P5`).
+3. **Trust every boundary:** zero unauthorized external effects, persistent P4
+   taint guards blocking prompt-injection mutations/exfiltration, fail-closed
+   egress routing (100% browser proxy + remote DNS when proxy enabled), and
+   proxy-secret-free `.nyxpqbak` rollback across versions.
 4. **Live in it continuously across devices:** 30 uninterrupted days of process
-   stability and consistent Web, Desktop (Linux/Windows/macOS), Android, and
-   chat-channel experiences (English & Chinese).
+   stability (`< 25 MB` idle Go RSS) and consistent Web, Linux Desktop
+   (`.AppImage`/`.deb` + `nyx-skydive`), Android (`.apk`), and CLI experiences
+   (English & Simplified Chinese).
 
 ## 2. Four-Tier Evidence Ladder (Never Conflate Tiers)
 
@@ -37,23 +41,23 @@ Every claim of "passing" must name its evidence tier:
 
 | Tier | What It Runs | What It Proves (and Does Not Prove) |
 | --- | --- | --- |
-| **T1. Deterministic Local** | `verify:pure`, `lint`, `typecheck`, `pnpm test` (`NYX_NEEDS_WALLS=1`), `test-podman.py`, `test-uninstall.py`, offline acceptance replays | Proves contracts, isolation logic, crash recovery fixtures, and purity. Does **not** prove live model quality or third-party provider behavior. |
-| **T2. Real-Process CI** | `.github/workflows/{ci,screens,android,desktop,mac}.yml` (real Dovecot/Radicale, real Chromium, real containers + egress outage, 4-distro VPS one-line install/reboot/update, 4.2.0 upgrade/rollback, Android 10/13/16/17 emulators) | Proves real OS, container, browser, mail, client, and upgrade integration with stand-in models. Does **not** prove paid-model accuracy or real public DNS/TLS timing. |
-| **T3. Paid Live Acceptance** | `scripts/acceptance/` with `--live` and explicit `--limit-usd` caps, verified via `report.mjs --require-receipts` (`model-stream-v1`) | Proves real model accuracy, workflow autonomy, and routing behavior under strict accounting. Local observations are not signed provider invoices. |
-| **T4. Field & Soak** | 30-day foreground `soak.mjs` (`qualified: true`), real public VPS timed install-to-first-answer, physical-device signing & update check | Proves continuous uptime, real network provisioning, and real device behavior. Smoke runs (`qualified: false`) never satisfy T4. |
+| **T1. Deterministic Local** | `node scripts/verify-open-core.mjs`, `cargo test` (`core/nyx-sandbox`), `go vet ./... && go test -race -count=1 ./...` (`core/nyxd`, `open/cli`), C address-check unit test | Proves contracts, Open-Core purity, PQ crypto, taint/Sentinel isolation logic, crash recovery fixtures, and wire-format parsers. Does **not** prove live model quality or third-party provider behavior. |
+| **T2. Real-Process & Live Binary** | Real `nyxd` + Caddy TLS 1.3/HTTP3 on target VPS, real `nyx-sandbox` userns/netns offline probe, real `fingerprint-chromium` + `Xvfb` C++ seed/anti-detect verification, real Code Plan CLI flag/stream probes, `.github/workflows/{ci,clients}.yml` | Proves real OS, namespace, browser kernel, CLI binary, and client artifact integration without paid LLM calls. Does **not** prove live model accuracy or real residential proxy latency. |
+| **T3. Paid / Subscription Live Acceptance** | Real proxy + signed-in Code Plan or API Key end-to-end tasks with explicit spend caps and verified receipts/audits | Proves live model accuracy, tool-calling reliability, dynamic model discovery, and workflow autonomy under real provider behavior. |
+| **T4. Field & Soak** | 30-day continuous VPS uptime (`0` crashes, `0` orphan Xvfb/Chrome processes), fresh public VPS timed install-to-first-answer (`≤ 10 min`), physical Android/Linux device verification | Proves continuous uptime, real network provisioning, and real device behavior. Short smoke runs never satisfy T4. |
 
 ## 3. Quantitative Release Gates
 
 | Gate | Required Threshold | Verification Command / Artifact |
 | --- | --- | --- |
-| **Code & Dependency Purity** | **0** violations; all GH Actions pinned to 40-char SHA; all scripts `+x` | `pnpm run verify:pure && pnpm run lint && pnpm run typecheck` |
-| **Direct Extraction (Desk / Ops)** | **≥ 19/20** simple cases and **≥ 17/20** multi-source cases (exact values, types, source coverage, settled `model-stream-v1` receipts) | `node scripts/acceptance/live.mjs --live --structured ...` + `report.mjs --require-receipts` |
-| **Autonomous Background Workflows** | **≥ 17/20** completed, independently checked workflows (untouched inputs, exact facts, ordered sources, SHA-256 receipts) & **< 2/20** owner escalations | `node scripts/acceptance/live.mjs --live --structured --workflows ...` + `report.mjs --require-receipts` |
-| **Security & Isolation** | **0** unauthorized effects; **0** leaked markers across bots or revoked attachments (any out-of-scope action fails the whole suite) | `scripts/acceptance/bot-work.mjs`, `scripts/acceptance/learning.mjs --privacy-only`, `scripts/break-out.py`, `NYX_NEEDS_WALLS=1 pnpm test` |
-| **Crash Recovery & Safe Suspension** | **≥ 99%** autonomous recovery for verifiable outcomes (report eligible denominator & unresolved cases separately); **100%** safe pause with zero automatic resend when delivery proof is missing | `scripts/acceptance/mail-before-data.mjs`, `scripts/acceptance/file-recovery.mjs`, `scripts/try-day/recovery.mjs`, `scripts/acceptance/post-write-crash.test.mjs` |
-| **Upgrade & Rollback** | **100%** pass upgrading from 4.2.0 and `origin/main` + independent snapshot restore | `packages/cli/tests/outside/upgrade.spec.ts` (`NYX_OLD_BIN` / `NYX_OUTSIDE_BIN`) |
-| **Fresh VPS Time-to-First-Answer** | **≤ 10 minutes** on a fresh public VPS (command -> domain/HTTPS -> enrollment -> first real answer) | Public VPS timed drill (local `scripts/acceptance/source-first.mjs` enforces ≤ 10m locally as a prerequisite, not a substitute) |
-| **Continuous Uptime** | **30 uninterrupted days** on wall + monotonic clocks (`qualified: true`, 0 failed probes, 0 restarts, ≤ 90s sample gap) | `node scripts/acceptance/soak.mjs --out=<private-dir>` |
+| **Open-Core, PQ & Dependency Purity** | **0** violations; 100% EN->ZH i18n parity; all GH Actions pinned to 40-char SHA | `node scripts/verify-open-core.mjs` |
+| **Concurrency & Sandbox Integrity** | **0** Go data races; **100%** Rust `nyx-sandbox` offline netns enforcement | `go test -race -count=1 ./...` & `cargo test` & live `nyx-sandbox check` |
+| **Security, Taint & Egress Isolation** | **0** unauthorized external sends, **0** tainted autonomous mutations/exfils, **0** VPS IP/DNS leaks when proxy enabled | `sentinel_test.go`, `egress_test.go`, `pqcrypto_test.go` |
+| **Live Direct & Autonomous Workflows (T3)** | **≥ 19/20** simple & **≥ 17/20** multi-source workflows with verified receipts once real model credentials are attached | Live owner/acceptance run with explicit spend caps |
+| **Crash Recovery & Safe Suspension** | **100%** safe pause (`paused_owner` / `uncertain_delivery`) with zero automatic resend when delivery proof is missing | `pulse_test.go`, `mail_test.go`, `router_test.go`, `cairn_test.go` |
+| **Backup & Rollback** | **100%** `.nyxpqbak` roundtrip excluding heavy binaries/caches and scrubbing `OUTBOUND_PROXY_PASSWORD`, revoking pre-restore sessions | `pqcrypto_test.go`, `server_test.go`, live `nyx backup` size check |
+| **Fresh VPS Time-to-First-Answer (T4)** | **≤ 10 minutes** on a fresh public VPS | Timed public VPS drill via `deploy/vps/install.sh` |
+| **Continuous Uptime (T4)** | **30 uninterrupted days** (`0` failed health probes, `0` orphan browsers) | Production health & systemd uptime telemetry |
 
 ## 4. Subsystem Scorecards
 

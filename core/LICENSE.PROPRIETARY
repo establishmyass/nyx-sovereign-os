@@ -1,0 +1,14 @@
+PROPRIETARY COMMERCIAL LICENSE — NYX CORE SERVER & SANDBOX KERNEL
+
+Copyright (c) 2026 Nyx Sovereign OS. All Rights Reserved.
+
+All source code, algorithms, compiled binaries, and documentation under the
+`core/` directory (including `core/nyxd` and `core/nyx-sandbox`) are proprietary
+and confidential commercial software.
+
+Unauthorized copying, redistribution, decompilation, reverse engineering, or
+modification of `core/` without a valid written commercial license is strictly
+prohibited.
+
+The open-source Application Home Platform under `open/` is licensed separately
+under the MIT License (see `open/LICENSE`).

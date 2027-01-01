@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nyx OS</string>
+    <string name="tagline">Post-Quantum Sovereign Core · ML-KEM-1024 · ML-DSA-87</string>
+    <string name="connect_title">Connect to Sovereign Core</string>
+    <string name="server_label">Server HTTPS Domain</string>
+    <string name="server_hint">https://nyx.example.com</string>
+    <string name="claim_label">Private First-Owner Claim Link (Optional, never saved)</string>
+    <string name="claim_hint">https://nyx.example.com/?claim=...</string>
+    <string name="connect_btn">Enter Nocturne Console</string>
+    <string name="connecting">Verifying Post-Quantum Core...</string>
+    <string name="err_empty">Enter your Nyx server HTTPS address.</string>
+    <string name="err_https">Only encrypted https:// servers are permitted.</string>
+    <string name="err_claim_in_server">Keep private claim links out of the server address field.</string>
+    <string name="err_claim_mismatch">Private claim link must match your server domain.</string>
+    <string name="err_unreachable">Server is unreachable. Check DNS and connection.</string>
+    <string name="err_not_nyx">This address did not respond as a Nyx Sovereign OS 6.0 core.</string>
+    <string name="err_cert">TLS certificate could not be verified by Android.</string>
+    <string name="old_webview">Please update Android System WebView to open Nyx.</string>
+    <string name="unreachable_title">Connection Interrupted</string>
+    <string name="retry">Retry</string>
+    <string name="settings_title">Shell Settings</string>
+    <string name="alerts_label">Private Direct Alerts (Zero Google FCM)</string>
+    <string name="switch_server">Switch Server</string>
+    <string name="sign_out_phone">Sign Out This Phone</string>
+    <string name="channel_line">Server Connection</string>
+    <string name="channel_alerts">Sentinel &amp; Cairn Alerts</string>
+    <string name="line_open">Connected directly to your Nyx core</string>
+    <string name="line_waiting">Reconnecting to your Nyx core...</string>
+    <string name="line_signed_out">Signed out — open Nyx to authenticate</string>
+    <string name="alert_approval_title">Sentinel PQ Approval Needed</string>
+    <string name="alert_cairn_title">Cairn Assessment Updated</string>
+    <string name="alert_coding_title">Isolated Patch Job Finished</string>
+</resources>

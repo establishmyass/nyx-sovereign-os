@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application' version '8.7.3'
+}
+
+android {
+    namespace = 'os.nyx.android'
+    compileSdk = (System.getenv('NYX_COMPILE_SDK') ?: '35').toInteger()
+
+    defaultConfig {
+        applicationId = 'os.nyx.android'
+        minSdk = 29
+        targetSdk = 35
+        versionCode = (System.getenv('NYX_VERSION_CODE') ?: '80').toInteger()
+        versionName = '8.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    lint {
+        abortOnError = false
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    testImplementation 'junit:junit:4.13.2'
+}

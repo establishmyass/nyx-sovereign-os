@@ -1,0 +1,37 @@
+[Unit]
+Description=Nyx Sovereign OS Post-Quantum Core Daemon (nyxd)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nyx
+Group=nyx
+RuntimeDirectory=nyx
+RuntimeDirectoryMode=0750
+StateDirectory=nyx
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/nyx/nyxd.env
+Environment=GOMEMLIMIT=2048MiB
+Environment=GOGC=150
+ExecStart=/usr/local/bin/nyxd \
+  --listen 127.0.0.1:3080 \
+  --admin-socket /run/nyx/admin.sock \
+  --home /var/lib/nyx \
+  --web /opt/nyx/open/web \
+  --downloads /var/lib/nyx/downloads \
+  --sandbox /usr/local/bin/nyx-sandbox \
+  --recovery-key /var/lib/nyx/.kem.mlkem1024 \
+  --trust-proxy
+Restart=on-failure
+RestartSec=3
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/nyx /run/nyx
+LimitNOFILE=65536
+MemoryMax=4G
+
+[Install]
+WantedBy=multi-user.target

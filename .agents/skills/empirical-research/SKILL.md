@@ -40,10 +40,8 @@ Also check whether any other workspace or built-in skill applies to the domain
 ### Step 2: Check Against `design-principles` and `project-goals`
 Run every hypothesis through both lenses before writing production code:
 1. **Layer & Sovereignty check (`design-principles` P1, P2, P8):**
-   - Can it live in `packages/adapters`, `sidecars/`, MCP, or a `SKILL.md`
-     instead of core (`kernel`, `agent`, `memory`, `router`, `sentinel`)?
-   - Does it preserve zero external runtime npm deps (`verify:pure`) and
-     rootless minimal privilege?
+   - Does it respect the `open/` (MIT) vs `core/` (Proprietary) boundary and avoid bloating core (`pqcrypto`, `auth`, `sentinel`, `orchestrator`)?
+   - Does it preserve zero external runtime deps (`node scripts/verify-open-core.mjs`) and minimal-privilege unprivileged execution?
 2. **Security & Crash-Safety check (`design-principles` P4, P5, P6):**
    - What does it `touch` (external text, private data, other people, money,
      devices, persistent state)?
@@ -59,9 +57,7 @@ Run every hypothesis through both lenses before writing production code:
 
 ### Step 3: Ground-Truth Codebase & Primary-Source Audit
 Never reason from memory about how Nyx or an external tool behaves:
-1. **Inspect Nyx first:** read the relevant `packages/*/src`, `packages/slots`,
-   `deploy/vps/`, tests, and `git log` to check for existing contracts, partial
-   implementations, or past attempts and why they were written that way.
+1. **Inspect Nyx first:** read the relevant `core/nyxd/internal/*`, `core/nyx-sandbox/src/`, `open/*`, `deploy/vps/`, and `*_test.go` files to check actual contracts, failure modes, and past fixes.
 2. **Inspect external primary sources directly:** for external projects,
    protocols, or models, verify from primary docs, specs, or source code:
    - License compatibility (MIT/Apache/BSD vs restrictive/closed)
@@ -73,22 +69,18 @@ Design and execute the smallest experiment that can genuinely **falsify** your
 hypotheses. Choose the appropriate evidence tier (`project-goals` §2):
 
 - **Static / Contract check (T1):** trace actual imports and call paths; run
-  `pnpm run verify:pure`, targeted `vitest` / `node --test` / `python3 -I`
-  tests, or a throwaway prototype script in a temporary directory.
-- **Runtime / Bug reproduction (T1–T2):** reproduce the exact failure on the
-  target runtime (e.g., target distro container, real Chromium, Dovecot/Radicale,
-  `SIGKILL` harness, proxy-down harness). Verify:
+  `node scripts/verify-open-core.mjs`, `go test -race ./...`, and `cargo test`.
+- **Runtime / Bug reproduction (T1–T2):** reproduce the exact failure against
+  real binaries and target runtimes (real `fingerprint-chromium` + `Xvfb`, real
+  `nyx-sandbox`, real Code Plan CLI binaries, live proxy/outage harness). Verify:
   1. Failure reproduces reliably **before** the change.
   2. Failure disappears **after** the change, including under an adversarial
      stress probe.
 - **Agent / Routing / Prompt / Model experiment (T1 -> T3):**
-  1. Always run scripted/offline baselines first (`packages/cli/tests/long-job.spec.ts`,
-     `scripts/acceptance/routing-pair.mjs`, `scripts/acceptance/learning.mjs`,
-     `scripts/acceptance/bot-work.mjs`).
-  2. Only spend paid `--live` budget after scripted checks pass and the user
-     approves spend (or within explicit study caps). Keep the full original
-     manifest denominator, write to a new private output file, and score with
-     `scripts/acceptance/report.mjs --require-receipts`.
+  1. Always run deterministic unit/mock baselines first (`orchestrator_test.go`,
+     `cliplan_test.go`, `sentinel_test.go`, `egress_test.go`).
+  2. Only spend live paid/subscription budget after deterministic checks pass and
+     within explicit spend caps; preserve full denominators and never cherry-pick.
 - **Capture raw evidence:** exact commands, commit SHA, OS/runtime versions,
   pass/fail counts, latency/cost numbers, and every unexpected behavior.
 

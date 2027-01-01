@@ -1,0 +1,15 @@
+[package]
+name = "nyx-sandbox"
+version = "8.0.0"
+edition = "2021"
+license = "LicenseRef-Proprietary"
+description = "High-assurance Linux namespace sandbox, symlink-confined file IO, and static security recon kernel for Nyx Sovereign OS"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

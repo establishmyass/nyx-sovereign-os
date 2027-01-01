@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nyx OS</string>
+    <string name="tagline">后量子主权核心 · ML-KEM-1024 · ML-DSA-87</string>
+    <string name="connect_title">连接你的主权核心</string>
+    <string name="server_label">服务端 HTTPS 域名</string>
+    <string name="server_hint">https://nyx.example.com</string>
+    <string name="claim_label">首次认领私密链接（可选，绝不落盘）</string>
+    <string name="claim_hint">https://nyx.example.com/?claim=...</string>
+    <string name="connect_btn">进入主权控制台</string>
+    <string name="connecting">正在校验后量子核心...</string>
+    <string name="err_empty">请输入 Nyx 服务端 HTTPS 地址。</string>
+    <string name="err_https">仅允许使用加密的 https:// 地址。</string>
+    <string name="err_claim_in_server">请勿将一次性认领链接填入服务端地址栏。</string>
+    <string name="err_claim_mismatch">认领链接域名必须与服务端地址一致。</string>
+    <string name="err_unreachable">无法连接到服务端，请检查网络或域名。</string>
+    <string name="err_not_nyx">该地址未响应 Nyx Sovereign OS 6.0 核心接口。</string>
+    <string name="err_cert">Android 无法验证服务端 TLS 证书。</string>
+    <string name="old_webview">请更新 Android System WebView 后重试。</string>
+    <string name="unreachable_title">网络连接已中断</string>
+    <string name="retry">重新连接</string>
+    <string name="settings_title">客户端设置</string>
+    <string name="alerts_label">直连私有告警（零谷歌推送中继）</string>
+    <string name="switch_server">切换服务端地址</string>
+    <string name="sign_out_phone">退出此手机登录</string>
+    <string name="channel_line">主权核心直连通道</string>
+    <string name="channel_alerts">Sentinel 审批与 Cairn 态势提醒</string>
+    <string name="line_open">已与你的 Nyx 核心建立直连</string>
+    <string name="line_waiting">正在重连你的 Nyx 核心...</string>
+    <string name="line_signed_out">已登出，请打开 Nyx 重新认证</string>
+    <string name="alert_approval_title">待处理 Sentinel PQ 签名审批</string>
+    <string name="alert_cairn_title">Cairn 安全评估状态更新</string>
+    <string name="alert_coding_title">隔离代码修补任务已完成</string>
+</resources>

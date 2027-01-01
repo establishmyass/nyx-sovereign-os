@@ -1,0 +1,13 @@
+[package]
+name = "nyx-appimage-stub"
+version = "8.0.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-FUSE SHA3-512 self-verifying AppImage runtime for Nyx Sovereign OS"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
