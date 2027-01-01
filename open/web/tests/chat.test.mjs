@@ -278,3 +278,21 @@ scenario('two renders in one frame still end at the newest message', acceptsChat
     delete globalThis.__stubScrollHeight;
   }
 });
+
+scenario('notifications follow the language of the console', acceptsChat, async (w) => {
+  const bodies = [];
+  globalThis.window.nyxDesktop = { notify: (n) => bodies.push(n.body) };
+  try {
+    w.ready();
+    await w.send('hello');
+    await w.click('中文');
+    w.stream.emit('approval', { toolName: 'mail_send' }, 3);
+    w.run('done');
+    await sleep(20);
+    assert.equal(bodies.length, 2, JSON.stringify(bodies));
+    for (const body of bodies) assert.match(body, /[\u4e00-\u9fff]/, `not Chinese: ${body}`);
+  } finally {
+    delete globalThis.window.nyxDesktop;
+    await w.click('EN');
+  }
+});

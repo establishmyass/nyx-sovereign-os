@@ -325,7 +325,11 @@ func TestStopAndProjectStopCancelWorkers(t *testing.T) {
 			<-started
 			switch how {
 			case "dispatcher":
+				begin := time.Now()
 				r.d.Stop()
+				if took := time.Since(begin); took > stopGrace/2 {
+					t.Fatalf("Stop waited %v for a worker it should have cancelled", took)
+				}
 			case "project":
 				if _, err := r.b.SetStatus(id, StatusStopped); err != nil {
 					t.Fatal(err)

@@ -2059,14 +2059,7 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 			if o.sentinel == nil || !o.sentinel.HasUntrustedData(sessionID) {
 				return nil
 			}
-			var shown []string
-			for _, act := range acts {
-				switch act.Kind {
-				case "navigate", "scroll", "wait_for", "hover_ref":
-				default:
-					shown = append(shown, describeAct(act))
-				}
-			}
+			shown := actsNeedingApproval(acts)
 			if len(shown) == 0 {
 				return nil
 			}
@@ -2305,6 +2298,20 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 	default:
 		return "error: unknown tool " + tc.Name, nil, false
 	}
+}
+
+// actsNeedingApproval lists, for the approval card, every action that can send something from a live page.
+// Navigation is checked by its address instead. Kinds added later need approval until they are listed here.
+func actsNeedingApproval(acts []browser.ActionRequest) []string {
+	var shown []string
+	for _, act := range acts {
+		switch act.Kind {
+		case "navigate", "scroll", "wait_for", "hover_ref":
+		default:
+			shown = append(shown, describeAct(act))
+		}
+	}
+	return shown
 }
 
 // describeAct renders one browser action for the approval card. Scripts are shown in full.

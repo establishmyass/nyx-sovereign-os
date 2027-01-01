@@ -419,3 +419,45 @@ func TestSlowClientIsCutOffInsteadOfLosingEvents(t *testing.T) {
 		t.Fatal("client silently lost an event")
 	}
 }
+
+func TestRestoreReloadsTheRouter(t *testing.T) {
+	a := newServer(t, t.TempDir())
+	limit := func() float64 { return a.router.Config().DailyLimitUSD }
+	set := func(v string) {
+		if rec := admin(a, "POST", "/api/v1/models/config", []byte(`{"dailyLimitUsd":`+v+`}`), nil); rec.Code != 200 {
+			t.Fatal(rec.Body)
+		}
+	}
+	set("7")
+	archive := exportPass(t, a)
+	set("99")
+	if rec := admin(a, "POST", "/api/v1/backup/restore", archive, passHdr()); rec.Code != 200 {
+		t.Fatal(rec.Body)
+	}
+	if limit() != 7 {
+		t.Fatalf("daily limit is %v after restoring a backup with 7", limit())
+	}
+}
+
+func TestHealthNamesTheBuild(t *testing.T) {
+	a := newServer(t, t.TempDir())
+	commit, dirty := BuildCommit, BuildDirty
+	defer func() { BuildCommit, BuildDirty = commit, dirty }()
+	for _, c := range []struct {
+		commit, dirty string
+		want          bool
+	}{{"abc123", "false", false}, {"abc123", "true", true}, {"unknown", "false", true}} {
+		BuildCommit, BuildDirty = c.commit, c.dirty
+		var got struct {
+			Commit *string `json:"commit"`
+			Dirty  *bool   `json:"dirty"`
+		}
+		_ = json.Unmarshal(do(a.Handler(false), "GET", "/api/v1/health", nil, nil).Body.Bytes(), &got)
+		if got.Commit == nil || got.Dirty == nil || *got.Commit != c.commit || *got.Dirty != c.want {
+			t.Fatalf("build %+v is reported as %+v", c, got)
+		}
+		if strings.Contains(BuildInfo(), "(dirty)") != c.want {
+			t.Fatalf("--version hides the state of the build: %s", BuildInfo())
+		}
+	}
+}

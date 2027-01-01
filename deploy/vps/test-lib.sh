@@ -38,6 +38,12 @@ if grep -Eq '^(ProtectKernelTunables|ProtectKernelLogs|RestrictNamespaces)=' "${
   fail "nyxd.service contains a setting that breaks nyx-sandbox"
 fi
 
+for setting in NoNewPrivileges=true CapabilityBoundingSet= ProtectClock=true ProtectControlGroups=true \
+  ProtectKernelModules=true RestrictSUIDSGID=true LockPersonality=true SystemCallArchitectures=native \
+  "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" ReadOnlyPaths=/sys ProtectSystem=strict; do
+  grep -qxF "$setting" "${HERE}/nyxd.service" || fail "nyxd.service lost ${setting}"
+done
+
 # The probe decides: on only if the sandbox passes with the settings, and off again after a kernel change.
 probe_ok=1
 systemd-run() {
