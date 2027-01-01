@@ -3,6 +3,7 @@ package drive
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -76,14 +77,16 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 			remoteIP = strings.TrimSpace(parts[len(parts)-1])
 		}
 	}
-	if !d.allowWebDAVAuth(remoteIP) {
+	// Every WebDAV client probes without credentials first and expects a 401. Only wrong credentials count as failures.
+	user, pass, ok := r.BasicAuth()
+	if ok && !d.allowWebDAVAuth(remoteIP) {
 		http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
 		return
 	}
-
-	user, pass, ok := r.BasicAuth()
 	if !ok || !pqcrypto.EqualConstantTime(user, "nyx") || !d.verifyWebDAVToken(pass) {
-		d.recordWebDAVFail(remoteIP)
+		if ok {
+			d.recordWebDAVFail(remoteIP)
+		}
 		w.Header().Set("WWW-Authenticate", `Basic realm="Nyx Sovereign Drive WebDAV", charset="UTF-8"`)
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
@@ -126,15 +129,12 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if _, err := d.ReadStream(vfsPath, w); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		_ = d.ServeBlob(w, e)
 
 	case http.MethodPut:
-		defer r.Body.Close()
 		_, existed := d.Stat(vfsPath)
-		if _, err := d.Put(vfsPath, io.LimitReader(r.Body, 512*1024*1024), r.Header.Get("Content-Type")); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		if _, status, err := d.ReceiveUpload(w, r, vfsPath, d.davMaxPut); err != nil {
+			http.Error(w, err.Error(), status)
 			return
 		}
 		if existed {
@@ -160,7 +160,11 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 				http.NotFound(w, r)
 				return
 			}
-			http.Error(w, err.Error(), http.StatusForbidden)
+			status := http.StatusForbidden
+			if IsPersistError(err) {
+				status = http.StatusInternalServerError
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -171,17 +175,16 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Bad Destination", http.StatusBadRequest)
 			return
 		}
-		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Overwrite")), "F") {
-			if _, exists := d.Stat(dst); exists {
-				http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
-				return
-			}
-		}
-		if err := d.Move(vfsPath, dst); err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+		replaced, err := d.MoveOverwrite(vfsPath, dst, overwriteAllowed(r))
+		if err != nil {
+			http.Error(w, err.Error(), moveErrorStatus(err))
 			return
 		}
-		w.WriteHeader(http.StatusCreated)
+		if replaced {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
 
 	case "COPY":
 		dst, err := destinationPath(r.Header.Get("Destination"))
@@ -189,11 +192,21 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Bad Destination", http.StatusBadRequest)
 			return
 		}
-		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Overwrite")), "F") {
-			if _, exists := d.Stat(dst); exists {
-				http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
-				return
-			}
+		if dst == vfsPath {
+			http.Error(w, "drive: source and destination are the same", http.StatusForbidden)
+			return
+		}
+		_, existed := d.Stat(dst)
+		if existed && !overwriteAllowed(r) {
+			http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
+			return
+		}
+		d.mu.RLock()
+		err = d.checkDestinationLocked(dst)
+		d.mu.RUnlock()
+		if err != nil {
+			http.Error(w, err.Error(), moveErrorStatus(err))
+			return
 		}
 		srcEntry, err := d.PrepareRead(vfsPath)
 		if err != nil {
@@ -205,12 +218,16 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			pw.CloseWithError(d.StreamBlob(srcEntry, pw))
 		}()
-		if _, err := d.Put(dst, pr, srcEntry.MimeType); err != nil {
+		if _, err := d.put(dst, pr, srcEntry.MimeType, srcEntry.Provenance, srcEntry.SizeBytes); err != nil {
 			_ = pr.Close()
-			http.Error(w, err.Error(), http.StatusConflict)
+			http.Error(w, err.Error(), moveErrorStatus(err))
 			return
 		}
-		w.WriteHeader(http.StatusCreated)
+		if existed {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
 
 	case "LOCK":
 		// Lightweight RFC 4918 lock token response so macOS Finder & Windows Explorer mount read-write!
@@ -229,13 +246,37 @@ func (d *Drive) ServeWebDAV(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// destinationPath resolves a Destination header (full URL or absolute path), which must stay below /webdav.
 func destinationPath(destHeader string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(destHeader))
+	destHeader = strings.TrimSpace(destHeader)
+	u, err := url.Parse(destHeader)
 	if err != nil {
 		return "", err
 	}
-	rel := strings.TrimPrefix(u.Path, "/webdav")
+	rel, ok := strings.CutPrefix(u.Path, "/webdav/")
+	if destHeader == "" || !ok {
+		return "", errors.New("drive: destination is outside the WebDAV share")
+	}
 	return CleanPath(rel)
+}
+
+// overwriteAllowed implements the RFC 4918 Overwrite header: absent means "T".
+func overwriteAllowed(r *http.Request) bool {
+	return !strings.EqualFold(strings.TrimSpace(r.Header.Get("Overwrite")), "F")
+}
+
+func moveErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return http.StatusNotFound
+	case errors.Is(err, ErrDestinationExists):
+		return http.StatusPreconditionFailed
+	case errors.Is(err, ErrForbiddenMove):
+		return http.StatusForbidden
+	case errors.Is(err, ErrNotFolder), errors.Is(err, ErrDestinationParent):
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
 }
 
 func (d *Drive) handlePropfind(w http.ResponseWriter, r *http.Request, vfsPath string) {

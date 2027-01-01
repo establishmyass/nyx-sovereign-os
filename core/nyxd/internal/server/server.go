@@ -1730,7 +1730,16 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 	// Wave 4: Autonomous Pulse Schedules & Long-Horizon Goals
 	case p == "/api/v1/pulse" && r.Method == http.MethodGet:
 		scheds, goals := s.pulse.List()
-		writeJSON(w, http.StatusOK, map[string]any{"schedules": scheds, "goals": goals})
+		switch kind := r.URL.Query().Get("kind"); kind {
+		case "":
+			writeJSON(w, http.StatusOK, map[string]any{"schedules": scheds, "goals": goals})
+		case "schedules":
+			writeJSON(w, http.StatusOK, map[string]any{"schedules": scheds})
+		case "goals":
+			writeJSON(w, http.StatusOK, map[string]any{"goals": goals})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "kind must be schedules or goals"})
+		}
 	case p == "/api/v1/pulse/schedules" && r.Method == http.MethodPost:
 		var body pulse.Schedule
 		if !decodeJSON(w, r, &body) {
@@ -1823,14 +1832,13 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		writeJSON(w, http.StatusOK, e)
 	case p == "/api/v1/drive/upload" && r.Method == http.MethodPost:
-		defer r.Body.Close()
 		targetPath := strings.TrimSpace(r.Header.Get("X-Nyx-Path"))
 		if targetPath == "" {
 			targetPath = strings.TrimSpace(r.URL.Query().Get("path"))
 		}
-		e, err := s.drive.Put(targetPath, io.LimitReader(r.Body, 256*1024*1024), r.Header.Get("Content-Type"))
+		e, status, err := s.drive.ReceiveUpload(w, r, targetPath, 256<<20)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, e)
@@ -1853,10 +1861,14 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 				w.Header().Set("Content-Disposition", "attachment")
 			}
 		}
-		_ = s.drive.StreamBlob(e, w)
+		_ = s.drive.ServeBlob(w, e)
 	case p == "/api/v1/drive/item" && r.Method == http.MethodDelete:
 		if err := s.drive.Delete(r.URL.Query().Get("path")); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			status := http.StatusBadRequest
+			if drive.IsPersistError(err) {
+				status = http.StatusInternalServerError
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -1879,7 +1891,12 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		writeJSON(w, http.StatusOK, sh)
 	case strings.HasPrefix(p, "/api/v1/drive/shares/") && r.Method == http.MethodDelete:
 		tok := strings.TrimPrefix(p, "/api/v1/drive/shares/")
-		writeJSON(w, http.StatusOK, map[string]any{"revoked": s.drive.RevokeShare(tok)})
+		ok, err := s.drive.RevokeShare(tok)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "revoked": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"revoked": ok})
 	case p == "/api/v1/drive/webdav-tokens" && r.Method == http.MethodGet:
 		writeJSON(w, http.StatusOK, map[string]any{"tokens": s.drive.ListWebDAVTokens(), "endpoint": "/webdav/"})
 	case p == "/api/v1/drive/webdav-tokens" && r.Method == http.MethodPost:
@@ -1897,7 +1914,12 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		writeJSON(w, http.StatusOK, map[string]any{"id": id, "username": "nyx", "token": plain, "endpoint": "/webdav/"})
 	case strings.HasPrefix(p, "/api/v1/drive/webdav-tokens/") && r.Method == http.MethodDelete:
 		id := strings.TrimPrefix(p, "/api/v1/drive/webdav-tokens/")
-		writeJSON(w, http.StatusOK, map[string]any{"revoked": s.drive.RevokeWebDAVToken(id)})
+		ok, err := s.drive.RevokeWebDAVToken(id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "revoked": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"revoked": ok})
 
 	// Sovereign Mail
 	case p == "/api/v1/mail/accounts" && r.Method == http.MethodGet:
@@ -2022,10 +2044,10 @@ func (s *Server) handlePublicShareInspect(w http.ResponseWriter, r *http.Request
 	tok := strings.TrimPrefix(r.URL.Path, "/api/v1/share/")
 	sh, err := s.drive.InspectShare(tok)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+		writeJSON(w, drive.ShareErrorStatus(err), map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, sh)
+	writeJSON(w, http.StatusOK, sh.Public())
 }
 
 func isSafeInlineMime(mt string) bool {
@@ -2060,11 +2082,7 @@ func (s *Server) handlePublicShareDownload(w http.ResponseWriter, r *http.Reques
 	}
 	sh, e, err := s.drive.PrepareShare(tok, pass)
 	if err != nil {
-		code := http.StatusNotFound
-		if strings.Contains(err.Error(), "passcode") {
-			code = http.StatusForbidden
-		}
-		writeJSON(w, code, map[string]any{"error": err.Error()})
+		writeJSON(w, drive.ShareErrorStatus(err), map[string]any{"error": err.Error()})
 		return
 	}
 	w.Header().Set("Content-Type", e.MimeType)
@@ -2079,7 +2097,7 @@ func (s *Server) handlePublicShareDownload(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("X-Nyx-MLDSA87-Sig", sh.Signature)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	_ = s.drive.StreamBlob(e, w)
+	_ = s.drive.ServeBlob(w, e)
 }
 
 func (s *Server) handleCairnProjectRoute(w http.ResponseWriter, r *http.Request, dev auth.DeviceSession, isAdmin bool) {
@@ -2741,10 +2759,16 @@ func (s *Server) handlePulseScheduleRoute(w http.ResponseWriter, r *http.Request
 		}
 		writeJSON(w, http.StatusOK, sc)
 	case action == "run" && r.Method == http.MethodPost:
-		go func() {
-			_, _ = s.pulse.TriggerNow(context.Background(), id)
-		}()
-		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "id": id, "status": "running"})
+		sc, err := s.pulse.StartNow(id)
+		if err != nil {
+			status := http.StatusConflict
+			if errors.Is(err, pulse.ErrNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]any{"error": err.Error(), "id": id})
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "id": id, "status": "running", "schedule": sc})
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown pulse schedule route"})
 	}
