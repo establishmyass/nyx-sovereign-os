@@ -324,14 +324,15 @@ func TestTickNeverWaitsIsBoundedAndNeverOverlaps(t *testing.T) {
 		mu.Unlock()
 		return "ok", 0, "", nil
 	})
-	now := time.Now()
-	e.nowFn = func() time.Time { return now }
+	var offset atomic.Int64 // the workers read the clock while the test moves it
+	start := time.Now()
+	e.nowFn = func() time.Time { return start.Add(time.Duration(offset.Load())) }
 	for i := 0; i < 5; i++ {
 		_, _ = e.CreateGoal(fmt.Sprint("g", i), "o", []string{"A"}, 0, "")
 	}
 	e.Tick(context.Background()) // returns although every wave blocks
 	_, _ = e.SaveSchedule(Schedule{Title: "s", Prompt: "p", IntervalMinutes: 1})
-	now = now.Add(time.Hour)
+	offset.Store(int64(time.Hour))
 	for i := 0; i < 10; i++ {
 		e.Tick(context.Background())
 	}
