@@ -218,8 +218,9 @@
     },
     "/api/v1/coding/jobs/{id}/apply": {
       "post": {
-        "summary": "Verify ML-DSA-87 receipt and SHA3-512 patch digest, dry-run git apply --check, and apply patch cleanly to workspace",
+        "summary": "Verify ML-DSA-87 receipt and SHA3-512 patch digest, dry-run git apply --check, and apply patch cleanly to workspace. A job with status 'unverified' needs acceptUnverified.",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "acceptUnverified": { "type": "boolean" } } } } } },
         "responses": { "200": { "description": "Patch applied" }, "409": { "description": "Receipt verification or git apply conflict" } }
       }
     },

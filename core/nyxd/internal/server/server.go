@@ -2229,7 +2229,13 @@ func (s *Server) handleCodingJobRoute(w http.ResponseWriter, r *http.Request) {
 		_ = s.coding.Stop(id)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case action == "apply" && r.Method == http.MethodPost:
-		applied, err := s.coding.ApplyPatch(r.Context(), id)
+		var body struct {
+			AcceptUnverified bool `json:"acceptUnverified"`
+		}
+		if r.ContentLength != 0 && !decodeJSON(w, r, &body) {
+			return
+		}
+		applied, err := s.coding.ApplyPatch(r.Context(), id, body.AcceptUnverified)
 		if err != nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 			return

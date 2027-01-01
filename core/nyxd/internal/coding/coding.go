@@ -1,12 +1,10 @@
 package coding
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +32,9 @@ const (
 	JobQueued   JobStatus = "queued"
 	JobRunning  JobStatus = "running"
 	JobVerified JobStatus = "verified"
+	// JobUnverified is a finished job whose patch was never checked, because the owner gave no
+	// verification command.
+	JobUnverified JobStatus = "unverified"
 	JobFailed   JobStatus = "failed"
 	JobStopped  JobStatus = "stopped"
 )
@@ -145,6 +146,10 @@ func New(st *store.Store, rt *router.Router, signer *pqcrypto.Signer, sandboxBin
 					j.Status = JobStopped
 					j.Error = "server restarted while coding job was active"
 				}
+				// Older versions called a job without a verification command verified.
+				if j.Status == JobVerified && j.VerifyCmd == "" {
+					j.Status = JobUnverified
+				}
 				e.jobs[j.ID] = j
 			}
 		}
@@ -243,9 +248,10 @@ func (e *Engine) ListSummaries() []JobSummary {
 	return out
 }
 
-// ApplyPatch verifies the ML-DSA-87 receipt signature and atomically applies a verified patch to RepoPath
-// strictly confined within workspaceRoot (checking cleanly with `git apply --check` before modifying disk).
-func (e *Engine) ApplyPatch(ctx context.Context, id string) (Job, error) {
+// ApplyPatch checks the ML-DSA-87 receipt against this server's own key and applies the patch to
+// RepoPath, confined within workspaceRoot. A patch that no verification command has checked needs
+// acceptUnverified.
+func (e *Engine) ApplyPatch(ctx context.Context, id string, acceptUnverified bool) (Job, error) {
 	e.mu.Lock()
 	j, ok := e.jobs[id]
 	if !ok {
@@ -256,18 +262,27 @@ func (e *Engine) ApplyPatch(ctx context.Context, id string) (Job, error) {
 	wsRoot := e.workspaceRoot
 	e.mu.Unlock()
 
-	if cp.Status != JobVerified || strings.TrimSpace(cp.Patch) == "" {
-		return cp, errors.New("coding: only verified jobs with a non-empty patch can be applied")
+	if (cp.Status != JobVerified && cp.Status != JobUnverified) || strings.TrimSpace(cp.Patch) == "" {
+		return cp, errors.New("coding: only finished jobs with a non-empty patch can be applied")
 	}
-	if cp.Receipt != nil {
-		if !cp.Receipt.VerifyPassed {
-			return cp, errors.New("coding: refusing to apply patch whose verification did not pass")
+	if cp.Receipt == nil || cp.Receipt.Signature == "" {
+		return cp, errors.New("coding: refusing to apply a patch without a signed receipt")
+	}
+	if e.signer == nil {
+		return cp, errors.New("coding: server signing key unavailable, cannot check the receipt")
+	}
+	if cp.Receipt.JobID != cp.ID {
+		return cp, errors.New("coding: receipt belongs to another job")
+	}
+	if err := VerifyReceiptSignature(e.signer.PublicKeyBase64(), *cp.Receipt, cp.Patch); err != nil {
+		return cp, fmt.Errorf("coding: receipt signature check failed: %w", err)
+	}
+	if cp.Status == JobUnverified {
+		if !acceptUnverified {
+			return cp, errors.New("coding: this patch was never verified; confirm with acceptUnverified to apply it")
 		}
-		if cp.Receipt.Signature != "" {
-			if err := VerifyReceiptSignature(*cp.Receipt, cp.Patch); err != nil {
-				return cp, fmt.Errorf("coding: receipt signature check failed: %w", err)
-			}
-		}
+	} else if !cp.Receipt.VerifyPassed {
+		return cp, errors.New("coding: refusing to apply patch whose verification did not pass")
 	}
 	targetRepo := cp.RepoPath
 	if wsRoot != "" {
@@ -284,13 +299,9 @@ func (e *Engine) ApplyPatch(ctx context.Context, id string) (Job, error) {
 	}
 	defer os.Remove(patchPath)
 
-	checkCmd := exec.CommandContext(ctx, "git", "-C", targetRepo, "-c", "core.hooksPath=/dev/null", "apply", "--check", patchPath)
-	if out, err := checkCmd.CombinedOutput(); err != nil {
-		return cp, fmt.Errorf("coding: patch conflict against current workspace (%s)", strings.TrimSpace(string(out)))
-	}
-	applyCmd := exec.CommandContext(ctx, "git", "-C", targetRepo, "-c", "core.hooksPath=/dev/null", "apply", patchPath)
-	if out, err := applyCmd.CombinedOutput(); err != nil {
-		return cp, fmt.Errorf("coding: git apply failed (%s)", strings.TrimSpace(string(out)))
+	gitDir := filepath.Join(e.sandboxes, "apply-"+id+"-"+rnd+".git")
+	if err := applyPatchTo(ctx, gitDir, targetRepo, patchPath); err != nil {
+		return cp, err
 	}
 
 	now := time.Now().UnixMilli()
@@ -304,7 +315,7 @@ func (e *Engine) ApplyPatch(ctx context.Context, id string) (Job, error) {
 	e.mu.Unlock()
 	e.emit("coding-job", cp)
 	if e.store != nil {
-		_, _ = e.store.AppendAudit("owner", "coding.apply_patch", id, "allowed", cp.RepoPath+" ("+cp.DiffStat+")")
+		_, _ = e.store.AppendAudit("owner", "coding.apply_patch", id, "allowed", cp.RepoPath+" ("+cp.DiffStat+", "+string(cp.Status)+")")
 	}
 	return cp, nil
 }
@@ -411,16 +422,26 @@ func (e *Engine) runJob(ctx context.Context, id string, budgetUSD float64) {
 	repoPath := job.RepoPath
 	goal := job.Goal
 	verifyCmd := job.VerifyCmd
+	wsRoot := e.workspaceRoot
 	e.saveLocked()
 	cp := *job
 	e.mu.Unlock()
 	e.emit("coding-job", cp)
 
 	workDir := filepath.Join(e.sandboxes, id)
-	_ = os.RemoveAll(workDir)
-	defer func() { _ = os.RemoveAll(workDir) }()
+	// The repository directory lies beside workDir, where no sandboxed command can reach it.
+	gitDir := workDir + ".git"
+	removeCopy := func() {
+		_ = os.RemoveAll(workDir)
+		_ = os.RemoveAll(gitDir)
+	}
+	removeCopy()
+	defer removeCopy()
 
-	baseCommit, err := cloneFilteredRepo(repoPath, workDir)
+	if real, err := filepath.EvalSymlinks(wsRoot); wsRoot != "" && err == nil {
+		wsRoot = real
+	}
+	baseCommit, err := cloneFilteredRepo(ctx, repoPath, wsRoot, workDir, gitDir)
 	if err != nil {
 		e.finishJob(id, JobFailed, "", "", "", "", "prepare sandbox copy failed: "+err.Error(), nil, 0)
 		return
@@ -543,7 +564,7 @@ func (e *Engine) runJob(ctx context.Context, id string, budgetUSD float64) {
 	}
 
 	// Run independent verification command if provided.
-	verifyPassed := true
+	verifyPassed := false
 	verifyOut := ""
 	if verifyCmd != "" {
 		ok, out := e.runVerifyCmd(ctx, workDir, verifyCmd)
@@ -552,7 +573,7 @@ func (e *Engine) runJob(ctx context.Context, id string, budgetUSD float64) {
 	}
 
 	// Extract clean unified patch and diff stat against base commit.
-	diffStat, patch, err := computeGitPatch(workDir)
+	diffStat, patch, err := computeGitPatch(ctx, gitDir, workDir)
 	if err != nil {
 		e.finishJob(id, JobFailed, summary, "", "", verifyOut, "diff generation failed: "+err.Error(), nil, totalCost)
 		return
@@ -570,7 +591,9 @@ func (e *Engine) runJob(ctx context.Context, id string, budgetUSD float64) {
 
 	status := JobVerified
 	errMsg := ""
-	if !verifyPassed {
+	if verifyCmd == "" {
+		status = JobUnverified
+	} else if !verifyPassed {
 		status = JobFailed
 		errMsg = "verification command failed"
 	}
@@ -795,14 +818,15 @@ func (e *Engine) signReceipt(jobID, baseCommit, route, verifyCmd string, passed 
 	return r, nil
 }
 
-// VerifyReceiptSignature verifies the ML-DSA-87 post-quantum signature on a VerificationReceipt.
-func VerifyReceiptSignature(r VerificationReceipt, patch string) error {
+// VerifyReceiptSignature checks a receipt against a public key the caller already trusts. The key
+// inside the receipt proves nothing: whoever forges a receipt also chooses that key.
+func VerifyReceiptSignature(trustedPubB64 string, r VerificationReceipt, patch string) error {
 	if !pqcrypto.EqualConstantTime(r.PatchSHA3_512, pqcrypto.Sum512Hex([]byte(patch))) {
 		return errors.New("patch SHA3-512 digest mismatch")
 	}
 	canonical := fmt.Sprintf("nyx-patch-receipt-v2|%s|%s|%s|%v|%s|%d",
 		r.JobID, r.BaseCommit, r.ModelRoute, r.VerifyPassed, r.PatchSHA3_512, r.GeneratedAt)
-	return pqcrypto.VerifyMLDSA87(r.SignerPubB64, []byte(canonical), r.Signature)
+	return pqcrypto.VerifyMLDSA87(trustedPubB64, []byte(canonical), r.Signature)
 }
 
 func isSecretFilename(name string) bool {
@@ -815,121 +839,4 @@ func isSecretFilename(name string) bool {
 		return true
 	}
 	return false
-}
-
-func copySingleRepoFile(src, dst, rel string) error {
-	fullSrc := filepath.Join(src, rel)
-	info, err := os.Lstat(fullSrc)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > 16*1024*1024 {
-		return nil
-	}
-	if isSecretFilename(info.Name()) {
-		return nil
-	}
-	fullDst := filepath.Join(dst, rel)
-	if err := os.MkdirAll(filepath.Dir(fullDst), 0o700); err != nil {
-		return err
-	}
-	in, err := os.Open(fullSrc)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(fullDst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode()&0o755)
-	if err != nil {
-		return err
-	}
-	_, cpErr := io.Copy(out, in)
-	_ = out.Close()
-	return cpErr
-}
-
-func cloneFilteredRepo(src, dst string) (string, error) {
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return "", err
-	}
-	base := "snapshot"
-	isGit := false
-	if out, err := exec.Command("git", "-C", src, "rev-parse", "--verify", "HEAD").Output(); err == nil {
-		base = strings.TrimSpace(string(out))
-		isGit = true
-	}
-	var err error
-	if isGit {
-		// Fast .gitignore-aware copy via `git ls-files -co --exclude-standard -z`
-		if lsOut, lerr := exec.Command("git", "-C", src, "ls-files", "-co", "--exclude-standard", "-z").Output(); lerr == nil && len(lsOut) > 0 {
-			for _, rawRel := range bytes.Split(lsOut, []byte{0}) {
-				rel := string(rawRel)
-				if rel == "" || strings.HasPrefix(rel, ".git/") || strings.HasPrefix(rel, "..") {
-					continue
-				}
-				if cerr := copySingleRepoFile(src, dst, rel); cerr != nil {
-					err = cerr
-					break
-				}
-			}
-		} else {
-			isGit = false
-		}
-	}
-	if !isGit {
-		err = filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			rel, err := filepath.Rel(src, path)
-			if err != nil || rel == "." {
-				return err
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				return nil
-			}
-			name := info.Name()
-			if info.IsDir() {
-				if name == ".git" || name == "node_modules" || name == "target" || name == ".venv" || name == ".aws" || name == ".docker" || name == ".ssh" {
-					return filepath.SkipDir
-				}
-				return os.MkdirAll(filepath.Join(dst, rel), 0o700)
-			}
-			return copySingleRepoFile(src, dst, rel)
-		})
-	}
-	if err != nil {
-		return "", err
-	}
-	// Initialize isolated git repository inside sandbox so `git diff` produces exact patches.
-	runGit := func(args ...string) error {
-		cmd := exec.Command("git", append([]string{"-C", dst, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Nyx", "-c", "user.email=nyx@localhost"}, args...)...)
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("git %v: %s", args, stderr.String())
-		}
-		return nil
-	}
-	if err := runGit("init", "-q"); err != nil {
-		return "", err
-	}
-	if err := runGit("add", "-A"); err != nil {
-		return "", err
-	}
-	if err := runGit("commit", "-qm", "base snapshot", "--allow-empty"); err != nil {
-		return "", err
-	}
-	return base, nil
-}
-
-func computeGitPatch(workDir string) (stat string, patch string, err error) {
-	if err := exec.Command("git", "-C", workDir, "-c", "core.hooksPath=/dev/null", "add", "-A").Run(); err != nil {
-		return "", "", err
-	}
-	stOut, err := exec.Command("git", "-C", workDir, "-c", "core.hooksPath=/dev/null", "diff", "--cached", "--stat").Output()
-	if err != nil {
-		return "", "", err
-	}
-	diffOut, err := exec.Command("git", "-C", workDir, "-c", "core.hooksPath=/dev/null", "diff", "--cached", "--no-ext-diff").Output()
-	if err != nil {
-		return "", "", err
-	}
-	return strings.TrimSpace(string(stOut)), string(diffOut), nil
 }
