@@ -2,347 +2,6 @@
 // Single-request zero-dependency bundle of open/web/js/* for Nyx Sovereign OS 8.0.0.
 "use strict";
 
-// ── open/web/js/api.js ──────────────────────────────────────────────
-const __nyx_mod_api = (() => {
-// Zero-dependency HTTP & resilient SSE client (WebView 86+ safe, uses AbortController timers)
-
-function showToast(message, isError = false) {
-  const root = document.getElementById('toast-root');
-  if (!root) return;
-  const el = document.createElement('div');
-  el.className = isError ? 'toast err' : 'toast';
-  el.textContent = String(message || '');
-  root.appendChild(el);
-  setTimeout(() => {
-    if (el.parentNode) el.parentNode.removeChild(el);
-  }, 4200);
-}
-
-async function apiFetch(path, options = {}) {
-  const timeoutMs = options.timeoutMs || 30000;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let onExtAbort = null;
-  if (options.signal) {
-    if (options.signal.aborted) {
-      clearTimeout(timer);
-      controller.abort();
-    } else {
-      onExtAbort = () => controller.abort();
-      options.signal.addEventListener('abort', onExtAbort, { once: true });
-    }
-  }
-  const method = (options.method || 'GET').toUpperCase();
-  const headers = Object.assign({}, options.headers || {});
-  if (method !== 'GET' && method !== 'HEAD') {
-    headers['X-Nyx-CSRF'] = '1';
-  }
-  let body = options.body;
-
-  if (body && typeof body === 'object' && !(body instanceof Blob) && !(body instanceof ArrayBuffer) && !(body instanceof Uint8Array) && !(body instanceof FormData)) {
-    headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(body);
-  }
-
-  const notifyUnauth = (status) => {
-    if (status === 401 && typeof path === 'string' && !path.startsWith('/api/v1/auth/') && !path.startsWith('/api/v1/share/') && !path.startsWith('/s/')) {
-      window.dispatchEvent(new CustomEvent('nyx:unauthorized'));
-    }
-  };
-
-  try {
-    const resp = await fetch(path, {
-      method,
-      credentials: 'same-origin',
-      headers,
-      body,
-      signal: controller.signal
-    });
-    if (options.raw) {
-      if (!resp.ok) {
-        notifyUnauth(resp.status);
-        const errText = await resp.text();
-        throw new Error(extractErr(errText, resp.status));
-      }
-      return resp;
-    }
-    const text = await resp.text();
-    let json = {};
-    if (text) {
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = { raw: text };
-      }
-    }
-    if (!resp.ok) {
-      notifyUnauth(resp.status);
-      throw new Error(json.error || `HTTP ${resp.status}`);
-    }
-    return json;
-  } finally {
-    clearTimeout(timer);
-    if (options.signal && onExtAbort) {
-      options.signal.removeEventListener('abort', onExtAbort);
-    }
-  }
-}
-
-function extractErr(text, status) {
-  try {
-    const obj = JSON.parse(text);
-    if (obj && obj.error) return obj.error;
-  } catch {
-    // ignore
-  }
-  return text || `HTTP ${status}`;
-}
-
-class NyxEventStream {
-  constructor(onEvent, onState) {
-    this.onEvent = onEvent;
-    this.onState = onState;
-    this.es = null;
-    this.closed = false;
-    this.retryTimer = null;
-    this.backoff = 1000;
-    this.lastEventId = '';
-
-    this._onOnline = () => { if (!this.closed) this.connect(); };
-    this._onOffline = () => { this._drop('offline'); };
-    window.addEventListener('online', this._onOnline);
-    window.addEventListener('offline', this._onOffline);
-  }
-
-  connect() {
-    if (this.closed) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      this._drop('offline');
-      return;
-    }
-    if (this.es) {
-      this.es.close();
-      this.es = null;
-    }
-    clearTimeout(this.retryTimer);
-    this.onState('reconnecting');
-
-    const url = this.lastEventId
-      ? `/api/v1/events?since=${encodeURIComponent(this.lastEventId)}`
-      : '/api/v1/events';
-    const es = new EventSource(url, { withCredentials: true });
-    this.es = es;
-
-    const bind = (type) => {
-      es.addEventListener(type, (ev) => {
-        if (ev.lastEventId) this.lastEventId = ev.lastEventId;
-        try {
-          const data = JSON.parse(ev.data || '{}');
-          this.onEvent(type, data);
-        } catch {
-          // ignore malformed event
-        }
-      });
-    };
-
-    es.addEventListener('ready', () => {
-      this.backoff = 1000;
-      this.onState('online');
-    });
-    bind('run');
-    bind('approval');
-    bind('approval-resolved');
-    bind('sentinel-approval');
-    bind('workspace-grant');
-    bind('browser-state');
-    bind('browser-frame');
-    bind('skydive-device');
-    bind('skydive-frame');
-    bind('skydive-annotation');
-    bind('skydive-halted');
-    bind('pulse-update');
-    bind('cairn-project');
-    bind('cairn-activity');
-    bind('coding-job');
-    bind('coding-activity');
-    bind('plan-updated');
-    bind('plan-signin');
-
-    es.onerror = () => {
-      this._drop('reconnecting');
-      if (!this.closed && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
-        const wait = Math.min(this.backoff, 15000);
-        this.backoff = Math.min(this.backoff * 2, 15000);
-        this.retryTimer = setTimeout(() => this.connect(), wait);
-      }
-    };
-  }
-
-  _drop(state) {
-    if (this.es) {
-      this.es.close();
-      this.es = null;
-    }
-    this.onState(state);
-  }
-
-  close() {
-    this.closed = true;
-    clearTimeout(this.retryTimer);
-    this._drop('offline');
-    window.removeEventListener('online', this._onOnline);
-    window.removeEventListener('offline', this._onOffline);
-  }
-}
-
-return { showToast, apiFetch, NyxEventStream };
-})();
-
-// ── open/web/js/client-store.js ──────────────────────────────────────────────
-const __nyx_mod_client_store = (() => {
-// Normalized 0ms Reactive Client Store with Stale-While-Revalidate (SWR) & AbortController cancellation
-
-class ClientStore {
-  constructor() {
-    this._data = new Map();
-    this._ts = new Map();
-    this._subs = new Map();
-    this._inflight = new Map();
-  }
-
-  get(key, fallback = undefined) {
-    return this._data.has(key) ? this._data.get(key) : fallback;
-  }
-
-  has(key) {
-    return this._data.has(key);
-  }
-
-  ageMs(key) {
-    const t = this._ts.get(key);
-    return t ? (Date.now() - t) : Infinity;
-  }
-
-  set(key, value) {
-    this._data.set(key, value);
-    this._ts.set(key, Date.now());
-    const set = this._subs.get(key);
-    if (set) {
-      for (const fn of set) {
-        try {
-          fn(value, key);
-        } catch {
-          // isolate subscriber errors
-        }
-      }
-    }
-    return value;
-  }
-
-  invalidate(key) {
-    this._ts.set(key, 0);
-  }
-
-  clear() {
-    for (const ctrl of this._inflight.values()) {
-      try { ctrl.abort(); } catch {}
-    }
-    this._inflight.clear();
-    this._data.clear();
-    this._ts.clear();
-  }
-
-  subscribe(key, fn) {
-    if (!this._subs.has(key)) this._subs.set(key, new Set());
-    this._subs.get(key).add(fn);
-    return () => {
-      const set = this._subs.get(key);
-      if (set) set.delete(fn);
-    };
-  }
-
-  hydrateBootstrap(boot) {
-    if (!boot || typeof boot !== 'object') return;
-    if (boot.auth) this.set('auth', boot.auth);
-    if (boot.preferences) this.set('preferences', boot.preferences);
-    if (Array.isArray(boot.sessions)) this.set('sessions', boot.sessions);
-    if (boot.activeSession && boot.activeSession.id) {
-      this.set(`session:${boot.activeSession.id}`, boot.activeSession);
-    }
-    if (boot.router || boot.providers || boot.plans) {
-      const r = boot.router || {};
-      this.set('models', {
-        providers: boot.providers || [],
-        plans: boot.plans || [],
-        config: r.config || {},
-        resolvedRoute: r.resolvedRoute || '',
-        ledger: r.ledger || {}
-      });
-    }
-    if (Array.isArray(boot.plans)) this.set('plans', { plans: boot.plans });
-    if (boot.sentinelPolicy) {
-      this.set('sentinelPolicy', boot.sentinelPolicy);
-      const existingWs = this.get('workspace:main') || {};
-      this.set('workspace:main', { ...existingWs, policy: boot.sentinelPolicy });
-    }
-    if (boot.outboundPolicy) {
-      this.set('outbound', { policy: boot.outboundPolicy });
-    }
-    if (Array.isArray(boot.approvals)) {
-      this.set('approvals', { approvals: boot.approvals });
-    }
-    if (boot.browser) {
-      this.set('browser', boot.browser);
-    }
-  }
-
-  // Returns cached data immediately if present, and revalidates in background when stale or forced.
-  // Cancels any previous in-flight request for the same key.
-  async swr(key, fetcher, opts = {}) {
-    const maxAgeMs = opts.maxAgeMs ?? 15000;
-    const force = Boolean(opts.force);
-    const hasCached = this.has(key);
-    const stale = force || !hasCached || this.ageMs(key) >= maxAgeMs;
-
-    const runFetch = async () => {
-      const prev = this._inflight.get(key);
-      if (prev) {
-        try { prev.abort(); } catch {}
-      }
-      const ctrl = new AbortController();
-      this._inflight.set(key, ctrl);
-      try {
-        const fresh = await fetcher(ctrl.signal);
-        if (this._inflight.get(key) === ctrl) {
-          this._inflight.delete(key);
-          this.set(key, fresh);
-          if (typeof opts.onFresh === 'function') opts.onFresh(fresh);
-        }
-        return fresh;
-      } catch (err) {
-        if (this._inflight.get(key) === ctrl) {
-          this._inflight.delete(key);
-        }
-        if (err && err.name === 'AbortError') return this.get(key);
-        throw err;
-      }
-    };
-
-    if (hasCached && !opts.waitFresh) {
-      if (stale) {
-        runFetch().catch(() => {});
-      }
-      return this.get(key);
-    }
-    return runFetch();
-  }
-}
-
-const clientStore = new ClientStore();
-
-return { clientStore };
-})();
-
 // ── open/web/js/zh.js ──────────────────────────────────────────────
 const __nyx_mod_zh = (() => {
 const ZH = {
@@ -864,7 +523,85 @@ const ZH = {
   'mail.to': '收件人',
   'mail.subject': '主题',
   'mail.body': '正文',
-  'mail.saveDraft': '保存草稿'
+  'mail.saveDraft': '保存草稿',
+
+  'err.timeout': '服务器响应超时',
+  'err.runFailed': '运行失败',
+  'err.sendFailed': '消息发送失败',
+  'status.loading': '加载中...',
+  'action.loadMore': '加载更多',
+  'notify.approval': '有操作需要你批准',
+  'notify.approvalFor': '需要批准',
+  'notify.replyReady': '回复已就绪',
+  'update.ready': '新版本已就绪 · 重新加载',
+  'update.imagesPending': '请先发送或移除已附加的图片，它们过大，无法在重新加载后保留。',
+  'update.formPending': '请先保存或关闭正在填写的表单，再重新加载。',
+  'shield.policyError': '代理策略无法读取',
+  'shield.policyErrorTitle': '出站流量已被阻止：无法读取已保存的代理策略',
+  'shield.policyErrorFix': '检查代理设置',
+  'cmd.stopped': '已停止',
+  'cmd.interrupted': '已中断',
+  'cmd.imageAttached': '已附加图片',
+  'cmd.approvalAction': '操作',
+  'cmd.inspectFilesPrompt': '请查看附加的文件。',
+  'cmd.waitUpload': '请等待上传完成',
+  'cmd.chatBusy': 'Nyx 仍在处理此对话，你的消息已放回输入框。',
+  'plan.status.pending': '待处理',
+  'plan.status.in_progress': '进行中',
+  'plan.status.done': '已完成',
+  'plan.status.failed': '失败',
+  'plan.status.skipped': '已跳过',
+  'plan.verifyPending': '等待验证',
+  'plan.verifyRunning': '正在验证结果',
+  'plan.verifyPassed': '验证通过',
+  'plan.verifyFailed': '验证未通过',
+  'plan.verifyOutput': '验证输出',
+  'plan.replanIf': '以下情况重新规划',
+  'plan.revised': '计划已修订',
+  'pulse.status.active': '进行中',
+  'pulse.status.paused': '已暂停',
+  'pulse.status.paused_owner': '等待你处理',
+  'pulse.status.completed': '已完成',
+  'pulse.status.failed': '失败',
+  'pulse.status.error': '出错',
+  'pulse.status.pending': '待处理',
+  'pulse.status.running': '运行中',
+  'pulse.status.done': '已完成',
+  'pulse.status.idle': '空闲',
+  'mem.allDocs': '全部记忆',
+  'cairn.evidence': '证据摘要',
+  'code.status.queued': '排队中',
+  'code.status.running': '运行中',
+  'code.status.verified': '已验证',
+  'code.status.unverified': '未验证',
+  'code.status.failed': '失败',
+  'code.status.stopped': '已停止',
+  'code.unverifiedWarn': '此补丁没有运行验证命令，未经任何测试。请先阅读差异再应用。',
+  'code.applyUnverified': '应用未验证的补丁',
+  'code.applyUnverifiedOk': '未验证的补丁已应用到工作区',
+  'set.routesKept': '你自定义的路由保持不变',
+  'set.discoveryCached': '无法获取实时列表，显示的是上次已知的模型',
+  'set.discoveryFailed': '无法读取模型列表',
+  'set.planUpdated': 'CLI 已更新',
+  'set.planJobFailed': '操作失败',
+  'set.deviceCurrent': '当前设备',
+  'set.backupDesc': '备份可凭此密码短语在任何 Nyx 服务器上恢复。忘记密码短语将无法恢复该文件。',
+  'set.backupMode': '保护方式',
+  'set.backupModePass': '恢复密码短语',
+  'set.backupModeKem': '离线 ML-KEM-1024 密钥',
+  'set.backupKemKey': '公钥（Base64）',
+  'set.backupKemMissing': '请输入此备份的公钥',
+  'set.backupPassShort': '密码短语至少需要 12 个字符',
+  'set.backupStepUp': '确认此备份操作',
+  'set.backupStarted': '备份已就绪，下载已开始。',
+  'set.backupNoLink': '服务器未返回下载链接',
+  'set.backupForeign': '此备份来自另一台 Nyx 服务器',
+  'set.backupRestoring': '正在恢复，请保持此页面打开。',
+  'drive.uploadOk': '上传完成',
+  'drive.uploadFailed': '未上传',
+  'drive.extrasFailed': '无法加载分享链接',
+  'mail.statusSending': '发送中...',
+  'mail.noSubject': '（无主题）'
 };
 
 return { ZH };
@@ -1393,7 +1130,85 @@ const EN = {
   'mail.to': 'To',
   'mail.subject': 'Subject',
   'mail.body': 'Message',
-  'mail.saveDraft': 'Save draft'
+  'mail.saveDraft': 'Save draft',
+
+  'err.timeout': 'The server took too long to answer',
+  'err.runFailed': 'The run failed',
+  'err.sendFailed': 'Message could not be sent',
+  'status.loading': 'Loading...',
+  'action.loadMore': 'Load more',
+  'notify.approval': 'An action needs your approval',
+  'notify.approvalFor': 'Approval needed',
+  'notify.replyReady': 'Reply ready',
+  'update.ready': 'New version ready · Reload',
+  'update.imagesPending': 'Send or remove the attached images first. They are too large to keep across a reload.',
+  'update.formPending': 'Save or close the open form first, then reload.',
+  'shield.policyError': 'Proxy policy unreadable',
+  'shield.policyErrorTitle': 'Outbound traffic is blocked: the saved proxy policy could not be read',
+  'shield.policyErrorFix': 'Review proxy settings',
+  'cmd.stopped': 'Stopped',
+  'cmd.interrupted': 'Interrupted',
+  'cmd.imageAttached': 'Attached image',
+  'cmd.approvalAction': 'action',
+  'cmd.inspectFilesPrompt': 'Please inspect the attached file(s).',
+  'cmd.waitUpload': 'Wait for the upload to finish',
+  'cmd.chatBusy': 'Nyx is still working in this chat. Your message is back in the composer.',
+  'plan.status.pending': 'Pending',
+  'plan.status.in_progress': 'In progress',
+  'plan.status.done': 'Done',
+  'plan.status.failed': 'Failed',
+  'plan.status.skipped': 'Skipped',
+  'plan.verifyPending': 'Check pending',
+  'plan.verifyRunning': 'Checking result',
+  'plan.verifyPassed': 'Check passed',
+  'plan.verifyFailed': 'Check failed',
+  'plan.verifyOutput': 'Check output',
+  'plan.replanIf': 'Plan again if',
+  'plan.revised': 'Plan revised',
+  'pulse.status.active': 'Active',
+  'pulse.status.paused': 'Paused',
+  'pulse.status.paused_owner': 'Waiting for you',
+  'pulse.status.completed': 'Completed',
+  'pulse.status.failed': 'Failed',
+  'pulse.status.error': 'Error',
+  'pulse.status.pending': 'Pending',
+  'pulse.status.running': 'Running',
+  'pulse.status.done': 'Done',
+  'pulse.status.idle': 'Idle',
+  'mem.allDocs': 'All memories',
+  'cairn.evidence': 'Evidence digest',
+  'code.status.queued': 'Queued',
+  'code.status.running': 'Running',
+  'code.status.verified': 'Verified',
+  'code.status.unverified': 'Not verified',
+  'code.status.failed': 'Failed',
+  'code.status.stopped': 'Stopped',
+  'code.unverifiedWarn': 'No verification command ran for this patch, so nothing has tested it. Apply it only after you have read the diff.',
+  'code.applyUnverified': 'Apply unverified patch',
+  'code.applyUnverifiedOk': 'Unverified patch applied to workspace',
+  'set.routesKept': 'Your own routes stay as they are',
+  'set.discoveryCached': 'Could not reach the live list. Showing the last known models',
+  'set.discoveryFailed': 'Model list could not be read',
+  'set.planUpdated': 'CLI updated',
+  'set.planJobFailed': 'The operation failed',
+  'set.deviceCurrent': 'this device',
+  'set.backupDesc': 'The backup opens on any Nyx server with this passphrase. Without it, the file cannot be recovered.',
+  'set.backupMode': 'Protection',
+  'set.backupModePass': 'Recovery passphrase',
+  'set.backupModeKem': 'Offline ML-KEM-1024 key',
+  'set.backupKemKey': 'Public key (Base64)',
+  'set.backupKemMissing': 'Enter the public key for this backup',
+  'set.backupPassShort': 'The passphrase needs at least 12 characters',
+  'set.backupStepUp': 'Confirm this backup action',
+  'set.backupStarted': 'Backup ready. The download has started.',
+  'set.backupNoLink': 'The server did not return a download link',
+  'set.backupForeign': 'This backup comes from another Nyx server',
+  'set.backupRestoring': 'Restoring. Keep this page open.',
+  'drive.uploadOk': 'Uploaded',
+  'drive.uploadFailed': 'Not uploaded',
+  'drive.extrasFailed': 'Shared links could not be loaded',
+  'mail.statusSending': 'Sending...',
+  'mail.noSubject': '(No subject)'
 };
 
 let currentLang = 'en';
@@ -1437,6 +1252,438 @@ function t(key) {
 }
 
 return { getLang, setLang, toggleLang, t };
+})();
+
+// ── open/web/js/api.js ──────────────────────────────────────────────
+const __nyx_mod_api = (() => {
+// Zero-dependency HTTP & resilient SSE client (WebView 86+ safe, uses AbortController timers)
+const { t } = __nyx_mod_i18n;
+
+function isAbortError(err) {
+  return Boolean(err && err.name === 'AbortError');
+}
+
+// Error with the HTTP status and the parsed body, so callers can react to specific answers.
+function httpError(status, data) {
+  const raw = data && typeof data.raw === 'string' ? data.raw.trim() : '';
+  const plain = raw && raw.length < 400 && raw[0] !== '<' ? raw : '';
+  const err = new Error((data && data.error) || plain || `HTTP ${status}`);
+  err.status = status;
+  err.code = (data && data.code) || '';
+  err.data = data || {};
+  return err;
+}
+
+function showToast(message, isError = false) {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = isError ? 'toast err' : 'toast';
+  el.textContent = String(message || '');
+  root.appendChild(el);
+  setTimeout(() => {
+    if (el.parentNode) el.parentNode.removeChild(el);
+  }, 4200);
+}
+
+async function apiFetch(path, options = {}) {
+  const timeoutMs = options.timeoutMs || 30000;
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  let onExtAbort = null;
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      onExtAbort = () => controller.abort();
+      options.signal.addEventListener('abort', onExtAbort, { once: true });
+    }
+  }
+  const method = (options.method || 'GET').toUpperCase();
+  const headers = Object.assign({}, options.headers || {});
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers['X-Nyx-CSRF'] = '1';
+  }
+  let body = options.body;
+
+  if (body && typeof body === 'object' && !(body instanceof Blob) && !(body instanceof ArrayBuffer) && !(body instanceof Uint8Array) && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+
+  const notifyUnauth = (status) => {
+    if (status === 401 && typeof path === 'string' && !path.startsWith('/api/v1/auth/') && !path.startsWith('/api/v1/share/') && !path.startsWith('/s/')) {
+      window.dispatchEvent(new CustomEvent('nyx:unauthorized'));
+    }
+  };
+
+  try {
+    const resp = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers,
+      body,
+      signal: controller.signal
+    });
+    if (options.raw) {
+      if (!resp.ok) {
+        notifyUnauth(resp.status);
+        throw httpError(resp.status, parseBody(await resp.text()));
+      }
+      return resp;
+    }
+    const json = parseBody(await resp.text());
+    if (!resp.ok) {
+      notifyUnauth(resp.status);
+      throw httpError(resp.status, json);
+    }
+    return json;
+  } catch (err) {
+    if (timedOut && isAbortError(err)) {
+      const late = new Error(t('err.timeout'));
+      late.name = 'TimeoutError';
+      throw late;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (options.signal && onExtAbort) {
+      options.signal.removeEventListener('abort', onExtAbort);
+    }
+  }
+}
+
+function parseBody(text) {
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { raw: text };
+  }
+}
+
+// The server pings every 20 s. A stream that stays silent this long is dead even if the socket
+// has not noticed yet (sleeping phone, switched network).
+const SILENCE_MS = 65000;
+
+class NyxEventStream {
+  constructor(onEvent, onState) {
+    this.onEvent = onEvent;
+    this.onState = onState;
+    this.es = null;
+    this.closed = false;
+    this.retryTimer = null;
+    this.backoff = 1000;
+    this.lastEventId = '';
+    this.bootId = '';
+    this.readyCount = 0;
+    this.silenceTimer = null;
+
+    this._onOnline = () => { if (!this.closed) this.connect(); };
+    this._onOffline = () => { this._drop('offline'); };
+    window.addEventListener('online', this._onOnline);
+    window.addEventListener('offline', this._onOffline);
+  }
+
+  connect() {
+    if (this.closed) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this._drop('offline');
+      return;
+    }
+    if (this.es) {
+      this.es.close();
+      this.es = null;
+    }
+    clearTimeout(this.retryTimer);
+    this.onState('reconnecting');
+
+    const query = [];
+    if (this.lastEventId) query.push(`since=${encodeURIComponent(this.lastEventId)}`);
+    if (this.bootId) query.push(`boot=${encodeURIComponent(this.bootId)}`);
+    const url = query.length > 0 ? `/api/v1/events?${query.join('&')}` : '/api/v1/events';
+    const es = new EventSource(url, { withCredentials: true });
+    this.es = es;
+
+    const bind = (type) => {
+      es.addEventListener(type, (ev) => {
+        if (this.es !== es) return;
+        this._heard();
+        if (ev.lastEventId) this.lastEventId = ev.lastEventId;
+        try {
+          const data = JSON.parse(ev.data || '{}');
+          this.onEvent(type, data);
+        } catch {
+          // ignore malformed event
+        }
+      });
+    };
+
+    es.addEventListener('ready', (ev) => {
+      if (this.es !== es) return;
+      this._heard();
+      this.backoff = 1000;
+      let info = {};
+      try {
+        info = JSON.parse(ev.data || '{}') || {};
+      } catch {
+        // an older server may send a bare ready event
+      }
+      const sentSince = this.lastEventId !== '';
+      const otherBoot = Boolean(this.bootId && info.bootId && info.bootId !== this.bootId);
+      const gap = Boolean(info.gap) || otherBoot;
+      if (info.bootId) this.bootId = info.bootId;
+      // Without a replay the stream continues from the server's newest event. With one, the
+      // replayed frames move lastEventId forward themselves.
+      if ((gap || !sentSince) && info.seq !== undefined) this.lastEventId = String(info.seq);
+      const reconnected = this.readyCount > 0;
+      this.readyCount += 1;
+      this.onState('online');
+      this.onEvent('ready', {
+        activeRuns: Array.isArray(info.activeRuns) ? info.activeRuns : null,
+        gap,
+        otherBoot,
+        reconnected,
+        resync: reconnected || gap
+      });
+    });
+    es.addEventListener('ping', () => {
+      if (this.es === es) this._heard();
+    });
+    this._heard();
+    bind('run');
+    bind('approval');
+    bind('approval-resolved');
+    bind('sentinel-approval');
+    bind('workspace-grant');
+    bind('browser-state');
+    bind('browser-frame');
+    bind('skydive-device');
+    bind('skydive-frame');
+    bind('skydive-annotation');
+    bind('skydive-halted');
+    bind('pulse-update');
+    bind('cairn-project');
+    bind('cairn-activity');
+    bind('coding-job');
+    bind('coding-activity');
+    bind('plan-updated');
+    bind('plan-signin');
+
+    es.onerror = () => {
+      if (this.es !== es) return;
+      this._drop('reconnecting');
+      if (!this.closed && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        const wait = Math.min(this.backoff, 15000);
+        this.backoff = Math.min(this.backoff * 2, 15000);
+        this.retryTimer = setTimeout(() => this.connect(), wait);
+      }
+    };
+  }
+
+  _heard() {
+    clearTimeout(this.silenceTimer);
+    this.silenceTimer = setTimeout(() => {
+      if (!this.closed) this.connect();
+    }, SILENCE_MS);
+  }
+
+  _drop(state) {
+    clearTimeout(this.silenceTimer);
+    if (this.es) {
+      this.es.close();
+      this.es = null;
+    }
+    this.onState(state);
+  }
+
+  close() {
+    this.closed = true;
+    clearTimeout(this.retryTimer);
+    this._drop('offline');
+    window.removeEventListener('online', this._onOnline);
+    window.removeEventListener('offline', this._onOffline);
+  }
+}
+
+return { isAbortError, showToast, apiFetch, NyxEventStream };
+})();
+
+// ── open/web/js/client-store.js ──────────────────────────────────────────────
+const __nyx_mod_client_store = (() => {
+// Normalized 0ms Reactive Client Store with Stale-While-Revalidate (SWR) & AbortController cancellation
+
+class ClientStore {
+  constructor() {
+    this._data = new Map();
+    this._ts = new Map();
+    this._subs = new Map();
+    this._inflight = new Map();
+  }
+
+  get(key, fallback = undefined) {
+    return this._data.has(key) ? this._data.get(key) : fallback;
+  }
+
+  has(key) {
+    return this._data.has(key);
+  }
+
+  ageMs(key) {
+    const t = this._ts.get(key);
+    return t ? (Date.now() - t) : Infinity;
+  }
+
+  set(key, value) {
+    this._data.set(key, value);
+    this._ts.set(key, Date.now());
+    const set = this._subs.get(key);
+    if (set) {
+      for (const fn of set) {
+        try {
+          fn(value, key);
+        } catch {
+          // isolate subscriber errors
+        }
+      }
+    }
+    return value;
+  }
+
+  // Stores a value the server just confirmed. A read that started earlier could still carry the
+  // old value, so it is cancelled.
+  commit(key, value) {
+    this._abort(key);
+    return this.set(key, value);
+  }
+
+  invalidate(key) {
+    this._ts.set(key, 0);
+  }
+
+  invalidateAll() {
+    for (const key of this._ts.keys()) this._ts.set(key, 0);
+  }
+
+  delete(key) {
+    this._abort(key);
+    this._data.delete(key);
+    this._ts.delete(key);
+  }
+
+  _abort(key) {
+    const prev = this._inflight.get(key);
+    if (!prev) return;
+    this._inflight.delete(key);
+    prev.ctrl.abort();
+  }
+
+  clear() {
+    for (const { ctrl } of this._inflight.values()) ctrl.abort();
+    this._inflight.clear();
+    this._data.clear();
+    this._ts.clear();
+  }
+
+  subscribe(key, fn) {
+    if (!this._subs.has(key)) this._subs.set(key, new Set());
+    this._subs.get(key).add(fn);
+    return () => {
+      const set = this._subs.get(key);
+      if (set) set.delete(fn);
+    };
+  }
+
+  hydrateBootstrap(boot) {
+    if (!boot || typeof boot !== 'object') return;
+    if (boot.auth) this.set('auth', boot.auth);
+    if (boot.preferences) this.set('preferences', boot.preferences);
+    if (Array.isArray(boot.sessions)) this.set('sessions', boot.sessions);
+    if (boot.activeSession && boot.activeSession.id) {
+      this.set(`session:${boot.activeSession.id}`, boot.activeSession);
+    }
+    if (boot.router || boot.providers || boot.plans) {
+      const r = boot.router || {};
+      this.set('models', {
+        providers: boot.providers || [],
+        plans: boot.plans || [],
+        config: r.config || {},
+        resolvedRoute: r.resolvedRoute || '',
+        ledger: r.ledger || {}
+      });
+    }
+    if (Array.isArray(boot.plans)) this.set('plans', { plans: boot.plans });
+    if (boot.sentinelPolicy) {
+      this.set('sentinelPolicy', boot.sentinelPolicy);
+      const existingWs = this.get('workspace:main') || {};
+      this.set('workspace:main', { ...existingWs, policy: boot.sentinelPolicy });
+    }
+    if (boot.outboundPolicy) {
+      this.set('outbound', { policy: boot.outboundPolicy });
+    }
+    if (Array.isArray(boot.approvals)) {
+      this.set('approvals', { approvals: boot.approvals });
+    }
+    if (boot.browser) {
+      this.set('browser', boot.browser);
+    }
+  }
+
+  // Returns cached data at once and revalidates in the background when it is stale. Subscribers of
+  // the key are told when the fresh value lands. With `force` (or `waitFresh`) the caller gets the
+  // fresh network value, or the error, and never the old cache.
+  async swr(key, fetcher, opts = {}) {
+    const maxAgeMs = opts.maxAgeMs ?? 15000;
+    const waitFresh = Boolean(opts.force || opts.waitFresh);
+    const hasCached = this.has(key);
+    const stale = waitFresh || !hasCached || this.ageMs(key) >= maxAgeMs;
+
+    if (hasCached && !waitFresh) {
+      if (stale) this._fetch(key, fetcher, opts).catch(() => {});
+      return this.get(key);
+    }
+    return this._fetch(key, fetcher, opts);
+  }
+
+  _fetch(key, fetcher, opts) {
+    this._abort(key);
+    const entry = { ctrl: new AbortController(), promise: null };
+    this._inflight.set(key, entry);
+    entry.promise = (async () => {
+      let fresh;
+      try {
+        fresh = await fetcher(entry.ctrl.signal);
+      } catch (err) {
+        if (this._inflight.get(key) === entry) {
+          this._inflight.delete(key);
+          throw err;
+        }
+        return this._superseded(key);
+      }
+      if (this._inflight.get(key) !== entry) return this._superseded(key);
+      this._inflight.delete(key);
+      this.set(key, fresh);
+      if (typeof opts.onFresh === 'function') opts.onFresh(fresh);
+      return fresh;
+    })();
+    return entry.promise;
+  }
+
+  // A cancelled read resolves with whatever replaced it.
+  _superseded(key) {
+    const next = this._inflight.get(key);
+    return next ? next.promise : this.get(key);
+  }
+}
+
+const clientStore = new ClientStore();
+
+return { clientStore };
 })();
 
 // ── open/web/js/orb-drawing.js ──────────────────────────────────────────────
@@ -4407,6 +4654,71 @@ class BrowserView {
 return { mapContainClick, BrowserView };
 })();
 
+// ── open/web/js/view-life.js ──────────────────────────────────────────────
+const __nyx_mod_view_life = (() => {
+// Mount lifetime for a view: a generation number plus an AbortController for its reads.
+// Reads started for an earlier mount, tab or folder are aborted and their results ignored.
+const { isAbortError, showToast } = __nyx_mod_api;
+const { t } = __nyx_mod_i18n;
+
+class ViewLife {
+  constructor() {
+    this._gen = 0;
+    this._ctrl = new AbortController();
+  }
+
+  get signal() {
+    return this._ctrl.signal;
+  }
+
+  start() {
+    this.stop();
+    return this._gen;
+  }
+
+  stop() {
+    this._gen += 1;
+    this._ctrl.abort();
+    this._ctrl = new AbortController();
+  }
+
+  get token() {
+    return this._gen;
+  }
+
+  isCurrent(token) {
+    return token === this._gen;
+  }
+}
+
+// Runs a button action: one at a time, and a failure always reaches the owner.
+async function runAction(button, fn) {
+  if (button && button.disabled) return false;
+  if (button) button.disabled = true;
+  try {
+    await fn();
+    return true;
+  } catch (err) {
+    if (!isAbortError(err)) showToast(err.message, true);
+    return false;
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+// Shown until the first answer arrives, so an unread list never looks like an empty one.
+function loadingState() {
+  const box = document.createElement('div');
+  box.className = 'empty-state';
+  const p = document.createElement('p');
+  p.textContent = t('status.loading');
+  box.appendChild(p);
+  return box;
+}
+
+return { ViewLife, runAction, loadingState };
+})();
+
 // ── open/web/js/cairn-board.js ──────────────────────────────────────────────
 const __nyx_mod_cairn_board = (() => {
 // Deep Investigations (Cairn Fact-Intent Hypergraph) — Warm Film Palette & On-Demand Node Inspector
@@ -4414,6 +4726,7 @@ const { apiFetch, showToast } = __nyx_mod_api;
 const { sha3_512Hex, signApprovalProof } = __nyx_mod_auth;
 const { t } = __nyx_mod_i18n;
 const { renderMarkdown } = __nyx_mod_markdown;
+const { loadingState, runAction } = __nyx_mod_view_life;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -4440,10 +4753,15 @@ class CairnBoardView {
     this.root = null;
     this._onPointerMove = null;
     this._onPointerUp = null;
+    this._projectToken = 0;
+    this._listToken = 0;
+    this.loaded = false;
   }
 
   unmount() {
     this._unbindPanZoom();
+    this._projectToken += 1;
+    this.showNewModal = false;
     this.root = null;
   }
 
@@ -4460,7 +4778,10 @@ class CairnBoardView {
 
   async mount(container) {
     this.root = container;
+    this.render();
     await Promise.all([this.loadList(), this.loadWorkspaceDirs()]);
+    if (this.root !== container) return;
+    this.loaded = true;
     if (!this.selectedId && this.projects.length > 0) {
       this.selectedId = this.projects[0].id;
     }
@@ -4486,24 +4807,41 @@ class CairnBoardView {
   }
 
   async loadList() {
+    const token = ++this._listToken;
     try {
       const resp = await apiFetch('/api/v1/cairn/projects');
+      if (token !== this._listToken) return;
       this.projects = resp.projects || [];
     } catch (err) {
       showToast(err.message, true);
     }
   }
 
+  // Quick clicks race each other: only the newest one may fill the board.
   async loadProject(id) {
+    const token = ++this._projectToken;
+    const shown = this.activeProject ? this.activeProject.id : null;
+    this.selectedId = id;
     try {
-      this.activeProject = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(id)}`);
-      this.selectedId = id;
-      this.pan = { x: 0, y: 0, scale: 1 };
-      const busy = this.activeProject && (this.activeProject.reason || (this.activeProject.intents || []).some((i) => !i.to && i.worker));
+      const project = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(id)}`);
+      if (token !== this._projectToken) return;
+      this.activeProject = project;
+      if (shown !== id) {
+        this.pan = { x: 0, y: 0, scale: 1 };
+        this.activity = [];
+      }
+      const busy = project && (project.reason || (project.intents || []).some((i) => !i.to && i.worker));
       this.app.setGlobalSigilState(busy ? 'exploring' : 'idle');
     } catch (err) {
+      if (token !== this._projectToken) return;
+      this.selectedId = shown;
       showToast(err.message, true);
     }
+  }
+
+  async reload() {
+    await this.loadList();
+    if (this.selectedId) await this.loadProject(this.selectedId);
   }
 
   onSSE(type, data) {
@@ -4552,7 +4890,9 @@ class CairnBoardView {
 
     const list = document.createElement('div');
     list.className = 'cairn-list';
-    if (this.projects.length === 0) {
+    if (!this.loaded && this.projects.length === 0) {
+      list.appendChild(loadingState());
+    } else if (this.projects.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'muted';
       empty.textContent = t('cairn.noProjects');
@@ -4578,7 +4918,9 @@ class CairnBoardView {
         item.append(row1, meta);
         item.addEventListener('click', async () => {
           this.selectedNode = null;
-          await this.loadProject(p.id);
+          const loading = this.loadProject(p.id);
+          this.render();
+          await loading;
           this.render();
         });
         list.appendChild(item);
@@ -4643,6 +4985,7 @@ class CairnBoardView {
       // Compact bottom guidance bar inside graph
       const hintBar = document.createElement('form');
       hintBar.className = 'row';
+      hintBar.dataset.formScope = this.activeProject.id;
       hintBar.style.padding = '10px 14px';
       hintBar.style.borderTop = '1px solid var(--border-subtle)';
       hintBar.style.background = 'var(--bg-1)';
@@ -4659,11 +5002,13 @@ class CairnBoardView {
         ev.preventDefault();
         const content = hintIn.value.trim();
         if (!content) return;
+        const pid = this.activeProject.id;
         try {
-          this.activeProject = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(this.activeProject.id)}/hint`, {
+          const updated = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(pid)}/hint`, {
             method: 'POST',
             body: { content }
           });
+          if (this.activeProject && this.activeProject.id === pid) this.activeProject = updated;
           hintIn.value = '';
           this.render();
         } catch (err) {
@@ -4766,14 +5111,15 @@ class CairnBoardView {
       toggleBtn.className = 'btn btn-sm';
       const nextStatus = proj.status === 'active' ? 'stopped' : 'active';
       toggleBtn.textContent = t(proj.status === 'active' ? 'cairn.pause' : 'cairn.resume');
-      toggleBtn.addEventListener('click', async () => {
-        this.activeProject = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(proj.id)}/status`, {
+      toggleBtn.addEventListener('click', () => runAction(toggleBtn, async () => {
+        const updated = await apiFetch(`/api/v1/cairn/projects/${encodeURIComponent(proj.id)}/status`, {
           method: 'POST',
           body: { status: nextStatus }
         });
+        if (this.activeProject && this.activeProject.id === proj.id) this.activeProject = updated;
         await this.loadList();
         this.render();
-      });
+      }));
       actions.appendChild(toggleBtn);
     }
 
@@ -4996,7 +5342,7 @@ class CairnBoardView {
     det.className = 'disclosure';
     det.style.padding = '10px 12px';
     const sum = document.createElement('summary');
-    sum.textContent = 'Evidence digest';
+    sum.textContent = t('cairn.evidence');
     const meta = document.createElement('div');
     meta.className = 'digest-box';
     meta.textContent = kind === 'fact'
@@ -5099,6 +5445,7 @@ class CairnBoardView {
           }
         }
         this.showNewModal = false;
+        this._projectToken += 1;
         this.selectedId = created.id;
         this.activeProject = created;
         await this.loadList();
@@ -5164,8 +5511,15 @@ return { CairnBoardView };
 // ── open/web/js/coding-panel.js ──────────────────────────────────────────────
 const __nyx_mod_coding_panel = (() => {
 // Code Patches — Calm Diff & Collapsible Signed Receipt View
-const { apiFetch, showToast } = __nyx_mod_api;
+const { apiFetch, isAbortError, showToast } = __nyx_mod_api;
 const { t } = __nyx_mod_i18n;
+const { loadingState, runAction, ViewLife } = __nyx_mod_view_life;
+
+const JOB_STATUS = ['queued', 'running', 'verified', 'unverified', 'failed', 'stopped'];
+
+function jobStatusText(status) {
+  return JOB_STATUS.includes(status) ? t(`code.status.${status}`) : String(status || '');
+}
 
 class CodingPanelView {
   constructor(app) {
@@ -5177,13 +5531,32 @@ class CodingPanelView {
     this.applying = false;
     this.showNewModal = false;
     this.workspaceDirs = [];
+    this.confirmUnverifiedId = '';
+    this.loaded = false;
+    this.root = null;
+    this._life = new ViewLife();
+    this._detailToken = 0;
+  }
+
+  unmount() {
+    this._life.stop();
+    this._detailToken += 1;
+    this.showNewModal = false;
+    this.confirmUnverifiedId = '';
     this.root = null;
   }
 
   async mount(container, selectJobId = null) {
     this.root = container;
-    if (selectJobId) this.selectedId = selectJobId;
+    if (selectJobId && selectJobId !== this.selectedId) {
+      this.selectedId = selectJobId;
+      this.activity = [];
+    }
+    this.render();
+    const token = this._life.start();
     await Promise.all([this.reload(), this.loadWorkspaceDirs()]);
+    if (!this._life.isCurrent(token)) return;
+    this.loaded = true;
     if (!this.selectedId && this.jobs.length > 0) {
       this.selectedId = this.jobs[0].id;
     }
@@ -5193,16 +5566,29 @@ class CodingPanelView {
     this.render();
   }
 
+  async selectJob(id) {
+    this.selectedId = id;
+    this.activity = [];
+    this.confirmUnverifiedId = '';
+    this.render();
+    await this.loadJobDetail(id);
+    this.render();
+  }
+
+  // Only the newest selection may fill the detail pane.
   async loadJobDetail(id) {
+    const token = ++this._detailToken;
     if (!id) {
       this.activeJob = null;
       return;
     }
+    let job;
     try {
-      this.activeJob = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(id)}`);
+      job = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(id)}`);
     } catch {
-      this.activeJob = this.jobs.find((j) => j.id === id) || null;
+      job = this.jobs.find((j) => j.id === id) || null;
     }
+    if (token === this._detailToken) this.activeJob = job;
   }
 
   async loadWorkspaceDirs() {
@@ -5216,10 +5602,10 @@ class CodingPanelView {
 
   async reload() {
     try {
-      const resp = await apiFetch('/api/v1/coding/jobs');
+      const resp = await apiFetch('/api/v1/coding/jobs', { signal: this._life.signal });
       this.jobs = resp.jobs || [];
     } catch (err) {
-      showToast(err.message, true);
+      if (!isAbortError(err)) showToast(err.message, true);
     }
   }
 
@@ -5271,7 +5657,9 @@ class CodingPanelView {
 
     const list = document.createElement('div');
     list.className = 'cairn-list';
-    if (this.jobs.length === 0) {
+    if (!this.loaded && this.jobs.length === 0) {
+      list.appendChild(loadingState());
+    } else if (this.jobs.length === 0) {
       const p = document.createElement('div');
       p.className = 'muted';
       p.textContent = t('code.noJobs');
@@ -5286,16 +5674,11 @@ class CodingPanelView {
         const title = document.createElement('strong');
         title.textContent = j.title;
         const st = document.createElement('span');
-        st.className = `step-badge ${j.status === 'verified' ? 'done' : (j.status === 'running' ? 'in_progress' : '')}`;
-        st.textContent = j.status;
+        st.className = `step-badge ${j.status === 'verified' ? 'done' : (j.status === 'running' ? 'in_progress' : (j.status === 'failed' ? 'failed' : ''))}`;
+        st.textContent = jobStatusText(j.status);
         r1.append(title, st);
         item.appendChild(r1);
-        item.addEventListener('click', async () => {
-          this.selectedId = j.id;
-          this.activity = [];
-          await this.loadJobDetail(j.id);
-          this.render();
-        });
+        item.addEventListener('click', () => this.selectJob(j.id));
         list.appendChild(item);
       }
     }
@@ -5326,6 +5709,28 @@ class CodingPanelView {
     if (this.showNewModal) this.root.appendChild(this.renderNewModal());
   }
 
+  async applyJob(job, acceptUnverified = false) {
+    if (this.applying) return;
+    this.applying = true;
+    this.render();
+    try {
+      const res = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(job.id)}/apply`, {
+        method: 'POST',
+        timeoutMs: 120000,
+        body: acceptUnverified ? { acceptUnverified: true } : {}
+      });
+      if (res.job && this.selectedId === job.id) this.activeJob = res.job;
+      showToast(acceptUnverified ? t('code.applyUnverifiedOk') : t('code.applyOk'));
+      await this.reload();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      this.applying = false;
+      this.confirmUnverifiedId = '';
+      this.render();
+    }
+  }
+
   renderJobDetail(job) {
     const wrap = document.createElement('div');
     wrap.style.display = 'flex';
@@ -5347,11 +5752,11 @@ class CodingPanelView {
       stopBtn.type = 'button';
       stopBtn.className = 'btn btn-sm btn-danger';
       stopBtn.textContent = t('code.stopJob');
-      stopBtn.addEventListener('click', async () => {
+      stopBtn.addEventListener('click', () => runAction(stopBtn, async () => {
         await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(job.id)}/stop`, { method: 'POST' });
         await this.reload();
         this.render();
-      });
+      }));
       actions.appendChild(stopBtn);
     }
     if (job.patch && job.receipt && !job.appliedAt) {
@@ -5360,19 +5765,12 @@ class CodingPanelView {
       applyBtn.className = 'btn btn-sm btn-teal';
       applyBtn.disabled = this.applying;
       applyBtn.textContent = this.applying ? '...' : t('code.applyPatch');
-      applyBtn.addEventListener('click', async () => {
-        this.applying = true;
-        this.render();
-        try {
-          const res = await apiFetch(`/api/v1/coding/jobs/${encodeURIComponent(job.id)}/apply`, { method: 'POST' });
-          this.activeJob = res.job || this.activeJob;
-          showToast(t('code.applyOk'));
-          await this.reload();
-        } catch (err) {
-          showToast(err.message, true);
-        } finally {
-          this.applying = false;
+      applyBtn.addEventListener('click', () => {
+        if (job.status === 'unverified') {
+          this.confirmUnverifiedId = job.id;
           this.render();
+        } else {
+          this.applyJob(job);
         }
       });
       actions.appendChild(applyBtn);
@@ -5403,8 +5801,33 @@ class CodingPanelView {
 
     const meta = document.createElement('div');
     meta.className = 'muted mono';
-    meta.textContent = `${job.repoPath} · ${job.status}`;
+    meta.textContent = `${job.repoPath} · ${jobStatusText(job.status)}`;
     top.appendChild(meta);
+
+    if (this.confirmUnverifiedId === job.id && !job.appliedAt) {
+      const ask = document.createElement('div');
+      ask.className = 'approval-card';
+      ask.style.marginTop = '10px';
+      const txt = document.createElement('div');
+      txt.style.marginBottom = '10px';
+      txt.textContent = t('code.unverifiedWarn');
+      const row = document.createElement('div');
+      row.className = 'row';
+      const yes = document.createElement('button');
+      yes.type = 'button';
+      yes.className = 'btn btn-sm btn-danger';
+      yes.disabled = this.applying;
+      yes.textContent = t('code.applyUnverified');
+      yes.addEventListener('click', () => this.applyJob(job, true));
+      const no = document.createElement('button');
+      no.type = 'button';
+      no.className = 'btn btn-sm';
+      no.textContent = t('action.cancel');
+      no.addEventListener('click', () => { this.confirmUnverifiedId = ''; this.render(); });
+      row.append(yes, no);
+      ask.append(txt, row);
+      top.appendChild(ask);
+    }
 
     if (job.summary) {
       const sum = document.createElement('p');
@@ -5606,6 +6029,46 @@ function makeArea(form, label, required) {
 return { CodingPanelView };
 })();
 
+// ── open/web/js/model-config.js ──────────────────────────────────────────────
+const __nyx_mod_model_config = (() => {
+// One writer for /api/v1/models/config, shared by the composer pills and Settings.
+const { apiFetch } = __nyx_mod_api;
+const { clientStore } = __nyx_mod_client_store;
+
+// Routes that move with the executor. A planner or lab route the owner set to something else stays.
+function routesForSwitch(config, route) {
+  const old = (config && config.routes) || {};
+  const exec = old.executor || '';
+  const routes = { executor: route };
+  const kept = [];
+  for (const role of ['planner', 'cairn_worker']) {
+    const custom = Boolean(old[role] && old[role] !== exec && old[role] !== route);
+    if (custom) kept.push(role);
+    else routes[role] = route;
+  }
+  return { routes, kept };
+}
+
+// Sends only the changed fields and makes the server's answer the cached truth.
+async function saveModelConfig(patch) {
+  const res = await apiFetch('/api/v1/models/config', { method: 'POST', body: patch });
+  const cur = clientStore.get('models') || {};
+  const next = { ...cur, config: res.config || cur.config || {} };
+  for (const field of ['resolvedRoute', 'ledger', 'providers', 'plans']) {
+    if (res[field] !== undefined && res[field] !== null) next[field] = res[field];
+  }
+  if (Array.isArray(res.plans)) clientStore.commit('plans', { plans: res.plans });
+  clientStore.commit('models', next);
+  // An older server leaves out the resolved route.
+  if (res.resolvedRoute === undefined) {
+    await clientStore.swr('models', (signal) => apiFetch('/api/v1/models', { signal }), { force: true });
+  }
+  return clientStore.get('models');
+}
+
+return { routesForSwitch, saveModelConfig };
+})();
+
 // ── open/web/js/shell-bridge.js ──────────────────────────────────────────────
 const __nyx_mod_shell_bridge = (() => {
 // Unified native client shell bridge for Linux Desktop (.AppImage) and Android (.apk)
@@ -5616,14 +6079,14 @@ function getShellInfo() {
     return {
       kind: 'android',
       label: 'Android APK Shell',
-      version: window.nyxAndroid.version || '6.0.0'
+      version: window.nyxAndroid.version || ''
     };
   }
   if (window.nyxDesktop) {
     return {
       kind: 'desktop',
       label: 'Linux AppImage Shell',
-      version: window.nyxDesktop.version || '6.0.0'
+      version: window.nyxDesktop.version || ''
     };
   }
   return null;
@@ -5671,19 +6134,49 @@ function consumeIncomingDraft() {
 return { getShellInfo, openNativeShellSettings, notifyNativeShell, consumeIncomingDraft };
 })();
 
+// ── open/web/js/plan-discovery.js ──────────────────────────────────────────────
+const __nyx_mod_plan_discovery = (() => {
+// Tells the owner whether a model list is live, an older saved copy, or could not be read.
+const { showToast } = __nyx_mod_api;
+const { t } = __nyx_mod_i18n;
+
+function reportDiscovery(plans, okText = '') {
+  const list = (Array.isArray(plans) ? plans : [plans]).filter((p) => p && p.discovery && p.discovery.source);
+  const named = (source) => list
+    .filter((p) => p.discovery.source === source && (p.signedIn !== false || source === 'failed'))
+    .map((p) => `${p.label || p.id}${p.discovery.error ? ` (${p.discovery.error})` : ''}`);
+  const failed = named('failed');
+  const cached = named('cached');
+  if (failed.length > 0) {
+    showToast(`${t('set.discoveryFailed')}: ${failed.join(', ')}`, true);
+  } else if (cached.length > 0) {
+    showToast(`${t('set.discoveryCached')}: ${cached.join(', ')}`, true);
+  } else {
+    showToast(okText || t('set.syncModelsOk'));
+  }
+}
+
+return { reportDiscovery };
+})();
+
 // ── open/web/js/commander.js ──────────────────────────────────────────────
 const __nyx_mod_commander = (() => {
 // Grok + Muse + Hermes Conversational Canvas for Nyx v8.0
-const { apiFetch, showToast } = __nyx_mod_api;
+const { apiFetch, isAbortError, showToast } = __nyx_mod_api;
 const { signApprovalProof } = __nyx_mod_auth;
 const { clientStore } = __nyx_mod_client_store;
 const { t } = __nyx_mod_i18n;
 const { icon } = __nyx_mod_icons;
 const { copyText, renderMarkdown } = __nyx_mod_markdown;
+const { routesForSwitch, saveModelConfig } = __nyx_mod_model_config;
 const { pulseOrbDone } = __nyx_mod_orb;
 const { consumeIncomingDraft, notifyNativeShell } = __nyx_mod_shell_bridge;
+const { reportDiscovery } = __nyx_mod_plan_discovery;
 const { createSigil } = __nyx_mod_sigil;
+const { runAction } = __nyx_mod_view_life;
 
+const MAX_IMAGES = 4;
+const DRAFT_STASH_KEY = 'nyx.drafts';
 const ALL_EFFORTS = ['', 'none', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 function stageTabForTool(name) {
@@ -5711,12 +6204,12 @@ async function fileToScaledImageBlock(file) {
   canvas.getContext('2d').drawImage(bmp, 0, 0, w, h);
   if (typeof bmp.close === 'function') bmp.close();
   const usePng = file.type === 'image/png' && w * h <= 512 * 512;
-  const mediaType = usePng ? 'image/png' : 'image/jpeg';
-  const dataUrl = canvas.toDataURL(mediaType, 0.85);
+  const mimeType = usePng ? 'image/png' : 'image/jpeg';
+  const dataUrl = canvas.toDataURL(mimeType, 0.85);
   const b64 = dataUrl.split(',')[1] || '';
   return {
-    mediaType,
-    data: b64,
+    mimeType,
+    dataB64: b64,
     previewUrl: dataUrl,
     name: file.name || `image.${usePng ? 'png' : 'jpg'}`
   };
@@ -5759,6 +6252,53 @@ function normalizeEffort(eff) {
   return ALL_EFFORTS.includes(v) ? v : '';
 }
 
+function differs(a, b) {
+  return a !== b && JSON.stringify(a) !== JSON.stringify(b);
+}
+
+function emptySession(id) {
+  return { id, messages: [], activePlan: null };
+}
+
+function visibleMessages(sess) {
+  return ((sess && sess.messages) || []).filter((m) => m.role === 'user' || m.role === 'assistant');
+}
+
+function countUserMessages(sess) {
+  return visibleMessages(sess).filter((m) => m.role === 'user').length;
+}
+
+// The assistant messages that answer the newest user message.
+function latestReply(sess) {
+  const msgs = visibleMessages(sess);
+  let i = msgs.length;
+  while (i > 0 && msgs[i - 1].role === 'assistant') i -= 1;
+  return msgs.slice(i);
+}
+
+function newDraft(runId = null, routeUsed = '') {
+  return { role: 'assistant', content: '', thinking: '', tools: [], routeUsed, runId };
+}
+
+// A run streams one continuous draft while the server saves it step by step. This returns the part
+// of the draft that is not in the saved messages yet, so nothing is shown twice.
+function unsavedPart(draft, sess) {
+  let content = draft.content;
+  let thinking = draft.thinking;
+  let savedTools = 0;
+  for (const m of latestReply(sess)) {
+    if (m.content && content.startsWith(m.content)) content = content.slice(m.content.length);
+    if (m.thinking && thinking.startsWith(m.thinking)) thinking = thinking.slice(m.thinking.length);
+    savedTools += (m.toolCalls || []).length;
+  }
+  return { ...draft, content, thinking, tools: draft.tools.slice(savedTools) };
+}
+
+function planStepStatus(step) {
+  const known = ['pending', 'in_progress', 'done', 'failed', 'skipped'];
+  return known.includes(step.status) ? step.status : 'pending';
+}
+
 class CommanderView {
   constructor(app) {
     this.app = app;
@@ -5771,9 +6311,9 @@ class CommanderView {
     this.mode = 'fast';
     this.effort = '';
     this.runsBySession = new Map();
-    this.attachments = [];
-    this.stagedImages = []; // { id, name, mediaType, data, previewUrl }
-    this.uploadingAttachment = false;
+    this.finishedRuns = new Set(); // run ids that ended, so late answers cannot revive them
+    this.composers = new Map(); // session id -> unsent text, images and attachments
+    this.restoreDrafts();
     this.dragActive = false;
     this.pendingDraftText = '';
     this.drawerOpen = false;
@@ -5784,6 +6324,20 @@ class CommanderView {
     this._streamRaf = 0;
     this._ta = null;
     this._attachInput = null;
+    this._subs = [];
+    this._renderQueued = false;
+    this._composing = false;
+    this._renderAfterCompose = false;
+    this._renderedSession = '';
+    this._pendingEffort = null;
+    this._deciding = new Set();
+    clientStore.subscribe('approvals', (resp) => {
+      const next = (resp && resp.approvals) || [];
+      const changed = differs(this.approvals, next);
+      this.approvals = next;
+      this.syncSigil();
+      if (changed) this.scheduleRender();
+    });
     this._onDocClick = (ev) => {
       if (this.openPopover && ev.target && ev.target.closest && !ev.target.closest('.composer-shell')) {
         this.openPopover = null;
@@ -5801,16 +6355,88 @@ class CommanderView {
     if (!this.runsBySession.has(key)) {
       this.runsBySession.set(key, {
         runId: null,
+        sending: false,
+        endedWhileSending: false,
+        unsettled: false,
         streamDraft: null,
-        lastError: '',
-        lastFailedInput: ''
+        pendingUser: null, // sent, but not yet in the saved session
+        lastTurn: null, // what Retry sends again
+        lastError: ''
       });
     }
     return this.runsBySession.get(key);
   }
 
+  // Forgets everything held for a deleted chat.
   clearSessionRun(id) {
-    if (id) this.runsBySession.delete(id);
+    if (!id) return;
+    const st = this.runsBySession.get(id);
+    if (st && st.runId) this._markFinished(st.runId);
+    this.runsBySession.delete(id);
+    this.composers.delete(id);
+  }
+
+  resetAll() {
+    this.runsBySession.clear();
+    this.composers.clear();
+    this.pendingDraftText = '';
+    try {
+      sessionStorage.removeItem(DRAFT_STASH_KEY);
+    } catch {
+      // storage unavailable
+    }
+  }
+
+  composer(id = this.sessionId) {
+    const key = id || 'main';
+    if (!this.composers.has(key)) {
+      this.composers.set(key, { text: '', images: [], attachments: [], uploading: 0 });
+    }
+    return this.composers.get(key);
+  }
+
+  // Keeps unsent drafts across a reload of this tab. Returns false when images did not fit.
+  stashDrafts() {
+    const rows = [];
+    for (const [id, c] of this.composers) {
+      if (c.text.trim() || c.images.length > 0 || c.attachments.length > 0) {
+        rows.push([id, { text: c.text, images: c.images, attachments: c.attachments }]);
+      }
+    }
+    try {
+      if (rows.length === 0) {
+        sessionStorage.removeItem(DRAFT_STASH_KEY);
+        return true;
+      }
+      sessionStorage.setItem(DRAFT_STASH_KEY, JSON.stringify(rows));
+      return true;
+    } catch {
+      const hadImages = rows.some(([, c]) => c.images.length > 0);
+      try {
+        sessionStorage.setItem(DRAFT_STASH_KEY, JSON.stringify(rows.map(([id, c]) => [id, { ...c, images: [] }])));
+        return !hadImages;
+      } catch {
+        return rows.length === 0;
+      }
+    }
+  }
+
+  restoreDrafts() {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_STASH_KEY);
+      if (!raw) return;
+      sessionStorage.removeItem(DRAFT_STASH_KEY);
+      for (const [id, c] of JSON.parse(raw)) {
+        this.composers.set(id, {
+          text: String(c.text || ''),
+          images: Array.isArray(c.images) ? c.images : [],
+          attachments: Array.isArray(c.attachments) ? c.attachments : [],
+          uploading: 0
+        });
+      }
+    } catch {
+      // nothing usable was stashed
+    }
   }
 
   setSession(id) {
@@ -5818,7 +6444,69 @@ class CommanderView {
     if (next !== this.sessionId) {
       this.sessionId = next;
       this.openPopover = null;
+      if (this.root) this._watch();
     }
+  }
+
+  // Follows the store while mounted, so a background refresh repaints what it changed.
+  _watch() {
+    this._unwatch();
+    const sid = this.sessionId;
+    const on = (key, apply) => {
+      this._subs.push(clientStore.subscribe(key, (val) => {
+        if (apply(val)) this.scheduleRender();
+      }));
+    };
+    on(`session:${sid}`, (val) => {
+      const st = this.sessionRun(sid);
+      const before = `${st.runId}|${Boolean(st.pendingUser)}`;
+      const changed = differs(this.session, val);
+      this.session = val || emptySession(sid);
+      this._reconcileUser(st, this.session);
+      this.adoptRuns(this.session);
+      return changed || before !== `${st.runId}|${Boolean(st.pendingUser)}`;
+    });
+    on(`workspace:${sid}`, (val) => {
+      const changed = differs(this.workspace, val);
+      this.workspace = val || null;
+      return changed;
+    });
+    on('models', (val) => {
+      const changed = differs(this.modelsData, val);
+      this._applyModels(val);
+      return changed;
+    });
+    on('plans', (val) => {
+      const next = (val && val.plans) || [];
+      const changed = differs(this.plans, next);
+      this.plans = next;
+      return changed;
+    });
+  }
+
+  _unwatch() {
+    for (const off of this._subs) off();
+    this._subs = [];
+  }
+
+  _applyModels(data) {
+    this.modelsData = data || null;
+    if (data && data.config && this._pendingEffort === null) {
+      this.effort = normalizeEffort(data.config.reasoningEffort);
+    }
+  }
+
+  scheduleRender() {
+    if (this._renderQueued) return;
+    this._renderQueued = true;
+    Promise.resolve().then(() => {
+      this._renderQueued = false;
+      if (this.isMounted()) this.render();
+    });
+  }
+
+  _isVisible(sid) {
+    return this.isMounted() && sid === this.sessionId;
   }
 
   toggleDrawer() {
@@ -5832,6 +6520,9 @@ class CommanderView {
       cancelAnimationFrame(this._streamRaf);
       this._streamRaf = 0;
     }
+    this._unwatch();
+    this._composing = false;
+    this._ta = null;
     this.root = null;
   }
 
@@ -5841,54 +6532,173 @@ class CommanderView {
     document.addEventListener('click', this._onDocClick);
     const shared = consumeIncomingDraft();
     if (shared) this.pendingDraftText = shared;
+    this._watch();
     // 0ms immediate paint from clientStore bootstrap/cache before silent background revalidation!
     this._hydrateFromStore();
     this.render();
+    const sid = this.sessionId;
+    if (this.sessionRun(sid).unsettled) await this._settle(sid);
     await this.reload();
-    if (this.isMounted()) this.render();
+    if (this._isVisible(sid)) this.render();
   }
 
   _hydrateFromStore() {
-    const cachedSess = clientStore.get(`session:${this.sessionId}`);
-    if (cachedSess) this.session = cachedSess;
-    else this.session = { id: this.sessionId, messages: [], activePlan: null };
+    this.session = clientStore.get(`session:${this.sessionId}`) || emptySession(this.sessionId);
     const cachedApps = clientStore.get('approvals');
     if (cachedApps) this.approvals = cachedApps.approvals || [];
-    const cachedWs = clientStore.get(`workspace:${this.sessionId}`) || clientStore.get('workspace:main');
-    if (cachedWs) this.workspace = cachedWs;
+    this.workspace = clientStore.get(`workspace:${this.sessionId}`) || clientStore.get('workspace:main') || null;
     const cachedMods = clientStore.get('models');
-    if (cachedMods) {
-      this.modelsData = cachedMods;
-      if (cachedMods.config) this.effort = normalizeEffort(cachedMods.config.reasoningEffort);
-    }
+    if (cachedMods) this._applyModels(cachedMods);
     const cachedPlans = clientStore.get('plans');
     if (cachedPlans) this.plans = cachedPlans.plans || [];
     this.syncSigil();
   }
 
+  // Revalidates everything this view shows. With `force` it resolves once fresh data is on hand.
   async reload(force = false) {
-    try {
-      const sid = this.sessionId;
-      const [sess, appResp, wsResp, modResp, plansResp] = await Promise.all([
-        clientStore.swr(`session:${sid}`, (signal) => apiFetch(`/api/v1/sessions?id=${encodeURIComponent(sid)}`, { signal }), { maxAgeMs: 4000, force }),
-        clientStore.swr('approvals', (signal) => apiFetch('/api/v1/sentinel/approvals', { signal }), { maxAgeMs: 6000, force }),
-        clientStore.swr(`workspace:${sid}`, (signal) => apiFetch(`/api/v1/sentinel/workspace?sessionId=${encodeURIComponent(sid)}`, { signal }), { maxAgeMs: 12000, force }),
-        clientStore.swr('models', (signal) => apiFetch('/api/v1/models', { signal }), { maxAgeMs: 15000, force }),
-        clientStore.swr('plans', (signal) => apiFetch('/api/v1/plans', { signal }), { maxAgeMs: 15000, force })
-      ]);
-      if (sid !== this.sessionId) return;
-      this.session = sess || { id: sid, messages: [], activePlan: null };
-      this.approvals = (appResp && appResp.approvals) || [];
-      this.workspace = wsResp || null;
-      this.modelsData = modResp || null;
-      this.plans = (plansResp && plansResp.plans) || [];
-      if (this.modelsData && this.modelsData.config) {
-        this.effort = normalizeEffort(this.modelsData.config.reasoningEffort);
+    const sid = this.sessionId;
+    const reads = [
+      [`session:${sid}`, `/api/v1/sessions?id=${encodeURIComponent(sid)}`, 4000],
+      ['approvals', '/api/v1/sentinel/approvals', 6000],
+      [`workspace:${sid}`, `/api/v1/sentinel/workspace?sessionId=${encodeURIComponent(sid)}`, 12000],
+      ['models', '/api/v1/models', 15000],
+      ['plans', '/api/v1/plans', 15000]
+    ];
+    // Each read stands alone: one failing endpoint must not hide the others.
+    let firstError = null;
+    await Promise.all(reads.map(([key, url, maxAgeMs]) => (
+      clientStore.swr(key, (signal) => apiFetch(url, { signal }), { maxAgeMs, force }).catch((err) => {
+        if (!firstError && !isAbortError(err)) firstError = err;
+      })
+    )));
+    if (firstError) showToast(firstError.message, true);
+    if (sid === this.sessionId) this._hydrateFromStore();
+  }
+
+  // Reads the saved session from the server and drops a run the server no longer knows.
+  async fetchSession(sid, { notListed = false } = {}) {
+    const st = this.sessionRun(sid);
+    const runBefore = st.runId;
+    const fresh = await clientStore.swr(
+      `session:${sid}`,
+      (signal) => apiFetch(`/api/v1/sessions?id=${encodeURIComponent(sid)}`, { signal }),
+      { force: true }
+    );
+    if (this.runsBySession.get(sid) !== st) return fresh;
+    this._reconcileUser(st, fresh);
+    if (runBefore && st.runId === runBefore) {
+      const ids = fresh && fresh.activeRunIds;
+      const gone = Array.isArray(ids) ? !ids.includes(runBefore) : notListed;
+      if (gone) {
+        this._markFinished(runBefore);
+        st.runId = null;
+        this._dropSavedDraft(st, fresh);
+        st.pendingUser = null;
+        this.syncSigil();
+        if (this._isVisible(sid)) this.render();
       }
-      this.syncSigil();
-    } catch (err) {
-      showToast(err.message, true);
     }
+    return fresh;
+  }
+
+  _markFinished(runId) {
+    if (!runId) return;
+    this.finishedRuns.add(runId);
+    if (this.finishedRuns.size > 400) {
+      this.finishedRuns.delete(this.finishedRuns.values().next().value);
+    }
+  }
+
+  _reconcileUser(st, sess) {
+    const mine = st.pendingUser;
+    if (!mine || !sess) return;
+    const users = visibleMessages(sess).filter((m) => m.role === 'user');
+    const last = users[users.length - 1];
+    const saved = mine.base === null ? Boolean(last && last.content === mine.content) : users.length > mine.base;
+    if (saved) st.pendingUser = null;
+  }
+
+  // Picks up a run started elsewhere (another device, or this page before a reload).
+  adoptRuns(sess) {
+    if (!sess || !sess.id || !Array.isArray(sess.activeRunIds)) return;
+    const live = sess.activeRunIds.filter((id) => !this.finishedRuns.has(id));
+    if (live.length > 0) this._adoptRun(sess.id, live[live.length - 1]);
+  }
+
+  _adoptRun(sid, runId) {
+    const st = this.sessionRun(sid);
+    if (st.runId) return;
+    st.runId = runId;
+    st.unsettled = false;
+    if (!st.streamDraft || (st.streamDraft.runId && st.streamDraft.runId !== runId)) {
+      st.streamDraft = newDraft(runId);
+    }
+    st.streamDraft.runId = runId;
+    this.syncSigil();
+  }
+
+  // Removes the streamed draft once the saved session shows the same reply.
+  _dropSavedDraft(st, sess) {
+    const draft = st.streamDraft;
+    if (!draft) return;
+    const reply = latestReply(sess);
+    const last = reply[reply.length - 1];
+    const rest = unsavedPart(draft, sess);
+    const empty = !rest.content && !rest.thinking;
+    const saved = Boolean(last) && (!st.lastError || last.interrupted);
+    if (empty || saved) st.streamDraft = null;
+  }
+
+  // Swaps the finished draft for the saved reply. Until the server has answered, the draft stays.
+  async _settle(sid) {
+    const st = this.sessionRun(sid);
+    if (sid !== this.sessionId && !clientStore.has(`session:${sid}`)) {
+      // Nothing on screen or cached for this chat: opening it reads it from the server.
+      st.streamDraft = null;
+      st.pendingUser = null;
+      return;
+    }
+    st.unsettled = true;
+    const draft = st.streamDraft;
+    let fresh;
+    try {
+      fresh = await this.fetchSession(sid);
+    } catch (err) {
+      if (this._isVisible(sid) && !isAbortError(err)) showToast(err.message, true);
+      return;
+    }
+    if (!fresh || this.runsBySession.get(sid) !== st || st.runId || st.sending) return;
+    st.unsettled = false;
+    if (st.streamDraft === draft) this._dropSavedDraft(st, fresh);
+    if (!st.lastError) st.pendingUser = null;
+    if (this._isVisible(sid)) this.render();
+  }
+
+  // The event stream is (back) online. Whatever happened while it was away is read from the server.
+  onReady(info) {
+    const listed = info.activeRuns ? new Set(info.activeRuns.map((r) => r.runId)) : null;
+    for (const r of info.activeRuns || []) {
+      if (r.runId && r.sessionId && !this.finishedRuns.has(r.runId)) this._adoptRun(r.sessionId, r.runId);
+    }
+    for (const [sid, st] of Array.from(this.runsBySession)) {
+      if (st.unsettled) {
+        this._settle(sid);
+      } else if (st.runId) {
+        const missing = Boolean(listed && !listed.has(st.runId));
+        if (info.gap && st.streamDraft && st.streamDraft.content) st.streamDraft.content += '\n\n[…]\n\n';
+        // The list may be older than a run that was just started, so the session has the last word.
+        if (missing || (info.resync && sid !== this.sessionId)) {
+          this.fetchSession(sid, { notListed: missing }).catch(() => {});
+        }
+      }
+    }
+    const own = this.sessionRun(this.sessionId);
+    const ownMissing = Boolean(own.runId && listed && !listed.has(own.runId));
+    if (info.resync && !ownMissing && !own.unsettled) {
+      if (this.isMounted()) this.fetchSession(this.sessionId).catch(() => {});
+      else clientStore.invalidate(`session:${this.sessionId}`);
+    }
+    this.scheduleRender();
   }
 
   hasConfiguredAI() {
@@ -5930,7 +6740,7 @@ class CommanderView {
 
   syncSigil() {
     const curRun = this.sessionRun(this.sessionId);
-    let anyActive = Boolean(curRun && curRun.runId);
+    let anyActive = Boolean(curRun && (curRun.runId || curRun.sending));
     if (!anyActive) {
       for (const st of this.runsBySession.values()) {
         if (st.runId) { anyActive = true; break; }
@@ -5942,108 +6752,125 @@ class CommanderView {
   }
 
   onSSE(type, data) {
-    if (type === 'approval' || type === 'approval-resolved' || type === 'sentinel-approval') {
-      if (type === 'approval' || type === 'sentinel-approval') {
-        notifyNativeShell('Nyx', data && data.toolName ? `Approval needed: ${data.toolName}` : 'Action needs your approval');
-      }
-      if (this.isMounted()) {
-        this.reload(true).then(() => this.render());
-      }
+    if (type === 'approval' || type === 'sentinel-approval') {
+      // The app refreshes the shared approvals list; this view repaints through its subscription.
+      const tool = data && (data.toolName || data.tool);
+      notifyNativeShell('Nyx', tool ? `${t('notify.approvalFor')}: ${tool}` : t('notify.approval'));
       return;
     }
     if (type === 'workspace-grant') {
       clientStore.invalidate(`workspace:${this.sessionId}`);
-      if (this.isMounted()) {
-        apiFetch(`/api/v1/sentinel/workspace?sessionId=${encodeURIComponent(this.sessionId)}`).then((ws) => {
-          this.workspace = ws;
-          clientStore.set(`workspace:${this.sessionId}`, ws);
-          this.render();
-        }).catch(() => {});
-      }
+      if (this.isMounted()) this._refreshWorkspace().catch(() => {});
       return;
     }
     if (type === 'plan-updated') {
-      if (this.isMounted()) {
-        this.reload(true).then(() => this.render());
-      }
+      if (this.isMounted()) this._refreshModels().catch(() => {});
       return;
     }
     if (type !== 'run' || !data) return;
+    if (data.runId && this.finishedRuns.has(data.runId)) return;
 
     const sid = data.sessionId || this.sessionId;
     const st = this.sessionRun(sid);
-    if (!st.streamDraft) {
-      st.streamDraft = {
-        role: 'assistant',
-        content: '',
-        thinking: '',
-        tools: [],
-        routeUsed: data.routeUsed || ''
-      };
+    const visible = this._isVisible(sid);
+
+    if (data.type === 'done' || data.type === 'error') {
+      this._onRunEnded(sid, st, data);
+      return;
     }
-    if (data.runId) st.runId = data.runId;
+
+    if (!st.streamDraft || (data.runId && st.streamDraft.runId && st.streamDraft.runId !== data.runId)) {
+      st.streamDraft = newDraft(data.runId || null, data.routeUsed || '');
+    }
+    if (data.runId) {
+      st.runId = data.runId;
+      st.streamDraft.runId = data.runId;
+      st.unsettled = false;
+    }
     if (data.routeUsed) st.streamDraft.routeUsed = data.routeUsed;
     this.syncSigil();
-
-    const visible = this.isMounted() && sid === this.sessionId;
 
     switch (data.type) {
       case 'thinking-delta':
         st.streamDraft.thinking += data.delta || '';
-        if (visible) this.ensureAndScheduleStreamUpdate();
         break;
       case 'text-delta':
         st.streamDraft.content += data.delta || '';
-        if (visible) this.ensureAndScheduleStreamUpdate();
         break;
       case 'tool-start':
         st.streamDraft.tools.push({ name: data.tool, done: false });
-        if (visible) this.ensureAndScheduleStreamUpdate();
         break;
       case 'tool-end': {
         const last = st.streamDraft.tools.slice().reverse().find((x) => x.name === data.tool && !x.done);
         if (last) {
           last.done = true;
-          last.ok = data.ok;
+          last.ok = data.ok === true;
         }
-        if (visible) this.ensureAndScheduleStreamUpdate();
         break;
       }
       case 'plan-updated':
-        if (data.plan && visible) {
-          this.session.activePlan = data.plan;
-          this.render();
-        }
-        break;
-      case 'done':
-        st.runId = null;
-        st.streamDraft = null;
-        st.lastError = '';
-        st.lastFailedInput = '';
-        this.syncSigil();
-        pulseOrbDone(true);
-        notifyNativeShell('Nyx', 'Reply ready');
-        if (visible) {
-          this.reload(true).then(() => this.render());
-        }
-        break;
-      case 'error':
-        st.runId = null;
-        st.lastError = data.error || 'Run failed';
-        // Preserve any partial streamed content if present; otherwise clear live bubble
-        if (!st.streamDraft.content && !st.streamDraft.thinking) {
-          st.streamDraft = null;
-        }
-        this.syncSigil();
+        this._applyPlan(sid, data.plan);
+        if (visible) this.scheduleRender();
+        return;
+      default:
+        return;
+    }
+    if (visible) this.ensureAndScheduleStreamUpdate();
+  }
+
+  _onRunEnded(sid, st, data) {
+    this._markFinished(data.runId);
+    // A late end of an older run must not stop the newer one.
+    if (data.runId && st.runId && st.runId !== data.runId) return;
+    const stopped = data.type === 'error' && data.error === 'stopped';
+    st.runId = null;
+    if (st.sending) st.endedWhileSending = true;
+    if (data.type === 'done') {
+      st.lastError = '';
+      st.lastTurn = null;
+      pulseOrbDone(true);
+      notifyNativeShell('Nyx', t('notify.replyReady'));
+    } else {
+      st.lastError = stopped ? t('cmd.stopped') : (data.error || t('err.runFailed'));
+      if (!stopped) {
         pulseOrbDone(false);
         showToast(st.lastError, true);
-        if (visible) {
-          this.reload(true).then(() => this.render());
-        }
-        break;
-      default:
-        break;
+      }
     }
+    this.syncSigil();
+    if (this._isVisible(sid)) this.render();
+    this._settle(sid);
+  }
+
+  // Plan events are complete snapshots. An older revision that arrives late is ignored.
+  _applyPlan(sid, plan) {
+    if (!plan) return;
+    const key = `session:${sid}`;
+    const sess = clientStore.get(key) || (sid === this.sessionId ? this.session : null);
+    if (!sess) return;
+    const cur = sess.activePlan;
+    if (cur && cur.goal === plan.goal && Number(cur.revision || 0) > Number(plan.revision || 0)) return;
+    const next = { ...sess, activePlan: plan };
+    if (sid === this.sessionId) this.session = next;
+    const fresh = clientStore.ageMs(key) < 4000;
+    clientStore.set(key, next);
+    if (!fresh) clientStore.invalidate(key);
+  }
+
+  _refreshModels() {
+    return Promise.all([
+      clientStore.swr('models', (signal) => apiFetch('/api/v1/models', { signal }), { force: true }),
+      clientStore.swr('plans', (signal) => apiFetch('/api/v1/plans', { signal }), { force: true })
+    ]);
+  }
+
+  _refreshWorkspace() {
+    const sid = this.sessionId;
+    return clientStore.swr(
+      `workspace:${sid}`,
+      (signal) => apiFetch(`/api/v1/sentinel/workspace?sessionId=${encodeURIComponent(sid)}`, { signal }),
+      { force: true }
+    );
   }
 
   ensureAndScheduleStreamUpdate() {
@@ -6063,9 +6890,9 @@ class CommanderView {
   updateStreamTurnDOM() {
     if (!this.isMounted()) return;
     const st = this.sessionRun(this.sessionId);
-    const draft = st.streamDraft;
     const liveRow = this.root.querySelector('[data-live-turn="1"]');
-    if (!draft || !liveRow) return;
+    if (!st.streamDraft || !liveRow) return;
+    const draft = unsavedPart(st.streamDraft, this.session);
 
     const scroll = this.root.querySelector('.chat-scroll');
     const wasNearBottom = !scroll || (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight) < 110;
@@ -6182,20 +7009,32 @@ class CommanderView {
 
   render() {
     if (!this.root) return;
-    const prevVal = this._ta ? this._ta.value : '';
-    const hadFocus = this._ta && document.activeElement === this._ta;
+    if (this._composing) {
+      // Rebuilding the composer now would cancel the owner's input method mid-word.
+      this._renderAfterCompose = true;
+      return;
+    }
+    const sameSession = this._renderedSession === this.sessionId;
+    this._renderedSession = this.sessionId;
+    const hadFocus = Boolean(this._ta) && document.activeElement === this._ta;
+    const caret = hadFocus && sameSession ? [this._ta.selectionStart, this._ta.selectionEnd] : null;
+    const oldScroll = sameSession ? this.root.querySelector('.chat-scroll') : null;
+    const keepScroll = oldScroll && (oldScroll.scrollHeight - oldScroll.scrollTop - oldScroll.clientHeight) >= 110
+      ? oldScroll.scrollTop
+      : null;
     const st = this.sessionRun(this.sessionId);
 
     const workspace = document.createElement('div');
     workspace.className = 'chat-workspace';
 
-    const visibleMsgs = (this.session.messages || []).filter((m) => m.role === 'user' || m.role === 'assistant');
+    const visibleMsgs = visibleMessages(this.session);
+    if (st.pendingUser) visibleMsgs.push(st.pendingUser);
     const isEmpty = visibleMsgs.length === 0 && !st.streamDraft && !st.lastError;
 
     const stage = document.createElement('div');
     stage.className = `chat-stage${isEmpty ? ' is-empty' : ''}`;
 
-    const composerEl = this.renderGrokComposer(prevVal, st);
+    const composerEl = this.renderGrokComposer(st);
 
     if (isEmpty) {
       const hero = document.createElement('div');
@@ -6212,6 +7051,7 @@ class CommanderView {
       if (!this.hasConfiguredAI()) {
         stage.appendChild(this.renderSetupNudge());
       }
+      if (this.approvals.length > 0) stage.appendChild(this.renderInlineApprovals());
       stage.appendChild(composerEl);
       stage.appendChild(this.renderStarterPills());
     } else {
@@ -6223,7 +7063,9 @@ class CommanderView {
         inner.appendChild(this.renderTurn(m, false));
       }
       if (st.streamDraft) {
-        inner.appendChild(this.renderTurn(st.streamDraft, Boolean(st.runId)));
+        const live = Boolean(st.runId || st.sending);
+        const rest = unsavedPart(st.streamDraft, this.session);
+        if (live || rest.content || rest.thinking) inner.appendChild(this.renderTurn(rest, live));
       }
       if (st.lastError) {
         inner.appendChild(this.renderErrorBanner(st));
@@ -6234,13 +7076,15 @@ class CommanderView {
       if (!this.hasConfiguredAI()) {
         stage.appendChild(this.renderSetupNudge());
       }
+      const planStrip = this.renderPlanStrip(st);
+      if (planStrip) stage.appendChild(planStrip);
       if (this.approvals.length > 0) {
         stage.appendChild(this.renderInlineApprovals());
       }
       stage.appendChild(composerEl);
 
       requestAnimationFrame(() => {
-        scroll.scrollTop = scroll.scrollHeight;
+        scroll.scrollTop = keepScroll === null ? scroll.scrollHeight : keepScroll;
       });
     }
 
@@ -6252,7 +7096,9 @@ class CommanderView {
     this.root.replaceChildren(workspace);
     if (hadFocus && this._ta) {
       this._ta.focus();
-      this._ta.selectionStart = this._ta.selectionEnd = this._ta.value.length;
+      const end = this._ta.value.length;
+      this._ta.selectionStart = caret ? caret[0] : end;
+      this._ta.selectionEnd = caret ? caret[1] : end;
     }
   }
 
@@ -6264,17 +7110,12 @@ class CommanderView {
     msg.textContent = st.lastError;
     const acts = document.createElement('div');
     acts.className = 'row';
-    if (st.lastFailedInput) {
+    if (st.lastTurn) {
       const retryBtn = document.createElement('button');
       retryBtn.type = 'button';
       retryBtn.className = 'btn btn-sm btn-primary';
       retryBtn.textContent = t('cmd.retry');
-      retryBtn.addEventListener('click', () => {
-        const retryText = st.lastFailedInput;
-        st.lastError = '';
-        st.streamDraft = null;
-        this.sendPromptText(retryText);
-      });
+      retryBtn.addEventListener('click', () => this.sendTurn(this.sessionId, st.lastTurn));
       acts.appendChild(retryBtn);
     }
     const dismissBtn = document.createElement('button');
@@ -6282,7 +7123,11 @@ class CommanderView {
     dismissBtn.className = 'btn btn-sm btn-ghost';
     dismissBtn.textContent = t('action.close');
     dismissBtn.addEventListener('click', () => {
+      // A message that never reached the server goes back to the composer instead of vanishing.
+      if (st.pendingUser && st.lastTurn) this._returnToComposer(this.sessionId, st.lastTurn);
       st.lastError = '';
+      st.lastTurn = null;
+      st.pendingUser = null;
       st.streamDraft = null;
       this.render();
     });
@@ -6322,6 +7167,7 @@ class CommanderView {
       btn.addEventListener('click', () => {
         if (this._ta) {
           this._ta.value = label;
+          this.composer().text = label;
           this.autoResizeTextarea(this._ta);
           this._ta.focus();
         }
@@ -6329,6 +7175,28 @@ class CommanderView {
       wrap.appendChild(btn);
     }
     return wrap;
+  }
+
+  _renderTurnImage(im) {
+    const data = im.dataB64 || im.data;
+    const placeholder = () => {
+      const chip = document.createElement('span');
+      chip.className = 'attach-chip';
+      chip.append(icon('paperclip', 12), document.createTextNode(im.name || t('cmd.imageAttached')));
+      return chip;
+    };
+    if (!data && !im.blobId) return placeholder();
+    const img = document.createElement('img');
+    img.className = 'turn-img-thumb';
+    img.alt = im.name || t('cmd.imageAttached');
+    if (data) {
+      img.src = `data:${im.mimeType || im.mediaType || 'image/jpeg'};base64,${data}`;
+    } else {
+      img.loading = 'lazy';
+      img.addEventListener('error', () => img.replaceWith(placeholder()));
+      img.src = `/api/v1/sessions/image?sessionId=${encodeURIComponent(this.sessionId)}&blobId=${encodeURIComponent(im.blobId)}`;
+    }
+    return img;
   }
 
   renderTurn(m, live) {
@@ -6339,12 +7207,7 @@ class CommanderView {
         const imgsWrap = document.createElement('div');
         imgsWrap.className = 'turn-images';
         for (const im of m.images) {
-          if (!im || !im.data) continue;
-          const img = document.createElement('img');
-          img.className = 'turn-img-thumb';
-          img.src = `data:${im.mediaType || 'image/jpeg'};base64,${im.data}`;
-          img.alt = 'Attached image';
-          imgsWrap.appendChild(img);
+          if (im) imgsWrap.appendChild(this._renderTurnImage(im));
         }
         u.appendChild(imgsWrap);
       }
@@ -6380,6 +7243,12 @@ class CommanderView {
     if (!live) {
       const meta = document.createElement('div');
       meta.className = 'turn-meta';
+      if (m.interrupted) {
+        const mark = document.createElement('span');
+        mark.className = 'turn-interrupted';
+        mark.textContent = t('cmd.interrupted');
+        content.appendChild(mark);
+      }
       const parts = [];
       if (m.routeUsed) parts.push(shortRouteLabel(m.routeUsed, this.plans));
       if (m.costUsd) parts.push(`$${Number(m.costUsd).toFixed(4)}`);
@@ -6412,7 +7281,7 @@ class CommanderView {
 
       const info = document.createElement('div');
       const strong = document.createElement('strong');
-      strong.textContent = `${t('cmd.approvalsTitle')}: ${app.toolName || app.tool || 'action'}`;
+      strong.textContent = `${t('cmd.approvalsTitle')}: ${app.toolName || app.tool || t('cmd.approvalAction')}`;
       const detail = document.createElement('div');
       detail.className = 'muted';
       detail.textContent = app.detail || app.reason || app.summary || '';
@@ -6431,6 +7300,8 @@ class CommanderView {
       noBtn.className = 'btn btn-sm btn-danger';
       noBtn.textContent = t('cmd.deny');
       noBtn.addEventListener('click', () => this.decideApproval(app, 'denied'));
+      okBtn.disabled = this._deciding.has(app.code);
+      noBtn.disabled = okBtn.disabled;
 
       acts.append(okBtn, noBtn);
       box.append(info, acts);
@@ -6440,6 +7311,9 @@ class CommanderView {
   }
 
   async decideApproval(app, decision) {
+    if (this._deciding.has(app.code)) return;
+    this._deciding.add(app.code);
+    this.render();
     try {
       let proof = null;
       if (decision === 'approved' && app.needsDevice) {
@@ -6449,11 +7323,14 @@ class CommanderView {
         method: 'POST',
         body: { code: app.code, decision, proof }
       });
-      await this.reload();
-      this.render();
-      this.app.refreshBadges();
+      const left = this.approvals.filter((x) => x.code !== app.code);
+      clientStore.commit('approvals', { ...(clientStore.get('approvals') || {}), approvals: left });
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      this._deciding.delete(app.code);
+      this.app.refreshBadges();
+      this.render();
     }
   }
 
@@ -6464,10 +7341,15 @@ class CommanderView {
 
   async uploadChatAttachments(fileList) {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    // The files belong to the chat they were dropped on, even if the owner opens another one.
+    const sid = this.sessionId;
+    const comp = this.composer(sid);
+    const repaint = () => {
+      if (this._isVisible(sid)) this.render();
+    };
     const nonImages = [];
     const imageFiles = [];
-    for (const f of files) {
+    for (const f of Array.from(fileList)) {
       if (f && typeof f.type === 'string' && /^image\/(png|jpeg|webp|gif)$/i.test(f.type)) {
         imageFiles.push(f);
       } else if (f) {
@@ -6475,35 +7357,30 @@ class CommanderView {
       }
     }
 
-    // Decode & stage multimodal images immediately for vision send (max 4 per turn)
-    for (const imgFile of imageFiles) {
-      if (this.stagedImages.length >= 4) {
-        showToast(t('cmd.maxImages'), true);
-        break;
-      }
-      try {
-        const block = await fileToScaledImageBlock(imgFile);
-        this.stagedImages.push({ id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ...block });
-      } catch (err) {
-        showToast(`${imgFile.name}: ${err.message}`, true);
-      }
-    }
-    if (imageFiles.length > 0 && nonImages.length === 0) {
-      this.render();
-      return;
-    }
-
-    if (nonImages.length === 0) return;
-    this.uploadingAttachment = true;
-    this.render();
+    comp.uploading += 1;
+    repaint();
     try {
-      try {
-        await apiFetch('/api/v1/drive/mkdir', {
-          method: 'POST',
-          body: { path: '/Nyx-Shared', aiAccess: 'read-write' }
-        });
-      } catch {
-        // already exists
+      for (const imgFile of imageFiles) {
+        if (comp.images.length >= MAX_IMAGES) {
+          showToast(t('cmd.maxImages'), true);
+          break;
+        }
+        try {
+          const block = await fileToScaledImageBlock(imgFile);
+          comp.images.push({ id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, ...block });
+        } catch (err) {
+          showToast(`${imgFile.name}: ${err.message}`, true);
+        }
+      }
+      if (nonImages.length > 0) {
+        try {
+          await apiFetch('/api/v1/drive/mkdir', {
+            method: 'POST',
+            body: { path: '/Nyx-Shared', aiAccess: 'read-write' }
+          });
+        } catch {
+          // already exists
+        }
       }
       for (const file of nonImages) {
         const cleanName = String(file.name || 'file').replace(/[/\\]+/g, '_');
@@ -6517,72 +7394,147 @@ class CommanderView {
             },
             body: file
           });
-          if (!this.attachments.some((a) => a.path === target)) {
-            this.attachments.push({ name: cleanName, path: target });
+          if (!comp.attachments.some((a) => a.path === target)) {
+            comp.attachments.push({ name: cleanName, path: target });
           }
         } catch (err) {
           showToast(`${cleanName}: ${err.message}`, true);
         }
       }
     } finally {
-      this.uploadingAttachment = false;
-      this.render();
+      comp.uploading -= 1;
+      repaint();
     }
   }
 
+  // Sends the text together with everything staged in this chat's composer.
   async sendPromptText(rawText) {
-    const st = this.sessionRun(this.sessionId);
-    if (st.runId) return;
-    let text = String(rawText || '').trim();
-    const imagesToSend = this.stagedImages.map((im) => ({ mediaType: im.mediaType, data: im.data }));
-    if (this.attachments.length > 0) {
-      const prefix = this.attachments.map((a) => `[Attached file in Sovereign Drive: ${a.path}]`).join('\n');
-      text = text ? `${prefix}\n\n${text}` : `${prefix}\n\nPlease inspect the attached file(s).`;
-      this.attachments = [];
+    const sid = this.sessionId;
+    const st = this.sessionRun(sid);
+    if (st.runId || st.sending) return;
+    const comp = this.composer(sid);
+    if (comp.uploading > 0) {
+      showToast(t('cmd.waitUpload'), true);
+      return;
     }
-    if (!text && imagesToSend.length === 0) return;
-    if (!text && imagesToSend.length > 0) {
-      text = t('cmd.inspectImagesPrompt');
+    const typed = String(rawText || '').trim();
+    const images = comp.images.slice();
+    const attachments = comp.attachments.slice();
+    let text = typed;
+    if (attachments.length > 0) {
+      const prefix = attachments.map((a) => `[Attached file in Sovereign Drive: ${a.path}]`).join('\n');
+      text = `${prefix}\n\n${typed || t('cmd.inspectFilesPrompt')}`;
     }
-    this.stagedImages = [];
+    if (!text && images.length === 0) return;
+    if (!text) text = t('cmd.inspectImagesPrompt');
+    comp.text = '';
+    comp.images = [];
+    comp.attachments = [];
+    await this.sendTurn(sid, { text, images, typed, attachments });
+  }
 
-    this.openPopover = null;
+  _returnToComposer(sid, turn) {
+    const comp = this.composer(sid);
+    comp.text = [turn.typed, comp.text].filter(Boolean).join('\n\n');
+    comp.images = turn.images.concat(comp.images).slice(0, MAX_IMAGES);
+    comp.attachments = turn.attachments.concat(comp.attachments.filter((a) => !turn.attachments.some((b) => b.path === a.path)));
+  }
+
+  // The turn is kept until the run succeeds or the owner dismisses the error, so Retry sends the
+  // same text and images again.
+  async sendTurn(sid, turn) {
+    const st = this.sessionRun(sid);
+    if (!turn || st.runId || st.sending) return;
+    const known = clientStore.get(`session:${sid}`);
+    const images = turn.images.map((im) => ({ mimeType: im.mimeType, dataB64: im.dataB64, name: im.name || '' }));
+    st.sending = true;
+    st.endedWhileSending = false;
+    st.unsettled = false;
     st.lastError = '';
-    st.lastFailedInput = text;
-    this.session.messages = (this.session.messages || []).concat([{
+    st.lastTurn = turn;
+    st.streamDraft = newDraft();
+    st.pendingUser = {
       role: 'user',
-      content: text,
-      images: imagesToSend,
-      createdAt: Date.now()
-    }]);
-    st.streamDraft = { role: 'assistant', content: '', thinking: '', tools: [], routeUsed: '' };
-    this.render();
+      content: turn.text,
+      images,
+      createdAt: Date.now(),
+      base: known ? countUserMessages(known) : null // null: this chat's history is not loaded yet
+    };
+    this.openPopover = null;
+    this.syncSigil();
+    if (this._isVisible(sid)) this.render();
     try {
       const res = await apiFetch('/api/v1/chat', {
         method: 'POST',
-        body: {
-          sessionId: this.sessionId,
-          message: text,
-          mode: this.mode,
-          effort: this.effort || '',
-          images: imagesToSend
-        }
+        timeoutMs: 120000,
+        body: { sessionId: sid, message: turn.text, mode: this.mode, effort: this.effort || '', images }
       });
-      st.runId = res.runId;
-      this.syncSigil();
+      st.sending = false;
+      // A short turn can end before this answer arrives. Only a run that is still going locks the chat.
+      if (res.runId && !this.finishedRuns.has(res.runId) && !st.runId) {
+        st.runId = res.runId;
+        if (st.streamDraft) st.streamDraft.runId = res.runId;
+      }
       this.app.refreshSessions().then(() => this.app.renderThreadListOnly());
-      this.render();
     } catch (err) {
-      st.streamDraft = null;
-      st.lastError = err.message || 'Send failed';
-      showToast(st.lastError, true);
-      this.render();
+      st.sending = false;
+      if (!st.runId && !st.endedWhileSending) await this._onSendFailed(sid, st, turn, err);
+    }
+    if (st.unsettled) this._settle(sid);
+    this.syncSigil();
+    if (this._isVisible(sid)) this.render();
+  }
+
+  async _onSendFailed(sid, st, turn, err) {
+    st.streamDraft = null;
+    if (err.status === 409) {
+      // Another run owns this chat. Give the message back and follow that run.
+      st.pendingUser = null;
+      st.lastTurn = null;
+      this._returnToComposer(sid, turn);
+      const active = err.data && err.data.activeRunId;
+      if (active && !this.finishedRuns.has(active)) this._adoptRun(sid, active);
+      showToast(t('cmd.chatBusy'), true);
+      this.fetchSession(sid).catch(() => {});
+      return;
+    }
+    st.lastError = err.message || t('err.sendFailed');
+    showToast(st.lastError, true);
+    if (err.status) return;
+    // No answer at all: the server may have accepted the message, so ask before offering a retry.
+    try {
+      const fresh = await this.fetchSession(sid);
+      if (fresh && !st.pendingUser) {
+        st.lastError = '';
+        st.lastTurn = null;
+        this.adoptRuns(fresh);
+      }
+    } catch {
+      // still offline; the error and Retry stay
     }
   }
 
-  renderGrokComposer(prevVal, st) {
+  async stopRun() {
+    const sid = this.sessionId;
+    const st = this.sessionRun(sid);
+    const runId = st.runId;
+    if (!runId) return;
+    const res = await apiFetch(`/api/v1/runs/${encodeURIComponent(runId)}/stop`, { method: 'POST' });
+    if (res.stopped === false && st.runId === runId) {
+      // The server has no such run any more, so its end event was missed.
+      this._markFinished(runId);
+      st.runId = null;
+      this.syncSigil();
+      if (this._isVisible(sid)) this.render();
+      await this._settle(sid);
+    }
+  }
+
+  renderGrokComposer(st) {
+    const comp = this.composer(this.sessionId);
     const shell = document.createElement('div');
     shell.className = 'composer-shell';
+    shell.dataset.ownState = '1';
 
     const capsule = document.createElement('div');
     capsule.className = `grok-composer${this.dragActive ? ' drag-active' : ''}`;
@@ -6617,10 +7569,10 @@ class CommanderView {
     this._attachInput = fileIn;
     capsule.appendChild(fileIn);
 
-    if (this.stagedImages.length > 0 || this.attachments.length > 0 || this.uploadingAttachment) {
+    if (comp.images.length > 0 || comp.attachments.length > 0 || comp.uploading > 0) {
       const chipBar = document.createElement('div');
       chipBar.className = 'attach-chips';
-      for (const im of this.stagedImages) {
+      for (const im of comp.images) {
         const card = document.createElement('div');
         card.className = 'staged-img-card';
         const thumb = document.createElement('img');
@@ -6632,13 +7584,13 @@ class CommanderView {
         rm.title = t('action.delete');
         rm.textContent = '×';
         rm.addEventListener('click', () => {
-          this.stagedImages = this.stagedImages.filter((x) => x.id !== im.id);
+          comp.images = comp.images.filter((x) => x.id !== im.id);
           this.render();
         });
         card.append(thumb, rm);
         chipBar.appendChild(card);
       }
-      for (const att of this.attachments) {
+      for (const att of comp.attachments) {
         const chip = document.createElement('span');
         chip.className = 'attach-chip';
         const nm = document.createElement('span');
@@ -6649,13 +7601,13 @@ class CommanderView {
         rm.title = t('action.delete');
         rm.textContent = '×';
         rm.addEventListener('click', () => {
-          this.attachments = this.attachments.filter((x) => x.path !== att.path);
+          comp.attachments = comp.attachments.filter((x) => x.path !== att.path);
           this.render();
         });
         chip.append(icon('paperclip', 12), nm, rm);
         chipBar.appendChild(chip);
       }
-      if (this.uploadingAttachment) {
+      if (comp.uploading > 0) {
         const up = document.createElement('span');
         up.className = 'attach-chip';
         up.textContent = t('cmd.uploadingFile');
@@ -6669,13 +7621,27 @@ class CommanderView {
     ta.rows = 1;
     ta.placeholder = t('cmd.placeholder');
     if (this.pendingDraftText) {
-      ta.value = this.pendingDraftText;
+      comp.text = [comp.text.trim(), this.pendingDraftText].filter(Boolean).join('\n\n');
       this.pendingDraftText = '';
-    } else if (prevVal) {
-      ta.value = prevVal;
     }
+    ta.value = comp.text;
     this._ta = ta;
-    ta.addEventListener('input', () => this.autoResizeTextarea(ta));
+    ta.addEventListener('input', () => {
+      comp.text = ta.value;
+      this.autoResizeTextarea(ta);
+    });
+    ta.addEventListener('compositionstart', () => { this._composing = true; });
+    ta.addEventListener('compositionend', () => {
+      this._composing = false;
+      comp.text = ta.value;
+      if (this._renderAfterCompose) {
+        this._renderAfterCompose = false;
+        // The final input event follows this one.
+        setTimeout(() => {
+          if (this.isMounted()) this.render();
+        }, 0);
+      }
+    });
     ta.addEventListener('paste', (ev) => {
       const items = ev.clipboardData && ev.clipboardData.items;
       if (!items) return;
@@ -6693,12 +7659,8 @@ class CommanderView {
     });
 
     const submitMsg = async () => {
-      if (st.runId) return;
-      const text = ta.value.trim();
-      if (!text && this.attachments.length === 0 && this.stagedImages.length === 0) return;
-      ta.value = '';
-      this.autoResizeTextarea(ta);
-      await this.sendPromptText(text);
+      comp.text = ta.value;
+      await this.sendPromptText(comp.text);
     };
 
     ta.addEventListener('keydown', (ev) => {
@@ -6814,10 +7776,7 @@ class CommanderView {
       stopBtn.className = 'send-circle stop';
       stopBtn.title = t('cmd.stop');
       stopBtn.appendChild(icon('stop', 14));
-      stopBtn.addEventListener('click', async () => {
-        if (!st.runId) return;
-        await apiFetch(`/api/v1/runs/${encodeURIComponent(st.runId)}/stop`, { method: 'POST' });
-      });
+      stopBtn.addEventListener('click', () => runAction(stopBtn, () => this.stopRun()));
       right.appendChild(stopBtn);
     } else {
       const sendBtn = document.createElement('button');
@@ -6825,6 +7784,7 @@ class CommanderView {
       sendBtn.className = 'send-circle';
       sendBtn.title = t('cmd.send');
       sendBtn.appendChild(icon('send', 16));
+      sendBtn.disabled = st.sending;
       sendBtn.addEventListener('click', submitMsg);
       right.appendChild(sendBtn);
     }
@@ -6847,24 +7807,22 @@ class CommanderView {
     menu.appendChild(hdr);
 
     const applyEffort = async (val) => {
-      this.effort = normalizeEffort(val);
+      const wanted = normalizeEffort(val);
+      this.effort = wanted;
+      this._pendingEffort = wanted;
       this.openPopover = null;
       this.render();
       try {
-        const cfg = (this.modelsData && this.modelsData.config) || {};
-        const routes = Object.assign({}, cfg.routes || {});
-        await apiFetch('/api/v1/models/config', {
-          method: 'POST',
-          body: {
-            routes,
-            dailyLimitUsd: Number(cfg.dailyLimitUsd || 0),
-            reasoningEffort: this.effort
-          }
-        });
-        await this.reload();
-        this.render();
+        await saveModelConfig({ reasoningEffort: wanted });
       } catch (err) {
         showToast(err.message, true);
+      } finally {
+        // A newer choice may already be on its way.
+        if (this._pendingEffort === wanted) {
+          this._pendingEffort = null;
+          this._applyModels(clientStore.get('models'));
+        }
+        this.render();
       }
     };
 
@@ -6952,7 +7910,7 @@ class CommanderView {
         });
       }
       this.openPopover = null;
-      await this.reload();
+      await this._refreshWorkspace();
       this.render();
     } catch (err) {
       showToast(err.message, true);
@@ -7008,24 +7966,10 @@ class CommanderView {
     const active = this.activeRoute();
     const switchRoute = async (route) => {
       try {
-        const cfg = (this.modelsData && this.modelsData.config) || {};
-        const old = cfg.routes || {};
-        const oldExec = old.executor || '';
-        const nextRoutes = {
-          planner: (old.planner && oldExec && old.planner !== oldExec) ? old.planner : route,
-          executor: route,
-          cairn_worker: (old.cairn_worker && oldExec && old.cairn_worker !== oldExec) ? old.cairn_worker : route
-        };
-        await apiFetch('/api/v1/models/config', {
-          method: 'POST',
-          body: {
-            routes: nextRoutes,
-            dailyLimitUsd: Number(cfg.dailyLimitUsd || 0),
-            reasoningEffort: this.effort
-          }
-        });
+        const { routes } = routesForSwitch(this.modelsData && this.modelsData.config, route);
+        await saveModelConfig({ routes });
         this.openPopover = null;
-        await this.reload();
+        this._applyModels(clientStore.get('models'));
         this.render();
       } catch (err) {
         showToast(err.message, true);
@@ -7155,9 +8099,9 @@ class CommanderView {
       syncBtn.disabled = true;
       syncBtn.textContent = t('cmd.syncingModels');
       try {
-        await apiFetch('/api/v1/models/discover', { method: 'POST', body: {} });
-        await this.reload();
-        showToast(t('set.syncModelsOk'));
+        const res = await apiFetch('/api/v1/models/discover', { method: 'POST', timeoutMs: 360000, body: {} });
+        await this._refreshModels();
+        reportDiscovery(res.plans);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -7235,6 +8179,107 @@ class CommanderView {
     return menu;
   }
 
+  renderPlanStep(step) {
+    const status = planStepStatus(step);
+    const row = document.createElement('div');
+    row.className = 'plan-step';
+    const badge = document.createElement('span');
+    badge.className = `step-badge ${status}`;
+    badge.textContent = t(`plan.status.${status}`);
+    const txt = document.createElement('div');
+    const title = document.createElement('div');
+    title.textContent = step.title;
+    txt.appendChild(title);
+    if (step.note) {
+      const note = document.createElement('div');
+      note.className = 'muted';
+      note.textContent = step.note;
+      txt.appendChild(note);
+    }
+    row.append(badge, txt);
+    return row;
+  }
+
+  renderPlan(plan) {
+    const wrap = document.createElement('div');
+    if (!plan || !plan.steps || plan.steps.length === 0) {
+      wrap.className = 'muted';
+      wrap.textContent = t('cmd.noPlan');
+      return wrap;
+    }
+    if (plan.goal) {
+      const g = document.createElement('div');
+      g.style.fontWeight = '550';
+      g.style.marginBottom = '8px';
+      g.textContent = plan.goal;
+      wrap.appendChild(g);
+    }
+    if (Number(plan.revision || 0) > 1) {
+      const rev = document.createElement('div');
+      rev.className = 'muted';
+      rev.textContent = `${t('plan.revised')} · ${Number(plan.revision)}`;
+      wrap.appendChild(rev);
+    }
+    for (const s of plan.steps) wrap.appendChild(this.renderPlanStep(s));
+
+    const ver = plan.verification;
+    if (ver || plan.verificationCmd) {
+      const row = document.createElement('div');
+      row.className = 'plan-step';
+      const badge = document.createElement('span');
+      const state = ver ? ver.status : 'pending';
+      badge.className = `step-badge ${{ running: 'in_progress', passed: 'done', failed: 'failed' }[state] || 'pending'}`;
+      badge.textContent = t({ running: 'plan.verifyRunning', passed: 'plan.verifyPassed', failed: 'plan.verifyFailed' }[state] || 'plan.verifyPending');
+      const cmd = document.createElement('code');
+      cmd.className = 'mono';
+      cmd.style.wordBreak = 'break-word';
+      cmd.textContent = plan.verificationCmd || '';
+      row.append(badge, cmd);
+      wrap.appendChild(row);
+      if (ver && ver.output) {
+        const det = document.createElement('details');
+        det.open = state === 'failed';
+        const sum = document.createElement('summary');
+        sum.className = 'muted';
+        sum.textContent = t('plan.verifyOutput');
+        const out = document.createElement('pre');
+        out.className = 'code-box';
+        out.style.maxHeight = '180px';
+        out.textContent = ver.output;
+        det.append(sum, out);
+        wrap.appendChild(det);
+      }
+    }
+    const triggers = Array.isArray(plan.replanIf) ? plan.replanIf : (plan.replanIf ? [plan.replanIf] : []);
+    if (triggers.length > 0) {
+      const re = document.createElement('div');
+      re.className = 'muted';
+      re.style.marginTop = '8px';
+      re.textContent = `${t('plan.replanIf')}: ${triggers.join(' · ')}`;
+      wrap.appendChild(re);
+    }
+    return wrap;
+  }
+
+  // Progress of the running plan, right above the composer.
+  renderPlanStrip(st) {
+    const plan = this.session.activePlan;
+    if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) return null;
+    const verifyFailed = Boolean(plan.verification && plan.verification.status === 'failed');
+    if (!st.runId && !verifyFailed) return null;
+    const done = plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+    const current = plan.steps.find((s) => s.status === 'in_progress') || plan.steps.find((s) => s.status === 'failed');
+    const det = document.createElement('details');
+    det.className = 'plan-strip';
+    const sum = document.createElement('summary');
+    let now = current ? current.title : '';
+    if (plan.verification && plan.verification.status === 'running') now = t('plan.verifyRunning');
+    if (verifyFailed) now = t('plan.verifyFailed');
+    sum.textContent = [`${t('cmd.planTitle')} ${done}/${plan.steps.length}`, now].filter(Boolean).join(' · ');
+    det.append(sum, this.renderPlan(plan));
+    return det;
+  }
+
   renderContextDrawer() {
     const drawer = document.createElement('aside');
     drawer.className = 'context-drawer';
@@ -7265,32 +8310,7 @@ class CommanderView {
     ph.textContent = t('cmd.planTitle');
     planCard.appendChild(ph);
 
-    const plan = this.session.activePlan;
-    if (!plan || !plan.steps || plan.steps.length === 0) {
-      const p = document.createElement('div');
-      p.className = 'muted';
-      p.textContent = t('cmd.noPlan');
-      planCard.appendChild(p);
-    } else {
-      if (plan.goal) {
-        const g = document.createElement('div');
-        g.style.fontWeight = '550';
-        g.style.marginBottom = '8px';
-        g.textContent = plan.goal;
-        planCard.appendChild(g);
-      }
-      for (const s of plan.steps) {
-        const row = document.createElement('div');
-        row.className = 'plan-step';
-        const badge = document.createElement('span');
-        badge.className = `step-badge ${s.status || 'pending'}`;
-        badge.textContent = s.status || 'pending';
-        const txt = document.createElement('span');
-        txt.textContent = s.title;
-        row.append(badge, txt);
-        planCard.appendChild(row);
-      }
-    }
+    planCard.appendChild(this.renderPlan(this.session.activePlan));
     drawer.appendChild(planCard);
 
     // Workspace Access section
@@ -7547,10 +8567,11 @@ return { DownloadsView, renderPublicDownloadPage, renderDownloadStudioContent };
 // ── open/web/js/drive.js ──────────────────────────────────────────────
 const __nyx_mod_drive = (() => {
 // Files — Calm Encrypted Cloud Drive
-const { apiFetch, showToast } = __nyx_mod_api;
+const { apiFetch, isAbortError, showToast } = __nyx_mod_api;
 const { t } = __nyx_mod_i18n;
 const { copyText, renderMarkdown } = __nyx_mod_markdown;
 const { createQrElement } = __nyx_mod_qr;
+const { loadingState, runAction, ViewLife } = __nyx_mod_view_life;
 
 function fmtSize(n) {
   const v = Number(n || 0);
@@ -7573,30 +8594,73 @@ class DriveView {
     this.createdShare = null;
     this.previewItem = null;
     this.showMkdirBar = false;
+    this.uploading = false;
+    this.loaded = false;
+    this.extrasError = '';
+    this.root = null;
+    this._life = new ViewLife();
+  }
+
+  unmount() {
+    this._life.stop();
+    this.newDavToken = null;
+    this.showDavModal = false;
+    this.shareTarget = null;
+    this.createdShare = null;
+    this.previewItem = null;
     this.root = null;
   }
 
   async mount(container) {
     this.root = container;
-    await this.loadDir(this.currentPath);
+    this.render();
+    this.loadExtras();
+    await this.openDir(this.currentPath);
+  }
+
+  async openDir(path) {
+    await this.loadDir(path);
     this.render();
   }
 
+  // Lists one folder. Only the newest request counts, so quick clicks cannot show an older folder.
   async loadDir(p) {
+    const token = this._life.start();
     try {
-      const [dirResp, shResp, davResp] = await Promise.all([
-        apiFetch(`/api/v1/drive/list?path=${encodeURIComponent(p)}`),
-        apiFetch('/api/v1/drive/shares'),
-        apiFetch('/api/v1/drive/webdav-tokens')
-      ]);
-      this.currentPath = dirResp.path || p;
-      this.aiAccess = dirResp.aiAccess || 'none';
-      this.items = dirResp.items || [];
-      this.shares = shResp.shares || [];
-      this.davTokens = davResp.tokens || [];
+      const resp = await apiFetch(`/api/v1/drive/list?path=${encodeURIComponent(p)}`, { signal: this._life.signal });
+      if (!this._life.isCurrent(token)) return;
+      this.currentPath = resp.path || p;
+      this.aiAccess = resp.aiAccess || 'none';
+      this.items = resp.items || [];
     } catch (err) {
-      showToast(err.message, true);
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
     }
+    if (this._life.isCurrent(token)) this.loaded = true;
+  }
+
+  // Share links and WebDAV passwords load on their own, and never hold up browsing.
+  async loadExtras() {
+    const [shares, tokens] = await Promise.all([
+      apiFetch('/api/v1/drive/shares').catch((err) => err),
+      apiFetch('/api/v1/drive/webdav-tokens').catch((err) => err)
+    ]);
+    if (!(shares instanceof Error)) this.shares = shares.shares || [];
+    if (!(tokens instanceof Error)) this.davTokens = tokens.tokens || [];
+    const failed = [shares, tokens].find((r) => r instanceof Error);
+    this.extrasError = failed ? failed.message : '';
+    this.render();
+  }
+
+  async reload() {
+    await Promise.all([this.loadDir(this.currentPath), this.loadExtras()]);
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.reload();
+      this.render();
+    });
   }
 
   render() {
@@ -7625,10 +8689,7 @@ class DriveView {
       btn.type = 'button';
       btn.className = `nav-btn${this.currentPath === sp.path ? ' active' : ''}`;
       btn.textContent = sp.label;
-      btn.addEventListener('click', async () => {
-        await this.loadDir(sp.path);
-        this.render();
-      });
+      btn.addEventListener('click', () => this.openDir(sp.path));
       left.appendChild(btn);
     }
 
@@ -7657,11 +8718,10 @@ class DriveView {
       upBtn.type = 'button';
       upBtn.className = 'btn btn-sm';
       upBtn.textContent = '↑';
-      upBtn.addEventListener('click', async () => {
+      upBtn.addEventListener('click', () => {
         const parts = this.currentPath.split('/').filter(Boolean);
         parts.pop();
-        await this.loadDir(parts.length ? `/${parts.join('/')}` : '/');
-        this.render();
+        this.openDir(parts.length ? `/${parts.join('/')}` : '/');
       });
       crumb.appendChild(upBtn);
     }
@@ -7695,10 +8755,10 @@ class DriveView {
             body: { path: this.currentPath, aiAccess: accSel.value }
           });
           showToast(t('set.saved'));
-          await this.loadDir(this.currentPath);
-          this.render();
+          await this.openDir(this.currentPath);
         } catch (err) {
           showToast(err.message, true);
+          this.render();
         }
       });
       actions.appendChild(accSel);
@@ -7725,7 +8785,8 @@ class DriveView {
     const upBtn = document.createElement('button');
     upBtn.type = 'button';
     upBtn.className = 'btn btn-sm btn-primary';
-    upBtn.textContent = t('drive.upload');
+    upBtn.disabled = this.uploading;
+    upBtn.textContent = this.uploading ? t('cmd.uploadingFile') : t('drive.upload');
     upBtn.addEventListener('click', () => upInput.click());
 
     actions.append(mkdirBtn, upInput, upBtn);
@@ -7769,7 +8830,9 @@ class DriveView {
       requestAnimationFrame(() => nameIn.focus());
     }
 
-    if (this.items.length === 0) {
+    if (!this.loaded) {
+      right.appendChild(loadingState());
+    } else if (this.items.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
       const p = document.createElement('p');
@@ -7794,8 +8857,7 @@ class DriveView {
         link.textContent = `${it.isDir ? '📁' : '📄'} ${it.name}`;
         link.addEventListener('click', async () => {
           if (it.isDir) {
-            await this.loadDir(it.path);
-            this.render();
+            await this.openDir(it.path);
           } else {
             await this.openPreview(it);
           }
@@ -7835,11 +8897,10 @@ class DriveView {
           del.type = 'button';
           del.className = 'btn btn-sm btn-ghost';
           del.textContent = t('action.delete');
-          del.addEventListener('click', async () => {
-            await apiFetch(`/api/v1/drive/item?path=${encodeURIComponent(it.path)}`, { method: 'DELETE' });
-            await this.loadDir(this.currentPath);
-            this.render();
-          });
+          del.addEventListener('click', () => this.act(del, () => apiFetch(
+            `/api/v1/drive/item?path=${encodeURIComponent(it.path)}`,
+            { method: 'DELETE' }
+          )));
           rightCell.appendChild(del);
         }
         row.append(leftCell, rightCell);
@@ -7874,16 +8935,21 @@ class DriveView {
         rev.type = 'button';
         rev.className = 'btn btn-sm btn-ghost';
         rev.textContent = t('set.revoke');
-        rev.addEventListener('click', async () => {
-          await apiFetch(`/api/v1/drive/shares/${encodeURIComponent(s.token)}`, { method: 'DELETE' });
-          await this.loadDir(this.currentPath);
-          this.render();
-        });
+        rev.addEventListener('click', () => this.act(rev, () => apiFetch(
+          `/api/v1/drive/shares/${encodeURIComponent(s.token)}`,
+          { method: 'DELETE' }
+        )));
         acts.append(cp, rev);
         row.append(txt, acts);
         shCard.appendChild(row);
       }
       right.appendChild(shCard);
+    }
+    if (this.extrasError) {
+      const note = document.createElement('div');
+      note.className = 'muted';
+      note.textContent = `${t('drive.extrasFailed')}: ${this.extrasError}`;
+      right.appendChild(note);
     }
 
     layout.append(left, right);
@@ -7896,9 +8962,14 @@ class DriveView {
   }
 
   async uploadFiles(fileList) {
-    if (!fileList || fileList.length === 0) return;
-    const base = this.currentPath === '/' ? '/Personal' : this.currentPath;
-    for (const file of Array.from(fileList)) {
+    if (!fileList || fileList.length === 0 || this.uploading) return;
+    const from = this.currentPath;
+    const base = from === '/' ? '/Personal' : from;
+    const files = Array.from(fileList);
+    let saved = 0;
+    this.uploading = true;
+    this.render();
+    for (const file of files) {
       const target = `${base}/${file.name}`;
       try {
         await apiFetch(`/api/v1/drive/upload?path=${encodeURIComponent(target)}`, {
@@ -7909,12 +8980,16 @@ class DriveView {
           },
           body: file
         });
+        saved += 1;
       } catch (err) {
         showToast(`${file.name}: ${err.message}`, true);
       }
     }
-    showToast(t('set.saved'));
-    await this.loadDir(base);
+    this.uploading = false;
+    if (saved === files.length) showToast(t('drive.uploadOk'));
+    else showToast(`${t('drive.uploadFailed')}: ${files.length - saved}/${files.length}`, true);
+    // Show the result, unless the owner has moved on to another folder or view meanwhile.
+    if (this.root && this.currentPath === from) await this.loadDir(saved > 0 ? base : from);
     this.render();
   }
 
@@ -8091,8 +9166,8 @@ class DriveView {
               passcode: passIn.value.trim()
             }
           });
-          await this.loadDir(this.currentPath);
           this.render();
+          await this.loadExtras();
         } catch (err) {
           showToast(err.message, true);
         }
@@ -8152,8 +9227,8 @@ class DriveView {
           body: { label: lblIn.value.trim() || 'Desktop' }
         });
         lblIn.value = '';
-        await this.loadDir(this.currentPath);
         this.render();
+        await this.loadExtras();
       } catch (err) {
         showToast(err.message, true);
       }
@@ -8185,11 +9260,10 @@ class DriveView {
       rev.type = 'button';
       rev.className = 'btn btn-sm btn-ghost';
       rev.textContent = t('set.revoke');
-      rev.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/drive/webdav-tokens/${encodeURIComponent(tk.id)}`, { method: 'DELETE' });
-        await this.loadDir(this.currentPath);
-        this.render();
-      });
+      rev.addEventListener('click', () => this.act(rev, () => apiFetch(
+        `/api/v1/drive/webdav-tokens/${encodeURIComponent(tk.id)}`,
+        { method: 'DELETE' }
+      )));
       row.append(lbl, rev);
       card.appendChild(row);
     }
@@ -8205,8 +9279,11 @@ return { DriveView };
 // ── open/web/js/mail.js ──────────────────────────────────────────────
 const __nyx_mod_mail = (() => {
 // Mail — Calm Two-Pane Reader & Drafts
-const { apiFetch, showToast } = __nyx_mod_api;
+const { apiFetch, isAbortError, showToast } = __nyx_mod_api;
 const { t } = __nyx_mod_i18n;
+const { loadingState, runAction, ViewLife } = __nyx_mod_view_life;
+
+const SEND_TIMEOUT_MS = 180000;
 
 class MailView {
   constructor(app) {
@@ -8218,32 +9295,94 @@ class MailView {
     this.showAccountModal = false;
     this.showComposeModal = false;
     this.syncing = false;
+    this.sendingDrafts = new Set();
+    this.loaded = false;
+    this.root = null;
+    this._life = new ViewLife();
+    this._openToken = 0;
+  }
+
+  unmount() {
+    this._life.stop();
+    this._openToken += 1;
+    this.showAccountModal = false;
+    this.showComposeModal = false;
     this.root = null;
   }
 
   async mount(container) {
     this.root = container;
-    await this.reload();
     this.render();
+    await this.refresh();
   }
 
   async reload() {
+    if (!this.root) return;
+    const token = this._life.start();
+    const signal = this._life.signal;
     try {
       const [a, m, d] = await Promise.all([
-        apiFetch('/api/v1/mail/accounts'),
-        apiFetch('/api/v1/mail/messages'),
-        apiFetch('/api/v1/mail/drafts')
+        apiFetch('/api/v1/mail/accounts', { signal }),
+        apiFetch('/api/v1/mail/messages', { signal }),
+        apiFetch('/api/v1/mail/drafts', { signal })
       ]);
+      if (!this._life.isCurrent(token)) return;
       this.accounts = a.accounts || [];
       this.messages = m.messages || [];
       this.drafts = d.drafts || [];
     } catch (err) {
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
+    }
+    if (this._life.isCurrent(token)) this.loaded = true;
+  }
+
+  async refresh() {
+    await this.reload();
+    this.render();
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.refresh();
+    });
+  }
+
+  async openMessage(id) {
+    const token = ++this._openToken;
+    try {
+      const msg = await apiFetch(`/api/v1/mail/messages/${encodeURIComponent(id)}`);
+      if (token !== this._openToken) return;
+      this.selectedMsg = msg;
+      this.render();
+    } catch (err) {
+      if (token === this._openToken) showToast(err.message, true);
+    }
+  }
+
+  // One click sends once. The button stays off until the server has answered and the list is fresh.
+  async sendDraft(id) {
+    if (this.sendingDrafts.has(id)) return;
+    this.sendingDrafts.add(id);
+    this.render();
+    try {
+      await apiFetch(`/api/v1/mail/drafts/${encodeURIComponent(id)}/send`, { method: 'POST', timeoutMs: SEND_TIMEOUT_MS });
+      showToast(t('mail.sentOk'));
+    } catch (err) {
       showToast(err.message, true);
+    } finally {
+      await this.reload();
+      this.sendingDrafts.delete(id);
+      this.render();
     }
   }
 
   render() {
     if (!this.root) return;
+    if (!this.loaded) {
+      this.root.replaceChildren(loadingState());
+      return;
+    }
     const wrap = document.createElement('div');
     wrap.className = 'canvas-wide';
 
@@ -8297,7 +9436,7 @@ class MailView {
         this.syncing = true;
         this.render();
         try {
-          const res = await apiFetch('/api/v1/mail/sync', { method: 'POST', body: {} });
+          const res = await apiFetch('/api/v1/mail/sync', { method: 'POST', timeoutMs: SEND_TIMEOUT_MS, body: {} });
           showToast(`${t('mail.synced')}: ${res.synced}`);
           await this.reload();
         } catch (err) {
@@ -8366,19 +9505,12 @@ class MailView {
         const it = document.createElement('div');
         it.className = `cairn-item${this.selectedMsg && this.selectedMsg.id === m.id ? ' active' : ''}`;
         const subj = document.createElement('strong');
-        subj.textContent = m.subject || '(No Subject)';
+        subj.textContent = m.subject || t('mail.noSubject');
         const from = document.createElement('div');
         from.className = 'muted';
         from.textContent = m.from;
         it.append(subj, from);
-        it.addEventListener('click', async () => {
-          try {
-            this.selectedMsg = await apiFetch(`/api/v1/mail/messages/${encodeURIComponent(m.id)}`);
-            this.render();
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
+        it.addEventListener('click', () => this.openMessage(m.id));
         list.appendChild(it);
       }
       inbox.appendChild(list);
@@ -8401,7 +9533,7 @@ class MailView {
       hdr.className = 'card-header';
       const h = document.createElement('h3');
       h.className = 'card-title';
-      h.textContent = this.selectedMsg.subject || '(No Subject)';
+      h.textContent = this.selectedMsg.subject || t('mail.noSubject');
       const nyxBtn = document.createElement('button');
       nyxBtn.type = 'button';
       nyxBtn.className = 'btn btn-sm btn-primary';
@@ -8447,13 +9579,15 @@ class MailView {
         const title = document.createElement('strong');
         title.textContent = `${d.subject} → ${d.to}`;
         const stPill = document.createElement('span');
-        const st = d.status || 'draft';
+        const st = this.sendingDrafts.has(d.id) ? 'sending' : (d.status || 'draft');
         stPill.className = st === 'sent'
           ? 'status-pill ok'
           : (st === 'uncertain_delivery' ? 'status-pill warn' : 'status-pill');
         stPill.textContent = st === 'sent'
           ? t('mail.statusSent')
-          : (st === 'uncertain_delivery' ? t('mail.statusUncertain') : t('mail.statusDraft'));
+          : (st === 'uncertain_delivery'
+            ? t('mail.statusUncertain')
+            : (st === 'sending' ? t('mail.statusSending') : t('mail.statusDraft')));
         titleRow.append(title, stPill);
         const bd = document.createElement('div');
         bd.className = 'muted';
@@ -8472,71 +9606,44 @@ class MailView {
 
         const acts = document.createElement('div');
         acts.className = 'row';
-        if (d.status === 'uncertain_delivery') {
+        if (st === 'uncertain_delivery') {
           const confBtn = document.createElement('button');
           confBtn.type = 'button';
           confBtn.className = 'btn btn-sm btn-teal';
           confBtn.textContent = t('mail.confirmSent');
-          confBtn.addEventListener('click', async () => {
-            try {
-              await apiFetch('/api/v1/mail/drafts/resolve', {
-                method: 'POST',
-                body: { id: d.id, action: 'confirm_sent' }
-              });
-              showToast(t('set.saved'));
-              await this.reload();
-              this.render();
-            } catch (err) {
-              showToast(err.message, true);
-            }
-          });
+          confBtn.addEventListener('click', () => this.act(confBtn, async () => {
+            await apiFetch('/api/v1/mail/drafts/resolve', { method: 'POST', body: { id: d.id, action: 'mark_sent' } });
+            showToast(t('set.saved'));
+          }));
           const discBtn = document.createElement('button');
           discBtn.type = 'button';
           discBtn.className = 'btn btn-sm btn-danger';
           discBtn.textContent = t('mail.discardDraft');
-          discBtn.addEventListener('click', async () => {
-            try {
-              await apiFetch('/api/v1/mail/drafts/resolve', {
-                method: 'POST',
-                body: { id: d.id, action: 'discard' }
-              });
-              showToast(t('set.saved'));
-              await this.reload();
-              this.render();
-            } catch (err) {
-              showToast(err.message, true);
-            }
-          });
+          discBtn.addEventListener('click', () => this.act(discBtn, async () => {
+            await apiFetch('/api/v1/mail/drafts/resolve', { method: 'POST', body: { id: d.id, action: 'discard' } });
+            showToast(t('set.saved'));
+          }));
           acts.append(confBtn, discBtn);
-        } else if (d.status === 'draft') {
+        } else if (st === 'draft' || st === 'sending') {
           const sendBtn = document.createElement('button');
           sendBtn.type = 'button';
           sendBtn.className = 'btn btn-sm btn-primary';
-          sendBtn.textContent = t('mail.sendDraft');
-          sendBtn.addEventListener('click', async () => {
-            try {
-              await apiFetch(`/api/v1/mail/drafts/${encodeURIComponent(d.id)}/send`, { method: 'POST' });
-              showToast(t('mail.sentOk'));
-              await this.reload();
-              this.render();
-            } catch (err) {
-              showToast(err.message, true);
-              await this.reload();
-              this.render();
-            }
-          });
+          sendBtn.disabled = st === 'sending';
+          sendBtn.textContent = st === 'sending' ? t('mail.statusSending') : t('mail.sendDraft');
+          sendBtn.addEventListener('click', () => this.sendDraft(d.id));
           acts.appendChild(sendBtn);
         }
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn btn-sm btn-ghost';
-        delBtn.textContent = t('action.delete');
-        delBtn.addEventListener('click', async () => {
-          await apiFetch(`/api/v1/mail/drafts/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
-          await this.reload();
-          this.render();
-        });
-        acts.appendChild(delBtn);
+        if (st !== 'sending') {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-sm btn-ghost';
+          delBtn.textContent = t('action.delete');
+          delBtn.addEventListener('click', () => this.act(delBtn, () => apiFetch(
+            `/api/v1/mail/drafts/${encodeURIComponent(d.id)}`,
+            { method: 'DELETE' }
+          )));
+          acts.appendChild(delBtn);
+        }
         box.append(info, acts);
         draftsCard.appendChild(box);
       }
@@ -8844,8 +9951,16 @@ return { CommandPalette };
 // ── open/web/js/pulse.js ──────────────────────────────────────────────
 const __nyx_mod_pulse = (() => {
 // Tasks & Memory — Progressive Disclosure (Goals · Schedules · Memory)
-const { apiFetch, showToast } = __nyx_mod_api;
+const { apiFetch, isAbortError, showToast } = __nyx_mod_api;
 const { t } = __nyx_mod_i18n;
+const { loadingState, runAction, ViewLife } = __nyx_mod_view_life;
+
+const REVISION_PAGE = 20;
+const KNOWN_STATUS = ['active', 'paused', 'paused_owner', 'completed', 'failed', 'error', 'pending', 'running', 'done', 'idle'];
+
+function statusText(status) {
+  return KNOWN_STATUS.includes(status) ? t(`pulse.status.${status}`) : String(status || '');
+}
 
 class PulseView {
   constructor(app) {
@@ -8856,43 +9971,105 @@ class PulseView {
     this.goals = [];
     this.memories = [];
     this.revisions = [];
+    this.revisionsMore = false;
+    this.revisionsLoading = false;
+    this.historyDocId = '';
+    this.loaded = new Set(); // tabs that have been read at least once
+    this._life = new ViewLife();
+    this._revToken = 0;
     this.memoryQuery = '';
     this.editingMemory = null;
     this.schedCadence = 'daily';
     this.modalKind = null; // 'goal' | 'schedule' | 'memory' | 'history' | null
   }
 
+  unmount() {
+    this._life.stop();
+    this.modalKind = null;
+    this.root = null;
+  }
+
   async mount(container, tab = 'goals') {
     this.root = container;
-    this.activeTab = tab || 'goals';
+    const next = tab || 'goals';
+    if (next !== this.activeTab) this.modalKind = null;
+    this.activeTab = next;
+    this.render();
     await this.reload();
     this.render();
   }
 
+  // Reads only what the open tab shows.
   async reload() {
+    if (!this.root) return;
+    const token = this._life.start();
+    const signal = this._life.signal;
+    const tab = this.activeTab;
     try {
-      const memUrl = this.memoryQuery.trim()
-        ? `/api/v1/memory?q=${encodeURIComponent(this.memoryQuery.trim())}`
-        : '/api/v1/memory';
-      const [pulseResp, memResp, revResp] = await Promise.all([
-        apiFetch('/api/v1/pulse'),
-        apiFetch(memUrl),
-        apiFetch('/api/v1/memory/revisions')
-      ]);
-      this.schedules = (pulseResp && pulseResp.schedules) || [];
-      this.goals = (pulseResp && pulseResp.goals) || [];
-      this.memories = this.memoryQuery.trim()
-        ? ((memResp && memResp.hits) || []).map((h) => h.doc || h)
-        : ((memResp && memResp.items) || []);
-      this.revisions = (revResp && revResp.revisions) || [];
+      if (tab === 'memory') {
+        const query = this.memoryQuery.trim();
+        const resp = await apiFetch(query ? `/api/v1/memory?q=${encodeURIComponent(query)}` : '/api/v1/memory', { signal });
+        if (!this._life.isCurrent(token)) return;
+        this.memories = query
+          ? ((resp && resp.hits) || []).map((h) => h.doc || h)
+          : ((resp && resp.items) || []);
+      } else {
+        const kind = tab === 'schedules' ? 'schedules' : 'goals';
+        const resp = await apiFetch(`/api/v1/pulse?kind=${kind}`, { signal });
+        if (!this._life.isCurrent(token)) return;
+        this[kind] = (resp && resp[kind]) || [];
+      }
     } catch (err) {
-      showToast(err.message, true);
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
     }
+    if (this._life.isCurrent(token)) this.loaded.add(tab);
+  }
+
+  async refresh() {
+    await this.reload();
+    this.render();
   }
 
   onSSE(type) {
-    if (type === 'pulse-update') {
-      this.reload().then(() => this.render());
+    if (type === 'pulse-update' && this.activeTab !== 'memory') this.refresh();
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.refresh();
+    });
+  }
+
+  openHistory(docId = '') {
+    this.historyDocId = docId;
+    this.modalKind = 'history';
+    this.loadRevisions(true);
+  }
+
+  async loadRevisions(reset) {
+    const token = ++this._revToken;
+    if (reset) {
+      this.revisions = [];
+      this.revisionsMore = false;
+    }
+    this.revisionsLoading = true;
+    this.render();
+    try {
+      const params = [`offset=${this.revisions.length}`, `limit=${REVISION_PAGE}`];
+      if (this.historyDocId) params.unshift(`docId=${encodeURIComponent(this.historyDocId)}`);
+      const resp = await apiFetch(`/api/v1/memory/revisions?${params.join('&')}`);
+      if (token !== this._revToken) return;
+      const seen = new Set(this.revisions.map((r) => r.revId));
+      this.revisions = this.revisions.concat(((resp && resp.revisions) || []).filter((r) => !seen.has(r.revId)));
+      this.revisionsMore = Boolean(resp && resp.hasMore);
+    } catch (err) {
+      if (token === this._revToken) showToast(err.message, true);
+    } finally {
+      if (token === this._revToken) {
+        this.revisionsLoading = false;
+        this.render();
+      }
     }
   }
 
@@ -8929,6 +10106,10 @@ class PulseView {
     head.append(h2, addBtn);
     frag.appendChild(head);
 
+    if (!this.loaded.has('goals')) {
+      frag.appendChild(loadingState());
+      return frag;
+    }
     if (this.goals.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
@@ -8959,13 +10140,13 @@ class PulseView {
       nm.textContent = g.title;
       const st = document.createElement('span');
       st.className = `step-badge ${g.status}`;
-      st.textContent = `${g.status} · ${g.completedWaves}/${g.maxWaves}`;
+      st.textContent = `${statusText(g.status)} · ${g.completedWaves}/${g.maxWaves}`;
       top.append(nm, st);
 
       const meta = document.createElement('div');
       meta.className = 'muted';
       meta.style.marginTop = '4px';
-      meta.textContent = g.lastSummary || g.lastNote || g.objective || '';
+      meta.textContent = g.lastSummary || g.objective || '';
       info.append(top, meta);
 
       const subParts = [];
@@ -8980,25 +10161,36 @@ class PulseView {
         extra.textContent = subParts.join(' · ');
         info.appendChild(extra);
       }
-      if (g.lastError) {
-        const errLine = document.createElement('div');
-        errLine.className = 'sev-critical';
-        errLine.style.fontSize = '0.8rem';
-        errLine.style.marginTop = '4px';
-        errLine.textContent = g.lastError;
-        info.appendChild(errLine);
+      if (g.lastNote && g.status !== 'completed') {
+        const bad = g.status === 'failed' || g.status === 'paused_owner';
+        const note = document.createElement('div');
+        note.className = bad ? 'sev-critical' : 'muted';
+        note.style.fontSize = '0.8rem';
+        note.style.marginTop = '4px';
+        note.textContent = g.lastNote;
+        info.appendChild(note);
       }
-      if (Array.isArray(g.checkpoints) && g.checkpoints.length > 0) {
+      const checkpoints = Array.isArray(g.checkpoints) ? g.checkpoints : [];
+      if (checkpoints.length > 0) {
         const cpWrap = document.createElement('div');
         cpWrap.className = 'row';
         cpWrap.style.marginTop = '6px';
-        for (const cp of g.checkpoints.slice(0, 6)) {
+        for (const cp of checkpoints) {
           const pill = document.createElement('span');
-          pill.className = 'tool-pill';
-          pill.textContent = typeof cp === 'string' ? cp : (cp.title || cp.name || '');
+          pill.className = `tool-pill ${cp.status || 'pending'}`;
+          pill.textContent = `${cp.title} · ${statusText(cp.status || 'pending')}`;
           cpWrap.appendChild(pill);
         }
         info.appendChild(cpWrap);
+        for (const cp of checkpoints) {
+          if (!cp.summary || (cp.status !== 'failed' && cp.status !== 'paused_owner')) continue;
+          const why = document.createElement('div');
+          why.className = 'sev-critical';
+          why.style.fontSize = '0.8rem';
+          why.style.marginTop = '4px';
+          why.textContent = `${cp.title}: ${cp.summary}`;
+          info.appendChild(why);
+        }
       }
 
       const acts = document.createElement('div');
@@ -9008,25 +10200,20 @@ class PulseView {
         tb.type = 'button';
         tb.className = 'btn btn-sm';
         tb.textContent = g.status === 'active' ? t('cairn.pause') : t('cairn.resume');
-        tb.addEventListener('click', async () => {
-          await apiFetch(`/api/v1/pulse/goals/${encodeURIComponent(g.id)}/control`, {
-            method: 'POST',
-            body: { action: g.status === 'active' ? 'pause' : 'resume' }
-          });
-          await this.reload();
-          this.render();
-        });
+        tb.addEventListener('click', () => this.act(tb, () => apiFetch(
+          `/api/v1/pulse/goals/${encodeURIComponent(g.id)}/control`,
+          { method: 'POST', body: { action: g.status === 'active' ? 'pause' : 'resume' } }
+        )));
         acts.appendChild(tb);
       }
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'btn btn-sm btn-ghost';
       del.textContent = t('action.delete');
-      del.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/pulse/goals/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
+      del.addEventListener('click', () => this.act(del, () => apiFetch(
+        `/api/v1/pulse/goals/${encodeURIComponent(g.id)}`,
+        { method: 'DELETE' }
+      )));
       acts.appendChild(del);
 
       row.append(info, acts);
@@ -9050,6 +10237,10 @@ class PulseView {
     head.append(h2, addBtn);
     frag.appendChild(head);
 
+    if (!this.loaded.has('schedules')) {
+      frag.appendChild(loadingState());
+      return frag;
+    }
     if (this.schedules.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
@@ -9080,11 +10271,28 @@ class PulseView {
       cadence.className = 'status-pill mono';
       cadence.textContent = s.dailyAtHHMM ? `UTC ${s.dailyAtHHMM}` : `${s.intervalMinutes}m`;
       top.append(nm, cadence);
+      const waiting = s.lastStatus === 'paused_owner';
+      const failed = s.lastStatus === 'error' || s.lastStatus === 'failed';
+      const state = s.enabled || waiting ? s.lastStatus : 'paused';
+      if (state && state !== 'idle') {
+        const badge = document.createElement('span');
+        badge.className = `step-badge ${failed ? 'failed' : state}`;
+        badge.textContent = statusText(state);
+        top.appendChild(badge);
+      }
       const sub = document.createElement('div');
       sub.className = 'muted';
       sub.style.marginTop = '4px';
       sub.textContent = s.lastSummary || s.prompt || '';
       info.append(top, sub);
+      if (s.lastNote && (waiting || failed)) {
+        const note = document.createElement('div');
+        note.className = 'sev-critical';
+        note.style.fontSize = '0.8rem';
+        note.style.marginTop = '4px';
+        note.textContent = s.lastNote;
+        info.appendChild(note);
+      }
 
       const acts = document.createElement('div');
       acts.className = 'row';
@@ -9092,30 +10300,28 @@ class PulseView {
       runBtn.type = 'button';
       runBtn.className = 'btn btn-sm btn-teal';
       runBtn.textContent = t('pulse.runNow');
-      runBtn.addEventListener('click', async () => {
+      runBtn.addEventListener('click', () => this.act(runBtn, async () => {
         await apiFetch(`/api/v1/pulse/schedules/${encodeURIComponent(s.id)}/run`, { method: 'POST' });
         showToast(t('pulse.triggered'));
-        await this.reload();
-        this.render();
-      });
+      }));
       const togBtn = document.createElement('button');
       togBtn.type = 'button';
       togBtn.className = 'btn btn-sm';
-      togBtn.textContent = s.enabled ? t('cairn.pause') : t('cairn.resume');
-      togBtn.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/pulse/schedules/${encodeURIComponent(s.id)}/toggle`, { method: 'POST', body: { enabled: !s.enabled } });
-        await this.reload();
-        this.render();
-      });
+      // A schedule that stopped to ask the owner is not running, even though it is still enabled.
+      const running = s.enabled && !waiting;
+      togBtn.textContent = running ? t('cairn.pause') : t('cairn.resume');
+      togBtn.addEventListener('click', () => this.act(togBtn, () => apiFetch(
+        `/api/v1/pulse/schedules/${encodeURIComponent(s.id)}/toggle`,
+        { method: 'POST', body: { enabled: !running } }
+      )));
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn btn-sm btn-ghost';
       delBtn.textContent = t('action.delete');
-      delBtn.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/pulse/schedules/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
+      delBtn.addEventListener('click', () => this.act(delBtn, () => apiFetch(
+        `/api/v1/pulse/schedules/${encodeURIComponent(s.id)}`,
+        { method: 'DELETE' }
+      )));
       acts.append(runBtn, togBtn, delBtn);
       row.append(info, acts);
       card.appendChild(row);
@@ -9136,7 +10342,7 @@ class PulseView {
     histBtn.type = 'button';
     histBtn.className = 'btn btn-sm';
     histBtn.textContent = t('mem.history');
-    histBtn.addEventListener('click', () => { this.modalKind = 'history'; this.render(); });
+    histBtn.addEventListener('click', () => this.openHistory());
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
     addBtn.className = 'btn btn-primary btn-sm';
@@ -9182,6 +10388,10 @@ class PulseView {
     });
     frag.appendChild(searchForm);
 
+    if (!this.loaded.has('memory')) {
+      frag.appendChild(loadingState());
+      return frag;
+    }
     if (this.memories.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
@@ -9240,12 +10450,16 @@ class PulseView {
       del.type = 'button';
       del.className = 'btn btn-sm btn-ghost';
       del.textContent = t('action.delete');
-      del.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/memory/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
-      rowActs.append(editBtn, del);
+      del.addEventListener('click', () => this.act(del, () => apiFetch(
+        `/api/v1/memory/${encodeURIComponent(m.id)}`,
+        { method: 'DELETE' }
+      )));
+      const hist = document.createElement('button');
+      hist.type = 'button';
+      hist.className = 'btn btn-sm btn-ghost';
+      hist.textContent = t('mem.history');
+      hist.addEventListener('click', () => this.openHistory(m.id));
+      rowActs.append(editBtn, hist, del);
       row.append(info, rowActs);
       card.appendChild(row);
     }
@@ -9379,6 +10593,7 @@ class PulseView {
     } else if (this.modalKind === 'memory') {
       const editing = this.editingMemory;
       const form = document.createElement('form');
+      form.dataset.formScope = (editing && editing.id) || 'new';
       const tIn = mkInput(form, t('mem.fieldTitle'), editing ? (editing.title || '') : '');
       const cIn = mkTextarea(form, t('mem.fieldContent'), editing ? (editing.content || '') : '');
       cIn.rows = 8;
@@ -9410,37 +10625,62 @@ class PulseView {
       });
       card.appendChild(form);
     } else if (this.modalKind === 'history') {
+      const pick = document.createElement('select');
+      pick.className = 'select';
+      pick.style.marginBottom = '12px';
+      const names = new Map(this.memories.map((m) => [m.id, m.title || m.id]));
+      if (this.historyDocId && !names.has(this.historyDocId)) names.set(this.historyDocId, this.historyDocId);
+      for (const [id, label] of [['', t('mem.allDocs')], ...names]) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = label;
+        if (id === this.historyDocId) opt.selected = true;
+        pick.appendChild(opt);
+      }
+      // The choice applies at once and lives in historyDocId, not in a form.
+      pick.dataset.ownState = '1';
+      pick.addEventListener('change', () => this.openHistory(pick.value));
+      card.appendChild(pick);
+
       if (this.revisions.length === 0) {
         const p = document.createElement('p');
         p.className = 'muted';
-        p.textContent = t('mem.noRevs');
+        p.textContent = this.revisionsLoading ? t('status.loading') : t('mem.noRevs');
         card.appendChild(p);
-      } else {
-        for (const r of this.revisions.slice(0, 20)) {
-          const row = document.createElement('div');
-          row.className = 'list-row';
-          const info = document.createElement('div');
-          const snapTitle = (r.snapshot && r.snapshot.title) || r.docId;
-          const nm = document.createElement('strong');
-          nm.textContent = `${snapTitle} (${r.action})`;
-          const meta = document.createElement('div');
-          meta.className = 'muted';
-          meta.textContent = new Date(r.timestamp).toLocaleString();
-          info.append(nm, meta);
-          const rb = document.createElement('button');
-          rb.type = 'button';
-          rb.className = 'btn btn-sm btn-teal';
-          rb.textContent = t('mem.rollback');
-          rb.addEventListener('click', async () => {
-            await apiFetch('/api/v1/memory/rollback', { method: 'POST', body: { revId: r.revId } });
-            showToast(t('mem.rolledBack'));
-            this.modalKind = null;
-            await this.reload();
-            this.render();
-          });
-          row.append(info, rb);
-          card.appendChild(row);
-        }
+      }
+      for (const r of this.revisions) {
+        const row = document.createElement('div');
+        row.className = 'list-row';
+        const info = document.createElement('div');
+        const snapTitle = (r.snapshot && r.snapshot.title) || r.docId;
+        const nm = document.createElement('strong');
+        nm.textContent = `${snapTitle} (${r.action})`;
+        const meta = document.createElement('div');
+        meta.className = 'muted';
+        meta.textContent = new Date(r.timestamp).toLocaleString();
+        info.append(nm, meta);
+        const rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className = 'btn btn-sm btn-teal';
+        rb.textContent = t('mem.rollback');
+        rb.addEventListener('click', () => this.act(rb, async () => {
+          await apiFetch('/api/v1/memory/rollback', { method: 'POST', body: { revId: r.revId } });
+          showToast(t('mem.rolledBack'));
+          this.modalKind = null;
+        }));
+        row.append(info, rb);
+        card.appendChild(row);
+      }
+      if (this.revisionsMore) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'btn btn-sm';
+        more.style.width = '100%';
+        more.style.marginTop = '10px';
+        more.disabled = this.revisionsLoading;
+        more.textContent = this.revisionsLoading ? t('status.loading') : t('action.loadMore');
+        more.addEventListener('click', () => this.loadRevisions(false));
+        card.appendChild(more);
       }
     }
 
@@ -9956,12 +11196,19 @@ return { SafeView };
 // ── open/web/js/settings.js ──────────────────────────────────────────────
 const __nyx_mod_settings = (() => {
 // Calm 4-Tab Settings Control Center (AI & Plans · Proxy · Appearance · Security & Apps)
-const { apiFetch, showToast } = __nyx_mod_api;
+const { apiFetch, isAbortError, showToast } = __nyx_mod_api;
 const { renderAppearanceInline, updateCachedPrompts } = __nyx_mod_appearance;
-const { enrollBrowserApprovalKey } = __nyx_mod_auth;
+const { enrollBrowserApprovalKey, promptStepUpTOTP } = __nyx_mod_auth;
 const { clientStore } = __nyx_mod_client_store;
 const { renderDownloadStudioContent } = __nyx_mod_downloads;
 const { t } = __nyx_mod_i18n;
+const { routesForSwitch, saveModelConfig } = __nyx_mod_model_config;
+const { reportDiscovery } = __nyx_mod_plan_discovery;
+const { runAction, ViewLife } = __nyx_mod_view_life;
+
+// Installing or updating a CLI downloads a package; listing models starts that CLI.
+const PLAN_TIMEOUT_MS = 360000;
+const BACKUP_TIMEOUT_MS = 30 * 60 * 1000;
 
 const QUICK_KEY_PROVIDERS = [
   { key: 'ANTHROPIC_API_KEY', label: 'Anthropic (Claude)' },
@@ -9992,9 +11239,11 @@ class SettingsView {
     this.root = null;
     this._activeSignInHandler = null;
     this._activeSignInCleanup = null;
+    this._life = new ViewLife();
   }
 
   unmount() {
+    this._life.stop();
     if (typeof this._activeSignInCleanup === 'function') {
       this._activeSignInCleanup(true);
     }
@@ -10007,7 +11256,7 @@ class SettingsView {
     if (type === 'plan-signin' && data && typeof this._activeSignInHandler === 'function') {
       this._activeSignInHandler(data);
     } else if (type === 'plan-updated' && this.root && this.activeTab === 'ai') {
-      this.reload().then(() => this.render());
+      this.refresh();
     }
   }
 
@@ -10018,7 +11267,19 @@ class SettingsView {
     this._hydrateFromStore();
     this.render();
     await this.reload(false);
-    if (this.root && this.root.isConnected) this.render();
+    this.render();
+  }
+
+  async refresh() {
+    await this.reload();
+    this.render();
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.refresh();
+    });
   }
 
   _hydrateFromStore() {
@@ -10036,14 +11297,19 @@ class SettingsView {
   }
 
   async reload(force = true) {
+    if (!this.root) return;
+    const token = this._life.start();
     try {
       const tab = this.activeTab || 'ai';
       const jobs = [];
       const fetchSlice = (key, url, field, maxAgeMs = 15000) => {
         jobs.push(
-          clientStore.swr(key, (signal) => apiFetch(url, { signal }), { maxAgeMs, force, waitFresh: force })
+          clientStore.swr(key, (signal) => apiFetch(url, { signal }), { maxAgeMs, force })
             .then((val) => {
               if (val !== undefined) this.data[field] = val;
+            })
+            .catch((err) => {
+              if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
             })
         );
       };
@@ -10068,10 +11334,11 @@ class SettingsView {
       if (this.data.prefs) updateCachedPrompts(this.data.prefs);
       if (this.data.outbound && this.data.outbound.policy) {
         this.app.outboundPolicy = this.data.outbound.policy;
+        this.app.policyError = this.data.outbound.policyError || '';
         this.app.updatePrivacyShield();
       }
     } catch (err) {
-      showToast(err.message, true);
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
     }
   }
 
@@ -10100,18 +11367,38 @@ class SettingsView {
   }
 
   async setDefaultRoute(route) {
-    const cfg = (this.data.models && this.data.models.config) || {};
-    await apiFetch('/api/v1/models/config', {
-      method: 'POST',
-      body: {
-        routes: { planner: route, executor: route, cairn_worker: route },
-        dailyLimitUsd: Number(cfg.dailyLimitUsd || 0),
-        reasoningEffort: cfg.reasoningEffort || ''
-      }
-    });
-    showToast(t('set.saved'));
-    await this.reload();
+    const { routes, kept } = routesForSwitch(this.data.models && this.data.models.config, route);
+    this.data.models = await saveModelConfig({ routes });
+    if (kept.length > 0) {
+      const names = kept.map((role) => t(role === 'planner' ? 'set.plannerRoute' : 'set.cairnRoute'));
+      showToast(`${t('set.saved')}. ${t('set.routesKept')}: ${names.join(', ')}`);
+    } else {
+      showToast(t('set.saved'));
+    }
     this.render();
+  }
+
+  // Runs install, update or model sync for one plan and reports what really happened.
+  async runPlanJob(plan, action, okText) {
+    const url = `/api/v1/plans/${encodeURIComponent(plan.id)}/${action}`;
+    const field = action === 'discover' ? 'syncingVendor' : 'installingVendor';
+    this[field] = plan.id;
+    this.render();
+    try {
+      const res = await apiFetch(url, { method: 'POST', timeoutMs: PLAN_TIMEOUT_MS });
+      if (res.ok === false || res.error) throw new Error(res.error || t('set.planJobFailed'));
+      const result = res.plan || { id: plan.id, label: plan.label };
+      if (action !== 'discover') showToast(`${plan.label}: ${okText}`);
+      const source = result.discovery && result.discovery.source;
+      if (action === 'discover' || (source && source !== 'live')) {
+        reportDiscovery(result, `${plan.label}: ${t('set.syncModelsOk')}`);
+      }
+    } catch (err) {
+      showToast(`${plan.label}: ${err.message}`, true);
+    } finally {
+      this[field] = '';
+      await this.refresh();
+    }
   }
 
   // ── Tab 1: AI & Plans ─────────────────────────────────────────────────────
@@ -10135,8 +11422,8 @@ class SettingsView {
       this.syncingModels = true;
       this.render();
       try {
-        await apiFetch('/api/v1/models/discover', { method: 'POST', body: {} });
-        showToast(t('set.syncModelsOk'));
+        const res = await apiFetch('/api/v1/models/discover', { method: 'POST', timeoutMs: PLAN_TIMEOUT_MS, body: {} });
+        reportDiscovery(res.plans);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -10202,20 +11489,7 @@ class SettingsView {
         instBtn.className = 'btn btn-sm btn-primary';
         instBtn.disabled = this.installingVendor === pl.id;
         instBtn.textContent = this.installingVendor === pl.id ? t('set.planInstalling') : t('set.planInstall');
-        instBtn.addEventListener('click', async () => {
-          this.installingVendor = pl.id;
-          this.render();
-          try {
-            await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/install`, { method: 'POST' });
-            showToast(`${pl.label}: ${t('set.planInstalled')}`);
-          } catch (err) {
-            showToast(err.message, true);
-          } finally {
-            this.installingVendor = '';
-            await this.reload();
-            this.render();
-          }
-        });
+        instBtn.addEventListener('click', () => this.runPlanJob(pl, 'install', t('set.planInstalled')));
         acts.appendChild(instBtn);
       } else {
         const updBtn = document.createElement('button');
@@ -10223,20 +11497,7 @@ class SettingsView {
         updBtn.className = 'btn btn-sm btn-ghost';
         updBtn.disabled = this.installingVendor === pl.id;
         updBtn.textContent = t('set.planUpdate');
-        updBtn.addEventListener('click', async () => {
-          this.installingVendor = pl.id;
-          this.render();
-          try {
-            await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/update`, { method: 'POST' });
-            showToast(`${pl.label}: ${t('set.syncModelsOk')}`);
-          } catch (err) {
-            showToast(err.message, true);
-          } finally {
-            this.installingVendor = '';
-            await this.reload();
-            this.render();
-          }
-        });
+        updBtn.addEventListener('click', () => this.runPlanJob(pl, 'update', t('set.planUpdated')));
         acts.appendChild(updBtn);
 
         if (!pl.signedIn) {
@@ -10252,20 +11513,7 @@ class SettingsView {
           discBtn.className = 'btn btn-sm btn-ghost';
           discBtn.disabled = this.syncingVendor === pl.id;
           discBtn.textContent = this.syncingVendor === pl.id ? t('cmd.syncingModels') : t('mail.sync');
-          discBtn.addEventListener('click', async () => {
-            this.syncingVendor = pl.id;
-            this.render();
-            try {
-              await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/discover`, { method: 'POST' });
-              showToast(`${pl.label}: ${t('set.syncModelsOk')}`);
-            } catch (err) {
-              showToast(err.message, true);
-            } finally {
-              this.syncingVendor = '';
-              await this.reload();
-              this.render();
-            }
-          });
+          discBtn.addEventListener('click', () => this.runPlanJob(pl, 'discover'));
 
           const isDefault = curExec === pl.defaultRoute || curExec.startsWith(`${pl.routeProvider}/`);
           const useBtn = document.createElement('button');
@@ -10285,11 +11533,10 @@ class SettingsView {
           outBtn.type = 'button';
           outBtn.className = 'btn btn-sm btn-ghost';
           outBtn.textContent = t('set.planSignOut');
-          outBtn.addEventListener('click', async () => {
-            await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/signout`, { method: 'POST' });
-            await this.reload();
-            this.render();
-          });
+          outBtn.addEventListener('click', () => this.act(outBtn, () => apiFetch(
+            `/api/v1/plans/${encodeURIComponent(pl.id)}/signout`,
+            { method: 'POST' }
+          )));
           acts.append(discBtn, useBtn, outBtn);
         }
       }
@@ -10348,6 +11595,7 @@ class SettingsView {
 
         const addForm = document.createElement('form');
         addForm.className = 'plan-add-model-form';
+        addForm.dataset.formScope = pl.id;
         const addIn = document.createElement('input');
         addIn.className = 'input';
         addIn.style.padding = '3px 9px';
@@ -10576,13 +11824,9 @@ class SettingsView {
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       try {
-        await apiFetch('/api/v1/models/config', {
-          method: 'POST',
-          body: {
-            routes: { planner: pIn.value.trim(), executor: eIn.value.trim(), cairn_worker: cIn.value.trim() },
-            dailyLimitUsd: Number(dIn.value || 0),
-            reasoningEffort: cfg.reasoningEffort || ''
-          }
+        this.data.models = await saveModelConfig({
+          routes: { planner: pIn.value.trim(), executor: eIn.value.trim(), cairn_worker: cIn.value.trim() },
+          dailyLimitUsd: Number(dIn.value || 0)
         });
         showToast(t('set.saved'));
         await this.reload();
@@ -11008,6 +12252,21 @@ class SettingsView {
       card.appendChild(warn);
     }
 
+    const policyError = this.data.outbound && this.data.outbound.policyError;
+    if (policyError) {
+      const warn = document.createElement('div');
+      warn.className = 'proxy-warn-banner';
+      const txt = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = t('shield.policyErrorTitle');
+      const sub = document.createElement('div');
+      sub.className = 'muted';
+      sub.textContent = policyError;
+      txt.append(strong, sub);
+      warn.appendChild(txt);
+      card.appendChild(warn);
+    }
+
     if (this.proxyTestResult) {
       const res = this.proxyTestResult;
       const pill = document.createElement('div');
@@ -11217,9 +12476,28 @@ class SettingsView {
     h.className = 'card-title';
     h.style.marginBottom = '12px';
     h.textContent = t('set.backupTitle');
-    card.appendChild(h);
+    const desc = document.createElement('p');
+    desc.className = 'muted';
+    desc.style.margin = '-4px 0 14px';
+    desc.textContent = t('set.backupDesc');
+    card.append(h, desc);
 
-    const passIn = mkField(card, t('set.backupPass'), '', 'password');
+    const form = document.createElement('form');
+    form.addEventListener('submit', (ev) => ev.preventDefault());
+    const modeSel = mkSelect(form, t('set.backupMode'), [
+      ['scrypt-pq', t('set.backupModePass')],
+      ['ml-kem-1024', t('set.backupModeKem')]
+    ], 'scrypt-pq');
+    const passIn = mkField(form, t('set.backupPass'), '', 'password');
+    passIn.autocomplete = 'new-password';
+    const kemIn = mkField(form, t('set.backupKemKey'), '');
+    const kemField = kemIn.parentNode;
+    const syncMode = () => { kemField.hidden = modeSel.value !== 'ml-kem-1024'; };
+    modeSel.addEventListener('change', syncMode);
+    // Runs after the slot has carried an unsaved choice over to this rebuilt form.
+    Promise.resolve().then(syncMode);
+    syncMode();
+
     const acts = document.createElement('div');
     acts.className = 'row';
 
@@ -11227,60 +12505,62 @@ class SettingsView {
     expBtn.type = 'button';
     expBtn.className = 'btn btn-primary btn-sm';
     expBtn.textContent = t('set.backupExport');
-    expBtn.addEventListener('click', async () => {
-      try {
-        const resp = await apiFetch('/api/v1/backup/export', {
-          method: 'POST',
-          body: { mode: 'scrypt-pq', passphrase: passIn.value },
-          raw: true
-        });
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'nyx-backup.nyxpqbak';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    expBtn.addEventListener('click', () => runAction(expBtn, async () => {
+      const mode = modeSel.value;
+      if (mode === 'scrypt-pq' && passIn.value.length < 12) throw new Error(t('set.backupPassShort'));
+      if (mode === 'ml-kem-1024' && !kemIn.value.trim()) throw new Error(t('set.backupKemMissing'));
+      const code = await promptStepUpTOTP(t('set.backupStepUp'));
+      if (!code) return;
+      const body = { mode, passphrase: passIn.value, stepUpCode: code, ticket: true };
+      if (mode === 'ml-kem-1024') body.kemPublicKeyB64 = kemIn.value.trim();
+      const res = await apiFetch('/api/v1/backup/export', { method: 'POST', timeoutMs: BACKUP_TIMEOUT_MS, body });
+      const url = String(res.downloadUrl || '');
+      if (!url.startsWith('/api/v1/backup/download/')) throw new Error(t('set.backupNoLink'));
+      // A plain same-origin link: the browser, the desktop shell and the Android shell each save it
+      // with their own download manager. No `download` attribute, because the link works only once
+      // and the Android shell has to see the navigation before anything requests it.
+      const a = document.createElement('a');
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(t('set.backupStarted'));
+    }));
+
+    const foreignCb = mkCheckbox(form, t('set.backupForeign'), false);
 
     const fileIn = document.createElement('input');
     fileIn.type = 'file';
     fileIn.accept = '.nyxpqbak';
     fileIn.style.display = 'none';
-    fileIn.addEventListener('change', async () => {
-      const file = fileIn.files && fileIn.files[0];
-      if (!file) return;
-      try {
-        await apiFetch('/api/v1/backup/restore', {
-          method: 'POST',
-          timeoutMs: 300000,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Nyx-Passphrase-B64': utf8ToBase64(passIn.value)
-          },
-          body: file
-        });
-        window.location.reload();
-      } catch (err) {
-        showToast(err.message, true);
-      } finally {
-        fileIn.value = '';
-      }
-    });
-
     const resBtn = document.createElement('button');
     resBtn.type = 'button';
     resBtn.className = 'btn btn-sm';
     resBtn.textContent = t('set.backupRestore');
     resBtn.addEventListener('click', () => fileIn.click());
+    fileIn.addEventListener('change', () => runAction(resBtn, async () => {
+      const file = fileIn.files && fileIn.files[0];
+      if (!file) return;
+      try {
+        const code = await promptStepUpTOTP(t('set.backupStepUp'));
+        if (!code) return;
+        const headers = {
+          'Content-Type': 'application/octet-stream',
+          'X-Nyx-Passphrase-B64': utf8ToBase64(passIn.value),
+          'X-Nyx-Step-Up-Code': code
+        };
+        if (foreignCb.checked) headers['X-Nyx-Allow-Foreign-Identity'] = '1';
+        showToast(t('set.backupRestoring'));
+        await apiFetch('/api/v1/backup/restore', { method: 'POST', timeoutMs: BACKUP_TIMEOUT_MS, headers, body: file });
+        window.location.reload();
+      } finally {
+        fileIn.value = '';
+      }
+    }));
 
     acts.append(expBtn, resBtn, fileIn);
-    card.appendChild(acts);
+    form.appendChild(acts);
+    card.appendChild(form);
     return card;
   }
 
@@ -11316,7 +12596,7 @@ class SettingsView {
       row.className = 'list-row';
       const info = document.createElement('div');
       const nm = document.createElement('strong');
-      nm.textContent = `${d.name}${d.id === curId ? ' · current' : ''}`;
+      nm.textContent = `${d.name}${d.id === curId ? ` · ${t('set.deviceCurrent')}` : ''}`;
       const sub = document.createElement('div');
       sub.className = 'muted mono';
       sub.textContent = d.ip || '';
@@ -11325,11 +12605,10 @@ class SettingsView {
       rev.type = 'button';
       rev.className = 'btn btn-sm btn-ghost';
       rev.textContent = t('set.revoke');
-      rev.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/auth/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
+      rev.addEventListener('click', () => this.act(rev, () => apiFetch(
+        `/api/v1/auth/devices/${encodeURIComponent(d.id)}`,
+        { method: 'DELETE' }
+      )));
       row.append(info, rev);
       card.appendChild(row);
     }
@@ -12803,6 +14082,262 @@ class StagePanel {
 return { StagePanel };
 })();
 
+// ── open/web/js/view-root.js ──────────────────────────────────────────────
+const __nyx_mod_view_root = (() => {
+// Mount slots for the shared #view-body.
+//
+// Every mount gets its own slot element. When the view is left, the slot is retired: it is detached
+// and ignores further writes, so a slow mount can never paint over the view that replaced it.
+//
+// A slot also keeps what the owner is typing. Views rebuild their DOM whenever a server event
+// arrives; the guard carries unsaved field values, focus and opened sections over to the new DOM.
+// Elements under [data-own-state] manage their own state and are left alone. Put data-form-scope on
+// an ancestor when the same form is shown for different records, so text never moves between them.
+
+const SKIP_TYPES = ['file', 'hidden', 'button', 'submit', 'reset', 'image'];
+
+function isToggle(el) {
+  return el.type === 'checkbox' || el.type === 'radio';
+}
+
+function readValue(el) {
+  return isToggle(el) ? Boolean(el.checked) : String(el.value === undefined || el.value === null ? '' : el.value);
+}
+
+function writeValue(el, value) {
+  if (isToggle(el)) el.checked = value;
+  else el.value = value;
+}
+
+function fieldLabel(el) {
+  const wrap = el.closest('.field') || el.closest('label');
+  const label = wrap && (wrap.tagName === 'LABEL' ? wrap : wrap.querySelector('label'));
+  return (label && label.textContent) || el.getAttribute('placeholder') || el.placeholder || el.name || '';
+}
+
+function keyed(elements, describe) {
+  const counts = new Map();
+  return elements.map((el) => {
+    const scopeEl = el.closest('[data-form-scope]');
+    const base = `${scopeEl ? scopeEl.dataset.formScope : ''}|${describe(el)}`;
+    const n = counts.get(base) || 0;
+    counts.set(base, n + 1);
+    return { el, key: `${base}|${n}` };
+  });
+}
+
+function fieldsOf(root, byPosition) {
+  const all = Array.from(root.querySelectorAll('input, textarea, select'))
+    .filter((el) => !SKIP_TYPES.includes(el.type) && !el.closest('[data-own-state]'));
+  return keyed(all, (el) => `${el.tagName}|${el.type || ''}|${byPosition ? '' : fieldLabel(el)}`);
+}
+
+function sectionsOf(root, byPosition) {
+  const all = Array.from(root.querySelectorAll('details')).filter((el) => !el.closest('[data-own-state]'));
+  return keyed(all, (el) => {
+    const sum = byPosition ? null : el.querySelector('summary');
+    return sum ? sum.textContent : '';
+  });
+}
+
+// Pickers outside a form apply at once, so they always follow the server.
+function keepsValue(el) {
+  if (el.tagName === 'SELECT' || isToggle(el)) return Boolean(el.closest('form') || el.closest('.modal-card'));
+  return true;
+}
+
+function guardForms(el) {
+  const nativeReplace = el.replaceChildren.bind(el);
+  const nativeAppend = el.appendChild.bind(el);
+  const baseline = new WeakMap();
+  const touched = new WeakSet();
+  const submitted = new WeakSet();
+  let retired = false;
+  let composing = false;
+  let pending = null;
+  let deferred = null;
+  let byPosition = false;
+
+  const onEdit = (ev) => {
+    if (ev.target) {
+      touched.add(ev.target);
+      submitted.delete(ev.target);
+    }
+  };
+  el.addEventListener('input', onEdit, true);
+  el.addEventListener('change', onEdit, true);
+  el.addEventListener('submit', (ev) => {
+    if (!ev.target || !ev.target.querySelectorAll) return;
+    for (const f of ev.target.querySelectorAll('input, textarea, select')) submitted.add(f);
+  }, true);
+  el.addEventListener('compositionstart', () => { composing = true; }, true);
+  el.addEventListener('compositionend', () => {
+    composing = false;
+    if (deferred) {
+      // Let the final input event land in the old field first.
+      setTimeout(() => {
+        if (composing || !deferred) return;
+        const nodes = deferred;
+        deferred = null;
+        replace(nodes);
+      }, 0);
+    }
+  }, true);
+
+  const capture = () => {
+    const active = document.activeElement;
+    const fields = [];
+    for (const { el: f, key } of fieldsOf(el, byPosition)) {
+      const value = readValue(f);
+      const base = baseline.has(f) ? baseline.get(f) : value;
+      const dirty = touched.has(f) && value !== base && keepsValue(f);
+      const focused = f === active;
+      if (!dirty && !focused) continue;
+      const rec = { key, dirty, focused, value, base, submitted: submitted.has(f), start: null, end: null };
+      if (focused) {
+        try {
+          rec.start = f.selectionStart;
+          rec.end = f.selectionEnd;
+        } catch {
+          // this input type has no caret
+        }
+      }
+      fields.push(rec);
+    }
+    const sections = [];
+    for (const { el: d, key } of sectionsOf(el, byPosition)) {
+      if (baseline.has(d) && Boolean(d.open) !== baseline.get(d)) sections.push({ key, open: Boolean(d.open) });
+    }
+    const modal = el.querySelector('.modal-card');
+    return { fields, sections, modalScroll: modal ? modal.scrollTop : 0 };
+  };
+
+  const settle = () => {
+    for (const { el: f } of fieldsOf(el, byPosition)) if (!baseline.has(f)) baseline.set(f, readValue(f));
+    for (const { el: d } of sectionsOf(el, byPosition)) if (!baseline.has(d)) baseline.set(d, Boolean(d.open));
+    if (!pending) return;
+    const byKey = new Map(fieldsOf(el, byPosition).map((x) => [x.key, x.el]));
+    pending.fields = pending.fields.filter((rec) => {
+      const f = byKey.get(rec.key);
+      if (!f) return true;
+      const fresh = baseline.get(f);
+      // A submitted value yields once the server answers with something new for that field.
+      if (rec.dirty && !(rec.submitted && fresh !== rec.base)) {
+        writeValue(f, rec.value);
+        touched.add(f);
+        if (rec.submitted) submitted.add(f);
+      }
+      if (rec.focused && document.activeElement !== f) {
+        f.focus();
+        if (rec.start !== null && typeof f.setSelectionRange === 'function') {
+          try {
+            f.setSelectionRange(rec.start, rec.end);
+          } catch {
+            // this input type has no caret
+          }
+        }
+      }
+      return false;
+    });
+    const sections = new Map(sectionsOf(el, byPosition).map((x) => [x.key, x.el]));
+    pending.sections = pending.sections.filter((rec) => {
+      const d = sections.get(rec.key);
+      if (!d) return true;
+      d.open = rec.open;
+      return false;
+    });
+    const modal = el.querySelector('.modal-card');
+    if (modal && pending.modalScroll) {
+      modal.scrollTop = pending.modalScroll;
+      pending.modalScroll = 0;
+    }
+  };
+
+  const replace = (nodes) => {
+    const snapshot = nodes.length > 0 ? capture() : null;
+    nativeReplace(...nodes);
+    pending = snapshot;
+    settle();
+    // Modals are appended right after the main content, in the same task.
+    Promise.resolve().then(() => {
+      if (pending !== snapshot) return;
+      pending = null;
+      byPosition = false;
+    });
+  };
+
+  el.replaceChildren = (...nodes) => {
+    if (retired) return;
+    if (composing && nodes.length > 0) {
+      deferred = nodes;
+      return;
+    }
+    deferred = null;
+    replace(nodes);
+  };
+  el.appendChild = (node) => {
+    if (retired) return node;
+    if (deferred) {
+      deferred.push(node);
+      return node;
+    }
+    nativeAppend(node);
+    settle();
+    return node;
+  };
+  // The next rebuild only changes the language: labels differ, the fields are the same.
+  el.expectRelabel = () => { byPosition = true; };
+  el.hasUnsavedFields = () => capture().fields.some((f) => f.dirty && !f.submitted);
+  el.retire = () => {
+    retired = true;
+    deferred = null;
+    pending = null;
+    if (el.parentNode) el.parentNode.removeChild(el);
+  };
+  return el;
+}
+
+function createViewSlot() {
+  const slot = document.createElement('div');
+  slot.className = 'view-slot';
+  return guardForms(slot);
+}
+
+return { guardForms, createViewSlot };
+})();
+
+// ── open/web/js/web-update.js ──────────────────────────────────────────────
+const __nyx_mod_web_update = (() => {
+// Service worker registration and update detection.
+//
+// A new build installs in the background and takes over at once, but the page that is open keeps
+// running its own code until the owner reloads it.
+
+const CHECK_EVERY_MS = 30 * 60 * 1000;
+let started = false;
+
+function watchForUpdates(onReady) {
+  if (started || !('serviceWorker' in navigator) || !window.isSecureContext) return;
+  started = true;
+  const sw = navigator.serviceWorker;
+  let hadController = Boolean(sw.controller);
+  sw.addEventListener('controllerchange', () => {
+    // The first worker ever taking control is not an update.
+    if (hadController) onReady();
+    hadController = true;
+  });
+  sw.register('/sw.js', { updateViaCache: 'none' }).then((reg) => {
+    const check = () => {
+      if (!document.hidden) reg.update().catch(() => {});
+    };
+    setInterval(check, CHECK_EVERY_MS);
+    document.addEventListener('visibilitychange', check);
+  }).catch(() => {});
+}
+
+return { watchForUpdates };
+})();
+
 // ── open/web/js/main.js ──────────────────────────────────────────────
 (() => {
 // Nyx Sovereign OS v8.0 — Persistent 0ms Spatial App Shell (Grok-Bot inspired)
@@ -12828,6 +14363,8 @@ const { getShellInfo, openNativeShellSettings } = __nyx_mod_shell_bridge;
 const { createSigil, setSigilState } = __nyx_mod_sigil;
 const { SkydiveView } = __nyx_mod_skydive;
 const { StagePanel } = __nyx_mod_stage_panel;
+const { createViewSlot, guardForms } = __nyx_mod_view_root;
+const { watchForUpdates } = __nyx_mod_web_update;
 
 const SPACE_TABS = {
   tasks: [
@@ -12895,7 +14432,10 @@ class NyxApp {
     this.sessions = [];
     this.activeSessionId = 'main';
     this.outboundPolicy = null;
+    this.policyError = '';
     this._mountedView = null;
+    this._viewSlot = null;
+    this._updateReady = false;
     this._shellBuilt = false;
     this._shellEls = {};
     this._editingSessionId = null;
@@ -12904,6 +14444,12 @@ class NyxApp {
     this._handlingUnauth = false;
 
     window.addEventListener('nyx:unauthorized', () => this.handleUnauthorized());
+
+    // A reload, a closed tab or a killed mobile shell must not lose what the owner typed.
+    window.addEventListener('pagehide', () => this.views.commander.stashDrafts());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.views.commander.stashDrafts();
+    });
 
     this.stagePanel = new StagePanel(this);
     this.views = {
@@ -12996,9 +14542,10 @@ class NyxApp {
 
   async boot() {
     this._shellBuilt = false;
-    if ('serviceWorker' in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
-    }
+    watchForUpdates(() => {
+      this._updateReady = true;
+      this.updateUpdatePill();
+    });
 
     if (window.location.pathname.startsWith('/s/')) {
       const tok = window.location.pathname.slice(3).split('/')[0];
@@ -13027,6 +14574,8 @@ class NyxApp {
       this.sessions = boot.sessions || [];
       this.outboundPolicy = boot.outboundPolicy || null;
       this.pendingApprovals = (boot.approvals || []).length;
+      this.policyError = boot.policyError || '';
+      this.views.commander.adoptRuns(boot.activeSession);
       if (boot.browser) this.stagePanel.browserState = boot.browser;
 
       this.startSSE();
@@ -13105,14 +14654,22 @@ class NyxApp {
   }
 
   unmountCurrentView() {
-    if (this._mountedView && typeof this._mountedView.unmount === 'function') {
-      try {
-        this._mountedView.unmount();
-      } catch {
-        // ignore cleanup error
-      }
-    }
+    const view = this._mountedView;
     this._mountedView = null;
+    if (view) this._leaveView(view);
+    if (this._viewSlot) {
+      this._viewSlot.retire();
+      this._viewSlot = null;
+    }
+  }
+
+  _leaveView(view) {
+    if (typeof view.unmount !== 'function') return;
+    try {
+      view.unmount();
+    } catch {
+      // ignore cleanup error
+    }
   }
 
   // Called by Appearance studio — updates CSS & living orb in-place without wiping #view-body!
@@ -13128,9 +14685,11 @@ class NyxApp {
     toggleLang();
     this.syncShellState();
     if (this._mountedView && typeof this._mountedView.render === 'function') {
+      if (this._viewSlot) this._viewSlot.expectRelabel();
       this._mountedView.render();
     }
     if (this.stagePanel.open) {
+      this._shellEls.stageHost.expectRelabel();
       this.stagePanel.render();
     }
   }
@@ -13163,6 +14722,7 @@ class NyxApp {
     try {
       const resp = await apiFetch('/api/v1/egress/outbound-policy');
       this.outboundPolicy = (resp && resp.policy) || null;
+      this.policyError = (resp && resp.policyError) || '';
       clientStore.set('outbound', resp);
       this.updatePrivacyShield();
     } catch {
@@ -13179,7 +14739,13 @@ class NyxApp {
     const dot = document.createElement('span');
     const lbl = document.createElement('span');
     lbl.className = 'privacy-shield-label';
-    if (pol && pol.enabled && pol.host) {
+    this.updatePolicyBanner();
+    if (this.policyError) {
+      el.classList.add('warn');
+      dot.className = 'dot off pulse';
+      lbl.textContent = t('shield.policyError');
+      el.title = this.policyError;
+    } else if (pol && pol.enabled && pol.host) {
       el.classList.add('ok');
       dot.className = 'dot';
       const tail = pol.lastExitCountry || (pol.mode === 'all' ? t('set.outboundModeAll') : t('set.outboundModeSelective'));
@@ -13197,6 +14763,50 @@ class NyxApp {
       el.title = t('shield.directHint');
     }
     el.append(icon('shield', 14), dot, lbl);
+  }
+
+  // Outbound traffic is blocked until the owner saves a readable proxy policy again.
+  updatePolicyBanner() {
+    const bar = this._shellEls.policyBanner;
+    if (!bar) return;
+    bar.hidden = !this.policyError;
+    if (!this.policyError) {
+      bar.replaceChildren();
+      return;
+    }
+    const txt = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = t('shield.policyErrorTitle');
+    const sub = document.createElement('div');
+    sub.className = 'muted';
+    sub.textContent = this.policyError;
+    txt.append(strong, sub);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-primary';
+    btn.textContent = t('shield.policyErrorFix');
+    btn.addEventListener('click', () => this.openSpace('settings', 'network'));
+    bar.replaceChildren(txt, btn);
+  }
+
+  // A new web build is installed. The owner picks the moment, and unsent drafts survive the reload.
+  updateUpdatePill() {
+    const pill = this._shellEls.updateBtn;
+    if (!pill) return;
+    pill.hidden = !this._updateReady;
+    pill.textContent = t('update.ready');
+  }
+
+  applyUpdate() {
+    if (!this.views.commander.stashDrafts()) {
+      showToast(t('update.imagesPending'), true);
+      return;
+    }
+    if (this._viewSlot && this._viewSlot.hasUnsavedFields()) {
+      showToast(t('update.formPending'), true);
+      return;
+    }
+    window.location.reload();
   }
 
   setGlobalSigilState(state) {
@@ -13265,20 +14875,19 @@ class NyxApp {
   }
 
   openCommanderWithDraft(text) {
-    this.views.commander.pendingDraftText = text;
+    const cmd = this.views.commander;
+    cmd.pendingDraftText = [cmd.pendingDraftText, text].filter(Boolean).join('\n\n');
     this.openSpace('chat');
   }
 
-  openCodingJob(jobId) {
-    this.unmountCurrentView();
+  async openCodingJob(jobId) {
     this.activeSpace = 'lab';
     this.subTab.lab = 'coding';
     this.mobileNavOpen = false;
+    if (this.stagePanel.open) await this.stagePanel.hide();
     this.ensureShell();
     this.syncShellState();
-    const container = this._shellEls.viewBody;
-    this._mountedView = this.views.coding;
-    this.views.coding.mount(container, jobId);
+    await this.mountActiveView(jobId);
   }
 
   async refreshSessions() {
@@ -13296,8 +14905,11 @@ class NyxApp {
     this.stream = new NyxEventStream(
       (type, data) => {
         if (type === 'approval' || type === 'approval-resolved' || type === 'sentinel-approval') {
-          clientStore.invalidate('approvals');
           this.refreshBadges();
+        }
+        if (type === 'ready') {
+          this.onStreamReady(data);
+          return;
         }
         if (type === 'workspace-grant' && data) {
           clientStore.set('sentinelPolicy', data);
@@ -13306,7 +14918,7 @@ class NyxApp {
           clientStore.invalidate('models');
           clientStore.invalidate('plans');
         }
-        if (type === 'run' && data && data.type === 'done') {
+        if (type === 'run' && data && (data.type === 'done' || data.type === 'error')) {
           this.refreshSessions().then(() => this.renderThreadListOnly());
         }
         if (type === 'browser-state' && data) {
@@ -13334,10 +14946,31 @@ class NyxApp {
     this.stream.connect();
   }
 
+  // The stream (re)connected. After a gap nothing cached can be trusted, so read it again.
+  onStreamReady(info) {
+    if (info.resync) {
+      clientStore.invalidateAll();
+      this.refreshBadges();
+      this.refreshSessions().then(() => this.renderThreadListOnly());
+      this.refreshPrivacyShield();
+      const view = this._mountedView;
+      if (view && view !== this.views.commander && typeof view.reload === 'function') {
+        Promise.resolve(view.reload()).then(() => {
+          if (this._mountedView === view) view.render();
+        }).catch(() => {});
+      }
+    }
+    this.views.commander.onReady(info);
+  }
+
   async refreshBadges() {
     try {
-      const resp = await apiFetch('/api/v1/sentinel/approvals');
-      clientStore.set('approvals', resp);
+      const resp = await clientStore.swr(
+        'approvals',
+        (signal) => apiFetch('/api/v1/sentinel/approvals', { signal }),
+        { force: true }
+      );
+      if (!resp) return;
       this.pendingApprovals = (resp.approvals || []).length;
       const badge = document.getElementById('badge-chat');
       if (badge) {
@@ -13431,7 +15064,8 @@ class NyxApp {
           try {
             await apiFetch(`/api/v1/sessions?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
             this.views.commander.clearSessionRun(s.id);
-            clientStore.invalidate(`session:${s.id}`);
+            clientStore.delete(`session:${s.id}`);
+            clientStore.delete(`workspace:${s.id}`);
             if (this.activeSessionId === s.id) {
               this.activeSessionId = 'main';
               this.views.commander.setSession('main');
@@ -13580,6 +15214,13 @@ class NyxApp {
     shieldBtn.addEventListener('click', () => this.openSpace('settings', 'network'));
     dock.appendChild(shieldBtn);
 
+    const updateBtn = document.createElement('button');
+    updateBtn.type = 'button';
+    updateBtn.className = 'btn btn-sm btn-primary update-pill';
+    updateBtn.hidden = true;
+    updateBtn.addEventListener('click', () => this.applyUpdate());
+    dock.appendChild(updateBtn);
+
     const settingsNavBtn = document.createElement('button');
     settingsNavBtn.type = 'button';
     settingsNavBtn.className = 'nav-btn';
@@ -13670,10 +15311,15 @@ class NyxApp {
     stageHost.id = 'stage-host';
     stageHost.className = 'computer-stage';
     stageHost.setAttribute('aria-hidden', 'true');
+    guardForms(stageHost);
     this.stagePanel.attach(stageHost);
 
     splitHost.append(body, stageHost);
-    main.append(topbar, splitHost);
+    const policyBanner = document.createElement('div');
+    policyBanner.className = 'proxy-warn-banner policy-banner';
+    policyBanner.hidden = true;
+
+    main.append(topbar, policyBanner, splitHost);
     shell.append(backdrop, sidebar, main);
     this.root.replaceChildren(shell);
 
@@ -13686,6 +15332,8 @@ class NyxApp {
       settingsLbl,
       threadsEl,
       shieldBtn,
+      updateBtn,
+      policyBanner,
       statusEl,
       lookBtn,
       langBtn,
@@ -13781,6 +15429,7 @@ class NyxApp {
 
     this.updateStatusPill();
     this.updatePrivacyShield();
+    this.updateUpdatePill();
     this.renderThreadListOnly();
   }
 
@@ -13798,28 +15447,35 @@ class NyxApp {
     pill.replaceChildren(dot, txt);
   }
 
-  async mountActiveView() {
-    const container = this._shellEls.viewBody || document.getElementById('view-body');
-    if (!container) return;
+  async mountActiveView(target = null) {
+    const host = this._shellEls.viewBody || document.getElementById('view-body');
+    if (!host) return;
     const nextView = this.activeViewInstance();
     if (this._mountedView && this._mountedView !== nextView) {
       this.unmountCurrentView();
     }
+    // Views paint into their own slot. Leaving a view retires its slot, so whatever a slow mount
+    // does afterwards stays off screen.
+    if (!this._viewSlot || this._viewSlot.parentNode !== host) {
+      if (this._viewSlot) this._viewSlot.retire();
+      this._viewSlot = createViewSlot();
+      host.replaceChildren(this._viewSlot);
+      host.scrollTop = 0;
+    }
+    const slot = this._viewSlot;
     this._mountedView = nextView;
-    if (this.activeSpace === 'chat') {
-      this.views.commander.setSession(this.activeSessionId);
-      await this.views.commander.mount(container);
-      return;
+    if (nextView === this.views.commander) {
+      nextView.setSession(this.activeSessionId);
+      await nextView.mount(slot);
+    } else if (nextView === this.views.pulse) {
+      await nextView.mount(slot, this.subTab.tasks);
+    } else if (nextView === this.views.settings) {
+      await nextView.mount(slot, this.subTab.settings);
+    } else {
+      await nextView.mount(slot, target);
     }
-    if (this.activeSpace === 'tasks') {
-      await this.views.pulse.mount(container, this.subTab.tasks);
-      return;
-    }
-    if (this.activeSpace === 'settings') {
-      await this.views.settings.mount(container, this.subTab.settings);
-      return;
-    }
-    if (nextView) await nextView.mount(container);
+    // A mount that finished after its view was left may have started timers or streams.
+    if (this._mountedView !== nextView) this._leaveView(nextView);
   }
 
   async signOut() {
@@ -13827,6 +15483,7 @@ class NyxApp {
     await this.stagePanel.hide();
     this._shellBuilt = false;
     clientStore.clear();
+    this.views.commander.resetAll();
     if (this.stream) this.stream.close();
     try {
       await apiFetch('/api/v1/auth/signout', { method: 'POST' });
