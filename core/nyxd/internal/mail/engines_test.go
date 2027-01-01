@@ -289,8 +289,8 @@ func approvalFor(t *testing.T, e *mailEnv, id string) (sentinel.Approval, chan e
 	t.Helper()
 	shown := make(chan sentinel.Approval, 1)
 	e.sentinel.SetEventSink(func(kind string, p any) {
-		if a, ok := p.(*sentinel.Approval); ok && kind == "approval" {
-			shown <- *a
+		if a, ok := p.(sentinel.Approval); ok && kind == "approval" {
+			shown <- a
 		}
 	})
 	res := make(chan error, 1)

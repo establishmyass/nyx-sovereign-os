@@ -184,7 +184,7 @@ func (e *Engine) Reload() error {
 	defer e.mu.Unlock()
 	var saved persistedState
 	if e.store != nil {
-		if _, err := e.store.LoadJSON(pulseStateFile, &saved); err != nil {
+		if _, err := e.store.LoadJSONStrict(pulseStateFile, &saved); err != nil {
 			e.loadErr = fmt.Errorf("pulse: cannot read state/%s: %w", pulseStateFile, err)
 			return e.loadErr
 		}

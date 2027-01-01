@@ -197,7 +197,7 @@ func (s *Service) Reload() error {
 	defer s.mu.Unlock()
 	var loaded persistedMail
 	if s.store != nil {
-		if _, err := s.store.LoadJSON(mailStateFile, &loaded); err != nil {
+		if _, err := s.store.LoadJSONStrict(mailStateFile, &loaded); err != nil {
 			s.loadErr = fmt.Errorf("mail: cannot read state/%s, refusing to continue with empty mail state: %w", mailStateFile, err)
 			return s.loadErr
 		}

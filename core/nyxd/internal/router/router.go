@@ -99,7 +99,7 @@ func (r *Router) Reload() error {
 	defer r.mu.Unlock()
 	var loaded persistedLedger
 	if r.store != nil {
-		if _, err := r.store.LoadJSON(ledgerStateFile, &loaded); err != nil {
+		if _, err := r.store.LoadJSONStrict(ledgerStateFile, &loaded); err != nil {
 			r.loadErr = fmt.Errorf("router: cannot read state/%s: %w", ledgerStateFile, err)
 			return r.loadErr
 		}

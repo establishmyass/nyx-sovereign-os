@@ -393,14 +393,16 @@ func TestAlertFilterSkipsFramesAndDeltas(t *testing.T) {
 		if ev == "ready" {
 			a.broadcastSSE("browser-frame", map[string]string{"jpeg": strings.Repeat("A", 100_000)})
 			a.broadcastSSE("run", orchestrator.RunEvent{Type: "text-delta", Delta: "x"})
+			a.broadcastSSE("coding-job", map[string]string{"status": "running"})
+			a.broadcastSSE("coding-job", map[string]string{"status": "verified"})
 			a.broadcastSSE("approval", map[string]string{"code": "C"})
 			a.broadcastSSE("run", orchestrator.RunEvent{Type: "done"})
 			return false
 		}
 		got = append(got, ev)
-		return len(got) == 2
+		return len(got) == 3
 	})
-	if fmt.Sprint(got) != "[approval run]" {
+	if fmt.Sprint(got) != "[coding-job approval run]" {
 		t.Fatalf("%v", got)
 	}
 }

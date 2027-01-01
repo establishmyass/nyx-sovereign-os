@@ -143,7 +143,7 @@ func (t *turn) stream(ctx context.Context, role router.Role, req llm.StreamReque
 	req.SessionID = t.sessionID
 	if t.budgetUSD > 0 {
 		// The cap covers this run only, so the ledger key must not be shared with earlier runs.
-		req.ProjectID = t.sessionID + "#" + t.run.id
+		req.ProjectID = router.RunProjectID(t.sessionID, t.run.id)
 	}
 	var text, thinking strings.Builder
 	res, cost, err := o.router.Stream(ctx, role, req, t.budgetUSD, func(ev llm.StreamEvent) {

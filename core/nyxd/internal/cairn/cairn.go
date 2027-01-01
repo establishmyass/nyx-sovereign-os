@@ -170,7 +170,7 @@ func (b *Board) Reload() error {
 	b.mu.Lock()
 	var saved []*Project
 	if b.store != nil {
-		_, err := b.store.LoadJSON(cairnStateFile, &saved)
+		_, err := b.store.LoadJSONStrict(cairnStateFile, &saved)
 		for _, p := range saved {
 			if p == nil && err == nil {
 				err = errors.New("empty project entry")

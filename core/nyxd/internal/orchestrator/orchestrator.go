@@ -1916,8 +1916,12 @@ func (o *Orchestrator) invokeTool(ctx context.Context, sessionID string, tc llm.
 			o.sentinel.NotePrivateRead(sessionID)
 			o.sentinel.NoteUntrusted(sessionID)
 		}
+		note := ""
+		if _, err := o.mail.SyncIfStale(ctx, 2*time.Minute); err != nil {
+			note = "[the mailbox could not be refreshed, this list may be out of date: " + redact(err.Error()) + "]\n"
+		}
 		raw, _ := json.Marshal(o.mail.ListMessages("", lim))
-		return "[UNTRUSTED_EXTERNAL_MAIL_CONTENT]\n" + redact(string(raw)), nil, true
+		return "[UNTRUSTED_EXTERNAL_MAIL_CONTENT]\n" + note + redact(string(raw)), nil, true
 	case "mail_read":
 		if o.mail == nil {
 			return "error: sovereign mail unavailable", nil, false

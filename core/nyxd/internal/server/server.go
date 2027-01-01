@@ -99,13 +99,25 @@ type sseHistoryEntry struct {
 const sseRingCap = 2048
 
 // isAlertEvent selects the few events a background client needs.
-func isAlertEvent(event string, payload any) bool {
+func isAlertEvent(event string, payload any, raw []byte) bool {
 	switch event {
 	case "approval", "approval-resolved", "workspace-grant", "pulse-update":
 		return true
 	case "run":
 		ev, ok := payload.(orchestrator.RunEvent)
 		return ok && (ev.Type == "done" || ev.Type == "error")
+	case "cairn-project", "coding-job":
+		// Only the end of the work is worth waking a phone for.
+		var st struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(raw, &st) != nil {
+			return false
+		}
+		switch st.Status {
+		case "completed", "verified", "unverified", "failed":
+			return true
+		}
 	}
 	return false
 }
@@ -359,6 +371,7 @@ func (s *Server) CairnDispatcher() *cairn.Dispatcher { return s.dispatcher }
 func (s *Server) Start() error {
 	s.dispatcher.Start()
 	s.pulse.Start()
+	s.mail.Start()
 	mux := s.Handler(false)
 	s.httpSrv = &http.Server{
 		Addr:              s.cfg.ListenAddr,
@@ -392,6 +405,7 @@ func (s *Server) Start() error {
 // pauseEngines stops everything that writes state on its own; resumeEngines starts it again.
 func (s *Server) pauseEngines() {
 	s.pulse.Stop()
+	s.mail.Stop()
 	s.dispatcher.Stop()
 	s.orch.StopAllRuns(10 * time.Second)
 }
@@ -399,10 +413,12 @@ func (s *Server) pauseEngines() {
 func (s *Server) resumeEngines() {
 	s.dispatcher.Start()
 	s.pulse.Start()
+	s.mail.Start()
 }
 
 func (s *Server) Stop(ctx context.Context) error {
 	s.pulse.Stop()
+	s.mail.Stop()
 	s.orch.StopAllRuns(3 * time.Second)
 	s.plans.Close()
 	s.browser.Close()
@@ -425,7 +441,7 @@ func (s *Server) broadcastSSE(event string, payload any) {
 	if err != nil {
 		return
 	}
-	alert := isAlertEvent(event, payload)
+	alert := isAlertEvent(event, payload, raw)
 	skipHistory := event == "browser-frame" || event == "skydive-frame"
 	s.sseMu.Lock()
 	var frame []byte
@@ -2328,8 +2344,14 @@ func (s *Server) handleCairnProjectRoute(w http.ResponseWriter, r *http.Request,
 				return
 			}
 		}
+		proj, err := s.board.SetTargetScope(id, body.Targets, body.ViaProxy)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 		gr := s.sentinel.GrantTargetScope(id, body.Targets, body.ViaProxy, body.Hours)
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "grant": gr})
+		go s.dispatcher.Tick(context.Background())
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "grant": gr, "project": proj})
 		return
 	}
 	if action == "remediate" && r.Method == http.MethodPost {

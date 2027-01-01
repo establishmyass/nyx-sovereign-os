@@ -153,7 +153,7 @@ func (d *Drive) Reload() error {
 	defer d.mu.Unlock()
 	var loaded persistedDrive
 	if d.store != nil {
-		_, err := d.store.LoadJSON(driveIndexFile, &loaded)
+		_, err := d.store.LoadJSONStrict(driveIndexFile, &loaded)
 		if err == nil {
 			for p, e := range loaded.Entries {
 				if e == nil {
