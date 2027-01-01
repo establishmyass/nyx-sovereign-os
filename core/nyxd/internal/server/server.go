@@ -1274,6 +1274,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			"policy":           s.egress.GetOutboundPolicy(),
 			"presets":          egress.AvailablePresets(),
 			"smartProxyActive": s.egress.SmartProxyURL() != "",
+			"policyError":      s.egress.PolicyError(),
 		})
 	case p == "/api/v1/egress/outbound-policy" && r.Method == http.MethodPost:
 		var body struct {

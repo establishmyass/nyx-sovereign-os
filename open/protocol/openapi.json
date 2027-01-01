@@ -335,7 +335,7 @@
     "/api/v1/egress/outbound-policy": {
       "get": {
         "summary": "Fetch Kokoro-inspired smart outbound proxy policy and available AI / high-risk presets",
-        "responses": { "200": { "description": "Outbound proxy policy" } }
+        "responses": { "200": { "description": "Outbound proxy policy. A non-empty policyError means that the saved policy is unreadable and external connections are blocked until a policy is saved." } }
       },
       "post": {
         "summary": "Save smart outbound proxy policy (upstream password sealed write-only in Vault v4-PQ)",

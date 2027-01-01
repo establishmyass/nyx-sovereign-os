@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nyx.sovereign/core/nyxd/internal/pqcrypto"
@@ -60,6 +61,8 @@ type Router struct {
 	proxies          map[string]UpstreamProxy
 	leases           map[string]ScopeLease
 	outbound         OutboundPolicy
+	policyErr        string // non-empty: the saved policy is unreadable and external dials are refused
+	browserAuth      atomic.Bool
 	testProbeURL     string
 }
 
@@ -241,6 +244,7 @@ func New(listenAddr string, st *store.Store) (*Router, error) {
 		leases:           make(map[string]ScopeLease),
 		outbound:         DefaultOutboundPolicy(),
 	}
+	// An unreadable policy must not keep nyxd from starting: the owner repairs it in the settings.
 	_ = r.Reload()
 	r.srv = &http.Server{
 		Handler:           http.HandlerFunc(r.handleProxy),
@@ -256,6 +260,7 @@ func New(listenAddr string, st *store.Store) (*Router, error) {
 	}
 	r.browserSrv = &http.Server{
 		Handler:           http.HandlerFunc(r.handleBrowserProxy),
+		ConnContext:       withPeerCheck,
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	go func() { _ = r.srv.Serve(ln) }()
@@ -454,6 +459,9 @@ func (r *Router) dialAuthorized(ctx context.Context, lease ScopeLease, host stri
 	}
 
 	if lease.ViaProxy != "" {
+		if _, err := r.activePolicy(); err != nil {
+			return nil, err
+		}
 		if !lease.AllowPrivate && isBlockedInternalHostname(cleanHost) {
 			return nil, fmt.Errorf("egress fail-closed: blocked internal/private target %s", cleanHost)
 		}
@@ -465,6 +473,19 @@ func (r *Router) dialAuthorized(ctx context.Context, lease ScopeLease, host stri
 		}
 		// Fail-closed: if the upstream proxy is unreachable, NEVER fall back to direct VPS IP!
 		return dialViaUpstream(ctx, proxy, cleanHost, port)
+	}
+
+	// Approved private lab targets are reached directly: an external proxy cannot route to them.
+	// Every other target follows the owner's outbound policy, with DNS resolved by the proxy.
+	if _, err := r.activePolicy(); err != nil {
+		return nil, err
+	}
+	if !isBlockedInternalHostname(cleanHost) && r.ShouldProxyHost(cleanHost) {
+		up, _, err := r.upstreamFromOutbound()
+		if err != nil {
+			return nil, err
+		}
+		return dialViaUpstream(ctx, up, cleanHost, port)
 	}
 
 	// Resolve DNS and enforce per-IP SSRF/private IP rules (prevents DNS-rebinding SSRF even when one lab IP is in scope).
