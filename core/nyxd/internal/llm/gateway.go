@@ -40,6 +40,7 @@ type Gateway struct {
 	discovered map[string]ProviderDiscovery
 	custom     map[string]CustomDriver
 	client     *http.Client
+	tls        tlsReport
 }
 
 func DefaultProviders() []ProviderConfig {
@@ -55,7 +56,7 @@ func DefaultProviders() []ProviderConfig {
 	}
 }
 
-func newGatewayClient(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
+func (g *Gateway) newClient(dialFn func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig:       pqcrypto.ClientTLSConfig(),
 		ResponseHeaderTimeout: 300 * time.Second,
@@ -63,7 +64,7 @@ func newGatewayClient(dialFn func(ctx context.Context, network, addr string) (ne
 		DialContext:           dialFn,
 	}
 	return &http.Client{
-		Transport: tr,
+		Transport: g.tls.wrap(tr),
 		// Security P4: API keys MUST NEVER follow HTTP redirects.
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("llm: refusing HTTP redirect on authenticated model endpoint")
@@ -77,8 +78,8 @@ func NewGateway(vault *pqcrypto.Vault) *Gateway {
 		providers:  make(map[string]ProviderConfig),
 		discovered: make(map[string]ProviderDiscovery),
 		custom:     make(map[string]CustomDriver),
-		client:     newGatewayClient(nil),
 	}
+	g.client = g.newClient(nil)
 	for _, p := range DefaultProviders() {
 		g.providers[p.ID] = p
 	}
@@ -89,7 +90,7 @@ func NewGateway(vault *pqcrypto.Vault) *Gateway {
 // into the Gateway's TLS 1.3 transport so AI API requests respect Kokoro outbound proxy policies.
 func (g *Gateway) SetDialContext(fn func(ctx context.Context, network, addr string) (net.Conn, error)) {
 	g.mu.Lock()
-	g.client = newGatewayClient(fn)
+	g.client = g.newClient(fn)
 	g.mu.Unlock()
 }
 
@@ -153,7 +154,15 @@ func (g *Gateway) ListProviders() []map[string]any {
 		if models == nil {
 			models = []DiscoveredModel{}
 		}
+		tlsGroup, tlsPQ := "", false
+		if u, err := url.Parse(p.BaseURL); err == nil {
+			tlsGroup, tlsPQ = g.tls.lookup(u.Host)
+		}
 		out = append(out, map[string]any{
+			// Key exchange of the last connection; empty before the first one.
+			"tlsGroup":       tlsGroup,
+			"tlsPostQuantum": tlsPQ,
+
 			"id":            p.ID,
 			"label":         p.Label,
 			"protocol":      p.Protocol,
