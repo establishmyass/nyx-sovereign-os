@@ -1931,20 +1931,25 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		acc, err := s.mail.SaveAccount(body)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, mailErrorStatus(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, acc)
 	case strings.HasPrefix(p, "/api/v1/mail/accounts/") && r.Method == http.MethodDelete:
 		id := strings.TrimPrefix(p, "/api/v1/mail/accounts/")
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": s.mail.DeleteAccount(id)})
+		ok, err := s.mail.DeleteAccount(id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error(), "deleted": ok})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": ok})
 	case p == "/api/v1/mail/sync" && r.Method == http.MethodPost:
 		var body struct {
 			AccountID string `json:"accountId"`
 			Limit     int    `json:"limit"`
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 1024*64)).Decode(&body)
-		n, err := s.mail.SyncInbox(body.AccountID, body.Limit)
+		n, err := s.mail.SyncInboxContext(r.Context(), body.AccountID, body.Limit)
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "synced": n})
 			return
@@ -1975,21 +1980,21 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		d, err := s.mail.CreateDraft(body.AccountID, body.To, body.Subject, body.Body, body.InReplyTo, dev.Name)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, mailErrorStatus(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, d)
 	case p == "/api/v1/mail/drafts/resolve" && r.Method == http.MethodPost:
 		var body struct {
 			ID     string `json:"id"`
-			Action string `json:"action"` // "confirm_sent" | "discard"
+			Action string `json:"action"` // "mark_sent" (or "confirm_sent") | "discard"
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
 		d, err := s.mail.ResolveUncertainDraft(body.ID, body.Action)
 		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			writeJSON(w, mailErrorStatus(err, http.StatusBadRequest), map[string]any{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "draft": d})
@@ -1997,17 +2002,34 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/mail/drafts/"), "/send")
 		d, err := s.mail.SendDraft(r.Context(), "main", id, false)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "draft": d})
+			writeJSON(w, mailErrorStatus(err, http.StatusBadGateway), map[string]any{"error": err.Error(), "draft": d})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "draft": d})
 	case strings.HasPrefix(p, "/api/v1/mail/drafts/") && r.Method == http.MethodDelete:
 		id := strings.TrimPrefix(p, "/api/v1/mail/drafts/")
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": s.mail.DeleteDraft(id)})
+		ok, err := s.mail.DeleteDraft(id)
+		if err != nil {
+			writeJSON(w, mailErrorStatus(err, http.StatusInternalServerError), map[string]any{"error": err.Error(), "deleted": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": ok})
 
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "endpoint not found"})
 	}
+}
+
+func mailErrorStatus(err error, fallback int) int {
+	switch {
+	case mail.IsPersistError(err):
+		return http.StatusInternalServerError
+	case errors.Is(err, mail.ErrDraftNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, mail.ErrDraftState):
+		return http.StatusConflict
+	}
+	return fallback
 }
 
 func (s *Server) handleSafeItemRoute(w http.ResponseWriter, r *http.Request) {

@@ -3,6 +3,7 @@ package mail
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
@@ -17,11 +18,12 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
+	"nyx.sovereign/core/nyxd/internal/pqcrypto"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"nyx.sovereign/core/nyxd/internal/pqcrypto"
 )
 
 type dialFunc func(host string, port int, implicitTLS bool, timeout time.Duration) (net.Conn, error)
@@ -39,27 +41,43 @@ func defaultDial(host string, port int, implicitTLS bool, timeout time.Duration)
 }
 
 type fetchedRaw struct {
-	UID  string
-	Raw  string
+	UID        string
+	Raw        string
+	ReceivedAt int64 // unix ms, 0 if the server did not say
 }
 
+type fetchedInbox struct {
+	UIDValidity string
+	Messages    []fetchedRaw
+}
+
+var (
+	imapUIDRe      = regexp.MustCompile(`(?i)\bUID (\d+)`)
+	imapSeqRe      = regexp.MustCompile(`(?i)^\* (\d+) FETCH `)
+	imapDateRe     = regexp.MustCompile(`(?i)\bINTERNALDATE "([^"]+)"`)
+	imapValidityRe = regexp.MustCompile(`(?i)\[UIDVALIDITY (\d+)\]`)
+)
+
 // fetchIMAPInbox connects over implicit TLS IMAP (993) or mandatory STARTTLS (143), selects INBOX,
-// and fetches the newest `limit` messages in O(1) using `* <N> EXISTS` sequence ranges.
-func fetchIMAPInbox(dial dialFunc, host string, port int, user, pass string, limit int, skipStartTLS bool) ([]fetchedRaw, error) {
+// and fetches the newest `limit` messages in O(1) using `* <N> EXISTS` sequence ranges, without the bodies of messages
+// for which known returns true. If the connection breaks midway, the messages received so far are returned with the error.
+func fetchIMAPInbox(ctx context.Context, dial dialFunc, host string, port int, user, pass string, limit int, skipStartTLS bool, known func(uidValidity, uid string) bool) (box fetchedInbox, err error) {
 	if limit <= 0 || limit > 50 {
 		limit = 25
 	}
 	implicitTLS := port != 143
-	conn, err := dial(host, port, implicitTLS, 20*time.Second)
+	conn, err := dialCtx(ctx, dial, host, port, implicitTLS, 20*time.Second)
 	if err != nil {
-		return nil, fmt.Errorf("imap connect: %w", err)
+		return box, fmt.Errorf("imap connect: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
+	rawConn := conn
+	defer context.AfterFunc(ctx, func() { _ = rawConn.Close() })()
 
 	br := bufio.NewReaderSize(conn, 64*1024)
 	if _, err := br.ReadString('\n'); err != nil {
-		return nil, fmt.Errorf("imap greeting: %w", err)
+		return box, fmt.Errorf("imap greeting: %w", err)
 	}
 
 	tagNum := 0
@@ -78,7 +96,7 @@ func fetchIMAPInbox(dial dialFunc, host string, port int, user, pass string, lim
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, tag+" ") {
 				if !strings.HasPrefix(trimmed, tag+" OK") {
-					return lines, errors.New("imap command failed: " + trimmed)
+					return lines, fmt.Errorf("%w: %s", errIMAPRefused, trimmed)
 				}
 				return lines, nil
 			}
@@ -88,27 +106,30 @@ func fetchIMAPInbox(dial dialFunc, host string, port int, user, pass string, lim
 
 	if !implicitTLS && !skipStartTLS {
 		if _, err := sendCmd("STARTTLS"); err != nil {
-			return nil, errors.New("imap server does not support mandatory STARTTLS (refusing cleartext)")
+			return box, errors.New("imap server does not support mandatory STARTTLS (refusing cleartext)")
 		}
 		tconn := tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12})
 		if err := tconn.Handshake(); err != nil {
-			return nil, fmt.Errorf("imap starttls: %w", err)
+			return box, fmt.Errorf("imap starttls: %w", err)
 		}
 		conn = tconn
 		br = bufio.NewReaderSize(conn, 64*1024)
 	}
 
 	if _, err := sendCmd(fmt.Sprintf("LOGIN %s %s", imapQuote(user), imapQuote(pass))); err != nil {
-		return nil, errors.New("imap authentication failed")
+		return box, errors.New("imap authentication failed")
 	}
 	selLines, err := sendCmd("SELECT INBOX")
 	if err != nil {
-		return nil, err
+		return box, err
 	}
 
 	// Parse `* <N> EXISTS` for O(1) newest-first fetching instead of scanning entire mailboxes with SEARCH ALL.
 	exists := 0
 	for _, l := range selLines {
+		if m := imapValidityRe.FindStringSubmatch(l); m != nil {
+			box.UIDValidity = m[1]
+		}
 		fields := strings.Fields(strings.ToUpper(l))
 		if len(fields) >= 3 && fields[0] == "*" && fields[2] == "EXISTS" {
 			if n, err := strconv.Atoi(fields[1]); err == nil && n > 0 {
@@ -143,55 +164,84 @@ func fetchIMAPInbox(dial dialFunc, host string, port int, user, pass string, lim
 		}
 	}
 
+	// Ask for the UIDs first so regular polling does not download the same bodies again.
+	skip := make(map[int]bool)
+	if len(seqs) > 0 && known != nil {
+		lines, err := sendCmd(fmt.Sprintf("FETCH %d:%d (UID)", seqs[0], seqs[len(seqs)-1]))
+		if err != nil && !errors.Is(err, errIMAPRefused) {
+			return box, err
+		}
+		for _, l := range lines {
+			seq, uid := imapSeqRe.FindStringSubmatch(l), imapUIDRe.FindStringSubmatch(l)
+			if seq != nil && uid != nil && known(box.UIDValidity, uid[1]) {
+				n, _ := strconv.Atoi(seq[1])
+				skip[n] = true
+			}
+		}
+	}
+
 	// Fetch newest first
-	var results []fetchedRaw
 	for i := len(seqs) - 1; i >= 0; i-- {
 		seq := seqs[i]
+		if skip[seq] {
+			continue
+		}
 		tagNum++
 		tag := fmt.Sprintf("A%03d", tagNum)
-		if _, err := fmt.Fprintf(conn, "%s FETCH %d (UID BODY.PEEK[]<0.131072>)\r\n", tag, seq); err != nil {
-			break
+		if _, err := fmt.Fprintf(conn, "%s FETCH %d (UID INTERNALDATE BODY.PEEK[]<0.131072>)\r\n", tag, seq); err != nil {
+			return box, fmt.Errorf("imap fetch: %w", err)
 		}
-		uid := strconv.Itoa(seq)
-		var rawBody string
+		item := fetchedRaw{UID: strconv.Itoa(seq)}
 		for {
 			line, err := br.ReadString('\n')
 			if err != nil {
-				break
+				return box, fmt.Errorf("imap fetch: %w", err)
 			}
 			trimmed := strings.TrimRight(line, "\r\n")
 			if strings.HasPrefix(trimmed, tag+" ") {
 				break
 			}
-			if idx := strings.Index(strings.ToUpper(trimmed), "UID "); idx >= 0 {
-				rest := strings.Fields(trimmed[idx+4:])
-				if len(rest) > 0 {
-					uid = strings.TrimRight(rest[0], ")")
+			if m := imapUIDRe.FindStringSubmatch(trimmed); m != nil {
+				item.UID = m[1]
+			}
+			if m := imapDateRe.FindStringSubmatch(trimmed); m != nil {
+				if when, err := time.Parse("_2-Jan-2006 15:04:05 -0700", m[1]); err == nil {
+					item.ReceivedAt = when.UnixMilli()
 				}
 			}
 			// IMAP literal {N}
 			if lbrace := strings.LastIndex(trimmed, "{"); lbrace >= 0 && strings.HasSuffix(trimmed, "}") {
-				nStr := trimmed[lbrace+1 : len(trimmed)-1]
-				if litLen, err := strconv.Atoi(nStr); err == nil && litLen > 0 && litLen <= 512*1024 {
-					buf := make([]byte, litLen)
-					if _, err := io.ReadFull(br, buf); err == nil {
-						rawBody = string(buf)
-					}
+				litLen, err := strconv.Atoi(trimmed[lbrace+1 : len(trimmed)-1])
+				if err != nil || litLen < 0 || litLen > 512*1024 {
+					return box, errors.New("imap fetch: unexpected literal size")
 				}
+				buf := make([]byte, litLen)
+				if _, err := io.ReadFull(br, buf); err != nil {
+					return box, fmt.Errorf("imap fetch: %w", err)
+				}
+				item.Raw = string(buf)
 			}
 		}
-		if rawBody != "" {
-			results = append(results, fetchedRaw{UID: uid, Raw: rawBody})
+		if item.Raw != "" {
+			box.Messages = append(box.Messages, item)
 		}
 	}
 	_, _ = io.WriteString(conn, "A999 LOGOUT\r\n")
-	return results, nil
+	return box, nil
 }
+
+var errIMAPRefused = errors.New("imap command failed")
 
 func imapQuote(s string) string {
 	s = strings.ReplaceAll(s, "\\", "\\\\")
 	s = strings.ReplaceAll(s, "\"", "\\\"")
 	return `"` + s + `"`
+}
+
+func newMessageID() string {
+	var rnd [12]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("<nyx-%s@localhost>", hex.EncodeToString(rnd[:]))
 }
 
 type loginAuth struct {
@@ -255,7 +305,8 @@ func extractAddrSpecs(raw string) ([]string, error) {
 
 // sendSMTP delivers an email over implicit TLS (465) or mandatory STARTTLS (587).
 // Returns uncertain=true (Design Principle P5!) if the connection drops AFTER message data transmission started.
-func sendSMTP(dial dialFunc, host string, port int, user, pass, from, to, subject, body, inReplyTo string, skipStartTLS bool) (uncertain bool, err error) {
+func sendSMTP(dial dialFunc, host string, port int, user, pass, from string, d Draft, skipStartTLS bool) (uncertain bool, err error) {
+	to, subject, body, inReplyTo := d.To, d.Subject, d.Body, d.InReplyTo
 	implicitTLS := port == 465
 	conn, err := dial(host, port, implicitTLS, 20*time.Second)
 	if err != nil {
@@ -319,10 +370,6 @@ func sendSMTP(dial dialFunc, host string, port int, user, pass, from, to, subjec
 	if err != nil {
 		return false, err
 	}
-	var rnd [12]byte
-	_, _ = rand.Read(rnd[:])
-	msgID := fmt.Sprintf("<nyx-%s@localhost>", hex.EncodeToString(rnd[:]))
-
 	var qpBuf bytes.Buffer
 	qpw := quotedprintable.NewWriter(&qpBuf)
 	_, _ = qpw.Write([]byte(strings.ReplaceAll(body, "\r\n", "\n")))
@@ -333,7 +380,7 @@ func sendSMTP(dial dialFunc, host string, port int, user, pass, from, to, subjec
 	msg.WriteString("To: " + sanitizeMailHeader(to) + "\r\n")
 	msg.WriteString("Subject: " + mime.QEncoding.Encode("UTF-8", sanitizeMailHeader(subject)) + "\r\n")
 	msg.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
-	msg.WriteString("Message-ID: " + msgID + "\r\n")
+	msg.WriteString("Message-ID: " + d.MessageID + "\r\n")
 	if replyClean := sanitizeMailHeader(inReplyTo); replyClean != "" {
 		msg.WriteString("In-Reply-To: " + replyClean + "\r\n")
 		msg.WriteString("References: " + replyClean + "\r\n")
@@ -347,6 +394,11 @@ func sendSMTP(dial dialFunc, host string, port int, user, pass, from, to, subjec
 		return true, fmt.Errorf("smtp data write interrupted (delivery uncertain): %w", err)
 	}
 	if err := wc.Close(); err != nil {
+		// A 4xx/5xx reply is the server saying it did not take the message.
+		var reply *textproto.Error
+		if errors.As(err, &reply) && reply.Code >= 400 && reply.Code < 600 {
+			return false, fmt.Errorf("smtp server rejected the message: %w", err)
+		}
 		// P5: final '.' acknowledgment lost or errored — delivery outcome is uncertain!
 		return true, fmt.Errorf("smtp final ack failed (delivery uncertain): %w", err)
 	}
