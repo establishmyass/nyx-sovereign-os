@@ -1,6 +1,14 @@
 // Tasks & Memory — Progressive Disclosure (Goals · Schedules · Memory)
-import { apiFetch, showToast } from './api.js';
+import { apiFetch, isAbortError, showToast } from './api.js';
 import { t } from './i18n.js';
+import { loadingState, runAction, ViewLife } from './view-life.js';
+
+const REVISION_PAGE = 20;
+const KNOWN_STATUS = ['active', 'paused', 'paused_owner', 'completed', 'failed', 'error', 'pending', 'running', 'done', 'idle'];
+
+function statusText(status) {
+  return KNOWN_STATUS.includes(status) ? t(`pulse.status.${status}`) : String(status || '');
+}
 
 export class PulseView {
   constructor(app) {
@@ -11,43 +19,105 @@ export class PulseView {
     this.goals = [];
     this.memories = [];
     this.revisions = [];
+    this.revisionsMore = false;
+    this.revisionsLoading = false;
+    this.historyDocId = '';
+    this.loaded = new Set(); // tabs that have been read at least once
+    this._life = new ViewLife();
+    this._revToken = 0;
     this.memoryQuery = '';
     this.editingMemory = null;
     this.schedCadence = 'daily';
     this.modalKind = null; // 'goal' | 'schedule' | 'memory' | 'history' | null
   }
 
+  unmount() {
+    this._life.stop();
+    this.modalKind = null;
+    this.root = null;
+  }
+
   async mount(container, tab = 'goals') {
     this.root = container;
-    this.activeTab = tab || 'goals';
+    const next = tab || 'goals';
+    if (next !== this.activeTab) this.modalKind = null;
+    this.activeTab = next;
+    this.render();
     await this.reload();
     this.render();
   }
 
+  // Reads only what the open tab shows.
   async reload() {
+    if (!this.root) return;
+    const token = this._life.start();
+    const signal = this._life.signal;
+    const tab = this.activeTab;
     try {
-      const memUrl = this.memoryQuery.trim()
-        ? `/api/v1/memory?q=${encodeURIComponent(this.memoryQuery.trim())}`
-        : '/api/v1/memory';
-      const [pulseResp, memResp, revResp] = await Promise.all([
-        apiFetch('/api/v1/pulse'),
-        apiFetch(memUrl),
-        apiFetch('/api/v1/memory/revisions')
-      ]);
-      this.schedules = (pulseResp && pulseResp.schedules) || [];
-      this.goals = (pulseResp && pulseResp.goals) || [];
-      this.memories = this.memoryQuery.trim()
-        ? ((memResp && memResp.hits) || []).map((h) => h.doc || h)
-        : ((memResp && memResp.items) || []);
-      this.revisions = (revResp && revResp.revisions) || [];
+      if (tab === 'memory') {
+        const query = this.memoryQuery.trim();
+        const resp = await apiFetch(query ? `/api/v1/memory?q=${encodeURIComponent(query)}` : '/api/v1/memory', { signal });
+        if (!this._life.isCurrent(token)) return;
+        this.memories = query
+          ? ((resp && resp.hits) || []).map((h) => h.doc || h)
+          : ((resp && resp.items) || []);
+      } else {
+        const kind = tab === 'schedules' ? 'schedules' : 'goals';
+        const resp = await apiFetch(`/api/v1/pulse?kind=${kind}`, { signal });
+        if (!this._life.isCurrent(token)) return;
+        this[kind] = (resp && resp[kind]) || [];
+      }
     } catch (err) {
-      showToast(err.message, true);
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
     }
+    if (this._life.isCurrent(token)) this.loaded.add(tab);
+  }
+
+  async refresh() {
+    await this.reload();
+    this.render();
   }
 
   onSSE(type) {
-    if (type === 'pulse-update') {
-      this.reload().then(() => this.render());
+    if (type === 'pulse-update' && this.activeTab !== 'memory') this.refresh();
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.refresh();
+    });
+  }
+
+  openHistory(docId = '') {
+    this.historyDocId = docId;
+    this.modalKind = 'history';
+    this.loadRevisions(true);
+  }
+
+  async loadRevisions(reset) {
+    const token = ++this._revToken;
+    if (reset) {
+      this.revisions = [];
+      this.revisionsMore = false;
+    }
+    this.revisionsLoading = true;
+    this.render();
+    try {
+      const params = [`offset=${this.revisions.length}`, `limit=${REVISION_PAGE}`];
+      if (this.historyDocId) params.unshift(`docId=${encodeURIComponent(this.historyDocId)}`);
+      const resp = await apiFetch(`/api/v1/memory/revisions?${params.join('&')}`);
+      if (token !== this._revToken) return;
+      const seen = new Set(this.revisions.map((r) => r.revId));
+      this.revisions = this.revisions.concat(((resp && resp.revisions) || []).filter((r) => !seen.has(r.revId)));
+      this.revisionsMore = Boolean(resp && resp.hasMore);
+    } catch (err) {
+      if (token === this._revToken) showToast(err.message, true);
+    } finally {
+      if (token === this._revToken) {
+        this.revisionsLoading = false;
+        this.render();
+      }
     }
   }
 
@@ -84,6 +154,10 @@ export class PulseView {
     head.append(h2, addBtn);
     frag.appendChild(head);
 
+    if (!this.loaded.has('goals')) {
+      frag.appendChild(loadingState());
+      return frag;
+    }
     if (this.goals.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
@@ -114,13 +188,13 @@ export class PulseView {
       nm.textContent = g.title;
       const st = document.createElement('span');
       st.className = `step-badge ${g.status}`;
-      st.textContent = `${g.status} · ${g.completedWaves}/${g.maxWaves}`;
+      st.textContent = `${statusText(g.status)} · ${g.completedWaves}/${g.maxWaves}`;
       top.append(nm, st);
 
       const meta = document.createElement('div');
       meta.className = 'muted';
       meta.style.marginTop = '4px';
-      meta.textContent = g.lastSummary || g.lastNote || g.objective || '';
+      meta.textContent = g.lastSummary || g.objective || '';
       info.append(top, meta);
 
       const subParts = [];
@@ -135,25 +209,36 @@ export class PulseView {
         extra.textContent = subParts.join(' · ');
         info.appendChild(extra);
       }
-      if (g.lastError) {
-        const errLine = document.createElement('div');
-        errLine.className = 'sev-critical';
-        errLine.style.fontSize = '0.8rem';
-        errLine.style.marginTop = '4px';
-        errLine.textContent = g.lastError;
-        info.appendChild(errLine);
+      if (g.lastNote && g.status !== 'completed') {
+        const bad = g.status === 'failed' || g.status === 'paused_owner';
+        const note = document.createElement('div');
+        note.className = bad ? 'sev-critical' : 'muted';
+        note.style.fontSize = '0.8rem';
+        note.style.marginTop = '4px';
+        note.textContent = g.lastNote;
+        info.appendChild(note);
       }
-      if (Array.isArray(g.checkpoints) && g.checkpoints.length > 0) {
+      const checkpoints = Array.isArray(g.checkpoints) ? g.checkpoints : [];
+      if (checkpoints.length > 0) {
         const cpWrap = document.createElement('div');
         cpWrap.className = 'row';
         cpWrap.style.marginTop = '6px';
-        for (const cp of g.checkpoints.slice(0, 6)) {
+        for (const cp of checkpoints) {
           const pill = document.createElement('span');
-          pill.className = 'tool-pill';
-          pill.textContent = typeof cp === 'string' ? cp : (cp.title || cp.name || '');
+          pill.className = `tool-pill ${cp.status || 'pending'}`;
+          pill.textContent = `${cp.title} · ${statusText(cp.status || 'pending')}`;
           cpWrap.appendChild(pill);
         }
         info.appendChild(cpWrap);
+        for (const cp of checkpoints) {
+          if (!cp.summary || (cp.status !== 'failed' && cp.status !== 'paused_owner')) continue;
+          const why = document.createElement('div');
+          why.className = 'sev-critical';
+          why.style.fontSize = '0.8rem';
+          why.style.marginTop = '4px';
+          why.textContent = `${cp.title}: ${cp.summary}`;
+          info.appendChild(why);
+        }
       }
 
       const acts = document.createElement('div');
@@ -163,25 +248,20 @@ export class PulseView {
         tb.type = 'button';
         tb.className = 'btn btn-sm';
         tb.textContent = g.status === 'active' ? t('cairn.pause') : t('cairn.resume');
-        tb.addEventListener('click', async () => {
-          await apiFetch(`/api/v1/pulse/goals/${encodeURIComponent(g.id)}/control`, {
-            method: 'POST',
-            body: { action: g.status === 'active' ? 'pause' : 'resume' }
-          });
-          await this.reload();
-          this.render();
-        });
+        tb.addEventListener('click', () => this.act(tb, () => apiFetch(
+          `/api/v1/pulse/goals/${encodeURIComponent(g.id)}/control`,
+          { method: 'POST', body: { action: g.status === 'active' ? 'pause' : 'resume' } }
+        )));
         acts.appendChild(tb);
       }
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 'btn btn-sm btn-ghost';
       del.textContent = t('action.delete');
-      del.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/pulse/goals/${encodeURIComponent(g.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
+      del.addEventListener('click', () => this.act(del, () => apiFetch(
+        `/api/v1/pulse/goals/${encodeURIComponent(g.id)}`,
+        { method: 'DELETE' }
+      )));
       acts.appendChild(del);
 
       row.append(info, acts);
@@ -205,6 +285,10 @@ export class PulseView {
     head.append(h2, addBtn);
     frag.appendChild(head);
 
+    if (!this.loaded.has('schedules')) {
+      frag.appendChild(loadingState());
+      return frag;
+    }
     if (this.schedules.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
@@ -235,11 +319,28 @@ export class PulseView {
       cadence.className = 'status-pill mono';
       cadence.textContent = s.dailyAtHHMM ? `UTC ${s.dailyAtHHMM}` : `${s.intervalMinutes}m`;
       top.append(nm, cadence);
+      const waiting = s.lastStatus === 'paused_owner';
+      const failed = s.lastStatus === 'error' || s.lastStatus === 'failed';
+      const state = s.enabled || waiting ? s.lastStatus : 'paused';
+      if (state && state !== 'idle') {
+        const badge = document.createElement('span');
+        badge.className = `step-badge ${failed ? 'failed' : state}`;
+        badge.textContent = statusText(state);
+        top.appendChild(badge);
+      }
       const sub = document.createElement('div');
       sub.className = 'muted';
       sub.style.marginTop = '4px';
       sub.textContent = s.lastSummary || s.prompt || '';
       info.append(top, sub);
+      if (s.lastNote && (waiting || failed)) {
+        const note = document.createElement('div');
+        note.className = 'sev-critical';
+        note.style.fontSize = '0.8rem';
+        note.style.marginTop = '4px';
+        note.textContent = s.lastNote;
+        info.appendChild(note);
+      }
 
       const acts = document.createElement('div');
       acts.className = 'row';
@@ -247,30 +348,28 @@ export class PulseView {
       runBtn.type = 'button';
       runBtn.className = 'btn btn-sm btn-teal';
       runBtn.textContent = t('pulse.runNow');
-      runBtn.addEventListener('click', async () => {
+      runBtn.addEventListener('click', () => this.act(runBtn, async () => {
         await apiFetch(`/api/v1/pulse/schedules/${encodeURIComponent(s.id)}/run`, { method: 'POST' });
         showToast(t('pulse.triggered'));
-        await this.reload();
-        this.render();
-      });
+      }));
       const togBtn = document.createElement('button');
       togBtn.type = 'button';
       togBtn.className = 'btn btn-sm';
-      togBtn.textContent = s.enabled ? t('cairn.pause') : t('cairn.resume');
-      togBtn.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/pulse/schedules/${encodeURIComponent(s.id)}/toggle`, { method: 'POST', body: { enabled: !s.enabled } });
-        await this.reload();
-        this.render();
-      });
+      // A schedule that stopped to ask the owner is not running, even though it is still enabled.
+      const running = s.enabled && !waiting;
+      togBtn.textContent = running ? t('cairn.pause') : t('cairn.resume');
+      togBtn.addEventListener('click', () => this.act(togBtn, () => apiFetch(
+        `/api/v1/pulse/schedules/${encodeURIComponent(s.id)}/toggle`,
+        { method: 'POST', body: { enabled: !running } }
+      )));
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'btn btn-sm btn-ghost';
       delBtn.textContent = t('action.delete');
-      delBtn.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/pulse/schedules/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
+      delBtn.addEventListener('click', () => this.act(delBtn, () => apiFetch(
+        `/api/v1/pulse/schedules/${encodeURIComponent(s.id)}`,
+        { method: 'DELETE' }
+      )));
       acts.append(runBtn, togBtn, delBtn);
       row.append(info, acts);
       card.appendChild(row);
@@ -291,7 +390,7 @@ export class PulseView {
     histBtn.type = 'button';
     histBtn.className = 'btn btn-sm';
     histBtn.textContent = t('mem.history');
-    histBtn.addEventListener('click', () => { this.modalKind = 'history'; this.render(); });
+    histBtn.addEventListener('click', () => this.openHistory());
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
     addBtn.className = 'btn btn-primary btn-sm';
@@ -337,6 +436,10 @@ export class PulseView {
     });
     frag.appendChild(searchForm);
 
+    if (!this.loaded.has('memory')) {
+      frag.appendChild(loadingState());
+      return frag;
+    }
     if (this.memories.length === 0) {
       const emp = document.createElement('div');
       emp.className = 'empty-state';
@@ -395,12 +498,16 @@ export class PulseView {
       del.type = 'button';
       del.className = 'btn btn-sm btn-ghost';
       del.textContent = t('action.delete');
-      del.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/memory/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
-      rowActs.append(editBtn, del);
+      del.addEventListener('click', () => this.act(del, () => apiFetch(
+        `/api/v1/memory/${encodeURIComponent(m.id)}`,
+        { method: 'DELETE' }
+      )));
+      const hist = document.createElement('button');
+      hist.type = 'button';
+      hist.className = 'btn btn-sm btn-ghost';
+      hist.textContent = t('mem.history');
+      hist.addEventListener('click', () => this.openHistory(m.id));
+      rowActs.append(editBtn, hist, del);
       row.append(info, rowActs);
       card.appendChild(row);
     }
@@ -534,6 +641,7 @@ export class PulseView {
     } else if (this.modalKind === 'memory') {
       const editing = this.editingMemory;
       const form = document.createElement('form');
+      form.dataset.formScope = (editing && editing.id) || 'new';
       const tIn = mkInput(form, t('mem.fieldTitle'), editing ? (editing.title || '') : '');
       const cIn = mkTextarea(form, t('mem.fieldContent'), editing ? (editing.content || '') : '');
       cIn.rows = 8;
@@ -565,37 +673,62 @@ export class PulseView {
       });
       card.appendChild(form);
     } else if (this.modalKind === 'history') {
+      const pick = document.createElement('select');
+      pick.className = 'select';
+      pick.style.marginBottom = '12px';
+      const names = new Map(this.memories.map((m) => [m.id, m.title || m.id]));
+      if (this.historyDocId && !names.has(this.historyDocId)) names.set(this.historyDocId, this.historyDocId);
+      for (const [id, label] of [['', t('mem.allDocs')], ...names]) {
+        const opt = document.createElement('option');
+        opt.value = id;
+        opt.textContent = label;
+        if (id === this.historyDocId) opt.selected = true;
+        pick.appendChild(opt);
+      }
+      // The choice applies at once and lives in historyDocId, not in a form.
+      pick.dataset.ownState = '1';
+      pick.addEventListener('change', () => this.openHistory(pick.value));
+      card.appendChild(pick);
+
       if (this.revisions.length === 0) {
         const p = document.createElement('p');
         p.className = 'muted';
-        p.textContent = t('mem.noRevs');
+        p.textContent = this.revisionsLoading ? t('status.loading') : t('mem.noRevs');
         card.appendChild(p);
-      } else {
-        for (const r of this.revisions.slice(0, 20)) {
-          const row = document.createElement('div');
-          row.className = 'list-row';
-          const info = document.createElement('div');
-          const snapTitle = (r.snapshot && r.snapshot.title) || r.docId;
-          const nm = document.createElement('strong');
-          nm.textContent = `${snapTitle} (${r.action})`;
-          const meta = document.createElement('div');
-          meta.className = 'muted';
-          meta.textContent = new Date(r.timestamp).toLocaleString();
-          info.append(nm, meta);
-          const rb = document.createElement('button');
-          rb.type = 'button';
-          rb.className = 'btn btn-sm btn-teal';
-          rb.textContent = t('mem.rollback');
-          rb.addEventListener('click', async () => {
-            await apiFetch('/api/v1/memory/rollback', { method: 'POST', body: { revId: r.revId } });
-            showToast(t('mem.rolledBack'));
-            this.modalKind = null;
-            await this.reload();
-            this.render();
-          });
-          row.append(info, rb);
-          card.appendChild(row);
-        }
+      }
+      for (const r of this.revisions) {
+        const row = document.createElement('div');
+        row.className = 'list-row';
+        const info = document.createElement('div');
+        const snapTitle = (r.snapshot && r.snapshot.title) || r.docId;
+        const nm = document.createElement('strong');
+        nm.textContent = `${snapTitle} (${r.action})`;
+        const meta = document.createElement('div');
+        meta.className = 'muted';
+        meta.textContent = new Date(r.timestamp).toLocaleString();
+        info.append(nm, meta);
+        const rb = document.createElement('button');
+        rb.type = 'button';
+        rb.className = 'btn btn-sm btn-teal';
+        rb.textContent = t('mem.rollback');
+        rb.addEventListener('click', () => this.act(rb, async () => {
+          await apiFetch('/api/v1/memory/rollback', { method: 'POST', body: { revId: r.revId } });
+          showToast(t('mem.rolledBack'));
+          this.modalKind = null;
+        }));
+        row.append(info, rb);
+        card.appendChild(row);
+      }
+      if (this.revisionsMore) {
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'btn btn-sm';
+        more.style.width = '100%';
+        more.style.marginTop = '10px';
+        more.disabled = this.revisionsLoading;
+        more.textContent = this.revisionsLoading ? t('status.loading') : t('action.loadMore');
+        more.addEventListener('click', () => this.loadRevisions(false));
+        card.appendChild(more);
       }
     }
 

@@ -1,10 +1,17 @@
 // Calm 4-Tab Settings Control Center (AI & Plans · Proxy · Appearance · Security & Apps)
-import { apiFetch, showToast } from './api.js';
+import { apiFetch, isAbortError, showToast } from './api.js';
 import { renderAppearanceInline, updateCachedPrompts } from './appearance.js';
-import { enrollBrowserApprovalKey } from './auth.js';
+import { enrollBrowserApprovalKey, promptStepUpTOTP } from './auth.js';
 import { clientStore } from './client-store.js';
 import { renderDownloadStudioContent } from './downloads.js';
 import { t } from './i18n.js';
+import { routesForSwitch, saveModelConfig } from './model-config.js';
+import { reportDiscovery } from './plan-discovery.js';
+import { runAction, ViewLife } from './view-life.js';
+
+// Installing or updating a CLI downloads a package; listing models starts that CLI.
+const PLAN_TIMEOUT_MS = 360000;
+const BACKUP_TIMEOUT_MS = 30 * 60 * 1000;
 
 const QUICK_KEY_PROVIDERS = [
   { key: 'ANTHROPIC_API_KEY', label: 'Anthropic (Claude)' },
@@ -35,9 +42,11 @@ export class SettingsView {
     this.root = null;
     this._activeSignInHandler = null;
     this._activeSignInCleanup = null;
+    this._life = new ViewLife();
   }
 
   unmount() {
+    this._life.stop();
     if (typeof this._activeSignInCleanup === 'function') {
       this._activeSignInCleanup(true);
     }
@@ -50,7 +59,7 @@ export class SettingsView {
     if (type === 'plan-signin' && data && typeof this._activeSignInHandler === 'function') {
       this._activeSignInHandler(data);
     } else if (type === 'plan-updated' && this.root && this.activeTab === 'ai') {
-      this.reload().then(() => this.render());
+      this.refresh();
     }
   }
 
@@ -61,7 +70,19 @@ export class SettingsView {
     this._hydrateFromStore();
     this.render();
     await this.reload(false);
-    if (this.root && this.root.isConnected) this.render();
+    this.render();
+  }
+
+  async refresh() {
+    await this.reload();
+    this.render();
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.refresh();
+    });
   }
 
   _hydrateFromStore() {
@@ -79,14 +100,19 @@ export class SettingsView {
   }
 
   async reload(force = true) {
+    if (!this.root) return;
+    const token = this._life.start();
     try {
       const tab = this.activeTab || 'ai';
       const jobs = [];
       const fetchSlice = (key, url, field, maxAgeMs = 15000) => {
         jobs.push(
-          clientStore.swr(key, (signal) => apiFetch(url, { signal }), { maxAgeMs, force, waitFresh: force })
+          clientStore.swr(key, (signal) => apiFetch(url, { signal }), { maxAgeMs, force })
             .then((val) => {
               if (val !== undefined) this.data[field] = val;
+            })
+            .catch((err) => {
+              if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
             })
         );
       };
@@ -111,10 +137,11 @@ export class SettingsView {
       if (this.data.prefs) updateCachedPrompts(this.data.prefs);
       if (this.data.outbound && this.data.outbound.policy) {
         this.app.outboundPolicy = this.data.outbound.policy;
+        this.app.policyError = this.data.outbound.policyError || '';
         this.app.updatePrivacyShield();
       }
     } catch (err) {
-      showToast(err.message, true);
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
     }
   }
 
@@ -143,18 +170,38 @@ export class SettingsView {
   }
 
   async setDefaultRoute(route) {
-    const cfg = (this.data.models && this.data.models.config) || {};
-    await apiFetch('/api/v1/models/config', {
-      method: 'POST',
-      body: {
-        routes: { planner: route, executor: route, cairn_worker: route },
-        dailyLimitUsd: Number(cfg.dailyLimitUsd || 0),
-        reasoningEffort: cfg.reasoningEffort || ''
-      }
-    });
-    showToast(t('set.saved'));
-    await this.reload();
+    const { routes, kept } = routesForSwitch(this.data.models && this.data.models.config, route);
+    this.data.models = await saveModelConfig({ routes });
+    if (kept.length > 0) {
+      const names = kept.map((role) => t(role === 'planner' ? 'set.plannerRoute' : 'set.cairnRoute'));
+      showToast(`${t('set.saved')}. ${t('set.routesKept')}: ${names.join(', ')}`);
+    } else {
+      showToast(t('set.saved'));
+    }
     this.render();
+  }
+
+  // Runs install, update or model sync for one plan and reports what really happened.
+  async runPlanJob(plan, action, okText) {
+    const url = `/api/v1/plans/${encodeURIComponent(plan.id)}/${action}`;
+    const field = action === 'discover' ? 'syncingVendor' : 'installingVendor';
+    this[field] = plan.id;
+    this.render();
+    try {
+      const res = await apiFetch(url, { method: 'POST', timeoutMs: PLAN_TIMEOUT_MS });
+      if (res.ok === false || res.error) throw new Error(res.error || t('set.planJobFailed'));
+      const result = res.plan || { id: plan.id, label: plan.label };
+      if (action !== 'discover') showToast(`${plan.label}: ${okText}`);
+      const source = result.discovery && result.discovery.source;
+      if (action === 'discover' || (source && source !== 'live')) {
+        reportDiscovery(result, `${plan.label}: ${t('set.syncModelsOk')}`);
+      }
+    } catch (err) {
+      showToast(`${plan.label}: ${err.message}`, true);
+    } finally {
+      this[field] = '';
+      await this.refresh();
+    }
   }
 
   // ── Tab 1: AI & Plans ─────────────────────────────────────────────────────
@@ -178,8 +225,8 @@ export class SettingsView {
       this.syncingModels = true;
       this.render();
       try {
-        await apiFetch('/api/v1/models/discover', { method: 'POST', body: {} });
-        showToast(t('set.syncModelsOk'));
+        const res = await apiFetch('/api/v1/models/discover', { method: 'POST', timeoutMs: PLAN_TIMEOUT_MS, body: {} });
+        reportDiscovery(res.plans);
       } catch (err) {
         showToast(err.message, true);
       } finally {
@@ -245,20 +292,7 @@ export class SettingsView {
         instBtn.className = 'btn btn-sm btn-primary';
         instBtn.disabled = this.installingVendor === pl.id;
         instBtn.textContent = this.installingVendor === pl.id ? t('set.planInstalling') : t('set.planInstall');
-        instBtn.addEventListener('click', async () => {
-          this.installingVendor = pl.id;
-          this.render();
-          try {
-            await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/install`, { method: 'POST' });
-            showToast(`${pl.label}: ${t('set.planInstalled')}`);
-          } catch (err) {
-            showToast(err.message, true);
-          } finally {
-            this.installingVendor = '';
-            await this.reload();
-            this.render();
-          }
-        });
+        instBtn.addEventListener('click', () => this.runPlanJob(pl, 'install', t('set.planInstalled')));
         acts.appendChild(instBtn);
       } else {
         const updBtn = document.createElement('button');
@@ -266,20 +300,7 @@ export class SettingsView {
         updBtn.className = 'btn btn-sm btn-ghost';
         updBtn.disabled = this.installingVendor === pl.id;
         updBtn.textContent = t('set.planUpdate');
-        updBtn.addEventListener('click', async () => {
-          this.installingVendor = pl.id;
-          this.render();
-          try {
-            await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/update`, { method: 'POST' });
-            showToast(`${pl.label}: ${t('set.syncModelsOk')}`);
-          } catch (err) {
-            showToast(err.message, true);
-          } finally {
-            this.installingVendor = '';
-            await this.reload();
-            this.render();
-          }
-        });
+        updBtn.addEventListener('click', () => this.runPlanJob(pl, 'update', t('set.planUpdated')));
         acts.appendChild(updBtn);
 
         if (!pl.signedIn) {
@@ -295,20 +316,7 @@ export class SettingsView {
           discBtn.className = 'btn btn-sm btn-ghost';
           discBtn.disabled = this.syncingVendor === pl.id;
           discBtn.textContent = this.syncingVendor === pl.id ? t('cmd.syncingModels') : t('mail.sync');
-          discBtn.addEventListener('click', async () => {
-            this.syncingVendor = pl.id;
-            this.render();
-            try {
-              await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/discover`, { method: 'POST' });
-              showToast(`${pl.label}: ${t('set.syncModelsOk')}`);
-            } catch (err) {
-              showToast(err.message, true);
-            } finally {
-              this.syncingVendor = '';
-              await this.reload();
-              this.render();
-            }
-          });
+          discBtn.addEventListener('click', () => this.runPlanJob(pl, 'discover'));
 
           const isDefault = curExec === pl.defaultRoute || curExec.startsWith(`${pl.routeProvider}/`);
           const useBtn = document.createElement('button');
@@ -328,11 +336,10 @@ export class SettingsView {
           outBtn.type = 'button';
           outBtn.className = 'btn btn-sm btn-ghost';
           outBtn.textContent = t('set.planSignOut');
-          outBtn.addEventListener('click', async () => {
-            await apiFetch(`/api/v1/plans/${encodeURIComponent(pl.id)}/signout`, { method: 'POST' });
-            await this.reload();
-            this.render();
-          });
+          outBtn.addEventListener('click', () => this.act(outBtn, () => apiFetch(
+            `/api/v1/plans/${encodeURIComponent(pl.id)}/signout`,
+            { method: 'POST' }
+          )));
           acts.append(discBtn, useBtn, outBtn);
         }
       }
@@ -391,6 +398,7 @@ export class SettingsView {
 
         const addForm = document.createElement('form');
         addForm.className = 'plan-add-model-form';
+        addForm.dataset.formScope = pl.id;
         const addIn = document.createElement('input');
         addIn.className = 'input';
         addIn.style.padding = '3px 9px';
@@ -619,13 +627,9 @@ export class SettingsView {
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       try {
-        await apiFetch('/api/v1/models/config', {
-          method: 'POST',
-          body: {
-            routes: { planner: pIn.value.trim(), executor: eIn.value.trim(), cairn_worker: cIn.value.trim() },
-            dailyLimitUsd: Number(dIn.value || 0),
-            reasoningEffort: cfg.reasoningEffort || ''
-          }
+        this.data.models = await saveModelConfig({
+          routes: { planner: pIn.value.trim(), executor: eIn.value.trim(), cairn_worker: cIn.value.trim() },
+          dailyLimitUsd: Number(dIn.value || 0)
         });
         showToast(t('set.saved'));
         await this.reload();
@@ -1051,6 +1055,21 @@ export class SettingsView {
       card.appendChild(warn);
     }
 
+    const policyError = this.data.outbound && this.data.outbound.policyError;
+    if (policyError) {
+      const warn = document.createElement('div');
+      warn.className = 'proxy-warn-banner';
+      const txt = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = t('shield.policyErrorTitle');
+      const sub = document.createElement('div');
+      sub.className = 'muted';
+      sub.textContent = policyError;
+      txt.append(strong, sub);
+      warn.appendChild(txt);
+      card.appendChild(warn);
+    }
+
     if (this.proxyTestResult) {
       const res = this.proxyTestResult;
       const pill = document.createElement('div');
@@ -1260,9 +1279,28 @@ export class SettingsView {
     h.className = 'card-title';
     h.style.marginBottom = '12px';
     h.textContent = t('set.backupTitle');
-    card.appendChild(h);
+    const desc = document.createElement('p');
+    desc.className = 'muted';
+    desc.style.margin = '-4px 0 14px';
+    desc.textContent = t('set.backupDesc');
+    card.append(h, desc);
 
-    const passIn = mkField(card, t('set.backupPass'), '', 'password');
+    const form = document.createElement('form');
+    form.addEventListener('submit', (ev) => ev.preventDefault());
+    const modeSel = mkSelect(form, t('set.backupMode'), [
+      ['scrypt-pq', t('set.backupModePass')],
+      ['ml-kem-1024', t('set.backupModeKem')]
+    ], 'scrypt-pq');
+    const passIn = mkField(form, t('set.backupPass'), '', 'password');
+    passIn.autocomplete = 'new-password';
+    const kemIn = mkField(form, t('set.backupKemKey'), '');
+    const kemField = kemIn.parentNode;
+    const syncMode = () => { kemField.hidden = modeSel.value !== 'ml-kem-1024'; };
+    modeSel.addEventListener('change', syncMode);
+    // Runs after the slot has carried an unsaved choice over to this rebuilt form.
+    Promise.resolve().then(syncMode);
+    syncMode();
+
     const acts = document.createElement('div');
     acts.className = 'row';
 
@@ -1270,60 +1308,62 @@ export class SettingsView {
     expBtn.type = 'button';
     expBtn.className = 'btn btn-primary btn-sm';
     expBtn.textContent = t('set.backupExport');
-    expBtn.addEventListener('click', async () => {
-      try {
-        const resp = await apiFetch('/api/v1/backup/export', {
-          method: 'POST',
-          body: { mode: 'scrypt-pq', passphrase: passIn.value },
-          raw: true
-        });
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'nyx-backup.nyxpqbak';
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
-      } catch (err) {
-        showToast(err.message, true);
-      }
-    });
+    expBtn.addEventListener('click', () => runAction(expBtn, async () => {
+      const mode = modeSel.value;
+      if (mode === 'scrypt-pq' && passIn.value.length < 12) throw new Error(t('set.backupPassShort'));
+      if (mode === 'ml-kem-1024' && !kemIn.value.trim()) throw new Error(t('set.backupKemMissing'));
+      const code = await promptStepUpTOTP(t('set.backupStepUp'));
+      if (!code) return;
+      const body = { mode, passphrase: passIn.value, stepUpCode: code, ticket: true };
+      if (mode === 'ml-kem-1024') body.kemPublicKeyB64 = kemIn.value.trim();
+      const res = await apiFetch('/api/v1/backup/export', { method: 'POST', timeoutMs: BACKUP_TIMEOUT_MS, body });
+      const url = String(res.downloadUrl || '');
+      if (!url.startsWith('/api/v1/backup/download/')) throw new Error(t('set.backupNoLink'));
+      // A plain same-origin link: the browser, the desktop shell and the Android shell each save it
+      // with their own download manager. No `download` attribute, because the link works only once
+      // and the Android shell has to see the navigation before anything requests it.
+      const a = document.createElement('a');
+      a.href = url;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(t('set.backupStarted'));
+    }));
+
+    const foreignCb = mkCheckbox(form, t('set.backupForeign'), false);
 
     const fileIn = document.createElement('input');
     fileIn.type = 'file';
     fileIn.accept = '.nyxpqbak';
     fileIn.style.display = 'none';
-    fileIn.addEventListener('change', async () => {
-      const file = fileIn.files && fileIn.files[0];
-      if (!file) return;
-      try {
-        await apiFetch('/api/v1/backup/restore', {
-          method: 'POST',
-          timeoutMs: 300000,
-          headers: {
-            'Content-Type': 'application/octet-stream',
-            'X-Nyx-Passphrase-B64': utf8ToBase64(passIn.value)
-          },
-          body: file
-        });
-        window.location.reload();
-      } catch (err) {
-        showToast(err.message, true);
-      } finally {
-        fileIn.value = '';
-      }
-    });
-
     const resBtn = document.createElement('button');
     resBtn.type = 'button';
     resBtn.className = 'btn btn-sm';
     resBtn.textContent = t('set.backupRestore');
     resBtn.addEventListener('click', () => fileIn.click());
+    fileIn.addEventListener('change', () => runAction(resBtn, async () => {
+      const file = fileIn.files && fileIn.files[0];
+      if (!file) return;
+      try {
+        const code = await promptStepUpTOTP(t('set.backupStepUp'));
+        if (!code) return;
+        const headers = {
+          'Content-Type': 'application/octet-stream',
+          'X-Nyx-Passphrase-B64': utf8ToBase64(passIn.value),
+          'X-Nyx-Step-Up-Code': code
+        };
+        if (foreignCb.checked) headers['X-Nyx-Allow-Foreign-Identity'] = '1';
+        showToast(t('set.backupRestoring'));
+        await apiFetch('/api/v1/backup/restore', { method: 'POST', timeoutMs: BACKUP_TIMEOUT_MS, headers, body: file });
+        window.location.reload();
+      } finally {
+        fileIn.value = '';
+      }
+    }));
 
     acts.append(expBtn, resBtn, fileIn);
-    card.appendChild(acts);
+    form.appendChild(acts);
+    card.appendChild(form);
     return card;
   }
 
@@ -1359,7 +1399,7 @@ export class SettingsView {
       row.className = 'list-row';
       const info = document.createElement('div');
       const nm = document.createElement('strong');
-      nm.textContent = `${d.name}${d.id === curId ? ' · current' : ''}`;
+      nm.textContent = `${d.name}${d.id === curId ? ` · ${t('set.deviceCurrent')}` : ''}`;
       const sub = document.createElement('div');
       sub.className = 'muted mono';
       sub.textContent = d.ip || '';
@@ -1368,11 +1408,10 @@ export class SettingsView {
       rev.type = 'button';
       rev.className = 'btn btn-sm btn-ghost';
       rev.textContent = t('set.revoke');
-      rev.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/auth/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
-        await this.reload();
-        this.render();
-      });
+      rev.addEventListener('click', () => this.act(rev, () => apiFetch(
+        `/api/v1/auth/devices/${encodeURIComponent(d.id)}`,
+        { method: 'DELETE' }
+      )));
       row.append(info, rev);
       card.appendChild(row);
     }

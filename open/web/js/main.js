@@ -21,6 +21,8 @@ import { getShellInfo, openNativeShellSettings } from './shell-bridge.js';
 import { createSigil, setSigilState } from './sigil.js';
 import { SkydiveView } from './skydive.js';
 import { StagePanel } from './stage-panel.js';
+import { createViewSlot, guardForms } from './view-root.js';
+import { watchForUpdates } from './web-update.js';
 
 const SPACE_TABS = {
   tasks: [
@@ -88,7 +90,10 @@ class NyxApp {
     this.sessions = [];
     this.activeSessionId = 'main';
     this.outboundPolicy = null;
+    this.policyError = '';
     this._mountedView = null;
+    this._viewSlot = null;
+    this._updateReady = false;
     this._shellBuilt = false;
     this._shellEls = {};
     this._editingSessionId = null;
@@ -97,6 +102,12 @@ class NyxApp {
     this._handlingUnauth = false;
 
     window.addEventListener('nyx:unauthorized', () => this.handleUnauthorized());
+
+    // A reload, a closed tab or a killed mobile shell must not lose what the owner typed.
+    window.addEventListener('pagehide', () => this.views.commander.stashDrafts());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.views.commander.stashDrafts();
+    });
 
     this.stagePanel = new StagePanel(this);
     this.views = {
@@ -189,9 +200,10 @@ class NyxApp {
 
   async boot() {
     this._shellBuilt = false;
-    if ('serviceWorker' in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
-    }
+    watchForUpdates(() => {
+      this._updateReady = true;
+      this.updateUpdatePill();
+    });
 
     if (window.location.pathname.startsWith('/s/')) {
       const tok = window.location.pathname.slice(3).split('/')[0];
@@ -220,6 +232,8 @@ class NyxApp {
       this.sessions = boot.sessions || [];
       this.outboundPolicy = boot.outboundPolicy || null;
       this.pendingApprovals = (boot.approvals || []).length;
+      this.policyError = boot.policyError || '';
+      this.views.commander.adoptRuns(boot.activeSession);
       if (boot.browser) this.stagePanel.browserState = boot.browser;
 
       this.startSSE();
@@ -298,14 +312,22 @@ class NyxApp {
   }
 
   unmountCurrentView() {
-    if (this._mountedView && typeof this._mountedView.unmount === 'function') {
-      try {
-        this._mountedView.unmount();
-      } catch {
-        // ignore cleanup error
-      }
-    }
+    const view = this._mountedView;
     this._mountedView = null;
+    if (view) this._leaveView(view);
+    if (this._viewSlot) {
+      this._viewSlot.retire();
+      this._viewSlot = null;
+    }
+  }
+
+  _leaveView(view) {
+    if (typeof view.unmount !== 'function') return;
+    try {
+      view.unmount();
+    } catch {
+      // ignore cleanup error
+    }
   }
 
   // Called by Appearance studio — updates CSS & living orb in-place without wiping #view-body!
@@ -321,9 +343,11 @@ class NyxApp {
     toggleLang();
     this.syncShellState();
     if (this._mountedView && typeof this._mountedView.render === 'function') {
+      if (this._viewSlot) this._viewSlot.expectRelabel();
       this._mountedView.render();
     }
     if (this.stagePanel.open) {
+      this._shellEls.stageHost.expectRelabel();
       this.stagePanel.render();
     }
   }
@@ -356,6 +380,7 @@ class NyxApp {
     try {
       const resp = await apiFetch('/api/v1/egress/outbound-policy');
       this.outboundPolicy = (resp && resp.policy) || null;
+      this.policyError = (resp && resp.policyError) || '';
       clientStore.set('outbound', resp);
       this.updatePrivacyShield();
     } catch {
@@ -372,7 +397,13 @@ class NyxApp {
     const dot = document.createElement('span');
     const lbl = document.createElement('span');
     lbl.className = 'privacy-shield-label';
-    if (pol && pol.enabled && pol.host) {
+    this.updatePolicyBanner();
+    if (this.policyError) {
+      el.classList.add('warn');
+      dot.className = 'dot off pulse';
+      lbl.textContent = t('shield.policyError');
+      el.title = this.policyError;
+    } else if (pol && pol.enabled && pol.host) {
       el.classList.add('ok');
       dot.className = 'dot';
       const tail = pol.lastExitCountry || (pol.mode === 'all' ? t('set.outboundModeAll') : t('set.outboundModeSelective'));
@@ -390,6 +421,50 @@ class NyxApp {
       el.title = t('shield.directHint');
     }
     el.append(icon('shield', 14), dot, lbl);
+  }
+
+  // Outbound traffic is blocked until the owner saves a readable proxy policy again.
+  updatePolicyBanner() {
+    const bar = this._shellEls.policyBanner;
+    if (!bar) return;
+    bar.hidden = !this.policyError;
+    if (!this.policyError) {
+      bar.replaceChildren();
+      return;
+    }
+    const txt = document.createElement('div');
+    const strong = document.createElement('strong');
+    strong.textContent = t('shield.policyErrorTitle');
+    const sub = document.createElement('div');
+    sub.className = 'muted';
+    sub.textContent = this.policyError;
+    txt.append(strong, sub);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm btn-primary';
+    btn.textContent = t('shield.policyErrorFix');
+    btn.addEventListener('click', () => this.openSpace('settings', 'network'));
+    bar.replaceChildren(txt, btn);
+  }
+
+  // A new web build is installed. The owner picks the moment, and unsent drafts survive the reload.
+  updateUpdatePill() {
+    const pill = this._shellEls.updateBtn;
+    if (!pill) return;
+    pill.hidden = !this._updateReady;
+    pill.textContent = t('update.ready');
+  }
+
+  applyUpdate() {
+    if (!this.views.commander.stashDrafts()) {
+      showToast(t('update.imagesPending'), true);
+      return;
+    }
+    if (this._viewSlot && this._viewSlot.hasUnsavedFields()) {
+      showToast(t('update.formPending'), true);
+      return;
+    }
+    window.location.reload();
   }
 
   setGlobalSigilState(state) {
@@ -458,20 +533,19 @@ class NyxApp {
   }
 
   openCommanderWithDraft(text) {
-    this.views.commander.pendingDraftText = text;
+    const cmd = this.views.commander;
+    cmd.pendingDraftText = [cmd.pendingDraftText, text].filter(Boolean).join('\n\n');
     this.openSpace('chat');
   }
 
-  openCodingJob(jobId) {
-    this.unmountCurrentView();
+  async openCodingJob(jobId) {
     this.activeSpace = 'lab';
     this.subTab.lab = 'coding';
     this.mobileNavOpen = false;
+    if (this.stagePanel.open) await this.stagePanel.hide();
     this.ensureShell();
     this.syncShellState();
-    const container = this._shellEls.viewBody;
-    this._mountedView = this.views.coding;
-    this.views.coding.mount(container, jobId);
+    await this.mountActiveView(jobId);
   }
 
   async refreshSessions() {
@@ -489,8 +563,11 @@ class NyxApp {
     this.stream = new NyxEventStream(
       (type, data) => {
         if (type === 'approval' || type === 'approval-resolved' || type === 'sentinel-approval') {
-          clientStore.invalidate('approvals');
           this.refreshBadges();
+        }
+        if (type === 'ready') {
+          this.onStreamReady(data);
+          return;
         }
         if (type === 'workspace-grant' && data) {
           clientStore.set('sentinelPolicy', data);
@@ -499,7 +576,7 @@ class NyxApp {
           clientStore.invalidate('models');
           clientStore.invalidate('plans');
         }
-        if (type === 'run' && data && data.type === 'done') {
+        if (type === 'run' && data && (data.type === 'done' || data.type === 'error')) {
           this.refreshSessions().then(() => this.renderThreadListOnly());
         }
         if (type === 'browser-state' && data) {
@@ -527,10 +604,31 @@ class NyxApp {
     this.stream.connect();
   }
 
+  // The stream (re)connected. After a gap nothing cached can be trusted, so read it again.
+  onStreamReady(info) {
+    if (info.resync) {
+      clientStore.invalidateAll();
+      this.refreshBadges();
+      this.refreshSessions().then(() => this.renderThreadListOnly());
+      this.refreshPrivacyShield();
+      const view = this._mountedView;
+      if (view && view !== this.views.commander && typeof view.reload === 'function') {
+        Promise.resolve(view.reload()).then(() => {
+          if (this._mountedView === view) view.render();
+        }).catch(() => {});
+      }
+    }
+    this.views.commander.onReady(info);
+  }
+
   async refreshBadges() {
     try {
-      const resp = await apiFetch('/api/v1/sentinel/approvals');
-      clientStore.set('approvals', resp);
+      const resp = await clientStore.swr(
+        'approvals',
+        (signal) => apiFetch('/api/v1/sentinel/approvals', { signal }),
+        { force: true }
+      );
+      if (!resp) return;
       this.pendingApprovals = (resp.approvals || []).length;
       const badge = document.getElementById('badge-chat');
       if (badge) {
@@ -624,7 +722,8 @@ class NyxApp {
           try {
             await apiFetch(`/api/v1/sessions?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
             this.views.commander.clearSessionRun(s.id);
-            clientStore.invalidate(`session:${s.id}`);
+            clientStore.delete(`session:${s.id}`);
+            clientStore.delete(`workspace:${s.id}`);
             if (this.activeSessionId === s.id) {
               this.activeSessionId = 'main';
               this.views.commander.setSession('main');
@@ -773,6 +872,13 @@ class NyxApp {
     shieldBtn.addEventListener('click', () => this.openSpace('settings', 'network'));
     dock.appendChild(shieldBtn);
 
+    const updateBtn = document.createElement('button');
+    updateBtn.type = 'button';
+    updateBtn.className = 'btn btn-sm btn-primary update-pill';
+    updateBtn.hidden = true;
+    updateBtn.addEventListener('click', () => this.applyUpdate());
+    dock.appendChild(updateBtn);
+
     const settingsNavBtn = document.createElement('button');
     settingsNavBtn.type = 'button';
     settingsNavBtn.className = 'nav-btn';
@@ -863,10 +969,15 @@ class NyxApp {
     stageHost.id = 'stage-host';
     stageHost.className = 'computer-stage';
     stageHost.setAttribute('aria-hidden', 'true');
+    guardForms(stageHost);
     this.stagePanel.attach(stageHost);
 
     splitHost.append(body, stageHost);
-    main.append(topbar, splitHost);
+    const policyBanner = document.createElement('div');
+    policyBanner.className = 'proxy-warn-banner policy-banner';
+    policyBanner.hidden = true;
+
+    main.append(topbar, policyBanner, splitHost);
     shell.append(backdrop, sidebar, main);
     this.root.replaceChildren(shell);
 
@@ -879,6 +990,8 @@ class NyxApp {
       settingsLbl,
       threadsEl,
       shieldBtn,
+      updateBtn,
+      policyBanner,
       statusEl,
       lookBtn,
       langBtn,
@@ -974,6 +1087,7 @@ class NyxApp {
 
     this.updateStatusPill();
     this.updatePrivacyShield();
+    this.updateUpdatePill();
     this.renderThreadListOnly();
   }
 
@@ -991,28 +1105,35 @@ class NyxApp {
     pill.replaceChildren(dot, txt);
   }
 
-  async mountActiveView() {
-    const container = this._shellEls.viewBody || document.getElementById('view-body');
-    if (!container) return;
+  async mountActiveView(target = null) {
+    const host = this._shellEls.viewBody || document.getElementById('view-body');
+    if (!host) return;
     const nextView = this.activeViewInstance();
     if (this._mountedView && this._mountedView !== nextView) {
       this.unmountCurrentView();
     }
+    // Views paint into their own slot. Leaving a view retires its slot, so whatever a slow mount
+    // does afterwards stays off screen.
+    if (!this._viewSlot || this._viewSlot.parentNode !== host) {
+      if (this._viewSlot) this._viewSlot.retire();
+      this._viewSlot = createViewSlot();
+      host.replaceChildren(this._viewSlot);
+      host.scrollTop = 0;
+    }
+    const slot = this._viewSlot;
     this._mountedView = nextView;
-    if (this.activeSpace === 'chat') {
-      this.views.commander.setSession(this.activeSessionId);
-      await this.views.commander.mount(container);
-      return;
+    if (nextView === this.views.commander) {
+      nextView.setSession(this.activeSessionId);
+      await nextView.mount(slot);
+    } else if (nextView === this.views.pulse) {
+      await nextView.mount(slot, this.subTab.tasks);
+    } else if (nextView === this.views.settings) {
+      await nextView.mount(slot, this.subTab.settings);
+    } else {
+      await nextView.mount(slot, target);
     }
-    if (this.activeSpace === 'tasks') {
-      await this.views.pulse.mount(container, this.subTab.tasks);
-      return;
-    }
-    if (this.activeSpace === 'settings') {
-      await this.views.settings.mount(container, this.subTab.settings);
-      return;
-    }
-    if (nextView) await nextView.mount(container);
+    // A mount that finished after its view was left may have started timers or streams.
+    if (this._mountedView !== nextView) this._leaveView(nextView);
   }
 
   async signOut() {
@@ -1020,6 +1141,7 @@ class NyxApp {
     await this.stagePanel.hide();
     this._shellBuilt = false;
     clientStore.clear();
+    this.views.commander.resetAll();
     if (this.stream) this.stream.close();
     try {
       await apiFetch('/api/v1/auth/signout', { method: 'POST' });

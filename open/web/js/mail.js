@@ -1,6 +1,9 @@
 // Mail — Calm Two-Pane Reader & Drafts
-import { apiFetch, showToast } from './api.js';
+import { apiFetch, isAbortError, showToast } from './api.js';
 import { t } from './i18n.js';
+import { loadingState, runAction, ViewLife } from './view-life.js';
+
+const SEND_TIMEOUT_MS = 180000;
 
 export class MailView {
   constructor(app) {
@@ -12,32 +15,94 @@ export class MailView {
     this.showAccountModal = false;
     this.showComposeModal = false;
     this.syncing = false;
+    this.sendingDrafts = new Set();
+    this.loaded = false;
+    this.root = null;
+    this._life = new ViewLife();
+    this._openToken = 0;
+  }
+
+  unmount() {
+    this._life.stop();
+    this._openToken += 1;
+    this.showAccountModal = false;
+    this.showComposeModal = false;
     this.root = null;
   }
 
   async mount(container) {
     this.root = container;
-    await this.reload();
     this.render();
+    await this.refresh();
   }
 
   async reload() {
+    if (!this.root) return;
+    const token = this._life.start();
+    const signal = this._life.signal;
     try {
       const [a, m, d] = await Promise.all([
-        apiFetch('/api/v1/mail/accounts'),
-        apiFetch('/api/v1/mail/messages'),
-        apiFetch('/api/v1/mail/drafts')
+        apiFetch('/api/v1/mail/accounts', { signal }),
+        apiFetch('/api/v1/mail/messages', { signal }),
+        apiFetch('/api/v1/mail/drafts', { signal })
       ]);
+      if (!this._life.isCurrent(token)) return;
       this.accounts = a.accounts || [];
       this.messages = m.messages || [];
       this.drafts = d.drafts || [];
     } catch (err) {
+      if (this._life.isCurrent(token) && !isAbortError(err)) showToast(err.message, true);
+    }
+    if (this._life.isCurrent(token)) this.loaded = true;
+  }
+
+  async refresh() {
+    await this.reload();
+    this.render();
+  }
+
+  act(button, fn) {
+    return runAction(button, async () => {
+      await fn();
+      await this.refresh();
+    });
+  }
+
+  async openMessage(id) {
+    const token = ++this._openToken;
+    try {
+      const msg = await apiFetch(`/api/v1/mail/messages/${encodeURIComponent(id)}`);
+      if (token !== this._openToken) return;
+      this.selectedMsg = msg;
+      this.render();
+    } catch (err) {
+      if (token === this._openToken) showToast(err.message, true);
+    }
+  }
+
+  // One click sends once. The button stays off until the server has answered and the list is fresh.
+  async sendDraft(id) {
+    if (this.sendingDrafts.has(id)) return;
+    this.sendingDrafts.add(id);
+    this.render();
+    try {
+      await apiFetch(`/api/v1/mail/drafts/${encodeURIComponent(id)}/send`, { method: 'POST', timeoutMs: SEND_TIMEOUT_MS });
+      showToast(t('mail.sentOk'));
+    } catch (err) {
       showToast(err.message, true);
+    } finally {
+      await this.reload();
+      this.sendingDrafts.delete(id);
+      this.render();
     }
   }
 
   render() {
     if (!this.root) return;
+    if (!this.loaded) {
+      this.root.replaceChildren(loadingState());
+      return;
+    }
     const wrap = document.createElement('div');
     wrap.className = 'canvas-wide';
 
@@ -91,7 +156,7 @@ export class MailView {
         this.syncing = true;
         this.render();
         try {
-          const res = await apiFetch('/api/v1/mail/sync', { method: 'POST', body: {} });
+          const res = await apiFetch('/api/v1/mail/sync', { method: 'POST', timeoutMs: SEND_TIMEOUT_MS, body: {} });
           showToast(`${t('mail.synced')}: ${res.synced}`);
           await this.reload();
         } catch (err) {
@@ -160,19 +225,12 @@ export class MailView {
         const it = document.createElement('div');
         it.className = `cairn-item${this.selectedMsg && this.selectedMsg.id === m.id ? ' active' : ''}`;
         const subj = document.createElement('strong');
-        subj.textContent = m.subject || '(No Subject)';
+        subj.textContent = m.subject || t('mail.noSubject');
         const from = document.createElement('div');
         from.className = 'muted';
         from.textContent = m.from;
         it.append(subj, from);
-        it.addEventListener('click', async () => {
-          try {
-            this.selectedMsg = await apiFetch(`/api/v1/mail/messages/${encodeURIComponent(m.id)}`);
-            this.render();
-          } catch (err) {
-            showToast(err.message, true);
-          }
-        });
+        it.addEventListener('click', () => this.openMessage(m.id));
         list.appendChild(it);
       }
       inbox.appendChild(list);
@@ -195,7 +253,7 @@ export class MailView {
       hdr.className = 'card-header';
       const h = document.createElement('h3');
       h.className = 'card-title';
-      h.textContent = this.selectedMsg.subject || '(No Subject)';
+      h.textContent = this.selectedMsg.subject || t('mail.noSubject');
       const nyxBtn = document.createElement('button');
       nyxBtn.type = 'button';
       nyxBtn.className = 'btn btn-sm btn-primary';
@@ -241,13 +299,15 @@ export class MailView {
         const title = document.createElement('strong');
         title.textContent = `${d.subject} → ${d.to}`;
         const stPill = document.createElement('span');
-        const st = d.status || 'draft';
+        const st = this.sendingDrafts.has(d.id) ? 'sending' : (d.status || 'draft');
         stPill.className = st === 'sent'
           ? 'status-pill ok'
           : (st === 'uncertain_delivery' ? 'status-pill warn' : 'status-pill');
         stPill.textContent = st === 'sent'
           ? t('mail.statusSent')
-          : (st === 'uncertain_delivery' ? t('mail.statusUncertain') : t('mail.statusDraft'));
+          : (st === 'uncertain_delivery'
+            ? t('mail.statusUncertain')
+            : (st === 'sending' ? t('mail.statusSending') : t('mail.statusDraft')));
         titleRow.append(title, stPill);
         const bd = document.createElement('div');
         bd.className = 'muted';
@@ -266,71 +326,44 @@ export class MailView {
 
         const acts = document.createElement('div');
         acts.className = 'row';
-        if (d.status === 'uncertain_delivery') {
+        if (st === 'uncertain_delivery') {
           const confBtn = document.createElement('button');
           confBtn.type = 'button';
           confBtn.className = 'btn btn-sm btn-teal';
           confBtn.textContent = t('mail.confirmSent');
-          confBtn.addEventListener('click', async () => {
-            try {
-              await apiFetch('/api/v1/mail/drafts/resolve', {
-                method: 'POST',
-                body: { id: d.id, action: 'confirm_sent' }
-              });
-              showToast(t('set.saved'));
-              await this.reload();
-              this.render();
-            } catch (err) {
-              showToast(err.message, true);
-            }
-          });
+          confBtn.addEventListener('click', () => this.act(confBtn, async () => {
+            await apiFetch('/api/v1/mail/drafts/resolve', { method: 'POST', body: { id: d.id, action: 'mark_sent' } });
+            showToast(t('set.saved'));
+          }));
           const discBtn = document.createElement('button');
           discBtn.type = 'button';
           discBtn.className = 'btn btn-sm btn-danger';
           discBtn.textContent = t('mail.discardDraft');
-          discBtn.addEventListener('click', async () => {
-            try {
-              await apiFetch('/api/v1/mail/drafts/resolve', {
-                method: 'POST',
-                body: { id: d.id, action: 'discard' }
-              });
-              showToast(t('set.saved'));
-              await this.reload();
-              this.render();
-            } catch (err) {
-              showToast(err.message, true);
-            }
-          });
+          discBtn.addEventListener('click', () => this.act(discBtn, async () => {
+            await apiFetch('/api/v1/mail/drafts/resolve', { method: 'POST', body: { id: d.id, action: 'discard' } });
+            showToast(t('set.saved'));
+          }));
           acts.append(confBtn, discBtn);
-        } else if (d.status === 'draft') {
+        } else if (st === 'draft' || st === 'sending') {
           const sendBtn = document.createElement('button');
           sendBtn.type = 'button';
           sendBtn.className = 'btn btn-sm btn-primary';
-          sendBtn.textContent = t('mail.sendDraft');
-          sendBtn.addEventListener('click', async () => {
-            try {
-              await apiFetch(`/api/v1/mail/drafts/${encodeURIComponent(d.id)}/send`, { method: 'POST' });
-              showToast(t('mail.sentOk'));
-              await this.reload();
-              this.render();
-            } catch (err) {
-              showToast(err.message, true);
-              await this.reload();
-              this.render();
-            }
-          });
+          sendBtn.disabled = st === 'sending';
+          sendBtn.textContent = st === 'sending' ? t('mail.statusSending') : t('mail.sendDraft');
+          sendBtn.addEventListener('click', () => this.sendDraft(d.id));
           acts.appendChild(sendBtn);
         }
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'btn btn-sm btn-ghost';
-        delBtn.textContent = t('action.delete');
-        delBtn.addEventListener('click', async () => {
-          await apiFetch(`/api/v1/mail/drafts/${encodeURIComponent(d.id)}`, { method: 'DELETE' });
-          await this.reload();
-          this.render();
-        });
-        acts.appendChild(delBtn);
+        if (st !== 'sending') {
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-sm btn-ghost';
+          delBtn.textContent = t('action.delete');
+          delBtn.addEventListener('click', () => this.act(delBtn, () => apiFetch(
+            `/api/v1/mail/drafts/${encodeURIComponent(d.id)}`,
+            { method: 'DELETE' }
+          )));
+          acts.appendChild(delBtn);
+        }
         box.append(info, acts);
         draftsCard.appendChild(box);
       }
