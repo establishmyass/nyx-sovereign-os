@@ -408,6 +408,7 @@ func (s *Server) pauseEngines() {
 	s.mail.Stop()
 	s.dispatcher.Stop()
 	s.orch.StopAllRuns(10 * time.Second)
+	s.coding.StopAll(10 * time.Second)
 }
 
 func (s *Server) resumeEngines() {
@@ -420,6 +421,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.pulse.Stop()
 	s.mail.Stop()
 	s.orch.StopAllRuns(3 * time.Second)
+	s.coding.StopAll(3 * time.Second)
 	s.plans.Close()
 	s.browser.Close()
 	s.dispatcher.Stop()
@@ -1071,6 +1073,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			"providers":      s.gateway.ListProviders(),
 			"sentinelPolicy": s.sentinel.PolicyStatus(),
 			"outboundPolicy": s.egress.GetOutboundPolicy(),
+			"policyError":    s.egress.PolicyError(),
 			"approvals":      s.sentinel.ListPending(),
 			"browser":        s.browser.Status(),
 		})

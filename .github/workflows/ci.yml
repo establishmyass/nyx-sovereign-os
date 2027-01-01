@@ -20,6 +20,8 @@ jobs:
         run: node scripts/verify-open-core.mjs
       - name: Drive the real web modules against a fake server
         run: node --test open/web/tests/*.test.mjs
+      - name: Test the installer helpers
+        run: bash deploy/vps/test-lib.sh
       - name: Enable unprivileged user namespaces on Ubuntu 24.04+ runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Test Rust nyx-sandbox

@@ -153,6 +153,8 @@ func (t *turn) stream(ctx context.Context, role router.Role, req llm.StreamReque
 			if showText {
 				t.emit(RunEvent{Type: ev.Type, Delta: ev.Delta})
 			}
+		case "notice":
+			t.emit(RunEvent{Type: ev.Type, Delta: ev.Delta})
 		case "thinking-delta":
 			thinking.WriteString(ev.Delta)
 			t.emit(RunEvent{Type: ev.Type, Delta: ev.Delta})

@@ -367,6 +367,7 @@ func (s *Server) reloadAll() error {
 		{"models", s.gateway.ReloadDiscovered},
 		{"router", s.router.Reload},
 		{"cairn", s.board.Reload},
+		{"coding jobs", s.coding.Reload},
 		{"chats", s.orch.Reload},
 		{"safe", s.safe.Reload},
 		{"drive", s.drive.Reload},

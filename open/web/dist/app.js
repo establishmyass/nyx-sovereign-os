@@ -6821,6 +6821,10 @@ class CommanderView {
         this._applyPlan(sid, data.plan);
         if (visible) this.scheduleRender();
         return;
+      case 'notice':
+        // For example: the provider does not support the chosen thinking effort.
+        showToast(data.delta || '', true);
+        return;
       default:
         return;
     }

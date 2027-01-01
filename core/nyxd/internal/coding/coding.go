@@ -138,23 +138,57 @@ func New(st *store.Store, rt *router.Router, signer *pqcrypto.Signer, sandboxBin
 		cancels:    make(map[string]context.CancelFunc),
 		sem:        make(chan struct{}, maxConcurrent),
 	}
-	if st != nil {
-		var saved []*Job
-		if _, err := st.LoadJSON(codingStateFile, &saved); err == nil {
-			for _, j := range saved {
-				if j.Status == JobRunning || j.Status == JobQueued {
-					j.Status = JobStopped
-					j.Error = "server restarted while coding job was active"
-				}
-				// Older versions called a job without a verification command verified.
-				if j.Status == JobVerified && j.VerifyCmd == "" {
-					j.Status = JobUnverified
-				}
-				e.jobs[j.ID] = j
-			}
-		}
+	if err := e.Reload(); err != nil {
+		return nil, err
 	}
 	return e, nil
+}
+
+// Reload reads the jobs from disk. A file that exists but cannot be read is an error and stays untouched.
+func (e *Engine) Reload() error {
+	if e.store == nil {
+		return nil
+	}
+	var saved []*Job
+	if _, err := e.store.LoadJSONStrict(codingStateFile, &saved); err != nil {
+		return err
+	}
+	jobs := make(map[string]*Job, len(saved))
+	for _, j := range saved {
+		if j == nil {
+			continue
+		}
+		if j.Status == JobRunning || j.Status == JobQueued {
+			j.Status = JobStopped
+			j.Error = "server restarted while coding job was active"
+		}
+		// Older versions called a job without a verification command verified.
+		if j.Status == JobVerified && j.VerifyCmd == "" {
+			j.Status = JobUnverified
+		}
+		jobs[j.ID] = j
+	}
+	e.mu.Lock()
+	e.jobs = jobs
+	e.mu.Unlock()
+	return nil
+}
+
+// StopAll cancels every running job and waits up to limit until they have recorded their end.
+func (e *Engine) StopAll(limit time.Duration) {
+	deadline := time.Now().Add(limit)
+	for {
+		e.mu.Lock()
+		running := len(e.cancels)
+		for _, cancel := range e.cancels {
+			cancel()
+		}
+		e.mu.Unlock()
+		if running == 0 || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func (e *Engine) SetEventSink(fn func(kind string, payload any)) {

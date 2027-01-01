@@ -52,6 +52,7 @@ if [[ "$(realpath "$REPO_DIR")" != "/opt/nyx" ]]; then
   cp -R "${REPO_DIR}/open/web" /opt/nyx/open/web
 fi
 lock_down_tree /opt/nyx
+rm -rf /opt/nyx/open/web/tests # the web folder is public, the test harness is not part of the app
 chmod -R a+rX /opt/nyx/open/web
 
 # Digest of the release asset as published by GitHub for this tag. Change it together with the version.

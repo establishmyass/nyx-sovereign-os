@@ -143,7 +143,7 @@ func (r *Router) Reload() error {
 	pol := DefaultOutboundPolicy()
 	if r.store != nil {
 		var saved OutboundPolicy
-		ok, err := r.store.LoadJSON(OutboundPolicyFile, &saved)
+		ok, err := r.store.LoadJSONStrict(OutboundPolicyFile, &saved)
 		if err != nil {
 			r.mu.Lock()
 			r.policyErr = "the saved outbound proxy policy cannot be read: " + err.Error()

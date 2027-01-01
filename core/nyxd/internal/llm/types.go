@@ -48,7 +48,6 @@ type ImageBlock struct {
 	MimeType string `json:"mimeType"`           // "image/jpeg" | "image/png" | "image/webp" | "image/gif"
 	DataB64  string `json:"dataB64,omitempty"`  // raw base64 (without data: prefix)
 	Name     string `json:"name,omitempty"`     // display filename or frame label
-	BlobID   string `json:"blobId,omitempty"`   // sealed copy outside the session file (see store.SaveSessionBlob)
 	DriveRef string `json:"driveRef,omitempty"` // optional Drive path for lightweight UI/history reference
 	BlobID   string `json:"blobId,omitempty"`   // stored image payload, when dataB64 is kept outside the session
 }
