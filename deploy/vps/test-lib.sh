@@ -31,6 +31,14 @@ lock_down_tree "${TMP}/tree" "$(id -u):$(id -g)"
 grep -Eq '^FP_CHROME_SHA256="[0-9a-f]{64}"$' "${HERE}/install.sh" || fail "browser digest is not pinned"
 grep -q 'verify_sha256 .*FP_CHROME_SHA256' "${HERE}/install.sh" || fail "browser archive is not checked"
 grep -q '^lock_down_tree /opt/nyx$' "${HERE}/install.sh" || fail "/opt/nyx is not locked down"
+[[ -f "${HERE}/nyx-fp-chromium.apparmor" ]] || fail "browser AppArmor profile missing"
+for rule in "allow userns," "allow pix /** -> &nyx-fp-chromium," \
+  "deny /var/lib/nyx/.master.key* rwklm," "deny /var/lib/nyx/vault.pq.json* rwklm," \
+  "deny /var/lib/nyx/state/{,**} rwklm," "deny /run/nyx/admin.sock rwklm,"; do
+  grep -qF "$rule" "${HERE}/nyx-fp-chromium.apparmor" || fail "browser AppArmor profile missing: ${rule}"
+done
+grep -q '/etc/apparmor.d/nyx-fp-chromium' "${HERE}/install.sh" || fail "install.sh does not install browser AppArmor profile"
+grep -q '/etc/apparmor.d/nyx-fp-chromium' "${HERE}/uninstall.sh" || fail "uninstall.sh does not remove browser AppArmor profile"
 bash -n "${HERE}/install.sh" "${HERE}/uninstall.sh"
 
 # Settings that stop nyx-sandbox from working must not enter the unit (reasons are in the unit).

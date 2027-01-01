@@ -16,10 +16,12 @@ rm -f /etc/systemd/system/nyxd.service
 systemctl daemon-reload
 
 rm -f /usr/local/bin/nyxd /usr/local/bin/nyx /usr/local/bin/nyx-sandbox
-if [[ -f /etc/apparmor.d/nyx-sandbox ]]; then
-  apparmor_parser -R /etc/apparmor.d/nyx-sandbox 2>/dev/null || true
-  rm -f /etc/apparmor.d/nyx-sandbox
-fi
+for prof in /etc/apparmor.d/nyx-sandbox /etc/apparmor.d/nyx-fp-chromium; do
+  if [[ -f "$prof" ]]; then
+    apparmor_parser -R "$prof" 2>/dev/null || true
+    rm -f "$prof"
+  fi
+done
 
 if [[ "$PURGE" -eq 1 ]]; then
   rm -rf /var/lib/nyx /etc/nyx /run/nyx /opt/nyx

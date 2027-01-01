@@ -122,8 +122,10 @@ chmod 0640 /etc/nyx/nyxd.env
 chown root:nyx /etc/nyx/nyxd.env
 
 install -m 0644 "${REPO_DIR}/deploy/vps/nyx-sandbox.apparmor" /etc/apparmor.d/nyx-sandbox
+install -m 0644 "${REPO_DIR}/deploy/vps/nyx-fp-chromium.apparmor" /etc/apparmor.d/nyx-fp-chromium
 if command -v apparmor_parser >/dev/null 2>&1 && [[ -d /sys/kernel/security/apparmor ]]; then
   apparmor_parser -r /etc/apparmor.d/nyx-sandbox
+  apparmor_parser -r /etc/apparmor.d/nyx-fp-chromium
 fi
 
 echo "==> [5/7] Configuring firewall (UFW: 22, 80, 443/tcp+udp)..."

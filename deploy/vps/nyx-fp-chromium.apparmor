@@ -1,0 +1,37 @@
+# AppArmor profile allowing fingerprint-chromium to run its native multi-process
+# user/PID/network C++ renderer sandbox on Ubuntu 24.04 / 26.04
+# (where kernel.apparmor_restrict_unprivileged_userns=1) while blocking the entire
+# browser process tree from accessing Nyx's Vault, keys, state, drive, memory, or admin socket.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile nyx-fp-chromium /opt/nyx-fp-chromium/{chrome,chrome_crashpad_handler} flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+  allow pix /** -> &nyx-fp-chromium,
+
+  deny /var/lib/nyx/.master.key* rwklm,
+  deny /var/lib/nyx/.kem.mlkem1024* rwklm,
+  deny /var/lib/nyx/.identity.mldsa87* rwklm,
+  deny /var/lib/nyx/vault.pq.json* rwklm,
+  deny /var/lib/nyx/audit_chain* rwklm,
+  deny /var/lib/nyx/state/{,**} rwklm,
+  deny /var/lib/nyx/drive/{,**} rwklm,
+  deny /var/lib/nyx/memory/{,**} rwklm,
+  deny /var/lib/nyx/cli-plans/{,**} rwklm,
+  deny /var/lib/nyx/.codex/{,**} rwklm,
+  deny /var/lib/nyx/.claude/{,**} rwklm,
+  deny /var/lib/nyx/sandboxes/{,**} rwklm,
+  deny /var/lib/nyx/workspace/{,**} rwklm,
+  deny /run/nyx/admin.sock rwklm,
+}
