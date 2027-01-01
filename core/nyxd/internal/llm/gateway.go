@@ -357,71 +357,34 @@ func (g *Gateway) streamAnthropic(ctx context.Context, cfg ProviderConfig, apiKe
 		tools[len(tools)-1]["cache_control"] = map[string]string{"type": "ephemeral"}
 		payload["tools"] = tools
 	}
-	eff := NormalizeReasoningEffort(req.ReasoningEffort)
-	thinkingAttached := false
-	if eff == "none" {
-		payload["thinking"] = map[string]any{"type": "disabled"}
-	} else if eff != "" && allActiveAssistantsHaveAnthropicThinking(req.Messages, turnStart) {
-		if isAnthropicAdaptiveModel(model) {
-			payload["thinking"] = map[string]any{"type": "adaptive"}
-			payload["output_config"] = map[string]any{"effort": eff}
-			thinkingAttached = true
-		} else {
-			budget := 4096
-			switch eff {
-			case "low":
-				budget = 2048
-			case "medium":
-				budget = 4096
-			case "high":
-				budget = 10000
-			case "xhigh":
-				budget = 16000
-			case "max":
-				budget = 24000
-			}
-			if maxTok <= budget {
-				payload["max_tokens"] = budget + 4096
-			}
-			payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-			thinkingAttached = true
-		}
+	thinking, outputConfig, minTokens := anthropicThinking(model, NormalizeReasoningEffort(req.ReasoningEffort), allActiveAssistantsHaveAnthropicThinking(req.Messages, turnStart))
+	if thinking != nil {
+		payload["thinking"] = thinking
+	}
+	if outputConfig != nil {
+		payload["output_config"] = outputConfig
+	}
+	if maxTok < minTokens {
+		payload["max_tokens"] = minTokens
 	}
 
 	endpoint := strings.TrimRight(cfg.BaseURL, "/") + "/v1/messages"
-	doAnthropicPost := func(pl map[string]any) (*http.Response, error) {
-		bodyBytes, err := json.Marshal(pl)
-		if err != nil {
-			return nil, err
-		}
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return nil, err
-		}
-		httpReq.Header.Set("content-type", "application/json")
-		httpReq.Header.Set("x-api-key", apiKey)
-		httpReq.Header.Set("anthropic-version", "2023-06-01")
-		return g.httpClient().Do(httpReq)
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return CompleteResult{}, err
 	}
-
-	resp, err := doAnthropicPost(payload)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return CompleteResult{}, err
+	}
+	httpReq.Header.Set("content-type", "application/json")
+	httpReq.Header.Set("x-api-key", apiKey)
+	httpReq.Header.Set("anthropic-version", "2023-06-01")
+	// A rejected request is reported as it is. A retry without the effort setting would hide from the
+	// owner that the selected level was not used.
+	resp, err := g.httpClient().Do(httpReq)
 	if err != nil {
 		return CompleteResult{}, fmt.Errorf("anthropic request failed: %w", err)
-	}
-	if resp.StatusCode == http.StatusBadRequest && thinkingAttached {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		// Pre-inference 400 fallback: retry once with output_config effort downgraded or thinking stripped.
-		if _, hasOut := payload["output_config"]; hasOut && (eff == "xhigh" || eff == "max") {
-			payload["output_config"] = map[string]any{"effort": "high"}
-		} else {
-			delete(payload, "thinking")
-			delete(payload, "output_config")
-		}
-		resp, err = doAnthropicPost(payload)
-		if err != nil {
-			return CompleteResult{}, fmt.Errorf("anthropic retry failed: %w", err)
-		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -563,13 +526,6 @@ func (g *Gateway) streamAnthropic(ctx context.Context, cfg ProviderConfig, apiKe
 	return res, nil
 }
 
-func isAnthropicAdaptiveModel(model string) bool {
-	low := strings.ToLower(model)
-	return strings.Contains(low, "4-6") || strings.Contains(low, "4.6") ||
-		strings.Contains(low, "4-7") || strings.Contains(low, "4.7") ||
-		strings.Contains(low, "fable") || strings.Contains(low, "claude-5")
-}
-
 func allActiveAssistantsHaveAnthropicThinking(msgs []Message, turnStart int) bool {
 	for i := turnStart; i < len(msgs); i++ {
 		if msgs[i].Role != "assistant" {
@@ -587,6 +543,25 @@ func allActiveAssistantsHaveAnthropicThinking(msgs []Message, turnStart int) boo
 		}
 	}
 	return true
+}
+
+// rejectsEffort reports whether a provider refused a request because of its reasoning setting. Any
+// other 400 must reach the owner unchanged, so the body stays readable.
+func rejectsEffort(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	head, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
+	text := strings.ToLower(string(head))
+	return strings.Contains(text, "reasoning") || strings.Contains(text, "thinking") || strings.Contains(text, "effort")
+}
+
+func effortIgnoredEvent(provider, model, effort string) StreamEvent {
+	return StreamEvent{Type: "notice", Delta: fmt.Sprintf("%s/%s does not accept thinking effort %q; the request ran without it", provider, model, effort)}
 }
 
 func clampMaxToXHigh(eff string) string {
@@ -742,10 +717,11 @@ func (g *Gateway) streamOpenAIChat(ctx context.Context, cfg ProviderConfig, apiK
 	if err != nil {
 		return CompleteResult{}, fmt.Errorf("openai-chat request failed: %w", err)
 	}
-	if resp.StatusCode == http.StatusBadRequest && effortField != "" {
-		// Pre-inference 400 fallback: some non-reasoning models reject reasoning_effort/thinking.
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	effortIgnored := false
+	if effortField != "" && rejectsEffort(resp) {
 		_ = resp.Body.Close()
+		effortIgnored = true
+		onEvent(effortIgnoredEvent(cfg.ID, model, eff))
 		delete(payload, effortField)
 		resp, err = doOpenAIPost(payload)
 		if err != nil {
@@ -758,7 +734,7 @@ func (g *Gateway) streamOpenAIChat(ctx context.Context, cfg ProviderConfig, apiK
 		return CompleteResult{}, &HTTPError{StatusCode: resp.StatusCode, Endpoint: endpoint, Body: string(errBody)}
 	}
 
-	res := CompleteResult{RouteUsed: cfg.ID + "/" + model}
+	res := CompleteResult{RouteUsed: cfg.ID + "/" + model, EffortIgnored: effortIgnored}
 	type pendingCall struct {
 		id   string
 		name string
@@ -1019,9 +995,11 @@ func (g *Gateway) streamOpenAIResponses(ctx context.Context, cfg ProviderConfig,
 	if err != nil {
 		return CompleteResult{}, fmt.Errorf("openai-responses request failed: %w", err)
 	}
-	if resp.StatusCode == http.StatusBadRequest && eff != "" {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	effortIgnored := false
+	if eff != "" && rejectsEffort(resp) {
 		_ = resp.Body.Close()
+		effortIgnored = true
+		onEvent(effortIgnoredEvent(cfg.ID, model, eff))
 		delete(payload, "reasoning")
 		resp, err = doRespPost(payload)
 		if err != nil {
@@ -1034,7 +1012,7 @@ func (g *Gateway) streamOpenAIResponses(ctx context.Context, cfg ProviderConfig,
 		return CompleteResult{}, &HTTPError{StatusCode: resp.StatusCode, Endpoint: endpoint, Body: string(errBody)}
 	}
 
-	res := CompleteResult{RouteUsed: cfg.ID + "/" + model}
+	res := CompleteResult{RouteUsed: cfg.ID + "/" + model, EffortIgnored: effortIgnored}
 	sawCompleted := false
 	callIdx := 0
 
@@ -1341,9 +1319,11 @@ func (g *Gateway) streamGemini(ctx context.Context, cfg ProviderConfig, apiKey, 
 	if err != nil {
 		return CompleteResult{}, fmt.Errorf("gemini request failed: %w", err)
 	}
-	if resp.StatusCode == http.StatusBadRequest && genCfg["thinkingConfig"] != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	effortIgnored := false
+	if genCfg["thinkingConfig"] != nil && rejectsEffort(resp) {
 		_ = resp.Body.Close()
+		effortIgnored = true
+		onEvent(effortIgnoredEvent(cfg.ID, model, eff))
 		delete(genCfg, "thinkingConfig")
 		if len(genCfg) == 0 {
 			delete(payload, "generationConfig")
@@ -1358,7 +1338,7 @@ func (g *Gateway) streamGemini(ctx context.Context, cfg ProviderConfig, apiKey, 
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return CompleteResult{}, &HTTPError{StatusCode: resp.StatusCode, Endpoint: endpoint, Body: string(errBody)}
 	}
-	res := CompleteResult{RouteUsed: cfg.ID + "/" + model}
+	res := CompleteResult{RouteUsed: cfg.ID + "/" + model, EffortIgnored: effortIgnored}
 	callIdx := 0
 	var turnRawParts []json.RawMessage
 	hasSignedOrThought := false

@@ -35,8 +35,8 @@ const (
 	// JobUnverified is a finished job whose patch was never checked, because the owner gave no
 	// verification command.
 	JobUnverified JobStatus = "unverified"
-	JobFailed   JobStatus = "failed"
-	JobStopped  JobStatus = "stopped"
+	JobFailed     JobStatus = "failed"
+	JobStopped    JobStatus = "stopped"
 )
 
 // VerificationReceipt is signed with NIST FIPS 204 ML-DSA-87 and digests the patch with SHA3-512.
@@ -56,25 +56,25 @@ type VerificationReceipt struct {
 }
 
 type Job struct {
-	ID            string               `json:"id"`
-	Title         string               `json:"title"`
-	RepoPath      string               `json:"repoPath"`
-	BaseCommit    string               `json:"baseCommit"`
-	Goal          string               `json:"goal"`
-	VerifyCmd     string               `json:"verifyCmd,omitempty"`
-	CairnProject  string               `json:"cairnProjectId,omitempty"`
-	Status        JobStatus            `json:"status"`
-	ModelRoute    string               `json:"modelRoute"`
-	Summary       string               `json:"summary,omitempty"`
-	DiffStat      string               `json:"diffStat,omitempty"`
-	Patch         string               `json:"patch,omitempty"`
-	VerifyOutput  string               `json:"verifyOutput,omitempty"`
-	CostUSD       float64              `json:"costUsd"`
-	Error         string               `json:"error,omitempty"`
-	Receipt       *VerificationReceipt `json:"receipt,omitempty"`
-	AppliedAt     int64                `json:"appliedAt,omitempty"`
-	CreatedAt     int64                `json:"createdAt"`
-	UpdatedAt     int64                `json:"updatedAt"`
+	ID           string               `json:"id"`
+	Title        string               `json:"title"`
+	RepoPath     string               `json:"repoPath"`
+	BaseCommit   string               `json:"baseCommit"`
+	Goal         string               `json:"goal"`
+	VerifyCmd    string               `json:"verifyCmd,omitempty"`
+	CairnProject string               `json:"cairnProjectId,omitempty"`
+	Status       JobStatus            `json:"status"`
+	ModelRoute   string               `json:"modelRoute"`
+	Summary      string               `json:"summary,omitempty"`
+	DiffStat     string               `json:"diffStat,omitempty"`
+	Patch        string               `json:"patch,omitempty"`
+	VerifyOutput string               `json:"verifyOutput,omitempty"`
+	CostUSD      float64              `json:"costUsd"`
+	Error        string               `json:"error,omitempty"`
+	Receipt      *VerificationReceipt `json:"receipt,omitempty"`
+	AppliedAt    int64                `json:"appliedAt,omitempty"`
+	CreatedAt    int64                `json:"createdAt"`
+	UpdatedAt    int64                `json:"updatedAt"`
 }
 
 // JobSummary is the lightweight list projection omitting full Patch and VerifyOutput payloads.

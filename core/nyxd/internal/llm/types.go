@@ -49,6 +49,36 @@ type ImageBlock struct {
 	DataB64  string `json:"dataB64,omitempty"`  // raw base64 (without data: prefix)
 	Name     string `json:"name,omitempty"`     // display filename or frame label
 	DriveRef string `json:"driveRef,omitempty"` // optional Drive path for lightweight UI/history reference
+	BlobID   string `json:"blobId,omitempty"`   // stored image payload, when dataB64 is kept outside the session
+}
+
+// UnmarshalJSON also accepts the field names mediaType and data, which older clients send.
+func (b *ImageBlock) UnmarshalJSON(raw []byte) error {
+	type plain ImageBlock
+	aux := struct {
+		*plain
+		MediaType string `json:"mediaType"`
+		Data      string `json:"data"`
+	}{plain: (*plain)(b)}
+	if err := json.Unmarshal(raw, &aux); err != nil {
+		return err
+	}
+	if b.MimeType == "" {
+		b.MimeType = aux.MediaType
+	}
+	if b.DataB64 == "" {
+		b.DataB64 = aux.Data
+	}
+	// Browsers produce data URLs; providers want the media type and the payload apart.
+	if rest, ok := strings.CutPrefix(b.DataB64, "data:"); ok {
+		if meta, payload, ok := strings.Cut(rest, ";base64,"); ok {
+			b.DataB64 = payload
+			if b.MimeType == "" {
+				b.MimeType = meta
+			}
+		}
+	}
+	return nil
 }
 
 type Message struct {
@@ -76,13 +106,13 @@ type Usage struct {
 }
 
 type StreamEvent struct {
-	Type          string        `json:"type"` // "thinking-delta" | "text-delta" | "tool-call" | "provider-part" | "usage" | "done"
-	Delta         string        `json:"delta,omitempty"`
-	ToolCall      *ToolCall     `json:"toolCall,omitempty"`
-	ProviderPart  *ProviderPart `json:"providerPart,omitempty"`
-	Usage         *Usage        `json:"usage,omitempty"`
-	StopReason    string        `json:"stopReason,omitempty"`
-	RouteUsed     string        `json:"routeUsed,omitempty"`
+	Type         string        `json:"type"` // "thinking-delta" | "text-delta" | "tool-call" | "provider-part" | "usage" | "notice" | "done"
+	Delta        string        `json:"delta,omitempty"`
+	ToolCall     *ToolCall     `json:"toolCall,omitempty"`
+	ProviderPart *ProviderPart `json:"providerPart,omitempty"`
+	Usage        *Usage        `json:"usage,omitempty"`
+	StopReason   string        `json:"stopReason,omitempty"`
+	RouteUsed    string        `json:"routeUsed,omitempty"`
 }
 
 type StreamRequest struct {
@@ -105,6 +135,8 @@ type CompleteResult struct {
 	Usage         Usage
 	StopReason    string
 	RouteUsed     string
+	// EffortIgnored is true when the provider refused the selected effort and ran without it.
+	EffortIgnored bool
 }
 
 type ProviderConfig struct {
