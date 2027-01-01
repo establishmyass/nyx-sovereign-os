@@ -94,6 +94,8 @@ export class SkydiveView {
     if (type === 'skydive-device' || type === 'skydive-halted') {
       if (type === 'skydive-halted') showToast(t('sky.haltedToast'));
       this.reload().then(() => this.render());
+    } else if (type === 'skydive-action' && data && data.result) {
+      if (data.result.status !== 'done') showToast(`${t('sky.actionFailed')}: ${data.result.error || data.result.status}`, true);
     } else if (type === 'skydive-annotation' && data && data.annotation) {
       if (!this.selectedId || data.deviceId === this.selectedId) {
         this.annotations = this.annotations.concat([data.annotation]);
@@ -246,8 +248,12 @@ export class SkydiveView {
       const cmd = document.createElement('div');
       cmd.className = 'digest-box';
       cmd.style.marginTop = '10px';
-      cmd.textContent = `nyx-skydive pair ${window.location.origin} ${this.pairCode.code}`;
-      card.append(codeEl, cmd);
+      cmd.style.whiteSpace = 'pre-wrap';
+      cmd.textContent = `nyx-skydive pair ${window.location.origin} ${this.pairCode.code}\nnyx-skydive run`;
+      const hint = document.createElement('div');
+      hint.className = 'muted';
+      hint.textContent = `${t('sky.controlHint')} nyx-skydive run --allow-control`;
+      card.append(codeEl, cmd, hint);
       wrap.appendChild(card);
     }
 
@@ -276,14 +282,21 @@ export class SkydiveView {
       const armBtn = document.createElement('button');
       armBtn.type = 'button';
       armBtn.className = selDev.armed ? 'btn btn-sm btn-primary' : 'btn btn-sm';
-      armBtn.textContent = selDev.armed ? t('sky.armedOn') : t('sky.observeOnly');
+      // Lifting a stop only brings back the view; control has to be switched on again separately.
+      const canControl = Boolean(selDev.control && selDev.control.available);
+      armBtn.textContent = selDev.suspended ? t('sky.resume') : (selDev.armed ? t('sky.armedOn') : t('sky.observeOnly'));
+      armBtn.disabled = !selDev.suspended && !selDev.armed && !canControl;
       armBtn.addEventListener('click', async () => {
-        await apiFetch(`/api/v1/skydive/devices/${encodeURIComponent(selDev.id)}/arm`, {
-          method: 'POST',
-          body: { armed: !selDev.armed, clearSuspend: true }
-        });
-        await this.reload();
-        this.render();
+        try {
+          await apiFetch(`/api/v1/skydive/devices/${encodeURIComponent(selDev.id)}/arm`, {
+            method: 'POST',
+            body: { armed: !selDev.suspended && !selDev.armed, clearSuspend: selDev.suspended }
+          });
+          await this.reload();
+          this.render();
+        } catch (err) {
+          showToast(err.message, true);
+        }
       });
 
       const stopBtn = document.createElement('button');
@@ -311,6 +324,16 @@ export class SkydiveView {
       acts.append(armBtn, stopBtn, revBtn);
       ctrlBar.append(selWrap, acts);
       wrap.appendChild(ctrlBar);
+
+      if (!canControl) {
+        const why = document.createElement('div');
+        why.className = 'muted';
+        why.style.margin = '0 0 12px';
+        why.textContent = selDev.platform === 'browser-share'
+          ? t('sky.shareViewOnly')
+          : `${t('sky.controlHint')} nyx-skydive run --allow-control${selDev.control && selDev.control.reason ? ` (${selDev.control.reason})` : ''}`;
+        wrap.appendChild(why);
+      }
     }
 
     const stage = document.createElement('div');

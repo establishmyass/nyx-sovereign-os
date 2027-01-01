@@ -2,7 +2,7 @@
 // Hosts Browser (<canvas> CDP Screencast + Take-Over + Stepwise Blind-Fill),
 // Cairn Live Findings, Coding Diff + 1-Click Apply, and Screen Co-Pilot right beside Chat.
 import { apiFetch, showToast } from './api.js';
-import { mapContainClick } from './browser.js';
+import { fillableItems, fillItemLabel, mapContainClick, wireBlindFill } from './browser.js';
 import { clientStore } from './client-store.js';
 import { t } from './i18n.js';
 import { icon } from './icons.js';
@@ -100,7 +100,7 @@ export class StagePanel {
           clientStore.swr('safe', (signal) => apiFetch('/api/v1/safe/items', { signal }), { maxAgeMs: 20000 })
         ]);
         if (st) this.browserState = st;
-        this.logins = ((safeResp && safeResp.items) || []).filter((x) => x.kind === 'login');
+        this.logins = fillableItems(safeResp);
         if (this.browserState.running) {
           this._startScreencast();
         }
@@ -537,7 +537,7 @@ export class StagePanel {
         for (const lg of this.logins) {
           const opt = document.createElement('option');
           opt.value = lg.id;
-          opt.textContent = lg.label;
+          opt.textContent = fillItemLabel(lg);
           sel.appendChild(opt);
         }
         const stepSel = document.createElement('select');
@@ -556,17 +556,13 @@ export class StagePanel {
         const fillBtn = document.createElement('button');
         fillBtn.type = 'button';
         fillBtn.className = 'btn btn-sm btn-teal';
-        fillBtn.textContent = t('br.blindFill');
-        fillBtn.addEventListener('click', async () => {
-          try {
-            const res = await apiFetch('/api/v1/browser/blind-fill', {
-              method: 'POST',
-              body: { safeItemId: sel.value, step: this.blindStep }
-            });
-            showToast(`${t('br.blindFillOk')}: ${(res.filled || []).join(', ')}`);
-          } catch (err) {
-            showToast(err.message, true);
-          }
+        wireBlindFill({
+          items: this.logins,
+          select: sel,
+          stepSelect: stepSel,
+          button: fillBtn,
+          pageUrl: () => this.browserState.url,
+          step: () => this.blindStep
         });
         bfRow.append(sel, stepSel, fillBtn);
         ctrl.appendChild(bfRow);

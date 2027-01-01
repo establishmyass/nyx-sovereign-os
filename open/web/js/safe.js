@@ -1,4 +1,4 @@
-// Personal Safe — Calm Airy Vault with Edit, Live TOTP Countdown & Single Modal
+// Personal Safe — Calm Airy Vault with Edit, Live TOTP Countdown, Card Reveal & Single Modal
 import { apiFetch, showToast } from './api.js';
 import { t } from './i18n.js';
 import { copyText } from './markdown.js';
@@ -15,6 +15,7 @@ export class SafeView {
     this.totpMap = {};
     this._totpTimer = null;
     this.root = null;
+    this._closeReveal = null;
   }
 
   unmount() {
@@ -22,6 +23,9 @@ export class SafeView {
       clearInterval(this._totpTimer);
       this._totpTimer = null;
     }
+    this.openedNote = null;
+    this.editingNoteBody = '';
+    if (this._closeReveal) this._closeReveal();
     this.root = null;
   }
 
@@ -73,7 +77,7 @@ export class SafeView {
   async reload() {
     try {
       const resp = await apiFetch('/api/v1/safe/items');
-      this.items = (resp.items || []).filter((i) => i.kind !== 'card');
+      this.items = resp.items || [];
     } catch (err) {
       showToast(err.message, true);
     }
@@ -89,7 +93,7 @@ export class SafeView {
 
     const tabs = document.createElement('div');
     tabs.className = 'space-tabs';
-    for (const k of ['all', 'login', 'profile', 'note']) {
+    for (const k of ['all', 'login', 'card', 'profile', 'note']) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `space-tab${this.filter === k ? ' active' : ''}`;
@@ -127,7 +131,7 @@ export class SafeView {
       b.addEventListener('click', () => {
         this.editingItem = null;
         this.editingNoteBody = '';
-        this.showAddKind = 'login';
+        this.showAddKind = this.filter === 'all' ? 'login' : this.filter;
         this.render();
       });
       empty.append(p, sub, b);
@@ -171,6 +175,10 @@ export class SafeView {
       detail.textContent = [item.site, item.username].filter(Boolean).join('\n');
     } else if (item.kind === 'profile') {
       detail.textContent = [item.fullName, item.email, item.phone, item.city].filter(Boolean).join('\n');
+    } else if (item.kind === 'card') {
+      const exp = item.expMonth && item.expYear ? `${item.expMonth}/${item.expYear}` : '';
+      const sites = (item.allowedSites || []).length ? `${t('safe.cardSites')}: ${item.allowedSites.join(', ')}` : t('safe.cardNoSites');
+      detail.textContent = [item.hasNumber ? `${item.brand || ''} •••• ${item.last4 || ''}` : '', [item.holder, exp].filter(Boolean).join(' · '), sites].filter(Boolean).join('\n');
     } else {
       detail.textContent = t('safe.sealedNote');
     }
@@ -207,6 +215,15 @@ export class SafeView {
         }
       });
       actions.appendChild(totpBtn);
+    }
+
+    if (item.kind === 'card' && item.hasNumber) {
+      const showBtn = document.createElement('button');
+      showBtn.type = 'button';
+      showBtn.className = 'btn btn-sm btn-teal';
+      showBtn.textContent = t('safe.cardReveal');
+      showBtn.addEventListener('click', () => this.openCardReveal(item));
+      actions.appendChild(showBtn);
     }
 
     if (item.kind === 'note') {
@@ -253,7 +270,12 @@ export class SafeView {
     delBtn.style.marginLeft = 'auto';
     delBtn.textContent = t('action.delete');
     delBtn.addEventListener('click', async () => {
-      await apiFetch(`/api/v1/safe/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      try {
+        await apiFetch(`/api/v1/safe/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      } catch (err) {
+        showToast(err.message, true);
+        return;
+      }
       delete this.totpMap[item.id];
       this.ensureTotpTicker();
       await this.reload();
@@ -300,7 +322,7 @@ export class SafeView {
       const kindSeg = document.createElement('div');
       kindSeg.className = 'seg-row';
       kindSeg.style.marginBottom = '16px';
-      for (const k of ['login', 'profile', 'note']) {
+      for (const k of ['login', 'card', 'profile', 'note']) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = `seg-btn${kind === k ? ' active' : ''}`;
@@ -332,6 +354,28 @@ export class SafeView {
         false,
         isEdit && cur.hasTotp ? t('safe.keepSecretPlaceholder') : ''
       );
+      fields.totpSecret.title = t('safe.fieldTotpHint');
+    } else if (kind === 'card') {
+      const keep = t('safe.keepSecretPlaceholder');
+      fields.holder = mkIn(form, t('safe.fieldHolder'), 'text', false, '', cur.holder || '');
+      fields.number = mkIn(form, t('safe.fieldNumber'), 'password', !cur.hasNumber, cur.hasNumber ? `${keep} (•••• ${cur.last4 || ''})` : '');
+      fields.number.inputMode = 'numeric';
+      fields.expMonth = mkIn(form, t('safe.fieldExpMonth'), 'text', false, 'MM', cur.expMonth || '');
+      fields.expMonth.maxLength = 2;
+      fields.expYear = mkIn(form, t('safe.fieldExpYear'), 'text', false, 'YYYY', cur.expYear || '');
+      fields.expYear.maxLength = 4;
+      fields.cvc = mkIn(form, t('safe.fieldCvc'), 'password', false, cur.hasCvc ? keep : '');
+      fields.cvc.maxLength = 4;
+      fields.billingZip = mkIn(form, t('safe.fieldZip'), 'text', false, '', cur.billingZip || '');
+      fields.allowedSites = mkIn(form, t('safe.fieldSites'), 'text', false, 'shop.example.com, example.org', (cur.allowedSites || []).join(', '));
+      const hint = document.createElement('p');
+      hint.className = 'muted';
+      hint.textContent = t('safe.fieldSitesHint');
+      form.appendChild(hint);
+      // Keep the browser's own password manager and autofill away from card data.
+      for (const f of [fields.holder, fields.number, fields.expMonth, fields.expYear, fields.cvc, fields.billingZip]) {
+        f.autocomplete = f.type === 'password' ? 'new-password' : 'off';
+      }
     } else if (kind === 'profile') {
       fields.fullName = mkIn(form, t('safe.fieldFullName'), 'text', true, '', cur.fullName || '');
       fields.email = mkIn(form, t('safe.fieldEmail'), 'email', false, '', cur.email || '');
@@ -374,6 +418,7 @@ export class SafeView {
       if (isEdit) body.id = cur.id;
       for (const [k, el] of Object.entries(fields)) {
         if (el.type === 'checkbox') body[k] = el.checked;
+        else if (k === 'allowedSites') body[k] = el.value.split(/[\s,]+/).filter(Boolean);
         else body[k] = el.value.trim();
       }
       try {
@@ -393,6 +438,109 @@ export class SafeView {
     card.appendChild(form);
     backdrop.appendChild(card);
     return backdrop;
+  }
+
+  // Asks for a fresh authenticator code, then shows the card for one minute. The values live only in
+  // this dialog: they are not kept on the view and are gone when it closes.
+  openCardReveal(item) {
+    if (!this.root) return;
+    if (this._closeReveal) this._closeReveal();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    let timer = null;
+    const close = () => {
+      clearInterval(timer);
+      backdrop.remove();
+      if (this._closeReveal === close) this._closeReveal = null;
+    };
+    this._closeReveal = close;
+    backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) close(); });
+
+    const card = document.createElement('div');
+    card.className = 'modal-card';
+    const hdr = document.createElement('div');
+    hdr.className = 'card-header';
+    const h = document.createElement('h3');
+    h.className = 'card-title';
+    h.textContent = item.label;
+    const cls = document.createElement('button');
+    cls.type = 'button';
+    cls.className = 'btn btn-sm';
+    cls.textContent = t('action.close');
+    cls.addEventListener('click', close);
+    hdr.append(h, cls);
+
+    const form = document.createElement('form');
+    const code = mkIn(form, t('safe.stepUpCode'), 'text', true, '000000');
+    code.inputMode = 'numeric';
+    code.autocomplete = 'one-time-code';
+    code.maxLength = 6;
+    code.pattern = '[0-9]{6}';
+    const sub = document.createElement('button');
+    sub.type = 'submit';
+    sub.className = 'btn btn-primary';
+    sub.style.width = '100%';
+    sub.textContent = t('safe.cardReveal');
+    form.appendChild(sub);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      sub.disabled = true;
+      try {
+        const resp = await apiFetch(`/api/v1/safe/items/${encodeURIComponent(item.id)}/card-reveal`, {
+          method: 'POST',
+          body: { stepUpCode: code.value.trim() }
+        });
+        if (!backdrop.isConnected) return;
+        const box = document.createElement('div');
+        const rows = [
+          ['safe.fieldHolder', resp.cardholder, resp.cardholder],
+          ['safe.fieldNumber', resp.number, String(resp.number || '').replace(/(.{4})(?=.)/g, '$1 ')],
+          ['safe.cardExpiry', resp.expiry, resp.expiry],
+          ['safe.cardCvc', resp.cvc, resp.cvc],
+          ['safe.cardZip', resp.billingZip, resp.billingZip]
+        ];
+        for (const [key, raw, shown] of rows) {
+          if (!raw) continue;
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.style.justifyContent = 'space-between';
+          row.style.marginBottom = '10px';
+          const lab = document.createElement('span');
+          lab.className = 'muted';
+          lab.textContent = t(key);
+          const val = document.createElement('button');
+          val.type = 'button';
+          val.className = 'btn btn-sm btn-ghost mono';
+          val.title = t('action.copy');
+          val.textContent = shown;
+          val.addEventListener('click', () => copyText(raw));
+          row.append(lab, val);
+          box.appendChild(row);
+        }
+        const note = document.createElement('p');
+        note.className = 'muted';
+        box.appendChild(note);
+        let left = 60;
+        const tick = () => {
+          note.textContent = `${t('safe.cardHides')} ${left}s`;
+          if (left <= 0) close();
+          left -= 1;
+        };
+        tick();
+        timer = setInterval(tick, 1000);
+        form.replaceWith(box);
+      } catch (err) {
+        showToast(err.message, true);
+        code.value = '';
+        code.focus();
+        sub.disabled = false;
+      }
+    });
+
+    card.append(hdr, form);
+    backdrop.appendChild(card);
+    this.root.appendChild(backdrop);
+    code.focus();
   }
 
   renderNoteModal(note) {
