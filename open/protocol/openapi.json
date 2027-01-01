@@ -535,7 +535,7 @@
       "post": { "summary": "Immediately halt and disarm a paired Skydive desktop", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Halted" } } }
     },
     "/api/v1/pulse": {
-      "get": { "summary": "List recurring Pulse schedules and Long-Horizon Autonomous Goals", "responses": { "200": { "description": "Schedules & goals" } } }
+      "get": { "summary": "List recurring Pulse schedules and Long-Horizon Autonomous Goals", "parameters": [{ "name": "kind", "in": "query", "description": "Return only this list; without it both are returned", "schema": { "type": "string", "enum": ["schedules", "goals"] } }], "responses": { "200": { "description": "Schedules & goals" }, "400": { "description": "Unknown kind" } } }
     },
     "/api/v1/pulse/schedules": {
       "post": { "summary": "Create or update a recurring Pulse automation schedule", "responses": { "200": { "description": "Schedule" } } }
@@ -544,7 +544,7 @@
       "delete": { "summary": "Delete a recurring Pulse schedule", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
     },
     "/api/v1/pulse/schedules/{id}/run": {
-      "post": { "summary": "Trigger a Pulse schedule immediately", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "202": { "description": "Running" } } }
+      "post": { "summary": "Trigger a Pulse schedule immediately", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "202": { "description": "Running" }, "404": { "description": "Unknown schedule" }, "409": { "description": "Already running" } } }
     },
     "/api/v1/pulse/schedules/{id}/toggle": {
       "post": { "summary": "Pause or resume a recurring Pulse schedule", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Updated schedule" } } }
@@ -581,7 +581,7 @@
       "post": { "summary": "Set folder-level AI access policy (none | read | read-write)", "responses": { "200": { "description": "Updated folder" } } }
     },
     "/api/v1/drive/upload": {
-      "post": { "summary": "Upload a file encrypted at rest with 64 KiB AES-256-GCM + HKDF-SHA3-512 chunks", "responses": { "200": { "description": "Uploaded entry" } } }
+      "post": { "summary": "Upload a file encrypted at rest with 64 KiB AES-256-GCM + HKDF-SHA3-512 chunks", "responses": { "200": { "description": "Uploaded entry" }, "400": { "description": "Upload incomplete; the previous version is unchanged" }, "409": { "description": "Path conflicts with a folder or file" }, "413": { "description": "File exceeds 256 MiB" } } }
     },
     "/api/v1/drive/download": {
       "get": { "summary": "Decrypt and download a Sovereign Drive file", "responses": { "200": { "description": "File content" } } }
@@ -609,7 +609,7 @@
       "get": { "summary": "RFC 4918 WebDAV server (OPTIONS/PROPFIND/GET/PUT/MKCOL/MOVE/COPY/LOCK/DELETE)", "parameters": [{ "name": "path", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "WebDAV response" } } }
     },
     "/api/v1/share/{token}": {
-      "get": { "summary": "Inspect public ML-DSA-87 signed Drive share metadata", "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Share metadata" } } }
+      "get": { "summary": "Inspect public ML-DSA-87 signed Drive share metadata", "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Share metadata (file name only, no Drive path)" }, "404": { "description": "Unknown or expired link" }, "410": { "description": "The file was changed, moved, or deleted after the link was created" } } }
     },
     "/api/v1/mail/accounts": {
       "get": { "summary": "List configured Sovereign Mail accounts", "responses": { "200": { "description": "Accounts" } } },
@@ -632,13 +632,13 @@
       "post": { "summary": "Create an email draft", "responses": { "200": { "description": "Created draft" } } }
     },
     "/api/v1/mail/drafts/resolve": {
-      "post": { "summary": "Resolve a P5 uncertain_delivery draft (confirm_sent | discard)", "responses": { "200": { "description": "Resolved draft" } } }
+      "post": { "summary": "Resolve a P5 uncertain_delivery draft (mark_sent | confirm_sent | discard)", "responses": { "200": { "description": "Resolved draft" }, "409": { "description": "Draft is not in uncertain_delivery state" } } }
     },
     "/api/v1/mail/drafts/{id}": {
       "delete": { "summary": "Delete an email draft", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Deleted" } } }
     },
     "/api/v1/mail/drafts/{id}/send": {
-      "post": { "summary": "Send an email draft via TLS SMTP (P5 uncertain-delivery guarded)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Sent" } } }
+      "post": { "summary": "Send an email draft via TLS SMTP (P5 uncertain-delivery guarded)", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Sent" }, "409": { "description": "Draft is being sent, was sent, or has an uncertain delivery" }, "502": { "description": "Mail server error" } } }
     },
     "/api/v1/browser/batch": {
       "post": { "summary": "Execute up to 20 sequential trusted-CDP AI browser actions in a single call", "responses": { "200": { "description": "Batch result" } } }
