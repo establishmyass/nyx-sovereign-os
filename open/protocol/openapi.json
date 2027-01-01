@@ -110,8 +110,16 @@
     },
     "/api/v1/events": {
       "get": {
-        "summary": "Real-time Server-Sent Events stream (run, cairn-project, coding-job, sentinel-approval, workspace-grant)",
+        "summary": "Real-time Server-Sent Events stream (run, cairn-project, coding-job, sentinel-approval, workspace-grant). The ready event names bootId, seq, gap and the active runs; filter=alerts limits the stream to notifications",
+        "parameters": [{ "name": "since", "in": "query", "schema": { "type": "string" } }, { "name": "boot", "in": "query", "schema": { "type": "string" } }, { "name": "filter", "in": "query", "schema": { "type": "string" } }],
         "responses": { "200": { "description": "text/event-stream" } }
+      }
+    },
+    "/api/v1/sessions/image": {
+      "get": {
+        "summary": "Fetch one image of a chat",
+        "parameters": [{ "name": "sessionId", "in": "query", "schema": { "type": "string" } }, { "name": "blobId", "in": "query", "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Image bytes" }, "404": { "description": "Not found" } }
       }
     },
     "/api/v1/sessions": {
@@ -302,7 +310,7 @@
     },
     "/api/v1/models/config": {
       "post": {
-        "summary": "Update Planner/Executor/CairnWorker model routes and daily USD budget",
+        "summary": "Partially update model routes, daily USD budget or reasoning effort; omitted fields stay unchanged",
         "responses": { "200": { "description": "Updated" } }
       }
     },
@@ -433,14 +441,21 @@
     },
     "/api/v1/backup/export": {
       "post": {
-        "summary": "Export a chunked Post-Quantum .nyxpqbak archive (ML-KEM-1024 or scrypt-128MiB + ML-DSA-87 signed header)",
-        "responses": { "200": { "description": "application/octet-stream .nyxpqbak" } }
+        "summary": "Create an encrypted .nyxpqbak (recovery passphrase by default, or the public half of an offline ML-KEM-1024 key). Needs stepUpCode outside the admin socket; ticket=true returns a one-time download URL",
+        "responses": { "200": { "description": "application/octet-stream .nyxpqbak, or a download ticket" }, "403": { "description": "step_up_required" }, "429": { "description": "Step-up paused after repeated wrong codes" } }
+      }
+    },
+    "/api/v1/backup/download/{ticket}": {
+      "get": {
+        "summary": "Download a prepared backup once, within 10 minutes, from the device that requested it",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "application/octet-stream .nyxpqbak" }, "404": { "description": "Expired or already used" } }
       }
     },
     "/api/v1/backup/restore": {
       "post": {
-        "summary": "Verify and restore a .nyxpqbak archive, reloading state and revoking all pre-restore device sessions",
-        "responses": { "200": { "description": "Restored" } }
+        "summary": "Verify a .nyxpqbak in a staging area, then swap it in atomically and sign every device out. Needs X-Nyx-Step-Up-Code outside the admin socket; X-Nyx-Passphrase-B64 or X-Nyx-KEM-Seed-B64 opens the archive",
+        "responses": { "200": { "description": "Restored" }, "400": { "description": "Archive rejected, live state unchanged" }, "403": { "description": "step_up_required" } }
       }
     },
     "/api/v1/memory": {
@@ -462,7 +477,7 @@
       }
     },
     "/api/v1/memory/revisions": {
-      "get": { "summary": "List append-only memory revision snapshots (P6)", "responses": { "200": { "description": "Memory revisions" } } }
+      "get": { "summary": "List append-only memory revision snapshots (P6), newest first, one page at a time", "parameters": [{ "name": "docId", "in": "query", "schema": { "type": "string" } }, { "name": "offset", "in": "query", "schema": { "type": "string" } }, { "name": "limit", "in": "query", "schema": { "type": "string" } }], "responses": { "200": { "description": "Memory revisions" } } }
     },
     "/api/v1/memory/rollback": {
       "post": { "summary": "One-click rollback of any memory create, edit, or delete revision", "responses": { "200": { "description": "Restored memory" } } }

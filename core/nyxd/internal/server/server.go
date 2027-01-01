@@ -1,9 +1,7 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"crypto/mlkem"
 	"crypto/sha3"
 	"encoding/base64"
 	"encoding/hex"
@@ -21,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nyx.sovereign/core/nyxd/internal/auth"
@@ -44,6 +43,28 @@ import (
 
 const Version = "8.0.0"
 
+// Set with -ldflags "-X" by the release build. An unstamped build reports itself as dirty, because nobody can
+// tell what it was made from.
+var (
+	BuildCommit = "unknown"
+	BuildDirty  = "true"
+	BuildTime   = ""
+)
+
+func buildIsDirty() bool { return BuildDirty != "false" || BuildCommit == "unknown" }
+
+// BuildInfo describes the build for --version and the log.
+func BuildInfo() string {
+	out := Version + " commit " + BuildCommit
+	if buildIsDirty() {
+		out += " (dirty)"
+	}
+	if BuildTime != "" {
+		out += " built " + BuildTime
+	}
+	return out
+}
+
 type Config struct {
 	ListenAddr      string
 	AdminSocketPath string
@@ -59,6 +80,7 @@ type Config struct {
 
 type sseClient struct {
 	deviceID string
+	alerts   bool // background listener (Android): only what may raise a notification
 	ch       chan []byte
 	done     chan struct{}
 	once     sync.Once
@@ -70,7 +92,22 @@ func (c *sseClient) close() {
 
 type sseHistoryEntry struct {
 	seq   uint64
+	alert bool
 	frame []byte
+}
+
+const sseRingCap = 2048
+
+// isAlertEvent selects the few events a background client needs.
+func isAlertEvent(event string, payload any) bool {
+	switch event {
+	case "approval", "approval-resolved", "workspace-grant", "pulse-update":
+		return true
+	case "run":
+		ev, ok := payload.(orchestrator.RunEvent)
+		return ok && (ev.Type == "done" || ev.Type == "error")
+	}
+	return false
 }
 
 type cachedFileHash struct {
@@ -118,6 +155,12 @@ type Server struct {
 	sseClients map[*sseClient]struct{}
 	sseSeq     uint64
 	sseRing    []sseHistoryEntry
+	bootID     string
+
+	ticketMu      sync.Mutex
+	tickets       map[string]backupTicket
+	restoring     atomic.Bool
+	backupScryptN int
 }
 
 func New(cfg Config) (*Server, error) {
@@ -137,6 +180,18 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	if err := os.MkdirAll(cfg.DownloadsDir, 0o755); err != nil {
+		return nil, err
+	}
+	// A restore that was cut off by a crash is undone before any module opens its state.
+	if err := pqcrypto.RollbackRestore(cfg.HomeDir); err != nil {
+		return nil, fmt.Errorf("could not undo an interrupted restore: %w", err)
+	}
+	// Leftovers of interrupted exports and restores hold unencrypted state.
+	if err := os.RemoveAll(filepath.Join(cfg.HomeDir, ".tmp")); err != nil {
+		return nil, err
+	}
+	bootID, err := pqcrypto.RandomHex(8)
+	if err != nil {
 		return nil, err
 	}
 	if err := pqcrypto.SelfTest(); err != nil {
@@ -278,7 +333,10 @@ func New(cfg Config) (*Server, error) {
 		pairHits:   make(map[string][]time.Time),
 		dlHashes:   make(map[string]cachedFileHash),
 		sseClients: make(map[*sseClient]struct{}),
+		bootID:     bootID,
+		tickets:    make(map[string]backupTicket),
 	}
+	s.backupScryptN = pqcrypto.DefaultScryptN
 
 	orch.SetEventSink(func(ev orchestrator.RunEvent) { s.broadcastSSE("run", ev) })
 	board.SetEventSink(func(kind string, payload any) { s.broadcastSSE(kind, payload) })
@@ -292,10 +350,10 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-func (s *Server) Auth() *auth.Service               { return s.auth }
-func (s *Server) Gateway() *llm.Gateway             { return s.gateway }
-func (s *Server) Router() *router.Router            { return s.router }
-func (s *Server) CairnBoard() *cairn.Board          { return s.board }
+func (s *Server) Auth() *auth.Service                { return s.auth }
+func (s *Server) Gateway() *llm.Gateway              { return s.gateway }
+func (s *Server) Router() *router.Router             { return s.router }
+func (s *Server) CairnBoard() *cairn.Board           { return s.board }
 func (s *Server) CairnDispatcher() *cairn.Dispatcher { return s.dispatcher }
 
 func (s *Server) Start() error {
@@ -331,8 +389,21 @@ func (s *Server) Start() error {
 	return nil
 }
 
+// pauseEngines stops everything that writes state on its own; resumeEngines starts it again.
+func (s *Server) pauseEngines() {
+	s.pulse.Stop()
+	s.dispatcher.Stop()
+	s.orch.StopAllRuns(10 * time.Second)
+}
+
+func (s *Server) resumeEngines() {
+	s.dispatcher.Start()
+	s.pulse.Start()
+}
+
 func (s *Server) Stop(ctx context.Context) error {
 	s.pulse.Stop()
+	s.orch.StopAllRuns(3 * time.Second)
 	s.plans.Close()
 	s.browser.Close()
 	s.dispatcher.Stop()
@@ -354,6 +425,7 @@ func (s *Server) broadcastSSE(event string, payload any) {
 	if err != nil {
 		return
 	}
+	alert := isAlertEvent(event, payload)
 	skipHistory := event == "browser-frame" || event == "skydive-frame"
 	s.sseMu.Lock()
 	var frame []byte
@@ -363,15 +435,24 @@ func (s *Server) broadcastSSE(event string, payload any) {
 		s.sseSeq++
 		seq := s.sseSeq
 		frame = []byte(fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", seq, event, string(raw)))
-		s.sseRing = append(s.sseRing, sseHistoryEntry{seq: seq, frame: frame})
-		if len(s.sseRing) > 64 {
-			s.sseRing = s.sseRing[len(s.sseRing)-64:]
+		s.sseRing = append(s.sseRing, sseHistoryEntry{seq: seq, alert: alert, frame: frame})
+		if len(s.sseRing) > sseRingCap {
+			s.sseRing = append([]sseHistoryEntry(nil), s.sseRing[len(s.sseRing)-sseRingCap*3/4:]...)
 		}
 	}
 	for c := range s.sseClients {
+		if c.alerts && !alert {
+			continue
+		}
 		select {
 		case c.ch <- frame:
 		default:
+			if !skipHistory {
+				// Dropping one event would leave this client wrong for good. Cut it off instead: it reconnects
+				// with its last sequence number and gets everything it missed.
+				c.close()
+				delete(s.sseClients, c)
+			}
 		}
 	}
 	s.sseMu.Unlock()
@@ -497,6 +578,11 @@ func (s *Server) Handler(isAdminSocket bool) http.Handler {
 					}
 				}
 			}
+			if s.restoring.Load() && r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Retry-After", "10")
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "a backup is being restored, try again in a moment"})
+				return
+			}
 			s.routeAuthedAPI(w, r, dev, isAdminSocket)
 			return
 		}
@@ -614,6 +700,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request, isAdmin bo
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":      true,
 			"version": Version,
+			"commit":  BuildCommit,
+			"dirty":   buildIsDirty(),
 			"pqSuite": pqcrypto.SuiteInfo(),
 		})
 		return
@@ -633,6 +721,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request, isAdmin bo
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":          true,
 		"version":     Version,
+		"commit":      BuildCommit,
+		"dirty":       buildIsDirty(),
+		"buildTime":   BuildTime,
 		"enrolled":    s.auth.HasOwner(),
 		"domain":      s.cfg.PublicDomain,
 		"uptimeSec":   int64(time.Since(s.startedAt).Seconds()),
@@ -660,7 +751,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request, isAdmi
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enrolled":      s.auth.HasOwner(),
 		"authenticated": ok,
-		"device":        dev,
+		"device":        dev.View(),
 		"domain":        s.cfg.PublicDomain,
 		"version":       Version,
 		"pqSuite":       pqcrypto.SuiteInfo(),
@@ -741,12 +832,15 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setSessionCookie(w, r, tok)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device": dev})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "device": dev.View()})
 }
 
 func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) {
 	if dev, ok := s.sessionFromRequest(r); ok {
-		s.auth.RevokeDevice(dev.ID)
+		if _, err := s.auth.RevokeDevice(dev.ID); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "sign-out could not be saved: " + err.Error()})
+			return
+		}
 		s.disconnectSSEDevice(dev.ID)
 	}
 	https := isHTTPS(r, s.cfg.TrustProxy)
@@ -944,7 +1038,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			"auth": map[string]any{
 				"enrolled":      s.auth.HasOwner(),
 				"authenticated": true,
-				"device":        dev,
+				"device":        dev.View(),
 				"domain":        s.cfg.PublicDomain,
 				"version":       Version,
 				"pqSuite":       pqcrypto.SuiteInfo(),
@@ -985,6 +1079,15 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		lite := r.URL.Query().Get("lite") != "0"
 		writeJSON(w, http.StatusOK, s.orch.PeekSession(r.URL.Query().Get("id"), lite))
+	case p == "/api/v1/sessions/image" && r.Method == http.MethodGet:
+		mt, data, err := s.orch.SessionImage(r.URL.Query().Get("sessionId"), r.URL.Query().Get("blobId"))
+		if err != nil || !isSafeInlineMime(mt) {
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": "image not found"})
+			return
+		}
+		w.Header().Set("Content-Type", mt)
+		w.Header().Set("Cache-Control", "private, max-age=86400, immutable") // content-addressed
+		_, _ = w.Write(data)
 	case p == "/api/v1/sessions" && r.Method == http.MethodPatch:
 		var body struct {
 			ID    string `json:"id"`
@@ -999,7 +1102,10 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case p == "/api/v1/sessions" && r.Method == http.MethodDelete:
-		s.orch.ClearSession(r.URL.Query().Get("id"))
+		if err := s.orch.ClearSession(r.URL.Query().Get("id")); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case p == "/api/v1/chat" && r.Method == http.MethodPost:
 		var body struct {
@@ -1019,6 +1125,11 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			Effort:    body.Effort,
 			Images:    body.Images,
 		})
+		var busy *orchestrator.BusyError
+		if errors.As(err, &busy) {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "activeRunId": busy.RunID})
+			return
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
@@ -1198,25 +1309,28 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 	case strings.HasPrefix(p, "/api/v1/plans/"):
 		s.handlePlansRoute(w, r)
 	case p == "/api/v1/models/config" && r.Method == http.MethodPost:
+		// A partial update: what the request leaves out stays as it is, so two quick changes from different
+		// controls cannot undo each other.
 		var body struct {
 			Routes          map[router.Role]string `json:"routes"`
-			DailyLimitUSD   float64                `json:"dailyLimitUsd"`
+			DailyLimitUSD   *float64               `json:"dailyLimitUsd"`
 			ReasoningEffort *string                `json:"reasoningEffort"`
 		}
 		if !decodeJSON(w, r, &body) {
 			return
 		}
-		var err error
-		if body.ReasoningEffort != nil {
-			err = s.router.UpdateConfigWithEffort(body.Routes, body.DailyLimitUSD, *body.ReasoningEffort)
-		} else {
-			err = s.router.UpdateConfig(body.Routes, body.DailyLimitUSD)
-		}
-		if err != nil {
+		if err := s.router.PatchConfig(body.Routes, body.DailyLimitUSD, body.ReasoningEffort); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "config": s.router.Config()})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":            true,
+			"config":        s.router.Config(),
+			"resolvedRoute": s.router.RouteFor(router.RoleExecutor),
+			"ledger":        s.router.DailySummary(),
+			"providers":     s.gateway.ListProviders(),
+			"plans":         s.plans.List(),
+		})
 	case p == "/api/v1/models/provider" && r.Method == http.MethodPost:
 		var body llm.ProviderConfig
 		if !decodeJSON(w, r, &body) {
@@ -1265,7 +1379,10 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "reserved system secret key cannot be deleted via generic vault API"})
 			return
 		}
-		_ = s.vault.Delete(k)
+		if err := s.vault.Delete(k); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	// Egress Proxies, Kokoro Smart Outbound Policy & Target Scopes
@@ -1360,8 +1477,7 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body)
 		if !isAdmin {
-			if err := s.auth.VerifyOwnerTOTP(body.Code); err != nil {
-				writeJSON(w, http.StatusForbidden, map[string]any{"error": "step-up TOTP verification required to enroll high-risk approval key: " + err.Error()})
+			if !s.requireStepUp(w, isAdmin, body.Code) {
 				return
 			}
 		}
@@ -1373,15 +1489,21 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deviceId": dev.ID, "algorithm": "HMAC-SHA-512", "keyB64": keyB64})
 	case strings.HasPrefix(p, "/api/v1/auth/devices/") && r.Method == http.MethodDelete:
 		id := strings.TrimPrefix(p, "/api/v1/auth/devices/")
-		rev := s.auth.RevokeDevice(id)
+		rev, err := s.auth.RevokeDevice(id)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "the device could not be signed out: " + err.Error()})
+			return
+		}
 		if rev {
 			s.disconnectSSEDevice(id)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": rev})
 	case p == "/api/v1/backup/export" && r.Method == http.MethodPost:
-		s.handleBackupExport(w, r, isAdmin)
+		s.handleBackupExport(w, r, dev, isAdmin)
 	case p == "/api/v1/backup/restore" && r.Method == http.MethodPost:
-		s.handleBackupRestore(w, r, isAdmin)
+		s.handleBackupRestore(w, r, dev, isAdmin)
+	case strings.HasPrefix(p, "/api/v1/backup/download/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+		s.handleBackupDownload(w, r, dev, strings.TrimPrefix(p, "/api/v1/backup/download/"))
 
 	// Owner Synced Preferences (Nyx Living Orb Look, Theme, Colorway, Font Scale)
 	case p == "/api/v1/preferences" && r.Method == http.MethodGet:
@@ -1446,7 +1568,15 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		writeJSON(w, http.StatusOK, doc)
 	case p == "/api/v1/memory/revisions" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"revisions": s.store.ListMemoryRevisions(r.URL.Query().Get("docId"), 60)})
+		q := r.URL.Query()
+		offset, _ := strconv.Atoi(q.Get("offset"))
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		if limit <= 0 || limit > 200 {
+			limit = 60
+		}
+		offset = max(offset, 0)
+		revs, total := s.store.PageMemoryRevisions(q.Get("docId"), offset, limit)
+		writeJSON(w, http.StatusOK, map[string]any{"revisions": revs, "total": total, "hasMore": offset+len(revs) < total})
 	case p == "/api/v1/memory/rollback" && r.Method == http.MethodPost:
 		var body struct {
 			RevID string `json:"revId"`
@@ -1461,7 +1591,10 @@ func (s *Server) routeAuthedAPI(w http.ResponseWriter, r *http.Request, dev auth
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "doc": doc})
 	case strings.HasPrefix(p, "/api/v1/memory/") && r.Method == http.MethodDelete:
-		_ = s.store.DeleteMemory(strings.TrimPrefix(p, "/api/v1/memory/"))
+		if err := s.store.DeleteMemoryWithActor(strings.TrimPrefix(p, "/api/v1/memory/"), dev.Name); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "the note could not be deleted: " + err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 
 	// Wave 3A: C++ Fingerprint-Kernel AI Browser (Multi-Profile + Xvfb Headful + Batch/Extract/Tabs + Take-Over + Safe Blind-Fill)
@@ -2253,148 +2386,6 @@ func (s *Server) handleCodingJobRoute(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) handleBackupExport(w http.ResponseWriter, r *http.Request, isAdmin bool) {
-	var body struct {
-		Passphrase string `json:"passphrase"`
-		Mode       string `json:"mode"` // "scrypt-pq" | "ml-kem-1024"
-	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	var buf bytes.Buffer
-	var err error
-	if body.Mode == "ml-kem-1024" || (isAdmin && body.Passphrase == "") {
-		keyPath := s.cfg.RecoveryKeyPath
-		if keyPath == "" {
-			keyPath = filepath.Join(s.cfg.HomeDir, ".kem.mlkem1024")
-		}
-		var dk *mlkem.DecapsulationKey1024
-		dk, err = pqcrypto.LoadOrCreateKEM1024(keyPath)
-		if err == nil {
-			_, err = pqcrypto.WriteKEMArchive(&buf, s.cfg.HomeDir, dk.EncapsulationKey(), s.signer)
-		}
-	} else {
-		_, err = pqcrypto.WritePassphraseArchive(&buf, s.cfg.HomeDir, body.Passphrase, pqcrypto.DefaultScryptN, s.signer)
-	}
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", `attachment; filename="nyx-backup.nyxpqbak"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(buf.Bytes())
-}
-
-func (s *Server) handleBackupRestore(w http.ResponseWriter, r *http.Request, isAdmin bool) {
-	passphrase := r.Header.Get("X-Nyx-Passphrase")
-	if b64 := strings.TrimSpace(r.Header.Get("X-Nyx-Passphrase-B64")); b64 != "" {
-		if dec, err := base64.StdEncoding.DecodeString(b64); err == nil {
-			passphrase = string(dec)
-		}
-	}
-	var dk *mlkem.DecapsulationKey1024
-	if passphrase == "" && isAdmin {
-		keyPath := s.cfg.RecoveryKeyPath
-		if keyPath == "" {
-			keyPath = filepath.Join(s.cfg.HomeDir, ".kem.mlkem1024")
-		}
-		dk, _ = pqcrypto.LoadOrCreateKEM1024(keyPath)
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 256*1024*1024))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "could not read backup payload"})
-		return
-	}
-	stage, err := os.MkdirTemp("", "nyx-restore-*")
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	defer os.RemoveAll(stage)
-	allowForeign := strings.EqualFold(r.Header.Get("X-Nyx-Allow-Foreign-Identity"), "1") || strings.EqualFold(r.URL.Query().Get("allowForeignIdentity"), "1")
-	count, err := pqcrypto.ReadAndExtractArchiveWithTrust(bytes.NewReader(raw), stage, dk, passphrase, s.signer.PublicKeyBase64(), allowForeign)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	prevProxyPass := s.vault.Get(egress.OutboundProxyVaultKey)
-	if err := syncRestoredDir(stage, s.cfg.HomeDir); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "apply restored state failed: " + err.Error()})
-		return
-	}
-	if err := s.vault.Reload(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "vault reload failed: " + err.Error()})
-		return
-	}
-	if prevProxyPass != "" && s.vault.Get(egress.OutboundProxyVaultKey) == "" {
-		_ = s.vault.Set(egress.OutboundProxyVaultKey, prevProxyPass)
-	}
-	_ = s.signer.Reload()
-	if err := s.store.Reload(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "store reload failed: " + err.Error()})
-		return
-	}
-	if err := s.auth.Reload(); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "auth reload failed: " + err.Error()})
-		return
-	}
-	_ = s.gateway.ReloadDiscovered()
-	_ = s.board.Reload()
-	_ = s.orch.Reload()
-	_ = s.safe.Reload()
-	_ = s.drive.Reload()
-	_ = s.mail.Reload()
-	_ = s.skydive.Reload()
-	_ = s.pulse.Reload()
-	_ = s.egress.Reload()
-	_ = s.plans.Reload()
-	s.browser.Stop()
-	// Revoke every pre-restore device session, SSE stream, and pending approval (both disk and memory)!
-	_ = s.auth.RevokeAllOnRestore()
-	s.disconnectAllSSE()
-	s.sentinel.ClearOnRestore()
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "filesVerified": count, "sessionsRevoked": true})
-}
-
-func syncRestoredDir(stageDir, dstDir string) error {
-	return filepath.WalkDir(stageDir, func(srcPath string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(stageDir, srcPath)
-		if err != nil || rel == "." {
-			return err
-		}
-		clean := filepath.Clean(rel)
-		if clean == "admin.sock" || strings.HasPrefix(clean, "sandboxes") || d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		dstPath := filepath.Join(dstDir, clean)
-		if d.IsDir() {
-			return os.MkdirAll(dstPath, 0o700)
-		}
-		if !d.Type().IsRegular() {
-			return nil
-		}
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return err
-		}
-		if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
-			return err
-		}
-		tmp := dstPath + ".restore-tmp"
-		if err := os.WriteFile(tmp, data, 0o600); err != nil {
-			return err
-		}
-		return os.Rename(tmp, dstPath)
-	})
-}
-
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request, deviceID string) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -2406,22 +2397,30 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request, deviceID stri
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	client := &sseClient{deviceID: deviceID, ch: make(chan []byte, 64), done: make(chan struct{})}
-	var sinceSeq uint64
-	if rawSince := strings.TrimSpace(r.Header.Get("Last-Event-ID")); rawSince != "" {
-		sinceSeq, _ = strconv.ParseUint(rawSince, 10, 64)
-	} else if rawQ := strings.TrimSpace(r.URL.Query().Get("since")); rawQ != "" {
-		sinceSeq, _ = strconv.ParseUint(rawQ, 10, 64)
+	q := r.URL.Query()
+	client := &sseClient{deviceID: deviceID, alerts: q.Get("filter") == "alerts", ch: make(chan []byte, 512), done: make(chan struct{})}
+	rawSince := strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	if rawSince == "" {
+		rawSince = strings.TrimSpace(q.Get("since"))
 	}
+	sinceSeq, _ := strconv.ParseUint(rawSince, 10, 64)
 	var replay [][]byte
 	s.sseMu.Lock()
-	if sinceSeq > 0 {
+	oldest := s.sseSeq + 1
+	if len(s.sseRing) > 0 {
+		oldest = s.sseRing[0].seq
+	}
+	// A gap means events are missing for good and the client has to fetch the current state.
+	boot := q.Get("boot")
+	gap := sinceSeq > 0 && ((boot != "" && boot != s.bootID) || sinceSeq > s.sseSeq || sinceSeq+1 < oldest)
+	if sinceSeq > 0 && !gap {
 		for _, entry := range s.sseRing {
-			if entry.seq > sinceSeq {
+			if entry.seq > sinceSeq && (!client.alerts || entry.alert) {
 				replay = append(replay, entry.frame)
 			}
 		}
 	}
+	latest := s.sseSeq
 	s.sseClients[client] = struct{}{}
 	s.sseMu.Unlock()
 	defer func() {
@@ -2431,7 +2430,12 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request, deviceID stri
 		s.sseMu.Unlock()
 	}()
 
-	_, _ = io.WriteString(w, "event: ready\ndata: {\"ok\":true}\n\n")
+	// Listed after registering: a run that ends from here on still delivers its final event to this client.
+	activeRuns := s.orch.ActiveRuns()
+	ready, _ := json.Marshal(map[string]any{
+		"ok": true, "bootId": s.bootID, "seq": latest, "oldestSeq": oldest, "gap": gap, "activeRuns": activeRuns,
+	})
+	_, _ = fmt.Fprintf(w, "event: ready\ndata: %s\n\n", ready)
 	for _, fr := range replay {
 		_, _ = w.Write(fr)
 	}

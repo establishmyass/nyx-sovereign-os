@@ -26,6 +26,7 @@ const (
 
 type persistedTaintState struct {
 	TaintedSessions     map[string]int64    `json:"taintedSessions,omitempty"`
+	FileTaintSessions   map[string]int64    `json:"fileTaintSessions,omitempty"`
 	PrivateReadSessions map[string]int64    `json:"privateReadSessions,omitempty"`
 	AllowedDomains      map[string][]string `json:"allowedDomains,omitempty"`
 }
@@ -130,13 +131,14 @@ type Gate struct {
 	sandboxBin    string
 	workspaceRoot string
 
-	approvals   map[string]*Approval
-	waiters     map[string]chan ApprovalStatus
-	workScopes  map[string]WorkScopeGrant
-	taskLeases  map[string]TaskLease
+	approvals    map[string]*Approval
+	waiters      map[string]chan ApprovalStatus
+	workScopes   map[string]WorkScopeGrant
+	taskLeases   map[string]TaskLease
 	policy       persistedPolicy
 	targetScope  map[string]TargetScopeGrant
 	tainted      map[string]int64    // CaMeL untrusted external content tracking per session (persisted)
+	fileTaint    map[string]int64    // files, notes or recon of unproven origin were read in this session (persisted)
 	privateReads map[string]int64    // Private owner data reads per session (persisted)
 	allowedDoms  map[string][]string // Owner-explicitly-mentioned or approved domains per session (persisted)
 	taintedReqs  map[string]int      // per-session external request counter while tainted
@@ -158,6 +160,7 @@ func New(st *store.Store, authSvc *auth.Service, sandboxBin, workspaceRoot strin
 		policy:        persistedPolicy{Mode: ModeAsk},
 		targetScope:   make(map[string]TargetScopeGrant),
 		tainted:       make(map[string]int64),
+		fileTaint:     make(map[string]int64),
 		privateReads:  make(map[string]int64),
 		allowedDoms:   make(map[string][]string),
 		taintedReqs:   make(map[string]int),
@@ -183,6 +186,9 @@ func New(st *store.Store, authSvc *auth.Service, sandboxBin, workspaceRoot strin
 			if ts.TaintedSessions != nil {
 				g.tainted = ts.TaintedSessions
 			}
+			if ts.FileTaintSessions != nil {
+				g.fileTaint = ts.FileTaintSessions
+			}
 			if ts.PrivateReadSessions != nil {
 				g.privateReads = ts.PrivateReadSessions
 			}
@@ -206,6 +212,7 @@ func (g *Gate) saveTaintLocked() {
 	}
 	_ = g.store.SaveJSON(taintStateFile, persistedTaintState{
 		TaintedSessions:     g.tainted,
+		FileTaintSessions:   g.fileTaint,
 		PrivateReadSessions: g.privateReads,
 		AllowedDomains:      g.allowedDoms,
 	})
@@ -236,6 +243,33 @@ func (g *Gate) IsTainted(sessionID string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.tainted[sessionID] > 0
+}
+
+// NoteUntrustedFile records that the session read a file, note or stored finding whose text Nyx cannot vouch
+// for. Such text may carry injected instructions, so everything that could leave the machine (URLs, mail, page
+// and desktop input) and every memory write needs the owner. Local workspace edits and offline commands stay
+// under the normal autonomy mode: they are confined, and gating them would stall every unattended coding job.
+func (g *Gate) NoteUntrustedFile(sessionID string) {
+	if strings.TrimSpace(sessionID) == "" {
+		sessionID = "main"
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fileTaint[sessionID] > 0 {
+		return
+	}
+	g.fileTaint[sessionID] = time.Now().UnixMilli()
+	g.saveTaintLocked()
+}
+
+// HasUntrustedData reports whether the session holds any text of external or unproven origin.
+func (g *Gate) HasUntrustedData(sessionID string) bool {
+	if strings.TrimSpace(sessionID) == "" {
+		sessionID = "main"
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.tainted[sessionID] > 0 || g.fileTaint[sessionID] > 0
 }
 
 func (g *Gate) NotePrivateRead(sessionID string) {
@@ -300,7 +334,7 @@ func (g *Gate) NoteTaintedExternalRequest(sessionID string) {
 		sessionID = "main"
 	}
 	g.mu.Lock()
-	if g.tainted[sessionID] > 0 {
+	if g.tainted[sessionID] > 0 || g.fileTaint[sessionID] > 0 {
 		g.taintedReqs[sessionID]++
 	}
 	g.mu.Unlock()
@@ -314,7 +348,7 @@ func (g *Gate) RequiresExfilApproval(sessionID, rawURL string) bool {
 		sessionID = "main"
 	}
 	g.mu.Lock()
-	tainted := g.tainted[sessionID] > 0
+	tainted := g.tainted[sessionID] > 0 || g.fileTaint[sessionID] > 0
 	hasPriv := g.privateReads[sessionID] > 0
 	reqCount := g.taintedReqs[sessionID]
 	allowed := append([]string(nil), g.allowedDoms[sessionID]...)
@@ -352,6 +386,7 @@ func (g *Gate) ClearSession(sessionID string) {
 	}
 	g.mu.Lock()
 	delete(g.tainted, sessionID)
+	delete(g.fileTaint, sessionID)
 	delete(g.privateReads, sessionID)
 	delete(g.allowedDoms, sessionID)
 	delete(g.taintedReqs, sessionID)
@@ -524,10 +559,10 @@ func (g *Gate) SetAutonomy(sessionID, workspaceID string, mode AutonomyMode, hou
 
 func (g *Gate) RevokeWorkspace(sessionID string) {
 	g.mu.Lock()
-	if sessionID != "" {
-		delete(g.workScopes, sessionID)
-	}
+	// The policy is global, so a revocation ends every grant and every in-flight lease with it: the next
+	// write or command of a running turn asks again.
 	g.workScopes = make(map[string]WorkScopeGrant)
+	g.taskLeases = make(map[string]TaskLease)
 	g.policy = persistedPolicy{Mode: ModeAsk, UpdatedAt: time.Now().UnixMilli()}
 	pol := g.policy
 	sink := g.onEvent
@@ -615,6 +650,22 @@ func (g *Gate) HasWorkspaceGrant(sessionID string) bool {
 	return true
 }
 
+// HasPolicyGrant is HasWorkspaceGrant without task leases. New leases must be based on this, otherwise one
+// running turn could hand its lease on to the next turn forever after the window has closed.
+func (g *Gate) HasPolicyGrant(sessionID string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now().UnixMilli()
+	switch g.policy.Mode {
+	case ModeAutonomous:
+		return true
+	case ModeWindow:
+		return g.policy.ExpiresAt > now
+	}
+	gr, ok := g.workScopes[sessionID]
+	return ok && (gr.ExpiresAt == 0 || gr.ExpiresAt > now)
+}
+
 func (g *Gate) ListWorkspaceGrants() []WorkScopeGrant {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -640,10 +691,16 @@ func (g *Gate) ListWorkspaceGrants() []WorkScopeGrant {
 	return out
 }
 
+// MaxTargetScopeHours caps one signed live-target grant.
+const MaxTargetScopeHours = 24
+
 // GrantTargetScope authorizes a Cairn assessment project to probe explicit allowedTargets via egress proxy.
 func (g *Gate) GrantTargetScope(projectID string, targets []string, viaProxy string, hours int) TargetScopeGrant {
-	if hours <= 0 || hours > 8 {
+	if hours <= 0 {
 		hours = 1
+	}
+	if hours > MaxTargetScopeHours {
+		hours = MaxTargetScopeHours
 	}
 	gr := TargetScopeGrant{
 		ProjectID:      projectID,
@@ -677,13 +734,14 @@ func (g *Gate) Evaluate(ctx context.Context, sessionID, toolName, reason, detail
 	needsDevice := false
 	canGrant1h := true
 	tainted := g.IsTainted(sessionID)
+	untrusted := g.HasUntrustedData(sessionID)
 
 	for _, t := range touches {
 		switch t {
 		case TouchRead:
 			// allowed by default
 		case TouchMemoryWrite:
-			if tainted {
+			if untrusted {
 				needsApproval = true
 				canGrant1h = false
 				if !strings.Contains(reason, "P4 taint guard") {
@@ -707,7 +765,7 @@ func (g *Gate) Evaluate(ctx context.Context, sessionID, toolName, reason, detail
 		case TouchExternalSend:
 			needsApproval = true
 			canGrant1h = false
-			if tainted {
+			if untrusted {
 				needsDevice = true
 			}
 		case TouchHostAdmin:
@@ -758,7 +816,7 @@ func (g *Gate) RequestAndWait(
 	g.mu.Unlock()
 
 	if sink != nil {
-		sink("approval", app)
+		sink("approval", *app)
 	}
 	if g.store != nil {
 		_, _ = g.store.AppendAudit("sentinel", "approval.requested", toolName, "pending", code+" "+reason)
@@ -780,15 +838,40 @@ func (g *Gate) RequestAndWait(
 		}
 		return fmt.Errorf("owner declined action (%s)", st)
 	case <-timer.C:
-		g.mu.Lock()
-		if app.Status == StatusPending {
-			app.Status = StatusExpired
+		if g.expire(app) {
+			return errors.New("approval timed out")
 		}
-		g.mu.Unlock()
-		return errors.New("approval timed out")
 	case <-ctx.Done():
+		if g.expire(app) {
+			return ctx.Err()
+		}
+	}
+	// The owner decided at the very moment the wait ended; that decision counts unless the run was stopped.
+	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if st := <-ch; st != StatusApproved {
+		return fmt.Errorf("owner declined action (%s)", st)
+	}
+	return nil
+}
+
+// expire withdraws a request nobody waits for any more, so the owner never approves something that can no
+// longer run. It returns false if a decision came first.
+func (g *Gate) expire(app *Approval) bool {
+	g.mu.Lock()
+	if app.Status != StatusPending {
+		g.mu.Unlock()
+		return false
+	}
+	app.Status = StatusExpired
+	cp := *app
+	sink := g.onEvent
+	g.mu.Unlock()
+	if sink != nil {
+		sink("approval-resolved", cp)
+	}
+	return true
 }
 
 // Proof carries a cryptographic post-quantum approval signature (browser HMAC-SHA-512 or CLI ML-DSA-87).
@@ -875,7 +958,7 @@ func (g *Gate) Decide(code, decision, actor string, proof *Proof) (*Approval, er
 func (g *Gate) sweepApprovalsLocked(nowMs int64) {
 	const retainMs = 24 * 60 * 60 * 1000
 	for k, a := range g.approvals {
-		if a.Status != StatusPending && nowMs-a.ExpiresAt > retainMs {
+		if nowMs-a.ExpiresAt > retainMs {
 			delete(g.approvals, k)
 		}
 	}
@@ -970,6 +1053,7 @@ func (g *Gate) ClearOnRestore() {
 	g.policy = persistedPolicy{Mode: ModeAsk}
 	g.targetScope = make(map[string]TargetScopeGrant)
 	g.tainted = make(map[string]int64)
+	g.fileTaint = make(map[string]int64)
 	g.privateReads = make(map[string]int64)
 	g.allowedDoms = make(map[string][]string)
 	g.taintedReqs = make(map[string]int)

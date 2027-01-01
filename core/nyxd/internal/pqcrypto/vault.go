@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -37,7 +38,8 @@ type Vault struct {
 	keyPath   string
 	masterKey []byte
 	secrets   map[string]string
-	transient map[string]struct{} // runtime-only secrets (e.g. CLI OAuth tokens) scrubbed by Redact, never saved
+	sensitive map[string]*regexp.Regexp // unsealed form values, matched as whole tokens when short
+	transient map[string]struct{}       // runtime-only secrets (e.g. CLI OAuth tokens) scrubbed by Redact, never saved
 }
 
 // OpenVault initializes or opens Vault v4-PQ inside homeDir (mode 0700).
@@ -66,25 +68,33 @@ func OpenVault(homeDir string) (*Vault, error) {
 	return v, nil
 }
 
-func loadOrCreateMasterKey(keyPath, vaultPath string) ([]byte, error) {
+// externalMasterKey returns a master key injected through the environment, if one is configured.
+func externalMasterKey() (key []byte, external bool, err error) {
 	// Optional external secret injection via systemd LoadCredential / NYX_MASTER_KEY_FILE or NYX_MASTER_KEY.
 	if envFile := strings.TrimSpace(os.Getenv("NYX_MASTER_KEY_FILE")); envFile != "" {
 		data, err := os.ReadFile(envFile)
 		if err != nil {
-			return nil, fmt.Errorf("pqcrypto: cannot read NYX_MASTER_KEY_FILE: %w", err)
+			return nil, true, fmt.Errorf("pqcrypto: cannot read NYX_MASTER_KEY_FILE: %w", err)
 		}
 		raw, err := hex.DecodeString(strings.TrimSpace(string(data)))
 		if err != nil || len(raw) < 32 {
-			return nil, errors.New("pqcrypto: invalid NYX_MASTER_KEY_FILE hex seed")
+			return nil, true, errors.New("pqcrypto: invalid NYX_MASTER_KEY_FILE hex seed")
 		}
-		return raw, nil
+		return raw, true, nil
 	}
 	if envHex := strings.TrimSpace(os.Getenv("NYX_MASTER_KEY")); envHex != "" {
 		raw, err := hex.DecodeString(envHex)
 		if err != nil || len(raw) < 32 {
-			return nil, errors.New("pqcrypto: invalid NYX_MASTER_KEY hex seed")
+			return nil, true, errors.New("pqcrypto: invalid NYX_MASTER_KEY hex seed")
 		}
-		return raw, nil
+		return raw, true, nil
+	}
+	return nil, false, nil
+}
+
+func loadOrCreateMasterKey(keyPath, vaultPath string) ([]byte, error) {
+	if raw, external, err := externalMasterKey(); err != nil || external {
+		return raw, err
 	}
 	if data, err := os.ReadFile(keyPath); err == nil {
 		raw, err := hex.DecodeString(strings.TrimSpace(string(data)))
@@ -216,21 +226,35 @@ func (v *Vault) Set(name, value string) error {
 	if name == "" {
 		return errors.New("pqcrypto: secret name required")
 	}
+	if strings.TrimSpace(value) == "" {
+		value = ""
+	}
+	return v.change(name, value)
+}
+
+func (v *Vault) Delete(name string) error {
+	return v.change(strings.TrimSpace(name), "")
+}
+
+// change sets or (for an empty value) removes one secret, and undoes it in memory if the disk write fails.
+func (v *Vault) change(name, value string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if strings.TrimSpace(value) == "" {
+	prev, had := v.secrets[name]
+	if value == "" {
 		delete(v.secrets, name)
 	} else {
 		v.secrets[name] = value
 	}
-	return v.saveLocked()
-}
-
-func (v *Vault) Delete(name string) error {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	delete(v.secrets, strings.TrimSpace(name))
-	return v.saveLocked()
+	err := v.saveLocked()
+	if err != nil {
+		if had {
+			v.secrets[name] = prev
+		} else {
+			delete(v.secrets, name)
+		}
+	}
+	return err
 }
 
 // Get resolves a secret from Vault v4-PQ first, falling back to process env if unset.
@@ -310,6 +334,35 @@ func (v *Vault) RegisterTransientSecret(secret string) {
 	v.mu.Unlock()
 }
 
+// RegisterSensitiveValue makes Redact scrub a short value (a CVC, card number or short password) that was
+// unsealed for a form. Values under 12 characters only match as a whole token, so "123" never damages "41234".
+// Card numbers also match when grouped with spaces or dashes.
+func (v *Vault) RegisterSensitiveValue(value string) {
+	s := strings.TrimSpace(value)
+	if len([]rune(s)) < 3 {
+		return
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.sensitive == nil {
+		v.sensitive = make(map[string]*regexp.Regexp)
+	}
+	if _, ok := v.sensitive[s]; ok {
+		return
+	}
+	pattern := regexp.QuoteMeta(s)
+	digits := strings.NewReplacer(" ", "", "-", "").Replace(s)
+	if len(digits) >= 12 && strings.Trim(digits, "0123456789") == "" {
+		pattern = strings.Join(strings.Split(digits, ""), `[ -]?`)
+	}
+	if len([]rune(s)) < 12 {
+		pattern = `(^|[^\pL\pN])` + pattern + `($|[^\pL\pN])`
+		v.sensitive[s] = regexp.MustCompile(pattern)
+		return
+	}
+	v.sensitive[s] = regexp.MustCompile(`()` + pattern + `()`)
+}
+
 // ClearTransientSecrets removes all runtime-only transient redaction tokens.
 func (v *Vault) ClearTransientSecrets() {
 	v.mu.Lock()
@@ -334,6 +387,12 @@ func (v *Vault) Redact(text string) string {
 	for val := range v.transient {
 		if len(val) >= 12 && strings.Contains(out, val) {
 			out = strings.ReplaceAll(out, val, "[REDACTED:NYX_PQ_REF]")
+		}
+	}
+	for _, re := range v.sensitive {
+		// Twice, because adjacent short matches share their separator.
+		for i := 0; i < 2; i++ {
+			out = re.ReplaceAllString(out, "${1}[REDACTED:NYX_PQ_REF]${2}")
 		}
 	}
 	return out
@@ -419,7 +478,9 @@ func (v *Vault) Reload() error {
 // (such as OUTBOUND_PROXY_PASSWORD under P4) without altering vault.pq.json on disk.
 func scrubVaultFileForArchive(vaultPath, keyPath string, excludeKeys ...string) ([]byte, error) {
 	if _, err := os.Stat(keyPath); err != nil {
-		return os.ReadFile(vaultPath)
+		if _, external, kerr := externalMasterKey(); kerr != nil || !external {
+			return nil, errors.New("pqcrypto: vault.pq.json cannot be backed up without its master key")
+		}
 	}
 	mk, err := loadOrCreateMasterKey(keyPath, vaultPath)
 	if err != nil {
@@ -508,5 +569,13 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync() // make the rename itself durable; not every filesystem supports it
+		_ = d.Close()
+	}
+	return nil
 }

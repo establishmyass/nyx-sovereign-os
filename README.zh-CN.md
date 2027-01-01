@@ -50,5 +50,6 @@ nyx skydive pair "Workstation"
 nyx pulse list
 nyx memory revisions
 nyx audit verify
-nyx backup --out nyx-backup.nyxpqbak
+nyx backup --out nyx-backup.nyxpqbak              # 会要求输入恢复口令
+nyx restore nyx-backup.nyxpqbak --allow-foreign-identity   # 在新服务器上恢复
 ```

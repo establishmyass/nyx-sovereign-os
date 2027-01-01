@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -155,7 +154,9 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	case "vault":
 		return cmdVault(client, args[1:], stdin, stdout)
 	case "backup":
-		return cmdBackup(client, args[1:], stdout)
+		return cmdBackup(client, args[1:], stdin, stdout)
+	case "recovery-key":
+		return cmdRecoveryKey(args[1:], stdout)
 	case "restore":
 		return cmdRestore(client, args[1:], stdin, stdout)
 	case "cairn":
@@ -200,8 +201,11 @@ Commands:
   vault list                      List secret names stored in Vault v4-PQ (write-only)
   vault set <KEY> --stdin         Store a secret read from stdin (raw argv secrets are rejected)
   vault delete <KEY>              Delete a secret from Vault v4-PQ
-  backup [--out FILE]             Export an ML-KEM-1024 + ML-DSA-87 encrypted .nyxpqbak archive
-  restore <FILE> [--passphrase-stdin]  Verify and restore a .nyxpqbak archive
+  backup [--out FILE] [--passphrase-stdin | --kem-key-file FILE]
+                                  Export an encrypted .nyxpqbak that opens on any Nyx server
+  restore <FILE> [--passphrase-stdin | --kem-key-file FILE | --server-key] [--allow-foreign-identity]
+                                  Verify and restore a .nyxpqbak (the previous state is kept)
+  recovery-key new --out FILE     Create an offline ML-KEM-1024 recovery key for --kem-key-file
   cairn list                      List Cairn Fact-Intent Hypergraph security projects
   cairn show <ID>                 Show Facts, Intents, and Hints of a Cairn project
   cairn create --title T --origin O --goal G [--repo PATH] [--budget USD]
@@ -320,77 +324,6 @@ func cmdVault(c *apiClient, args []string, stdin io.Reader, out io.Writer) error
 	default:
 		return fmt.Errorf("unknown vault subcommand %q", args[0])
 	}
-}
-
-func cmdBackup(c *apiClient, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("backup", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	outPath := fs.String("out", fmt.Sprintf("nyx-backup-%s.nyxpqbak", time.Now().UTC().Format("20060102-150405")), "output path")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	payload, _ := json.Marshal(map[string]string{"mode": "ml-kem-1024"})
-	data, err := c.doRaw(http.MethodPost, "/api/v1/backup/export", bytes.NewReader(payload), map[string]string{"Content-Type": "application/json"})
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*outPath, data, 0o600); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Wrote ML-KEM-1024 + ML-DSA-87 post-quantum backup: %s (%d bytes, mode 0600)\n", *outPath, len(data))
-	return nil
-}
-
-func cmdRestore(c *apiClient, args []string, stdin io.Reader, out io.Writer) error {
-	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	passStdin := fs.Bool("passphrase-stdin", false, "read backup passphrase from stdin")
-	allowForeign := fs.Bool("allow-foreign-identity", false, "allow restoring an archive signed by a different node identity")
-	filePath := ""
-	rest := args
-	if len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
-		filePath = rest[0]
-		rest = rest[1:]
-	}
-	if err := fs.Parse(rest); err != nil {
-		return err
-	}
-	if filePath == "" && fs.NArg() > 0 {
-		filePath = fs.Arg(0)
-	}
-	if filePath == "" {
-		return errors.New("usage: nyx restore <file.nyxpqbak> [--passphrase-stdin] [--allow-foreign-identity]")
-	}
-	raw, err := os.ReadFile(filePath)
-	if err != nil {
-		return err
-	}
-	hdrs := map[string]string{"Content-Type": "application/octet-stream"}
-	if *passStdin {
-		pRaw, err := io.ReadAll(io.LimitReader(stdin, 64*1024))
-		if err != nil {
-			return err
-		}
-		pass := strings.TrimRight(string(pRaw), "\r\n")
-		if pass == "" {
-			return errors.New("empty passphrase on stdin")
-		}
-		hdrs["X-Nyx-Passphrase-B64"] = base64.StdEncoding.EncodeToString([]byte(pass))
-	}
-	if *allowForeign {
-		hdrs["X-Nyx-Allow-Foreign-Identity"] = "1"
-	}
-	respBytes, err := c.doRaw(http.MethodPost, "/api/v1/backup/restore", bytes.NewReader(raw), hdrs)
-	if err != nil {
-		return err
-	}
-	var resp struct {
-		FilesVerified   int  `json:"filesVerified"`
-		SessionsRevoked bool `json:"sessionsRevoked"`
-	}
-	_ = json.Unmarshal(respBytes, &resp)
-	fmt.Fprintf(out, "Restored %d verified files; pre-restore device sessions revoked=%v\n", resp.FilesVerified, resp.SessionsRevoked)
-	return nil
 }
 
 func cmdCairn(c *apiClient, args []string, out io.Writer) error {

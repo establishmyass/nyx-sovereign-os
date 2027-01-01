@@ -232,7 +232,7 @@ func TestHealthDomainAskAndEnrollmentAPI(t *testing.T) {
 		t.Fatalf("vault set failed: %d", recSet.Code)
 	}
 
-	expBody, _ := json.Marshal(map[string]string{"mode": "ml-kem-1024"})
+	expBody, _ := json.Marshal(map[string]string{"mode": "scrypt-pq", "passphrase": "an offline passphrase"})
 	recExp := httptest.NewRecorder()
 	adminH.ServeHTTP(recExp, httptest.NewRequest(http.MethodPost, "/api/v1/backup/export", bytes.NewReader(expBody)))
 	if recExp.Code != 200 || recExp.Body.Len() < 64 {
@@ -251,7 +251,9 @@ func TestHealthDomainAskAndEnrollmentAPI(t *testing.T) {
 
 	// Restore via admin socket
 	recRes := httptest.NewRecorder()
-	adminH.ServeHTTP(recRes, httptest.NewRequest(http.MethodPost, "/api/v1/backup/restore", bytes.NewReader(archiveBytes)))
+	reqRes := httptest.NewRequest(http.MethodPost, "/api/v1/backup/restore", bytes.NewReader(archiveBytes))
+	reqRes.Header.Set("X-Nyx-Passphrase-B64", base64.StdEncoding.EncodeToString([]byte("an offline passphrase")))
+	adminH.ServeHTTP(recRes, reqRes)
 	if recRes.Code != 200 {
 		t.Fatalf("backup restore failed: %d %s", recRes.Code, recRes.Body.String())
 	}
@@ -314,7 +316,9 @@ func TestHealthDomainAskAndEnrollmentAPI(t *testing.T) {
 	mem1Body, _ := json.Marshal(map[string]any{"title": "Ops", "content": "v1 content", "scope": "owner"})
 	recM1 := httptest.NewRecorder()
 	adminH.ServeHTTP(recM1, httptest.NewRequest(http.MethodPost, "/api/v1/memory", bytes.NewReader(mem1Body)))
-	var m1 struct{ ID string `json:"id"` }
+	var m1 struct {
+		ID string `json:"id"`
+	}
 	_ = json.Unmarshal(recM1.Body.Bytes(), &m1)
 	mem2Body, _ := json.Marshal(map[string]any{"id": m1.ID, "title": "Ops", "content": "v2 overwritten", "scope": "owner"})
 	adminH.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/v1/memory", bytes.NewReader(mem2Body)))
@@ -322,7 +326,9 @@ func TestHealthDomainAskAndEnrollmentAPI(t *testing.T) {
 	recRevs := httptest.NewRecorder()
 	adminH.ServeHTTP(recRevs, httptest.NewRequest(http.MethodGet, "/api/v1/memory/revisions?docId="+m1.ID, nil))
 	var revList struct {
-		Revisions []struct{ RevID string `json:"revId"` } `json:"revisions"`
+		Revisions []struct {
+			RevID string `json:"revId"`
+		} `json:"revisions"`
 	}
 	_ = json.Unmarshal(recRevs.Body.Bytes(), &revList)
 	if len(revList.Revisions) < 2 {
@@ -345,7 +351,9 @@ func TestHealthDomainAskAndEnrollmentAPI(t *testing.T) {
 	// Skydive 6-digit pair -> public claim -> heartbeat -> Esc×2 emergency stop!
 	recPair := httptest.NewRecorder()
 	adminH.ServeHTTP(recPair, httptest.NewRequest(http.MethodPost, "/api/v1/skydive/pair", bytes.NewReader([]byte(`{"label":"Workstation"}`))))
-	var pairResp struct{ Code string `json:"code"` }
+	var pairResp struct {
+		Code string `json:"code"`
+	}
 	_ = json.Unmarshal(recPair.Body.Bytes(), &pairResp)
 	if len(pairResp.Code) != 6 {
 		t.Fatalf("expected 6-digit pair code, got %q", pairResp.Code)

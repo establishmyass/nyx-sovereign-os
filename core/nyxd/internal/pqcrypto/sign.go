@@ -31,10 +31,20 @@ type CryptoSuiteInfo struct {
 	PasswordKDF      string `json:"passwordKdf"`
 	HashAndAudit     string `json:"hashAndAudit"`
 	TransportTLS     string `json:"transportTls"`
-	ClassicalAllowed bool   `json:"classicalAllowed"`
+	StrictPQTLS      bool   `json:"strictPqTls"`
+	ClassicalAllowed bool   `json:"classicalAllowed"` // true while TLS may fall back to classical X25519
 }
 
+// StrictPQTLS reports whether NYX_STRICT_PQ_TLS=1 limits outgoing TLS to the hybrid key exchange. It is off by
+// default, because many providers and mail servers still offer only classical X25519.
+func StrictPQTLS() bool { return os.Getenv("NYX_STRICT_PQ_TLS") == "1" }
+
 func SuiteInfo() CryptoSuiteInfo {
+	strict := StrictPQTLS()
+	transport := "TLS 1.3 (X25519MLKEM768 hybrid preferred, classical X25519 accepted from peers without it)"
+	if strict {
+		transport = "TLS 1.3 outgoing: X25519MLKEM768 hybrid only; incoming: hybrid preferred"
+	}
 	return CryptoSuiteInfo{
 		Standard:         "NIST Post-Quantum Category 5 / CNSA 2.0",
 		KEM:              "ML-KEM-1024 (FIPS 203)",
@@ -44,13 +54,17 @@ func SuiteInfo() CryptoSuiteInfo {
 		PerWriteKDF:      "HKDF-SHA3-512",
 		PasswordKDF:      "scrypt (N=131072, r=8, p=1, 128 MiB) + PBKDF2-HMAC-SHA3-512",
 		HashAndAudit:     "SHA3-512 (FIPS 202)",
-		TransportTLS:     "TLS 1.3 (X25519MLKEM768 hybrid preferred)",
-		ClassicalAllowed: false,
+		TransportTLS:     transport,
+		StrictPQTLS:      strict,
+		ClassicalAllowed: !strict,
 	}
 }
 
-// ClientTLSConfig enforces TLS 1.3 with NIST ML-KEM hybrid key exchange (X25519MLKEM768) preferred.
+// ClientTLSConfig enforces TLS 1.3 and prefers the ML-KEM hybrid key exchange; in strict mode it accepts nothing else.
 func ClientTLSConfig() *tls.Config {
+	if StrictPQTLS() {
+		return &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}
+	}
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
 		CurvePreferences: []tls.CurveID{

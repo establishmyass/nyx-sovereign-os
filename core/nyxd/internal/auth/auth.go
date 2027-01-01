@@ -21,6 +21,9 @@ const (
 	sessionIdleTTL    = 30 * 24 * time.Hour
 	failureWindow     = 15 * time.Minute
 	maxIPFailures     = 10
+	maxStepUpFailures = 5
+	stepUpBaseLock    = time.Minute
+	stepUpMaxLock     = time.Hour
 )
 
 type OwnerRecord struct {
@@ -65,6 +68,8 @@ type Service struct {
 	claim       *claimToken
 	failures    map[string][]time.Time
 	lastPersist map[string]time.Time // throttles VerifySession disk fsync to every 15m
+	stepUpFails int                  // consecutive wrong step-up codes
+	stepUpUntil time.Time            // step-up refused until then
 	usedProofs  map[string]int64     // anti-replay cache for consumed PQ approval signatures
 	now         func() time.Time
 }
@@ -265,6 +270,10 @@ func (s *Service) SignIn(password, code, deviceName, ip string) (string, DeviceS
 		s.mu.Unlock()
 		return "", DeviceSession{}, err
 	}
+	// Count the attempt before the slow KDF, so parallel guesses cannot all pass the check at once.
+	// A successful sign-in takes its own entry back.
+	attemptAt := s.now()
+	s.recordFailureLocked(ip)
 	saltHex := s.state.Owner.PasswordSaltHex
 	wantHashHex := s.state.Owner.PasswordHashHex
 	scryptN := s.state.Owner.ScryptN
@@ -289,7 +298,6 @@ func (s *Service) SignIn(password, code, deviceName, ip string) (string, DeviceS
 		return "", DeviceSession{}, errors.New("server is not enrolled yet")
 	}
 	if scryptErr != nil || !pqcrypto.EqualConstantTime(hex.EncodeToString(dk), wantHashHex) {
-		s.recordFailureLocked(ip)
 		_, _ = s.store.AppendAudit("anonymous", "auth.signin", anonIP, "denied", "wrong password")
 		return "", DeviceSession{}, errors.New("invalid password or verification code")
 	}
@@ -299,7 +307,6 @@ func (s *Service) SignIn(password, code, deviceName, ip string) (string, DeviceS
 	usedRecovery := false
 	if totpOK {
 		if step <= s.state.Owner.LastTOTPStep {
-			s.recordFailureLocked(ip)
 			return "", DeviceSession{}, errors.New("authenticator code already used; wait for the next 30-second code")
 		}
 		s.state.Owner.LastTOTPStep = step
@@ -314,7 +321,6 @@ func (s *Service) SignIn(password, code, deviceName, ip string) (string, DeviceS
 			}
 		}
 		if idx < 0 {
-			s.recordFailureLocked(ip)
 			_, _ = s.store.AppendAudit("owner", "auth.signin", anonIP, "denied", "wrong TOTP/recovery code")
 			return "", DeviceSession{}, errors.New("invalid password or verification code")
 		}
@@ -326,12 +332,25 @@ func (s *Service) SignIn(password, code, deviceName, ip string) (string, DeviceS
 	if err != nil {
 		return "", DeviceSession{}, err
 	}
+	s.forgiveAttemptLocked(ip, attemptAt)
 	note := "TOTP verified"
 	if usedRecovery {
 		note = "single-use recovery code consumed"
 	}
 	_, _ = s.store.AppendAudit("owner", "auth.signin", anonIP, "allowed", note)
 	return tok, dev, nil
+}
+
+func (s *Service) forgiveAttemptLocked(ip string, at time.Time) {
+	if ip == "" {
+		ip = "unknown"
+	}
+	for i, ts := range s.failures[ip] {
+		if ts.Equal(at) {
+			s.failures[ip] = append(s.failures[ip][:i], s.failures[ip][i+1:]...)
+			return
+		}
+	}
 }
 
 func (s *Service) createSessionLocked(deviceName, ip string) (string, DeviceSession, error) {
@@ -440,27 +459,50 @@ func (s *Service) EnrollCLIMLDSAKey(deviceID, pubB64 string) error {
 	return errors.New("unknown device session")
 }
 
-// VerifyOwnerTOTP validates a live owner authenticator code (step-up MFA for enrolling high-risk device approval keys).
+// ErrStepUpLocked is returned while step-up verification is paused after repeated wrong codes.
+var ErrStepUpLocked = errors.New("too many wrong authenticator codes")
+
+// VerifyOwnerTOTP checks a live owner authenticator code before a high-risk action (enrolling an approval key,
+// exporting or restoring a backup, revealing a card). Five wrong codes in a row pause it for a minute, and every
+// further wrong code doubles the pause up to an hour. While paused even a correct code is refused.
 func (s *Service) VerifyOwnerTOTP(code string) error {
 	code = strings.TrimSpace(code)
 	if code == "" {
-		return errors.New("authenticator TOTP code required for high-risk device enrollment")
+		return errors.New("authenticator TOTP code required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.state.Owner == nil {
 		return errors.New("server is not enrolled yet")
 	}
-	totpSecret := s.vault.Get(totpVaultKey)
-	step, ok := VerifyTOTP(totpSecret, code, s.now(), s.state.Owner.SHA1Compat)
+	now := s.now()
+	if now.Before(s.stepUpUntil) {
+		return fmt.Errorf("%w; try again in %d seconds", ErrStepUpLocked, int(s.stepUpUntil.Sub(now).Seconds())+1)
+	}
+	step, ok := VerifyTOTP(s.vault.Get(totpVaultKey), code, now, s.state.Owner.SHA1Compat)
 	if !ok {
+		s.stepUpFails++
+		if over := s.stepUpFails - maxStepUpFailures; over >= 0 {
+			lock := stepUpMaxLock
+			if over < 6 {
+				lock = min(stepUpBaseLock<<over, stepUpMaxLock)
+			}
+			s.stepUpUntil = now.Add(lock)
+			_, _ = s.store.AppendAudit("owner", "auth.step_up", "totp", "denied", fmt.Sprintf("%d wrong codes in a row; paused for %s", s.stepUpFails, lock))
+		}
 		return errors.New("invalid authenticator code")
 	}
 	if step <= s.state.Owner.LastTOTPStep {
 		return errors.New("authenticator code already used; wait for the next 30-second code")
 	}
+	prev := s.state.Owner.LastTOTPStep
 	s.state.Owner.LastTOTPStep = step
-	_ = s.store.SaveJSON(authStateFile, &s.state)
+	if err := s.store.SaveJSON(authStateFile, &s.state); err != nil {
+		s.state.Owner.LastTOTPStep = prev
+		return fmt.Errorf("could not record the used code: %w", err)
+	}
+	s.stepUpFails = 0
+	s.stepUpUntil = time.Time{}
 	return nil
 }
 
@@ -529,44 +571,78 @@ func (s *Service) VerifyApprovalProof(deviceID, code, argsSHA3 string, timestamp
 	return nil
 }
 
-func (s *Service) ListDevices() []DeviceSession {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]DeviceSession, len(s.state.Devices))
-	for i, d := range s.state.Devices {
-		// Redact internal hashes & sealed keys from API view
-		out[i] = DeviceSession{
-			ID:             d.ID,
-			Name:           d.Name,
-			IP:             d.IP,
-			CreatedAt:      d.CreatedAt,
-			LastSeenAt:     d.LastSeenAt,
-			ApprovalKeyB64: boolMarker(d.ApprovalKeyB64 != ""),
-			MLDSAPubB64:    boolMarker(d.MLDSAPubB64 != ""),
-		}
-	}
-	return out
+// DeviceView is the only form in which a device session leaves this package's API consumers:
+// no token hash and no sealed approval key.
+type DeviceView struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	IP             string `json:"ip"`
+	CreatedAt      int64  `json:"createdAt"`
+	LastSeenAt     int64  `json:"lastSeenAt"`
+	ApprovalKeyB64 string `json:"approvalKeyB64,omitempty"` // "enrolled" or empty, never key material
+	MLDSAPubB64    string `json:"mldsaPubB64,omitempty"`    // "enrolled" or empty
 }
 
-func boolMarker(b bool) string {
-	if b {
+func (d DeviceSession) View() DeviceView {
+	return DeviceView{
+		ID:             d.ID,
+		Name:           d.Name,
+		IP:             d.IP,
+		CreatedAt:      d.CreatedAt,
+		LastSeenAt:     d.LastSeenAt,
+		ApprovalKeyB64: enrolledMarker(d.ApprovalKeyB64),
+		MLDSAPubB64:    enrolledMarker(d.MLDSAPubB64),
+	}
+}
+
+func enrolledMarker(v string) string {
+	if v != "" {
 		return "enrolled"
 	}
 	return ""
 }
 
-func (s *Service) RevokeDevice(deviceID string) bool {
+func (s *Service) ListDevices() []DeviceView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]DeviceView, len(s.state.Devices))
+	for i, d := range s.state.Devices {
+		out[i] = d.View()
+	}
+	return out
+}
+
+// RevokeDevice removes a device session. A disk error is returned and leaves the session in place, because a
+// revocation that only exists in memory would come back after a restart.
+func (s *Service) RevokeDevice(deviceID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.state.Devices {
-		if s.state.Devices[i].ID == deviceID {
-			s.state.Devices = append(s.state.Devices[:i], s.state.Devices[i+1:]...)
-			_ = s.store.SaveJSON(authStateFile, &s.state)
-			_, _ = s.store.AppendAudit("owner", "auth.revoke_device", deviceID, "allowed", "device session revoked")
-			return true
+		if s.state.Devices[i].ID != deviceID {
+			continue
 		}
+		prev := s.state.Devices
+		next := append(append([]DeviceSession(nil), prev[:i]...), prev[i+1:]...)
+		s.state.Devices = next
+		if err := s.store.SaveJSON(authStateFile, &s.state); err != nil {
+			s.state.Devices = prev
+			return false, err
+		}
+		_, _ = s.store.AppendAudit("owner", "auth.revoke_device", deviceID, "allowed", "device session revoked")
+		return true, nil
 	}
-	return false
+	return false, nil
+}
+
+// RevokeAllInStore clears every device session in a state store that is not live yet (a staged restore).
+func RevokeAllInStore(st *store.Store) error {
+	var state persistedAuth
+	ok, err := st.LoadJSON(authStateFile, &state)
+	if err != nil || !ok {
+		return err
+	}
+	state.Devices = nil
+	return st.SaveJSON(authStateFile, &state)
 }
 
 // Reload refreshes owner and device records from disk (must be followed by RevokeAllOnRestore on backup restore).

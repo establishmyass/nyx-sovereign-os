@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,23 +36,26 @@ type AuditEntry struct {
 
 // MemoryDoc is a human-readable Markdown memory item indexed for English + CJK search.
 type MemoryDoc struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Scope     string   `json:"scope"` // "owner" | "project:<id>"
-	Tags      []string `json:"tags,omitempty"`
-	Content   string   `json:"content"`
-	UpdatedAt int64    `json:"updatedAt"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Scope   string   `json:"scope"` // "owner" | "project:<id>"
+	Tags    []string `json:"tags,omitempty"`
+	Content string   `json:"content"`
+	// Provenance is "external" when the note was written from a session that had read untrusted content.
+	Provenance string `json:"provenance,omitempty"`
+	UpdatedAt  int64  `json:"updatedAt"`
 }
 
 // MemoryHit is a ranked search result from the inverted word + CJK bigram index.
 type MemoryHit struct {
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Scope     string   `json:"scope"`
-	Tags      []string `json:"tags,omitempty"`
-	Score     float64  `json:"score"`
-	Snippet   string   `json:"snippet"`
-	UpdatedAt int64    `json:"updatedAt,omitempty"`
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Scope      string   `json:"scope"`
+	Tags       []string `json:"tags,omitempty"`
+	Score      float64  `json:"score"`
+	Snippet    string   `json:"snippet"`
+	Provenance string   `json:"provenance,omitempty"`
+	UpdatedAt  int64    `json:"updatedAt,omitempty"`
 }
 
 // MemoryRevision records an append-only snapshot of a memory create, edit, delete, or rollback (P6).
@@ -102,15 +106,17 @@ type Store struct {
 	signer      *pqcrypto.Signer
 	vault       *pqcrypto.Vault
 
-	auditSeq    int64
-	auditHead   string
-	recentAudit []AuditEntry // O(1) tail ring cache (oldest..newest, up to auditRingCap)
-	prefsCache  *OwnerPreferences
-	memories    map[string]MemoryDoc
-	revisions   []MemoryRevision
-	invIndex    map[string]map[string]int // token -> docID -> freq
-	docLen      map[string]int            // docID -> token count (for BM25 normalization)
-	totalDocLen int
+	auditSeq       int64
+	auditHead      string
+	recentAudit    []AuditEntry // O(1) tail ring cache (oldest..newest, up to auditRingCap)
+	auditRecovered bool
+	corruptMemory  []string // quarantined memory files, newest load only
+	prefsCache     *OwnerPreferences
+	memories       map[string]MemoryDoc
+	revisions      []MemoryRevision
+	invIndex       map[string]map[string]int // token -> docID -> freq
+	docLen         map[string]int            // docID -> token count (for BM25 normalization)
+	totalDocLen    int
 }
 
 const genesisHash = "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
@@ -138,6 +144,13 @@ func Open(homeDir string, signer *pqcrypto.Signer) (*Store, error) {
 		invIndex:    make(map[string]map[string]int),
 		docLen:      make(map[string]int),
 	}
+	for _, p := range []string{s.auditPath, s.revPath} {
+		torn, err := repairTornTail(p)
+		if err != nil {
+			return nil, err
+		}
+		s.auditRecovered = s.auditRecovered || (torn && p == s.auditPath)
+	}
 	if err := s.loadAuditHead(); err != nil {
 		return nil, err
 	}
@@ -146,6 +159,11 @@ func Open(homeDir string, signer *pqcrypto.Signer) (*Store, error) {
 	}
 	if err := s.loadRevisions(); err != nil {
 		return nil, err
+	}
+	if s.auditRecovered {
+		if _, err := s.AppendAudit("system", "audit.torn_tail_recovered", "audit_chain.jsonl", "allowed", "incomplete last record quarantined after an interrupted write"); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -186,6 +204,11 @@ func (s *Store) Reload() error {
 	s.invIndex = make(map[string]map[string]int)
 	s.docLen = make(map[string]int)
 	s.totalDocLen = 0
+	for _, p := range []string{s.auditPath, s.revPath} {
+		if _, err := repairTornTail(p); err != nil {
+			return err
+		}
+	}
 	if err := s.loadAuditHead(); err != nil {
 		return err
 	}
@@ -222,28 +245,7 @@ func (s *Store) saveJSONLocked(name string, v any) error {
 		}
 		outBytes = envBytes
 	}
-	path := filepath.Join(s.stateDir, name)
-	rnd, _ := pqcrypto.RandomHex(6)
-	tmp := path + ".tmp-" + rnd
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(append(outBytes, '\n')); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileDurable(filepath.Join(s.stateDir, name), append(outBytes, '\n'))
 }
 
 func (s *Store) unsealIfNeeded(purpose string, raw []byte) ([]byte, error) {
@@ -319,28 +321,7 @@ func (s *Store) SaveSessionShard(id string, v any) error {
 	if err := os.MkdirAll(sessDir, 0o700); err != nil {
 		return err
 	}
-	path := filepath.Join(sessDir, id+".json")
-	rnd, _ := pqcrypto.RandomHex(6)
-	tmp := path + ".tmp-" + rnd
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := f.Write(append(outBytes, '\n')); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileDurable(filepath.Join(sessDir, id+".json"), append(outBytes, '\n'))
 }
 
 func (s *Store) ListSessionShardIDs() ([]string, error) {
@@ -402,11 +383,7 @@ func (s *Store) DeleteSessionShard(id string) error {
 	s.mu.RLock()
 	sessDir := s.sessionsDir
 	s.mu.RUnlock()
-	err := os.Remove(filepath.Join(sessDir, id+".json"))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return removeDurable(filepath.Join(sessDir, id+".json"))
 }
 
 func (s *Store) loadAuditHead() error {
@@ -472,19 +449,7 @@ func (s *Store) AppendAudit(actor, action, target, decision, detail string) (Aud
 	if err != nil {
 		return AuditEntry{}, err
 	}
-	f, err := os.OpenFile(s.auditPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return AuditEntry{}, err
-	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
-		_ = f.Close()
-		return AuditEntry{}, err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return AuditEntry{}, err
-	}
-	if err := f.Close(); err != nil {
+	if _, err := appendLineDurable(s.auditPath, raw); err != nil {
 		return AuditEntry{}, err
 	}
 	s.auditSeq = e.Seq
@@ -531,7 +496,10 @@ func (s *Store) VerifyAuditChain() (int, error) {
 		if !pqcrypto.EqualConstantTime(want, e.EntrySHA3) {
 			return count, fmt.Errorf("audit SHA3-512 tamper detected at #%d", e.Seq)
 		}
-		if s.signer != nil && e.Signature != "" {
+		if s.signer != nil {
+			if e.Signature == "" {
+				return count, fmt.Errorf("audit entry #%d has no ML-DSA-87 signature", e.Seq)
+			}
 			if err := pqcrypto.VerifyMLDSA87(s.signer.PublicKeyBase64(), []byte(e.EntrySHA3), e.Signature); err != nil {
 				return count, fmt.Errorf("audit ML-DSA-87 signature invalid at #%d", e.Seq)
 			}
@@ -650,40 +618,45 @@ func (s *Store) loadMemories() error {
 	if err != nil {
 		return err
 	}
+	s.corruptMemory = nil
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(s.memoryDir, e.Name()))
+		path := filepath.Join(s.memoryDir, e.Name())
+		raw, err := os.ReadFile(path)
 		if err != nil {
-			continue
+			return fmt.Errorf("store: cannot read memory %s: %w", e.Name(), err)
+		}
+		if s.vault == nil && bytes.Contains(raw, []byte(`"nyxSealed"`)) {
+			continue // sealed notes load again once AttachVault provides the key
 		}
 		docID := strings.TrimSuffix(e.Name(), ".json")
+		var doc MemoryDoc
 		plain, err := s.unsealIfNeeded("memory:"+docID, raw)
+		if err == nil {
+			err = json.Unmarshal(plain, &doc)
+		}
+		if err == nil && doc.ID == "" {
+			err = errors.New("memory has no id")
+		}
 		if err != nil {
+			quarantine := fmt.Sprintf("%s.corrupt-%d", path, time.Now().UnixMilli())
+			if rerr := os.Rename(path, quarantine); rerr != nil {
+				return fmt.Errorf("store: memory %s is damaged and could not be set aside: %w", e.Name(), rerr)
+			}
+			log.Printf("store: memory %s is damaged (%v); set aside as %s, earlier versions are in its history", docID, err, filepath.Base(quarantine))
+			s.corruptMemory = append(s.corruptMemory, docID)
 			continue
 		}
-		var doc MemoryDoc
-		if json.Unmarshal(plain, &doc) == nil && doc.ID != "" {
-			s.memories[doc.ID] = doc
-			s.indexDocLocked(doc)
-		}
+		s.memories[doc.ID] = doc
+		s.indexDocLocked(doc)
 	}
 	return nil
 }
 
 func (s *Store) indexDocLocked(doc MemoryDoc) {
-	// Remove previous postings & length contribution for doc.ID
-	if prevLen, ok := s.docLen[doc.ID]; ok {
-		s.totalDocLen -= prevLen
-		delete(s.docLen, doc.ID)
-	}
-	for tok, postings := range s.invIndex {
-		delete(postings, doc.ID)
-		if len(postings) == 0 {
-			delete(s.invIndex, tok)
-		}
-	}
+	s.unindexDocLocked(doc.ID)
 	allText := doc.Title + "\n" + strings.Join(doc.Tags, " ") + "\n" + doc.Content
 	toks := Tokenize(allText)
 	s.docLen[doc.ID] = len(toks)
@@ -696,6 +669,29 @@ func (s *Store) indexDocLocked(doc MemoryDoc) {
 	}
 }
 
+// unindexDocLocked drops a document's postings. New documents return at once instead of scanning the vocabulary.
+func (s *Store) unindexDocLocked(id string) {
+	prevLen, ok := s.docLen[id]
+	if !ok {
+		return
+	}
+	s.totalDocLen -= prevLen
+	delete(s.docLen, id)
+	for tok, postings := range s.invIndex {
+		delete(postings, id)
+		if len(postings) == 0 {
+			delete(s.invIndex, tok)
+		}
+	}
+}
+
+// CorruptMemories lists note IDs whose files were damaged and set aside during the last load.
+func (s *Store) CorruptMemories() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.corruptMemory...)
+}
+
 func (s *Store) loadRevisions() error {
 	f, err := os.Open(s.revPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -706,7 +702,7 @@ func (s *Store) loadRevisions() error {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), 64*1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -724,7 +720,8 @@ func (s *Store) loadRevisions() error {
 	return sc.Err()
 }
 
-func (s *Store) appendRevisionLocked(docID, action, actor string, snap *MemoryDoc) error {
+// appendRevisionLocked writes the history record first. undo removes it again if the change itself fails.
+func (s *Store) appendRevisionLocked(docID, action, actor string, snap *MemoryDoc) (undo func(), err error) {
 	rnd, _ := pqcrypto.RandomHex(6)
 	var cp *MemoryDoc
 	if snap != nil {
@@ -742,38 +739,36 @@ func (s *Store) appendRevisionLocked(docID, action, actor string, snap *MemoryDo
 	}
 	raw, err := json.Marshal(rev)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	outLine := raw
-	if s.vault != nil {
-		sealed, serr := s.vault.SealBytes("memory-rev", raw)
-		if serr != nil {
-			return serr
-		}
-		outLine, err = json.Marshal(sealedStoreEnvelope{
-			NyxSealed: "v4-pq",
-			Blob:      base64.StdEncoding.EncodeToString(sealed),
-		})
-		if err != nil {
-			return err
-		}
+	line, err := s.sealEnvelope("memory-rev", raw, false)
+	if err != nil {
+		return nil, err
 	}
-	f, err := os.OpenFile(s.revPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	undoLine, err := appendLineDurable(s.revPath, line)
+	if err != nil {
+		return nil, err
+	}
+	s.revisions = append(s.revisions, rev)
+	return func() {
+		if undoLine() == nil {
+			s.revisions = s.revisions[:len(s.revisions)-1]
+		}
+	}, nil
+}
+
+// commitMemoryLocked records history, writes the file, and only then changes the in-memory view.
+func (s *Store) commitMemoryLocked(doc MemoryDoc, action, actor string) error {
+	undo, err := s.appendRevisionLocked(doc.ID, action, actor, &doc)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(append(outLine, '\n')); err != nil {
-		_ = f.Close()
+	if err := s.writeMemoryFilesLocked(doc); err != nil {
+		undo()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	s.revisions = append(s.revisions, rev)
+	s.memories[doc.ID] = doc
+	s.indexDocLocked(doc)
 	return nil
 }
 
@@ -800,13 +795,9 @@ func (s *Store) SaveMemoryWithActor(doc MemoryDoc, actor string) (MemoryDoc, err
 		doc.Scope = "owner"
 	}
 	doc.UpdatedAt = time.Now().UnixMilli()
-	s.memories[doc.ID] = doc
-	s.indexDocLocked(doc)
-
-	if err := s.writeMemoryFilesLocked(doc); err != nil {
-		return doc, err
+	if err := s.commitMemoryLocked(doc, "save", actor); err != nil {
+		return MemoryDoc{}, err
 	}
-	_ = s.appendRevisionLocked(doc.ID, "save", actor, &doc)
 	return doc, nil
 }
 
@@ -815,70 +806,81 @@ func (s *Store) writeMemoryFilesLocked(doc MemoryDoc) error {
 	if err != nil {
 		return err
 	}
-	outBytes := raw
-	if s.vault != nil {
-		sealed, serr := s.vault.SealBytes("memory:"+doc.ID, raw)
-		if serr != nil {
-			return serr
-		}
-		outBytes, err = json.MarshalIndent(sealedStoreEnvelope{
-			NyxSealed: "v4-pq",
-			Blob:      base64.StdEncoding.EncodeToString(sealed),
-		}, "", "  ")
-		if err != nil {
-			return err
-		}
-		// Remove legacy plaintext .md shadow file when at-rest Vault encryption is active.
-		_ = os.Remove(filepath.Join(s.memoryDir, doc.ID+".md"))
-	} else {
-		md := fmt.Sprintf("# %s\n\n- ID: `%s`\n- Scope: `%s`\n\n%s\n", doc.Title, doc.ID, doc.Scope, doc.Content)
-		_ = os.WriteFile(filepath.Join(s.memoryDir, doc.ID+".md"), []byte(md), 0o600)
+	outBytes, err := s.sealEnvelope("memory:"+doc.ID, raw, true)
+	if err != nil {
+		return err
 	}
-	return os.WriteFile(filepath.Join(s.memoryDir, doc.ID+".json"), append(outBytes, '\n'), 0o600)
+	if err := writeFileDurable(filepath.Join(s.memoryDir, doc.ID+".json"), append(outBytes, '\n')); err != nil {
+		return err
+	}
+	mdPath := filepath.Join(s.memoryDir, doc.ID+".md")
+	if s.vault != nil {
+		// Remove the legacy plaintext .md shadow file when at-rest Vault encryption is active.
+		return removeDurable(mdPath)
+	}
+	md := fmt.Sprintf("# %s\n\n- ID: `%s`\n- Scope: `%s`\n\n%s\n", doc.Title, doc.ID, doc.Scope, doc.Content)
+	return writeFileDurable(mdPath, []byte(md))
 }
 
 func (s *Store) DeleteMemory(id string) error {
+	return s.DeleteMemoryWithActor(id, "owner")
+}
+
+func (s *Store) DeleteMemoryWithActor(id, actor string) error {
 	id = strings.TrimSpace(id)
 	if !reMemoryID.MatchString(id) {
 		return errors.New("store: invalid memory id")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	undo := func() {}
 	if prev, ok := s.memories[id]; ok {
-		_ = s.appendRevisionLocked(id, "delete", "owner", &prev)
+		u, err := s.appendRevisionLocked(id, "delete", actor, &prev)
+		if err != nil {
+			return err
+		}
+		undo = u
 	}
-	delete(s.memories, id)
-	if prevLen, ok := s.docLen[id]; ok {
-		s.totalDocLen -= prevLen
-		delete(s.docLen, id)
-	}
-	for tok, postings := range s.invIndex {
-		delete(postings, id)
-		if len(postings) == 0 {
-			delete(s.invIndex, tok)
+	// The plaintext shadow goes first: if the second removal fails, the note itself still exists.
+	for _, ext := range []string{".md", ".json"} {
+		if err := removeDurable(filepath.Join(s.memoryDir, id+ext)); err != nil {
+			undo()
+			return err
 		}
 	}
-	_ = os.Remove(filepath.Join(s.memoryDir, id+".json"))
-	_ = os.Remove(filepath.Join(s.memoryDir, id+".md"))
+	delete(s.memories, id)
+	s.unindexDocLocked(id)
 	return nil
 }
 
 // ListMemoryRevisions returns append-only memory history newest first (filtered by docID if non-empty).
 func (s *Store) ListMemoryRevisions(docID string, limit int) []MemoryRevision {
+	revs, _ := s.PageMemoryRevisions(docID, 0, limit)
+	return revs
+}
+
+// PageMemoryRevisions returns one page of history, newest first, and the total number of matching revisions.
+func (s *Store) PageMemoryRevisions(docID string, offset, limit int) ([]MemoryRevision, int) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if limit <= 0 {
 		limit = 50
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	out := make([]MemoryRevision, 0, min(limit, len(s.revisions)))
-	for i := len(s.revisions) - 1; i >= 0 && len(out) < limit; i-- {
-		rev := s.revisions[i]
-		if docID != "" && rev.DocID != docID {
+	total := 0
+	for i := len(s.revisions) - 1; i >= 0; i-- {
+		if docID != "" && s.revisions[i].DocID != docID {
 			continue
 		}
-		out = append(out, rev)
+		if total >= offset && len(out) < limit {
+			out = append(out, s.revisions[i])
+		}
+		total++
 	}
-	return out
+	return out, total
 }
 
 // RollbackMemory restores any saved or pre-delete memory revision in one click and records an audit trail (P6).
@@ -902,13 +904,10 @@ func (s *Store) RollbackMemory(revID, actor string) (MemoryDoc, error) {
 	restored := *target.Snapshot
 	restored.Tags = append([]string(nil), target.Snapshot.Tags...)
 	restored.UpdatedAt = time.Now().UnixMilli()
-	s.memories[restored.ID] = restored
-	s.indexDocLocked(restored)
-	if err := s.writeMemoryFilesLocked(restored); err != nil {
+	if err := s.commitMemoryLocked(restored, "rollback", actor); err != nil {
 		s.mu.Unlock()
 		return MemoryDoc{}, err
 	}
-	_ = s.appendRevisionLocked(restored.ID, "rollback", actor, &restored)
 	s.mu.Unlock()
 
 	_, _ = s.AppendAudit(actor, "memory.rollback", restored.ID, "allowed", "restored from "+revID)
@@ -1112,13 +1111,14 @@ func (s *Store) SearchMemories(query, scope string, limit int) []MemoryHit {
 			snippet = string(runes[:220]) + "…"
 		}
 		hits = append(hits, MemoryHit{
-			ID:        doc.ID,
-			Title:     doc.Title,
-			Scope:     doc.Scope,
-			Tags:      append([]string(nil), doc.Tags...),
-			Score:     base * bonus,
-			Snippet:   snippet,
-			UpdatedAt: doc.UpdatedAt,
+			ID:         doc.ID,
+			Title:      doc.Title,
+			Scope:      doc.Scope,
+			Tags:       append([]string(nil), doc.Tags...),
+			Score:      base * bonus,
+			Snippet:    snippet,
+			UpdatedAt:  doc.UpdatedAt,
+			Provenance: doc.Provenance,
 		})
 	}
 	sort.Slice(hits, func(i, j int) bool {

@@ -51,5 +51,6 @@ nyx skydive pair "Workstation"
 nyx pulse list
 nyx memory revisions
 nyx audit verify
-nyx backup --out nyx-backup.nyxpqbak
+nyx backup --out nyx-backup.nyxpqbak              # asks for a recovery passphrase
+nyx restore nyx-backup.nyxpqbak --allow-foreign-identity   # on a new server
 ```

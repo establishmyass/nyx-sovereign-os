@@ -12,20 +12,28 @@ import (
 	"crypto/sha3"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
 const (
-	archiveFormat     = "nyx-pq-archive-v4"
-	archiveChunkSz    = 1024 * 1024 // 1 MiB chunks
-	maxArchiveTotalSz = 2 * 1024 * 1024 * 1024
-	maxArchiveFileSz  = 512 * 1024 * 1024
+	archiveFormat  = "nyx-pq-archive-v4"
+	archiveChunkSz = 1024 * 1024 // 1 MiB chunks
+
+)
+
+// MaxArchiveTotalBytes and MaxArchiveFileBytes apply to export and restore alike, so an archive that
+// was written can always be read back.
+var (
+	MaxArchiveTotalBytes int64 = 256 << 30
+	MaxArchiveFileBytes  int64 = 16 << 30
 )
 
 // GenerateKEM1024 generates a NIST FIPS 203 ML-KEM-1024 decapsulation keypair.
@@ -116,16 +124,16 @@ func OpenWithKEM(dk *mlkem.DecapsulationKey1024, kemCiphertext, sealed []byte, d
 }
 
 type pqArchiveHeader struct {
-	Format      string `json:"format"`
-	Mode        string `json:"mode"` // "ml-kem-1024" | "scrypt-pq"
-	KEMCT       string `json:"kemCiphertext,omitempty"`
-	Salt        string `json:"salt"`
-	ScryptN     int    `json:"scryptN,omitempty"`
-	ScryptR     int    `json:"scryptR,omitempty"`
-	ScryptP     int    `json:"scryptP,omitempty"`
-	SignerPub   string `json:"signerPub,omitempty"`
-	HeaderSig   string `json:"headerSig,omitempty"`
-	PlainSHA3   string `json:"plainSha3,omitempty"`
+	Format    string `json:"format"`
+	Mode      string `json:"mode"` // "ml-kem-1024" | "scrypt-pq"
+	KEMCT     string `json:"kemCiphertext,omitempty"`
+	Salt      string `json:"salt"`
+	ScryptN   int    `json:"scryptN,omitempty"`
+	ScryptR   int    `json:"scryptR,omitempty"`
+	ScryptP   int    `json:"scryptP,omitempty"`
+	SignerPub string `json:"signerPub,omitempty"`
+	HeaderSig string `json:"headerSig,omitempty"`
+	PlainSHA3 string `json:"plainSha3,omitempty"`
 }
 
 func chunkAAD(headerDigest []byte, index uint64, final bool) []byte {
@@ -442,8 +450,8 @@ func ReadAndExtractArchiveWithTrust(in io.Reader, dstDir string, dk *mlkem.Decap
 			return 0, errors.New("pqcrypto: archive decryption or integrity check failed")
 		}
 		totalPlain += int64(len(chunkPlain))
-		if totalPlain > maxArchiveTotalSz {
-			return 0, errors.New("pqcrypto: archive exceeds maximum streaming quota (2 GiB)")
+		if totalPlain > MaxArchiveTotalBytes {
+			return 0, errors.New("pqcrypto: archive exceeds the maximum backup size")
 		}
 		if _, err := tmpFile.Write(chunkPlain); err != nil {
 			return 0, err
@@ -464,7 +472,31 @@ func ReadAndExtractArchiveWithTrust(in io.Reader, dstDir string, dk *mlkem.Decap
 	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
 		return 0, err
 	}
-	return unpackDirectoryTarGzFromReader(tmpFile, dstDir)
+	count, err := unpackDirectoryTarGzFromReader(tmpFile, dstDir)
+	if err != nil {
+		return 0, err
+	}
+	_ = os.Remove(tmpTarPath)
+	_ = os.Remove(tmpDir)
+	return count, nil
+}
+
+// ParseKEMSeed reads a base64 ML-KEM-1024 recovery key as written by `nyx recovery-key new`.
+func ParseKEMSeed(seedB64 string) (*mlkem.DecapsulationKey1024, error) {
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(seedB64))
+	if err != nil {
+		return nil, errors.New("pqcrypto: recovery key is not valid base64")
+	}
+	return mlkem.NewDecapsulationKey1024(seed)
+}
+
+// LoadKEM1024 loads an existing server-local recovery key. Unlike LoadOrCreateKEM1024 it never creates one.
+func LoadKEM1024(keyPath string) (*mlkem.DecapsulationKey1024, error) {
+	data, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	return ParseKEMSeed(string(data))
 }
 
 func shouldSkipArchiveEntry(relSlash, base string, isDir bool) bool {
@@ -474,6 +506,8 @@ func shouldSkipArchiveEntry(relSlash, base string, isDir bool) bool {
 		"sandboxes",
 		"downloads",
 		"browser-profile",
+		".restore",
+		".pre-restore",
 		"cli-plans/bin",
 		"cli-plans/npm-global",
 		"cli-plans/.exec-sandbox",
@@ -482,6 +516,9 @@ func shouldSkipArchiveEntry(relSlash, base string, isDir bool) bool {
 		if relSlash == pfx || strings.HasPrefix(relSlash, pfx+"/") {
 			return true
 		}
+	}
+	if !isDir && (strings.HasPrefix(base, ".tmp-") || strings.Contains(base, ".tmp-") || strings.HasSuffix(base, ".restore-tmp")) {
+		return true
 	}
 	if strings.HasPrefix(relSlash, "browser-profiles/") || strings.HasPrefix(relSlash, "cli-plans/") {
 		switch base {
@@ -502,8 +539,129 @@ func shouldSkipArchiveEntry(relSlash, base string, isDir bool) bool {
 			return true
 		}
 	}
-	_ = isDir
 	return false
+}
+
+// IsArchiveExcluded reports whether a path relative to the Nyx home stays machine-local (never in backups).
+func IsArchiveExcluded(relSlash string, isDir bool) bool {
+	return shouldSkipArchiveEntry(relSlash, filepath.Base(relSlash), isDir)
+}
+
+// ErrArchiveTooLarge is returned at export time, before a backup is produced that could not be restored.
+var ErrArchiveTooLarge = errors.New("pqcrypto: state is larger than the maximum backup size")
+
+type snapshotFile struct {
+	rel  string
+	path string
+	size int64
+	mode os.FileMode
+}
+
+// snapshotTree freezes srcDir by hard-linking every file into snapDir. Nyx replaces state files by rename,
+// so a linked file keeps the version it had; append-only logs are cut at the size seen here.
+// Blob directories are visited before and after the indexes that refer to them, so an index in the
+// snapshot never points at a blob that is missing from it.
+func snapshotTree(srcDir, snapDir string) ([]string, []snapshotFile, error) {
+	var dirs []string
+	files := make(map[string]snapshotFile)
+	seenDir := make(map[string]bool)
+	pass := func(onlyBlobs bool) error {
+		return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				if errors.Is(walkErr, os.ErrNotExist) {
+					return nil
+				}
+				return walkErr
+			}
+			rel, err := filepath.Rel(srcDir, path)
+			if err != nil || rel == "." {
+				return err
+			}
+			relSlash := filepath.ToSlash(rel)
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil // never archive symlinks
+			}
+			if shouldSkipArchiveEntry(relSlash, d.Name(), d.IsDir()) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				if !seenDir[relSlash] {
+					seenDir[relSlash] = true
+					dirs = append(dirs, relSlash)
+				}
+				return os.MkdirAll(filepath.Join(snapDir, rel), 0o700)
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			if onlyBlobs && !strings.Contains(relSlash, "blob") {
+				return nil
+			}
+			if _, done := files[relSlash]; done {
+				return nil
+			}
+			dst := filepath.Join(snapDir, rel)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			if err := os.Link(path, dst); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return nil // deleted meanwhile
+				}
+				if cerr := copyRegular(path, dst); cerr != nil {
+					if errors.Is(cerr, os.ErrNotExist) {
+						return nil
+					}
+					return cerr
+				}
+			}
+			info, err := os.Lstat(dst)
+			if err != nil {
+				return err
+			}
+			files[relSlash] = snapshotFile{rel: relSlash, path: dst, size: info.Size(), mode: info.Mode()}
+			return nil
+		})
+	}
+	for _, onlyBlobs := range []bool{true, false, true} {
+		if err := pass(onlyBlobs); err != nil {
+			return nil, nil, err
+		}
+	}
+	out := make([]snapshotFile, 0, len(files))
+	for _, f := range files {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].rel < out[j].rel })
+	sort.Strings(dirs)
+	return dirs, out, nil
+}
+
+func copyRegular(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func packDirectoryTarGzToTemp(srcDir string) (tmpPath, plainSHA3 string, count int, err error) {
@@ -511,96 +669,130 @@ func packDirectoryTarGzToTemp(srcDir string) (tmpPath, plainSHA3 string, count i
 	if err := os.MkdirAll(tmpDir, 0o700); err != nil {
 		return "", "", 0, err
 	}
-	rnd, _ := RandomHex(8)
+	rnd, err := RandomHex(8)
+	if err != nil {
+		return "", "", 0, err
+	}
+	snapDir := filepath.Join(tmpDir, "snapshot-"+rnd)
+	if err := os.Mkdir(snapDir, 0o700); err != nil {
+		return "", "", 0, err
+	}
+	defer os.RemoveAll(snapDir)
+	dirs, files, err := snapshotTree(srcDir, snapDir)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("pqcrypto: could not snapshot state: %w", err)
+	}
+	var total int64
+	for _, f := range files {
+		if f.size > MaxArchiveFileBytes {
+			return "", "", 0, fmt.Errorf("%w: %s is %d bytes", ErrArchiveTooLarge, f.rel, f.size)
+		}
+		total += f.size
+	}
+	if total > MaxArchiveTotalBytes {
+		return "", "", 0, fmt.Errorf("%w (%d bytes)", ErrArchiveTooLarge, total)
+	}
+
 	tmpPath = filepath.Join(tmpDir, "backup-"+rnd+".tar.gz")
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", "", 0, err
 	}
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmpPath)
-	}
-	h := sha3.New512()
-	mw := io.MultiWriter(f, h)
-	gw := gzip.NewWriter(mw)
-	tw := tar.NewWriter(gw)
-	err = filepath.Walk(srcDir, func(path string, info os.FileInfo, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil || rel == "." {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			return nil // never archive symlinks
-		}
-		relSlash := filepath.ToSlash(rel)
-		if shouldSkipArchiveEntry(relSlash, info.Name(), info.IsDir()) {
-			if info.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !info.Mode().IsRegular() && !info.IsDir() {
-			return nil
-		}
-		hdr, err := tar.FileInfoHeader(info, "")
+	defer func() {
 		if err != nil {
-			return err
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+			tmpPath = ""
 		}
-		hdr.Name = relSlash
-		if info.Mode().IsRegular() && relSlash == "vault.pq.json" {
-			// P4: Keep machine-local outbound proxy passwords strictly outside backup archives!
-			scrubbed, serr := scrubVaultFileForArchive(path, filepath.Join(srcDir, ".master.key"), "OUTBOUND_PROXY_PASSWORD")
-			if serr != nil {
-				return serr
-			}
-			hdr.Size = int64(len(scrubbed))
-			if err := tw.WriteHeader(hdr); err != nil {
-				return err
-			}
-			if _, err := tw.Write(scrubbed); err != nil {
-				return err
-			}
-			count++
-			return nil
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			return err
-		}
-		if info.Mode().IsRegular() {
-			inF, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			_, copyErr := io.Copy(tw, inF)
-			_ = inF.Close()
-			if copyErr != nil {
-				return copyErr
-			}
-			count++
-		}
-		return nil
-	})
+	}()
+	h := sha3.New512()
+	gw, err := gzip.NewWriterLevel(io.MultiWriter(f, h), gzip.BestSpeed)
 	if err != nil {
-		cleanup()
 		return "", "", 0, err
 	}
-	if err := tw.Close(); err != nil {
-		cleanup()
+	tw := tar.NewWriter(gw)
+	writeBytes := func(name string, data []byte) error {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(data))}); err != nil {
+			return err
+		}
+		_, err := tw.Write(data)
+		count++
+		return err
+	}
+	for _, d := range dirs {
+		if err = tw.WriteHeader(&tar.Header{Name: d + "/", Typeflag: tar.TypeDir, Mode: 0o700}); err != nil {
+			return "", "", 0, err
+		}
+	}
+	hasMasterKey := false
+	for _, sf := range files {
+		if sf.rel == "vault.pq.json" {
+			// P4: machine-local outbound proxy passwords stay strictly outside backup archives.
+			scrubbed, serr := scrubVaultFileForArchive(sf.path, filepath.Join(snapDir, ".master.key"), "OUTBOUND_PROXY_PASSWORD")
+			if serr != nil {
+				err = serr
+				return "", "", 0, err
+			}
+			if err = writeBytes(sf.rel, scrubbed); err != nil {
+				return "", "", 0, err
+			}
+			continue
+		}
+		hasMasterKey = hasMasterKey || sf.rel == ".master.key"
+		if err = packSnapshotFile(tw, sf); err != nil {
+			return "", "", 0, err
+		}
+		count++
+	}
+	if !hasMasterKey {
+		// The key was injected through the environment. Without it the archive could never be opened elsewhere.
+		if key, external, kerr := externalMasterKey(); kerr != nil {
+			err = kerr
+			return "", "", 0, err
+		} else if external {
+			if err = writeBytes(".master.key", []byte(hex.EncodeToString(key)+"\n")); err != nil {
+				return "", "", 0, err
+			}
+		}
+	}
+	if err = tw.Close(); err != nil {
 		return "", "", 0, err
 	}
-	if err := gw.Close(); err != nil {
-		cleanup()
+	if err = gw.Close(); err != nil {
 		return "", "", 0, err
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+	if err = f.Sync(); err != nil {
+		return "", "", 0, err
+	}
+	if err = f.Close(); err != nil {
 		return "", "", 0, err
 	}
 	return tmpPath, fmt.Sprintf("%x", h.Sum(nil)), count, nil
+}
+
+func packSnapshotFile(tw *tar.Writer, sf snapshotFile) error {
+	in, err := os.Open(sf.path)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	mode := int64(0o600)
+	if sf.mode&0o111 != 0 {
+		mode = 0o700
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: sf.rel, Typeflag: tar.TypeReg, Mode: mode, Size: sf.size}); err != nil {
+		return err
+	}
+	// The size from the snapshot is authoritative: a log that grew since is cut there.
+	n, err := io.CopyN(tw, in, sf.size)
+	if errors.Is(err, io.EOF) && (strings.HasPrefix(sf.rel, "browser-profiles/") || strings.HasPrefix(sf.rel, "cli-plans/")) {
+		// Foreign programs may truncate their own cache files in place; keep the archive well-formed.
+		_, err = io.CopyN(tw, zeroReader{}, sf.size-n)
+	}
+	if err != nil {
+		return fmt.Errorf("pqcrypto: %s changed while it was being archived: %w", sf.rel, err)
+	}
+	return nil
 }
 
 func unpackDirectoryTarGzFromReader(r io.Reader, dstDir string) (int, error) {
@@ -641,12 +833,12 @@ func unpackDirectoryTarGzFromReader(r io.Reader, dstDir string) (int, error) {
 				return 0, err
 			}
 		case tar.TypeReg:
-			if hdr.Size < 0 || hdr.Size > maxArchiveFileSz {
-				return 0, fmt.Errorf("pqcrypto: archive entry %q exceeds max file size (%d bytes)", hdr.Name, maxArchiveFileSz)
+			if hdr.Size < 0 || hdr.Size > MaxArchiveFileBytes {
+				return 0, fmt.Errorf("pqcrypto: archive entry %q exceeds max file size (%d bytes)", hdr.Name, MaxArchiveFileBytes)
 			}
 			totalExtracted += hdr.Size
-			if totalExtracted > maxArchiveTotalSz {
-				return 0, errors.New("pqcrypto: extracted archive size exceeds 2 GiB quota")
+			if totalExtracted > MaxArchiveTotalBytes {
+				return 0, errors.New("pqcrypto: extracted archive exceeds the maximum backup size")
 			}
 			parent := filepath.Dir(target)
 			if err := os.MkdirAll(parent, 0o700); err != nil {
