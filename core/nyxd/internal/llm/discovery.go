@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -44,10 +45,16 @@ func (g *Gateway) SetStore(st StateStore) {
 	g.mu.Lock()
 	g.store = st
 	g.mu.Unlock()
-	_ = g.ReloadDiscovered()
+	if err := g.ReloadDiscovered(); err != nil {
+		log.Printf("llm: saved model settings could not be loaded: %v", err)
+	}
 }
 
+// ReloadDiscovered reads the owner's providers and the cached model lists from disk.
 func (g *Gateway) ReloadDiscovered() error {
+	if err := g.reloadProviders(); err != nil {
+		return err
+	}
 	g.mu.RLock()
 	st := g.store
 	g.mu.RUnlock()

@@ -41,6 +41,8 @@ type Gateway struct {
 	custom     map[string]CustomDriver
 	client     *http.Client
 	tls        tlsReport
+
+	providersErr error // the saved provider list exists but cannot be read
 }
 
 func DefaultProviders() []ProviderConfig {
@@ -122,8 +124,62 @@ func (g *Gateway) SetProvider(p ProviderConfig) error {
 			return fmt.Errorf("llm: cannot change BaseURL host of %q while %s is still saved in Vault; delete the key first or use a new provider ID", p.ID, prev.SecretKey)
 		}
 	}
+	defer g.mu.Unlock()
 	g.providers[p.ID] = p
-	g.mu.Unlock()
+	if err := g.saveProvidersLocked(); err != nil {
+		if existed {
+			g.providers[p.ID] = prev
+		} else {
+			delete(g.providers, p.ID)
+		}
+		return err
+	}
+	return nil
+}
+
+const providersFile = "llm_providers.json"
+
+// saveProvidersLocked stores the providers that differ from the built-in list. Keys stay in the vault.
+func (g *Gateway) saveProvidersLocked() error {
+	if g.store == nil {
+		return nil
+	}
+	if g.providersErr != nil {
+		return fmt.Errorf("the saved AI providers cannot be read, so they were not replaced: %w", g.providersErr)
+	}
+	own := make(map[string]ProviderConfig)
+	for id, p := range g.providers {
+		own[id] = p
+	}
+	for _, p := range DefaultProviders() {
+		if own[p.ID] == p {
+			delete(own, p.ID)
+		}
+	}
+	return g.store.SaveJSON(providersFile, own)
+}
+
+// reloadProviders starts from the built-in list and adds the owner's own providers from disk.
+func (g *Gateway) reloadProviders() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.store == nil {
+		return nil
+	}
+	var own map[string]ProviderConfig
+	_, g.providersErr = g.store.LoadJSON(providersFile, &own)
+	if g.providersErr != nil {
+		return g.providersErr
+	}
+	all := make(map[string]ProviderConfig)
+	for _, p := range DefaultProviders() {
+		all[p.ID] = p
+	}
+	for id, p := range own {
+		p.ID = id
+		all[id] = p
+	}
+	g.providers = all
 	return nil
 }
 
