@@ -158,7 +158,7 @@ class StubElement extends StubNode {
     this.style = { setProperty() {}, removeProperty() {} };
     this.classList = new ClassList(this);
     this.scrollTop = 0;
-    this.scrollHeight = 0;
+    this.scrollHeight = globalThis.__stubScrollHeight || 0;
     this.clientHeight = 0;
     this.disabled = false;
     this.hidden = false;

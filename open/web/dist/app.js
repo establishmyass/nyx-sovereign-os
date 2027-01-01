@@ -7130,9 +7130,11 @@ class CommanderView {
     const hadFocus = Boolean(this._ta) && document.activeElement === this._ta;
     const caret = hadFocus && sameSession ? [this._ta.selectionStart, this._ta.selectionEnd] : null;
     const oldScroll = sameSession ? this.root.querySelector('.chat-scroll') : null;
-    const keepScroll = oldScroll && (oldScroll.scrollHeight - oldScroll.scrollTop - oldScroll.clientHeight) >= 110
-      ? oldScroll.scrollTop
-      : null;
+    // The position of a render from this same frame is not applied yet. Reading it back would say "at the top"
+    // and pin the chat there, so its intention is carried over instead.
+    let keepScroll = null;
+    if (oldScroll && oldScroll._pendingScroll !== undefined) keepScroll = oldScroll._pendingScroll;
+    else if (oldScroll && (oldScroll.scrollHeight - oldScroll.scrollTop - oldScroll.clientHeight) >= 110) keepScroll = oldScroll.scrollTop;
     const st = this.sessionRun(this.sessionId);
 
     const workspace = document.createElement('div');
@@ -7194,7 +7196,9 @@ class CommanderView {
       }
       stage.appendChild(composerEl);
 
+      scroll._pendingScroll = keepScroll;
       requestAnimationFrame(() => {
+        delete scroll._pendingScroll;
         scroll.scrollTop = keepScroll === null ? scroll.scrollHeight : keepScroll;
       });
     }
@@ -8380,7 +8384,7 @@ class CommanderView {
     const plan = this.session.activePlan;
     if (!plan || !Array.isArray(plan.steps) || plan.steps.length === 0) return null;
     const verifyFailed = Boolean(plan.verification && plan.verification.status === 'failed');
-    if (!st.runId && !verifyFailed) return null;
+    const verified = Boolean(plan.verification && plan.verification.status === 'passed');
     const done = plan.steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
     const current = plan.steps.find((s) => s.status === 'in_progress') || plan.steps.find((s) => s.status === 'failed');
     const det = document.createElement('details');
@@ -8389,6 +8393,7 @@ class CommanderView {
     let now = current ? current.title : '';
     if (plan.verification && plan.verification.status === 'running') now = t('plan.verifyRunning');
     if (verifyFailed) now = t('plan.verifyFailed');
+    if (verified) now = t('plan.verifyPassed');
     sum.textContent = [`${t('cmd.planTitle')} ${done}/${plan.steps.length}`, now].filter(Boolean).join(' · ');
     det.append(sum, this.renderPlan(plan));
     return det;

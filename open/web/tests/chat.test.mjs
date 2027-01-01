@@ -256,3 +256,25 @@ scenario('an unsent draft survives a page reload', () => {}, async (w) => {
 scenario('...and is back in the next page', () => {}, async (w) => {
   assert.equal(w.$('.grok-textarea').value, 'half a thought');
 }, { sessionStorage: tab });
+
+scenario('two renders in one frame still end at the newest message', acceptsChat, async (w) => {
+  const { CommanderView } = await w.module('commander.js');
+  const original = CommanderView.prototype.render;
+  let view = null;
+  CommanderView.prototype.render = function render(...args) { view = this; return original.apply(this, args); };
+  try {
+    w.ready();
+    await w.send('hello');
+    await sleep(20);
+    globalThis.__stubScrollHeight = 3000;
+    view.render();
+    await sleep(20);
+    view.render(); // its scroll position is applied in the next frame
+    view.render(); // must not read "top" from the render before it
+    await sleep(20);
+    assert.equal(w.$('.chat-scroll').scrollTop, 3000);
+  } finally {
+    CommanderView.prototype.render = original;
+    delete globalThis.__stubScrollHeight;
+  }
+});
