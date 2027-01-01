@@ -542,7 +542,10 @@ fn enter_private_root(workspace: &Path, stage: &Path, layout: &RootLayout) -> Re
     // namespace while a fully visible one exists.
     let proc_dir = stage.join("proc");
     make_dir(&proc_dir)?;
-    mount_fs("proc", &proc_dir, strict, "")?;
+    // Under systemd's ProtectKernelTunables= the host /proc is partly covered. Newer kernels (not 7.0, but 7.4)
+    // then still allow a procfs that shows processes only.
+    mount_fs("proc", &proc_dir, strict, "")
+        .or_else(|full| mount_fs("proc", &proc_dir, strict, "subset=pid").map_err(|_| full))?;
 
     // A shared /tmp exposes host sockets, such as Chromium's SingletonSocket, to an offline workload.
     for tmp in ["tmp", "var/tmp"] {

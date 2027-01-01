@@ -37,4 +37,21 @@ bash -n "${HERE}/install.sh" "${HERE}/uninstall.sh"
 if grep -Eq '^(ProtectKernelTunables|ProtectKernelLogs|RestrictNamespaces)=' "${HERE}/nyxd.service"; then
   fail "nyxd.service contains a setting that breaks nyx-sandbox"
 fi
+
+# The probe decides: on only if the sandbox passes with the settings, and off again after a kernel change.
+probe_ok=1
+systemd-run() {
+  if [[ "$*" == *ProtectKernelTunables=yes* && $probe_ok == 0 ]]; then
+    echo '{"ok":true,"offline_capable":false}'
+  else
+    echo '{"ok":true,"offline_capable":true}'
+  fi
+}
+conf="${TMP}/dropin/10-kernel-tunables.conf"
+enable_kernel_tunables_if_possible "${TMP}/dropin" >/dev/null
+grep -q '^ProtectKernelTunables=true$' "$conf" || fail "tunables protection not enabled although it works"
+probe_ok=0
+enable_kernel_tunables_if_possible "${TMP}/dropin" >/dev/null
+[[ ! -e "$conf" ]] || fail "tunables protection kept although it breaks the sandbox"
+unset -f systemd-run
 echo "deploy/vps: ok"

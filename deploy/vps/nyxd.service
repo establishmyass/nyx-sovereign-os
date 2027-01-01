@@ -44,9 +44,12 @@ SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # Left out on purpose, because nyx-sandbox and the browser need user namespaces:
 # - RestrictNamespaces= blocks the namespaces themselves.
-# - ProtectKernelTunables= and ProtectKernelLogs= mount over parts of /proc. The kernel then refuses
-#   a fresh /proc in a user namespace (EPERM), and nyx-sandbox fails closed for every command. The
-#   user nyx has no capabilities, so it cannot write kernel settings or read the kernel log anyway.
+# - ProtectKernelTunables= and ProtectKernelLogs= mount over parts of /proc. Kernels up to at least 7.0
+#   then refuse a fresh /proc in a user namespace (EPERM), and nyx-sandbox fails closed for every command.
+#   install.sh probes this server and adds both in nyxd.service.d/10-kernel-tunables.conf where they work.
+#   Without them the user nyx, which has no capabilities, still cannot write /proc/sys or read the kernel
+#   log, and /sys is read-only here as well.
+ReadOnlyPaths=/sys
 
 LimitNOFILE=65536
 MemoryMax=4G

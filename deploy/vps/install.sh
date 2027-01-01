@@ -135,17 +135,15 @@ ufw --force enable >/dev/null
 
 echo "==> [6/7] Installing and starting hardened nyxd.service..."
 install -m 0644 "${REPO_DIR}/deploy/vps/nyxd.service" /etc/systemd/system/nyxd.service
+# The unit must leave nyx-sandbox its namespaces. Ask the sandbox itself, under the same settings.
+if sandbox_works_with; then
+  enable_kernel_tunables_if_possible
+else
+  echo "WARNING: nyx-sandbox cannot isolate commands on this server. Nyx will refuse to run them." >&2
+fi
 systemctl daemon-reload
 systemctl enable nyxd.service
 systemctl restart nyxd.service # also picks up new binaries and unit settings on an update
-
-# The unit must leave nyx-sandbox its namespaces. Ask the sandbox itself, under the same settings.
-if ! systemd-run --quiet --wait --pipe --collect --uid=nyx --gid=nyx \
-  -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p ProtectSystem=strict -p PrivateTmp=yes \
-  -p ProtectControlGroups=yes -p ProtectKernelModules=yes -p ProtectClock=yes -p RestrictSUIDSGID=yes \
-  /usr/local/bin/nyx-sandbox check | grep -q '"offline_capable":true'; then
-  echo "WARNING: nyx-sandbox cannot isolate commands on this server. Nyx will refuse to run them." >&2
-fi
 
 # Wait for nyxd admin socket & HTTP listener
 for i in $(seq 1 30); do

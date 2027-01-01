@@ -25,3 +25,30 @@ lock_down_tree() {
   chown -hR "$owner" "$dir"
   chmod -R go-w "$dir"
 }
+
+# sandbox_works_with [extra systemd property...]
+# Runs the nyx-sandbox self-test as the service user under the unit's settings plus the given ones.
+sandbox_works_with() {
+  local extra=() p
+  for p in "$@"; do extra+=(-p "$p"); done
+  systemd-run --quiet --wait --pipe --collect --uid=nyx --gid=nyx \
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
+    -p ProtectControlGroups=yes -p ProtectKernelModules=yes -p ProtectClock=yes -p RestrictSUIDSGID=yes \
+    -p RestrictRealtime=yes -p LockPersonality=yes -p SystemCallArchitectures=native -p ReadOnlyPaths=/sys \
+    "${extra[@]}" /usr/local/bin/nyx-sandbox check 2>/dev/null | grep -q '"offline_capable":true'
+}
+
+# enable_kernel_tunables_if_possible [unit drop-in directory]
+# Adds ProtectKernelTunables= and ProtectKernelLogs= only if the sandbox still works with them on this kernel.
+enable_kernel_tunables_if_possible() {
+  local dir="${1:-/etc/systemd/system/nyxd.service.d}" conf
+  conf="${dir}/10-kernel-tunables.conf"
+  if sandbox_works_with ProtectKernelTunables=yes ProtectKernelLogs=yes; then
+    install -d -m 0755 "$dir"
+    printf '[Service]\nProtectKernelTunables=true\nProtectKernelLogs=true\n' >"$conf"
+    echo "Kernel settings protection: on."
+  else
+    rm -f "$conf"
+    echo "Kernel settings protection: left off, this kernel would disable nyx-sandbox with it."
+  fi
+}
