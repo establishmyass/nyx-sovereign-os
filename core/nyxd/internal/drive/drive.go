@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -48,6 +50,8 @@ type Entry struct {
 	BlobID    string   `json:"blobId,omitempty"`
 	AIAccess  AIAccess `json:"aiAccess,omitempty"` // explicit override on folders; inherited otherwise
 	UpdatedAt int64    `json:"updatedAt"`
+
+	Provenance string `json:"provenance,omitempty"` // "owner" | "nyx" | "external" (files only)
 }
 
 type ShareLink struct {
@@ -63,6 +67,30 @@ type ShareLink struct {
 	SignerKeyID      string `json:"signerKeyId,omitempty"`
 	Signature        string `json:"signature,omitempty"` // ML-DSA-87 over canonical share metadata
 	CreatedAt        int64  `json:"createdAt"`
+	Stale            bool   `json:"stale,omitempty"` // computed for the owner: the file changed, moved, or is gone
+}
+
+// PublicShare is what anyone holding the link may see: the file name, never the Drive path.
+type PublicShare struct {
+	FileName         string `json:"fileName"`
+	SizeBytes        int64  `json:"sizeBytes"`
+	SHA3_512         string `json:"sha3_512"`
+	RequiresPasscode bool   `json:"requiresPasscode"`
+	ExpiresAt        int64  `json:"expiresAt"`
+	SignerKeyID      string `json:"signerKeyId,omitempty"`
+	Signature        string `json:"signature,omitempty"`
+}
+
+func (sh ShareLink) Public() PublicShare {
+	return PublicShare{
+		FileName:         path.Base(sh.FileName),
+		SizeBytes:        sh.SizeBytes,
+		SHA3_512:         sh.SHA3_512,
+		RequiresPasscode: sh.RequiresPasscode,
+		ExpiresAt:        sh.ExpiresAt,
+		SignerKeyID:      sh.SignerKeyID,
+		Signature:        sh.Signature,
+	}
 }
 
 type WebDAVToken struct {
@@ -73,8 +101,8 @@ type WebDAVToken struct {
 }
 
 type persistedDrive struct {
-	Entries      map[string]*Entry      `json:"entries"`
-	Shares       map[string]*ShareLink  `json:"shares"`
+	Entries      map[string]*Entry       `json:"entries"`
+	Shares       map[string]*ShareLink   `json:"shares"`
 	WebDAVTokens map[string]*WebDAVToken `json:"webdavTokens"`
 }
 
@@ -86,6 +114,8 @@ type Drive struct {
 	blobDir    string
 	trustProxy bool
 	state      persistedDrive
+	loadErr    error // set while the index on disk is unreadable; blocks saves over it
+	davMaxPut  int64
 	davMu      sync.Mutex
 	davFails   map[string][]time.Time
 }
@@ -107,6 +137,8 @@ func New(homeDir string, st *store.Store, vault *pqcrypto.Vault, signer *pqcrypt
 		signer:   signer,
 		blobDir:  blobDir,
 		davFails: make(map[string][]time.Time),
+
+		davMaxPut: 512 << 20,
 	}
 	if err := d.Reload(); err != nil {
 		return nil, err
@@ -114,26 +146,38 @@ func New(homeDir string, st *store.Store, vault *pqcrypto.Vault, signer *pqcrypt
 	return d, nil
 }
 
+// Reload reads the index from disk. Only a missing file means "empty": any other problem is returned,
+// the current in-memory index is kept, and the file on disk is never written over.
 func (d *Drive) Reload() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.state = persistedDrive{
-		Entries:      make(map[string]*Entry),
-		Shares:       make(map[string]*ShareLink),
-		WebDAVTokens: make(map[string]*WebDAVToken),
-	}
+	var loaded persistedDrive
 	if d.store != nil {
-		_, _ = d.store.LoadJSON(driveIndexFile, &d.state)
-		if d.state.Entries == nil {
-			d.state.Entries = make(map[string]*Entry)
+		_, err := d.store.LoadJSON(driveIndexFile, &loaded)
+		if err == nil {
+			for p, e := range loaded.Entries {
+				if e == nil {
+					err = fmt.Errorf("entry %q is empty", p)
+					break
+				}
+			}
 		}
-		if d.state.Shares == nil {
-			d.state.Shares = make(map[string]*ShareLink)
-		}
-		if d.state.WebDAVTokens == nil {
-			d.state.WebDAVTokens = make(map[string]*WebDAVToken)
+		if err != nil {
+			d.loadErr = fmt.Errorf("drive: cannot read state/%s, refusing to continue with an empty index: %w", driveIndexFile, err)
+			return d.loadErr
 		}
 	}
+	if loaded.Entries == nil {
+		loaded.Entries = make(map[string]*Entry)
+	}
+	if loaded.Shares == nil {
+		loaded.Shares = make(map[string]*ShareLink)
+	}
+	if loaded.WebDAVTokens == nil {
+		loaded.WebDAVTokens = make(map[string]*WebDAVToken)
+	}
+	d.state = loaded
+	d.loadErr = nil
 	now := time.Now().UnixMilli()
 	changed := false
 	if _, ok := d.state.Entries["/"]; !ok {
@@ -149,7 +193,7 @@ func (d *Drive) Reload() error {
 		changed = true
 	}
 	if changed {
-		_ = d.saveLocked()
+		return d.saveLocked()
 	}
 	return nil
 }
@@ -158,7 +202,49 @@ func (d *Drive) saveLocked() error {
 	if d.store == nil {
 		return nil
 	}
-	return d.store.SaveJSON(driveIndexFile, &d.state)
+	if d.loadErr != nil {
+		return fmt.Errorf("%w: %w", errPersist, d.loadErr)
+	}
+	if err := d.store.SaveJSON(driveIndexFile, &d.state); err != nil {
+		return fmt.Errorf("%w: %w", errPersist, err)
+	}
+	return nil
+}
+
+// commitLocked applies a change and saves it, or restores the previous state if either step fails.
+// mutate must replace map values instead of modifying them in place.
+func (d *Drive) commitLocked(mutate func() error) error {
+	prev := persistedDrive{
+		Entries:      maps.Clone(d.state.Entries),
+		Shares:       maps.Clone(d.state.Shares),
+		WebDAVTokens: maps.Clone(d.state.WebDAVTokens),
+	}
+	err := mutate()
+	if err == nil {
+		err = d.saveLocked()
+	}
+	if err != nil {
+		d.state = prev
+	}
+	return err
+}
+
+func (d *Drive) removeBlobs(ids ...string) {
+	for _, id := range ids {
+		if id != "" {
+			_ = os.Remove(filepath.Join(d.blobDir, id+".nyxblob"))
+		}
+	}
+}
+
+// viewLocked copies an entry for callers, with inherited access and provenance resolved.
+func (d *Drive) viewLocked(p string, e *Entry) Entry {
+	cp := *e
+	cp.AIAccess = d.effectiveAIAccessLocked(p)
+	if !cp.IsDir {
+		cp.Provenance = normalizeProvenance(cp.Provenance)
+	}
+	return cp
 }
 
 func CleanPath(p string) (string, error) {
@@ -210,7 +296,7 @@ func (d *Drive) checkParentsNotFilesLocked(p string) error {
 	cur := path.Dir(p)
 	for cur != "/" && cur != "." {
 		if existing, ok := d.state.Entries[cur]; ok && !existing.IsDir {
-			return fmt.Errorf("drive: parent path %q is a file, not a folder", cur)
+			return fmt.Errorf("%w: parent path %q is a file, not a folder", ErrNotFolder, cur)
 		}
 		cur = path.Dir(cur)
 	}
@@ -234,7 +320,6 @@ func (d *Drive) Mkdir(rawPath string, access AIAccess) (Entry, error) {
 	if err := d.checkParentsNotFilesLocked(p); err != nil {
 		return Entry{}, err
 	}
-	d.ensureParentsLocked(p)
 	e := &Entry{
 		Path:      p,
 		Name:      path.Base(p),
@@ -242,13 +327,14 @@ func (d *Drive) Mkdir(rawPath string, access AIAccess) (Entry, error) {
 		AIAccess:  access,
 		UpdatedAt: time.Now().UnixMilli(),
 	}
-	d.state.Entries[p] = e
-	if err := d.saveLocked(); err != nil {
+	if err := d.commitLocked(func() error {
+		d.ensureParentsLocked(p)
+		d.state.Entries[p] = e
+		return nil
+	}); err != nil {
 		return Entry{}, err
 	}
-	cp := *e
-	cp.AIAccess = d.effectiveAIAccessLocked(p)
-	return cp, nil
+	return d.viewLocked(p, e), nil
 }
 
 func (d *Drive) SetFolderAccess(rawPath string, access AIAccess) (Entry, error) {
@@ -267,17 +353,27 @@ func (d *Drive) SetFolderAccess(rawPath string, access AIAccess) (Entry, error) 
 	if !ok || !e.IsDir {
 		return Entry{}, errors.New("drive: folder not found")
 	}
-	e.AIAccess = access
-	e.UpdatedAt = time.Now().UnixMilli()
-	_ = d.saveLocked()
+	next := *e
+	next.AIAccess = access
+	next.UpdatedAt = time.Now().UnixMilli()
+	if err := d.commitLocked(func() error { d.state.Entries[p] = &next; return nil }); err != nil {
+		return Entry{}, err
+	}
 	if d.store != nil {
 		_, _ = d.store.AppendAudit("owner", "drive.access", p, "allowed", string(access))
 	}
-	return *e, nil
+	return next, nil
 }
 
 // Put streams a file into AES-256-GCM + HKDF-SHA3-512 64 KiB chunk-encrypted at-rest storage.
+// The content counts as external; see WriteForAIWithProvenance for content written by Nyx.
 func (d *Drive) Put(rawPath string, r io.Reader, mimeType string) (Entry, error) {
+	return d.put(rawPath, r, mimeType, ProvenanceExternal, -1)
+}
+
+// put replaces the file at rawPath only after r delivered its complete content: a read error, or a total
+// that differs from wantSize (unless -1), leaves the previous version untouched.
+func (d *Drive) put(rawPath string, r io.Reader, mimeType, provenance string, wantSize int64) (Entry, error) {
 	p, err := CleanPath(rawPath)
 	if err != nil || p == "/" {
 		return Entry{}, errors.New("drive: invalid file path")
@@ -285,7 +381,7 @@ func (d *Drive) Put(rawPath string, r io.Reader, mimeType string) (Entry, error)
 	d.mu.RLock()
 	if existing, ok := d.state.Entries[p]; ok && existing.IsDir {
 		d.mu.RUnlock()
-		return Entry{}, errors.New("drive: cannot overwrite directory with file")
+		return Entry{}, fmt.Errorf("%w: cannot overwrite directory with file", ErrNotFolder)
 	}
 	if err := d.checkParentsNotFilesLocked(p); err != nil {
 		d.mu.RUnlock()
@@ -338,7 +434,11 @@ func (d *Drive) Put(rawPath string, r io.Reader, mimeType string) (Entry, error)
 	var totalBytes int64
 	var idx uint64
 	for {
-		n, rerr := io.ReadFull(r, buf)
+		n, done, rerr := readChunk(r, buf)
+		if rerr != nil {
+			cleanup()
+			return Entry{}, fmt.Errorf("%w: %w", ErrSizeMismatch, rerr)
+		}
 		if n > 0 {
 			plain := buf[:n]
 			_, _ = plainHash.Write(plain)
@@ -370,13 +470,13 @@ func (d *Drive) Put(rawPath string, r io.Reader, mimeType string) (Entry, error)
 			}
 			idx++
 		}
-		if rerr == io.EOF || rerr == io.ErrUnexpectedEOF {
+		if done {
 			break
 		}
-		if rerr != nil {
-			cleanup()
-			return Entry{}, rerr
-		}
+	}
+	if wantSize >= 0 && totalBytes != wantSize {
+		cleanup()
+		return Entry{}, fmt.Errorf("%w: received %d of %d bytes", ErrSizeMismatch, totalBytes, wantSize)
 	}
 	if err := f.Sync(); err != nil {
 		cleanup()
@@ -402,7 +502,7 @@ func (d *Drive) Put(rawPath string, r io.Reader, mimeType string) (Entry, error)
 	if prev, ok := d.state.Entries[p]; ok && prev.IsDir {
 		d.mu.Unlock()
 		_ = os.Remove(finalPath)
-		return Entry{}, errors.New("drive: cannot overwrite directory with file")
+		return Entry{}, fmt.Errorf("%w: cannot overwrite directory with file", ErrNotFolder)
 	}
 	if err := d.checkParentsNotFilesLocked(p); err != nil {
 		d.mu.Unlock()
@@ -410,33 +510,32 @@ func (d *Drive) Put(rawPath string, r io.Reader, mimeType string) (Entry, error)
 		return Entry{}, err
 	}
 	var oldBlob string
-	if prev, ok := d.state.Entries[p]; ok && !prev.IsDir {
+	if prev, ok := d.state.Entries[p]; ok {
 		oldBlob = prev.BlobID
 	}
-	d.ensureParentsLocked(p)
 	e := &Entry{
-		Path:      p,
-		Name:      path.Base(p),
-		IsDir:     false,
-		SizeBytes: totalBytes,
-		MimeType:  mimeType,
-		SHA3_512:  hex.EncodeToString(plainHash.Sum(nil)),
-		BlobID:    blobID,
-		UpdatedAt: time.Now().UnixMilli(),
+		Path:       p,
+		Name:       path.Base(p),
+		IsDir:      false,
+		SizeBytes:  totalBytes,
+		MimeType:   mimeType,
+		SHA3_512:   hex.EncodeToString(plainHash.Sum(nil)),
+		BlobID:     blobID,
+		UpdatedAt:  time.Now().UnixMilli(),
+		Provenance: normalizeProvenance(provenance),
 	}
-	d.state.Entries[p] = e
-	err = d.saveLocked()
-	eff := d.effectiveAIAccessLocked(p)
+	err = d.commitLocked(func() error {
+		d.ensureParentsLocked(p)
+		d.state.Entries[p] = e
+		return nil
+	})
+	cp := d.viewLocked(p, e)
 	d.mu.Unlock()
 	if err != nil {
 		_ = os.Remove(finalPath)
 		return Entry{}, err
 	}
-	if oldBlob != "" && oldBlob != blobID {
-		_ = os.Remove(filepath.Join(d.blobDir, oldBlob+".nyxblob"))
-	}
-	cp := *e
-	cp.AIAccess = eff
+	d.removeBlobs(oldBlob)
 	return cp, nil
 }
 
@@ -452,7 +551,9 @@ func (d *Drive) PrepareRead(rawPath string) (Entry, error) {
 	if !ok || e.IsDir {
 		return Entry{}, os.ErrNotExist
 	}
-	return *e, nil
+	cp := *e
+	cp.Provenance = normalizeProvenance(cp.Provenance)
+	return cp, nil
 }
 
 // StreamBlob decrypts an already-resolved Entry chunk-by-chunk directly to w (zero full-file RAM buffering).
@@ -550,9 +651,7 @@ func (d *Drive) Stat(rawPath string) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	cp := *e
-	cp.AIAccess = d.effectiveAIAccessLocked(p)
-	return cp, true
+	return d.viewLocked(p, e), true
 }
 
 func (d *Drive) List(rawPath string) ([]Entry, AIAccess, error) {
@@ -572,9 +671,7 @@ func (d *Drive) List(rawPath string) ([]Entry, AIAccess, error) {
 			continue
 		}
 		if path.Dir(k) == p {
-			cp := *e
-			cp.AIAccess = d.effectiveAIAccessLocked(k)
-			out = append(out, cp)
+			out = append(out, d.viewLocked(k, e))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -588,7 +685,7 @@ func (d *Drive) List(rawPath string) ([]Entry, AIAccess, error) {
 
 func (d *Drive) Delete(rawPath string) error {
 	p, err := CleanPath(rawPath)
-	if err != nil || p == "/" || p == "/Personal" || p == "/Nyx-Shared" {
+	if err != nil || isProtectedRoot(p) {
 		return errors.New("drive: cannot delete protected root space")
 	}
 	d.mu.Lock()
@@ -596,56 +693,121 @@ func (d *Drive) Delete(rawPath string) error {
 		d.mu.Unlock()
 		return os.ErrNotExist
 	}
-	prefix := p + "/"
-	var blobs []string
-	for k, e := range d.state.Entries {
-		if k == p || strings.HasPrefix(k, prefix) {
-			if !e.IsDir && e.BlobID != "" {
-				blobs = append(blobs, e.BlobID)
-			}
-			delete(d.state.Entries, k)
-		}
-	}
-	_ = d.saveLocked()
+	blobs := d.blobsUnderLocked(p)
+	err = d.commitLocked(func() error { d.dropTreeLocked(p); return nil })
 	d.mu.Unlock()
-	for _, bid := range blobs {
-		_ = os.Remove(filepath.Join(d.blobDir, bid+".nyxblob"))
+	if err != nil {
+		return err
 	}
+	d.removeBlobs(blobs...)
 	return nil
 }
 
-func (d *Drive) Move(srcRaw, dstRaw string) error {
-	src, err := CleanPath(srcRaw)
-	if err != nil || src == "/" || src == "/Personal" || src == "/Nyx-Shared" {
-		return errors.New("drive: invalid source path")
-	}
-	dst, err := CleanPath(dstRaw)
-	if err != nil || dst == "/" || dst == src || strings.HasPrefix(dst, src+"/") {
-		return errors.New("drive: invalid destination path")
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if _, ok := d.state.Entries[src]; !ok {
-		return os.ErrNotExist
-	}
-	d.ensureParentsLocked(dst)
-	prefix := src + "/"
-	moves := make(map[string]*Entry)
+func (d *Drive) blobsUnderLocked(p string) []string {
+	var blobs []string
 	for k, e := range d.state.Entries {
-		if k == src || strings.HasPrefix(k, prefix) {
-			newPath := dst + strings.TrimPrefix(k, src)
-			cp := *e
-			cp.Path = newPath
-			cp.Name = path.Base(newPath)
-			cp.UpdatedAt = time.Now().UnixMilli()
-			moves[newPath] = &cp
+		if (k == p || strings.HasPrefix(k, p+"/")) && !e.IsDir {
+			blobs = append(blobs, e.BlobID)
+		}
+	}
+	return blobs
+}
+
+func (d *Drive) dropTreeLocked(p string) {
+	for k := range d.state.Entries {
+		if k == p || strings.HasPrefix(k, p+"/") {
 			delete(d.state.Entries, k)
 		}
 	}
-	for k, e := range moves {
-		d.state.Entries[k] = e
+}
+
+var (
+	ErrForbiddenMove     = errors.New("drive: this move is not allowed")
+	ErrDestinationExists = errors.New("drive: destination already exists")
+	ErrDestinationParent = errors.New("drive: destination folder does not exist")
+)
+
+// Move renames src to dst and replaces an existing file at dst.
+func (d *Drive) Move(srcRaw, dstRaw string) error {
+	_, err := d.MoveOverwrite(srcRaw, dstRaw, true)
+	return err
+}
+
+// MoveOverwrite renames src to dst and reports whether something at dst was replaced. A file only ever replaces
+// a file, and a folder only an empty folder, so a move can never silently delete a folder's content.
+func (d *Drive) MoveOverwrite(srcRaw, dstRaw string, overwrite bool) (replaced bool, err error) {
+	src, err := CleanPath(srcRaw)
+	if err != nil || isProtectedRoot(src) {
+		return false, fmt.Errorf("%w: invalid source path", ErrForbiddenMove)
 	}
-	return d.saveLocked()
+	dst, err := CleanPath(dstRaw)
+	if err != nil || isProtectedRoot(dst) {
+		return false, fmt.Errorf("%w: invalid destination path", ErrForbiddenMove)
+	}
+	if dst == src || strings.HasPrefix(dst, src+"/") {
+		return false, fmt.Errorf("%w: cannot move an item onto or into itself", ErrForbiddenMove)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	from, ok := d.state.Entries[src]
+	if !ok {
+		return false, os.ErrNotExist
+	}
+	if err := d.checkDestinationLocked(dst); err != nil {
+		return false, err
+	}
+	var oldBlob string
+	if to, exists := d.state.Entries[dst]; exists {
+		if !overwrite {
+			return false, ErrDestinationExists
+		}
+		if to.IsDir != from.IsDir {
+			return false, fmt.Errorf("%w: %q", ErrNotFolder, dst)
+		}
+		if to.IsDir {
+			for k := range d.state.Entries {
+				if strings.HasPrefix(k, dst+"/") {
+					return false, fmt.Errorf("%w: folder %q is not empty", ErrNotFolder, dst)
+				}
+			}
+		}
+		oldBlob = to.BlobID
+		replaced = true
+	}
+	now := time.Now().UnixMilli()
+	err = d.commitLocked(func() error {
+		moved := make(map[string]*Entry)
+		for k, e := range d.state.Entries {
+			if k == src || strings.HasPrefix(k, src+"/") {
+				cp := *e
+				cp.Path = dst + strings.TrimPrefix(k, src)
+				cp.Name = path.Base(cp.Path)
+				cp.UpdatedAt = now
+				moved[cp.Path] = &cp
+			}
+		}
+		d.dropTreeLocked(src)
+		maps.Copy(d.state.Entries, moved)
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	d.removeBlobs(oldBlob)
+	return replaced, nil
+}
+
+func isProtectedRoot(p string) bool { return p == "/" || p == "/Personal" || p == "/Nyx-Shared" }
+
+// checkDestinationLocked requires every parent of dst to be an existing folder.
+func (d *Drive) checkDestinationLocked(dst string) error {
+	if err := d.checkParentsNotFilesLocked(dst); err != nil {
+		return err
+	}
+	if _, ok := d.state.Entries[path.Dir(dst)]; !ok {
+		return ErrDestinationParent
+	}
+	return nil
 }
 
 // --- AI-Scoped Operations (Strict Folder-Level Authorization!) ---
@@ -661,9 +823,7 @@ func (d *Drive) ListForAI(rawPath string) ([]Entry, error) {
 		var out []Entry
 		for k, e := range d.state.Entries {
 			if k != "/" && path.Dir(k) == "/" && d.effectiveAIAccessLocked(k) != AINone {
-				cp := *e
-				cp.AIAccess = d.effectiveAIAccessLocked(k)
-				out = append(out, cp)
+				out = append(out, d.viewLocked(k, e))
 			}
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -675,9 +835,7 @@ func (d *Drive) ListForAI(rawPath string) ([]Entry, error) {
 	var out []Entry
 	for k, e := range d.state.Entries {
 		if k != p && path.Dir(k) == p && d.effectiveAIAccessLocked(k) != AINone {
-			cp := *e
-			cp.AIAccess = d.effectiveAIAccessLocked(k)
-			out = append(out, cp)
+			out = append(out, d.viewLocked(k, e))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
@@ -849,6 +1007,12 @@ func (d *Drive) ReadImageForAI(rawPath string, maxBytes int64) (mimeType, dataB6
 }
 
 func (d *Drive) WriteForAI(rawPath, content string) (Entry, error) {
+	return d.WriteForAIWithProvenance(rawPath, content, ProvenanceNyx)
+}
+
+// WriteForAIWithProvenance is WriteForAI for callers that know the content derives from untrusted input
+// ("external"). Unknown values count as external.
+func (d *Drive) WriteForAIWithProvenance(rawPath, content, provenance string) (Entry, error) {
 	p, err := CleanPath(rawPath)
 	if err != nil || p == "/" {
 		return Entry{}, errors.New("drive: invalid path")
@@ -859,7 +1023,7 @@ func (d *Drive) WriteForAI(rawPath, content string) (Entry, error) {
 	if acc != AIReadWrite {
 		return Entry{}, errors.New("drive: access denied — AI write requires read-write folder authorization (e.g. /Nyx-Shared/...)")
 	}
-	return d.Put(p, strings.NewReader(content), "text/markdown; charset=utf-8")
+	return d.put(p, strings.NewReader(content), "text/markdown; charset=utf-8", provenance, int64(len(content)))
 }
 
 // --- ML-DSA-87 Signed Expiring Share Links ---
@@ -906,8 +1070,9 @@ func (d *Drive) CreateShare(rawPath string, ttlHours int, passcode string) (Shar
 			sh.Signature = sig
 		}
 	}
-	d.state.Shares[tok] = sh
-	_ = d.saveLocked()
+	if err := d.commitLocked(func() error { d.state.Shares[tok] = sh; return nil }); err != nil {
+		return ShareLink{}, err
+	}
 	if d.store != nil {
 		_, _ = d.store.AppendAudit("owner", "drive.share", e.Path, "allowed", tok[:10])
 	}
@@ -927,22 +1092,47 @@ func (d *Drive) ListShares() []ShareLink {
 	var out []ShareLink
 	for _, sh := range d.state.Shares {
 		if sh.ExpiresAt > now {
-			out = append(out, redactShare(*sh))
+			cp := redactShare(*sh)
+			_, err := d.sharedEntryLocked(sh)
+			cp.Stale = err != nil
+			out = append(out, cp)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out
 }
 
-func (d *Drive) RevokeShare(token string) bool {
+// RevokeShare removes a link. If that cannot be saved, the link stays listed and the error is returned.
+func (d *Drive) RevokeShare(token string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, ok := d.state.Shares[token]; !ok {
-		return false
+		return false, nil
 	}
-	delete(d.state.Shares, token)
-	_ = d.saveLocked()
-	return true
+	if err := d.commitLocked(func() error { delete(d.state.Shares, token); return nil }); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+var (
+	ErrShareNotFound = errors.New("share link not found or expired")
+	ErrSharePasscode = errors.New("invalid share passcode")
+	ErrShareChanged  = errors.New("the shared file was changed after this link was created; ask for a new link")
+	ErrShareGone     = errors.New("the shared file was moved or deleted; ask for a new link")
+)
+
+// sharedEntryLocked returns the shared file only while it still has the content that was signed when the link was
+// created. The check is by content hash, so links from older versions are covered and re-saving identical bytes is fine.
+func (d *Drive) sharedEntryLocked(sh *ShareLink) (*Entry, error) {
+	e, ok := d.state.Entries[sh.Path]
+	if !ok || e.IsDir {
+		return nil, ErrShareGone
+	}
+	if e.SHA3_512 != sh.SHA3_512 || e.SizeBytes != sh.SizeBytes {
+		return nil, ErrShareChanged
+	}
+	return e, nil
 }
 
 func (d *Drive) InspectShare(token string) (ShareLink, error) {
@@ -950,7 +1140,10 @@ func (d *Drive) InspectShare(token string) (ShareLink, error) {
 	defer d.mu.RUnlock()
 	sh, ok := d.state.Shares[token]
 	if !ok || time.Now().UnixMilli() > sh.ExpiresAt {
-		return ShareLink{}, errors.New("share link not found or expired")
+		return ShareLink{}, ErrShareNotFound
+	}
+	if _, err := d.sharedEntryLocked(sh); err != nil {
+		return ShareLink{}, err
 	}
 	return redactShare(*sh), nil
 }
@@ -961,19 +1154,32 @@ func (d *Drive) PrepareShare(token, passcode string) (ShareLink, Entry, error) {
 	defer d.mu.RUnlock()
 	sh, ok := d.state.Shares[token]
 	if !ok || time.Now().UnixMilli() > sh.ExpiresAt {
-		return ShareLink{}, Entry{}, errors.New("share link not found or expired")
+		return ShareLink{}, Entry{}, ErrShareNotFound
 	}
 	if sh.RequiresPasscode {
 		got := pqcrypto.Sum512Hex([]byte(sh.PassSalt + ":" + strings.TrimSpace(passcode)))
 		if !pqcrypto.EqualConstantTime(got, sh.PassHash) {
-			return ShareLink{}, Entry{}, errors.New("invalid share passcode")
+			return ShareLink{}, Entry{}, ErrSharePasscode
 		}
 	}
-	e, ok := d.state.Entries[sh.Path]
-	if !ok || e.IsDir {
-		return ShareLink{}, Entry{}, os.ErrNotExist
+	e, err := d.sharedEntryLocked(sh)
+	if err != nil {
+		return ShareLink{}, Entry{}, err
 	}
-	return redactShare(*sh), *e, nil
+	cp := *e
+	cp.Name = sh.FileName
+	return redactShare(*sh), cp, nil
+}
+
+// ShareErrorStatus maps a share error to its HTTP status.
+func ShareErrorStatus(err error) int {
+	switch {
+	case errors.Is(err, ErrSharePasscode):
+		return http.StatusForbidden
+	case errors.Is(err, ErrShareChanged), errors.Is(err, ErrShareGone):
+		return http.StatusGone
+	}
+	return http.StatusNotFound
 }
 
 func (d *Drive) StreamShare(token, passcode string, w io.Writer) (ShareLink, Entry, error) {
@@ -996,13 +1202,15 @@ func (d *Drive) MintWebDAVToken(label string) (id string, plainToken string, err
 	id = "dav_" + idRaw
 	plainToken = "nyxdav_" + tokRaw
 	d.mu.Lock()
-	d.state.WebDAVTokens[id] = &WebDAVToken{
-		ID:        id,
-		Label:     label,
-		TokenHash: pqcrypto.Sum512Hex([]byte(plainToken)),
-		CreatedAt: time.Now().UnixMilli(),
-	}
-	err = d.saveLocked()
+	err = d.commitLocked(func() error {
+		d.state.WebDAVTokens[id] = &WebDAVToken{
+			ID:        id,
+			Label:     label,
+			TokenHash: pqcrypto.Sum512Hex([]byte(plainToken)),
+			CreatedAt: time.Now().UnixMilli(),
+		}
+		return nil
+	})
 	d.mu.Unlock()
 	if err == nil && d.store != nil {
 		_, _ = d.store.AppendAudit("owner", "drive.webdav_mint", id, "allowed", label)
@@ -1021,15 +1229,17 @@ func (d *Drive) ListWebDAVTokens() []WebDAVToken {
 	return out
 }
 
-func (d *Drive) RevokeWebDAVToken(id string) bool {
+// RevokeWebDAVToken removes a mount token. If that cannot be saved, the token stays and the error is returned.
+func (d *Drive) RevokeWebDAVToken(id string) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, ok := d.state.WebDAVTokens[id]; !ok {
-		return false
+		return false, nil
 	}
-	delete(d.state.WebDAVTokens, id)
-	_ = d.saveLocked()
-	return true
+	if err := d.commitLocked(func() error { delete(d.state.WebDAVTokens, id); return nil }); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (d *Drive) verifyWebDAVToken(plain string) bool {

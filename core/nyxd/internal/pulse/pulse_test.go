@@ -68,6 +68,7 @@ func TestPulseScheduleGoalReceiptAndSafePause(t *testing.T) {
 	}
 	now = now.Add(65 * time.Minute)
 	eng.Tick(context.Background())
+	eng.WaitIdle()
 
 	scheds, _ := eng.List()
 	if len(scheds) != 1 || scheds[0].LastStatus != "done" || scheds[0].LastCostUSD != 0.05 {
@@ -103,12 +104,14 @@ func TestPulseScheduleGoalReceiptAndSafePause(t *testing.T) {
 	}
 	// Wave 1
 	eng.Tick(context.Background())
+	eng.WaitIdle()
 	// Simulate daemon restart via Reload() mid-goal (P6 crash recovery!)
 	if err := eng.Reload(); err != nil {
 		t.Fatal(err)
 	}
 	// Wave 2 finishes goal and computes SHA3-512 receipt
 	eng.Tick(context.Background())
+	eng.WaitIdle()
 	_, goals := eng.List()
 	if len(goals) != 1 || goals[0].ID != goal.ID || goals[0].Status != "completed" || goals[0].CompletedWaves != 2 {
 		t.Fatalf("expected completed 2-wave goal after reload, got %+v", goals)
@@ -123,7 +126,9 @@ func TestPulseScheduleGoalReceiptAndSafePause(t *testing.T) {
 		t.Fatal(err)
 	}
 	eng.Tick(context.Background()) // spends $0.05 on Step 1
+	eng.WaitIdle()
 	eng.Tick(context.Background()) // sees $0.05 >= $0.05 cap -> pauses!
+	eng.WaitIdle()
 	_, goals = eng.List()
 	var gotBudget Goal
 	for _, g := range goals {

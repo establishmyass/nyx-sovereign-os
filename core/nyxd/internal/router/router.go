@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -79,38 +81,55 @@ type Router struct {
 	gateway    *llm.Gateway
 	fallbackFn func() string
 	state      persistedLedger
+	loadErr    error // set while the ledger on disk is unreadable; blocks saves over it
 }
 
 func New(st *store.Store, gw *llm.Gateway) (*Router, error) {
-	r := &Router{
-		store:   st,
-		gateway: gw,
-		state: persistedLedger{
-			Config: Config{
-				Routes: map[Role]string{},
-				Prices: map[string]ModelPrice{},
-			},
-		},
-	}
-	if st != nil {
-		if _, err := st.LoadJSON(ledgerStateFile, &r.state); err != nil {
-			return nil, err
-		}
-		if r.state.Config.Routes == nil {
-			r.state.Config.Routes = map[Role]string{}
-		}
-		if r.state.Config.Prices == nil {
-			r.state.Config.Prices = map[string]ModelPrice{}
-		}
-		// Boot cleanup: expire any orphaned holds from prior crash (fixes 5.1 permanent hold bricking!).
-		if len(r.state.Holds) > 0 {
-			expired := len(r.state.Holds)
-			r.state.Holds = nil
-			_ = st.SaveJSON(ledgerStateFile, &r.state)
-			_, _ = st.AppendAudit("router", "spend_holds.boot_cleanup", "ledger", "allowed", fmt.Sprintf("released %d orphaned holds after restart", expired))
-		}
+	r := &Router{store: st, gateway: gw}
+	if err := r.Reload(); err != nil {
+		return nil, err
 	}
 	return r, nil
+}
+
+// Reload re-reads routes, limits, and the usage ledger from disk (boot and backup restore).
+// An unreadable ledger returns an error, keeps the in-memory state, and blocks saves so the file on disk stays untouched.
+func (r *Router) Reload() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var loaded persistedLedger
+	if r.store != nil {
+		if _, err := r.store.LoadJSON(ledgerStateFile, &loaded); err != nil {
+			r.loadErr = fmt.Errorf("router: cannot read state/%s: %w", ledgerStateFile, err)
+			return r.loadErr
+		}
+	}
+	if loaded.Config.Routes == nil {
+		loaded.Config.Routes = map[Role]string{}
+	}
+	if loaded.Config.Prices == nil {
+		loaded.Config.Prices = map[string]ModelPrice{}
+	}
+	// Holds on disk belong to a process or a state that no longer exists; keeping them would block the budget forever.
+	expired := len(loaded.Holds)
+	loaded.Holds = nil
+	r.state = loaded
+	r.loadErr = nil
+	if expired > 0 {
+		_ = r.saveLocked()
+		_, _ = r.store.AppendAudit("router", "spend_holds.boot_cleanup", "ledger", "allowed", fmt.Sprintf("released %d orphaned holds after restart", expired))
+	}
+	return nil
+}
+
+func (r *Router) saveLocked() error {
+	if r.store == nil {
+		return nil
+	}
+	if r.loadErr != nil {
+		return r.loadErr
+	}
+	return r.store.SaveJSON(ledgerStateFile, &r.state)
 }
 
 // SetFallbackResolver supplies a live resolver that picks an active Code Plan or discovered API model
@@ -124,47 +143,48 @@ func (r *Router) SetFallbackResolver(fn func() string) {
 func (r *Router) Config() Config {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	cp := r.state.Config
-	cp.Routes = make(map[Role]string, len(r.state.Config.Routes))
-	for k, v := range r.state.Config.Routes {
-		cp.Routes[k] = v
-	}
-	return cp
+	return cloneConfig(r.state.Config)
+}
+
+func cloneConfig(c Config) Config {
+	c.Routes = maps.Clone(c.Routes)
+	c.Prices = maps.Clone(c.Prices)
+	return c
 }
 
 func (r *Router) UpdateConfig(routes map[Role]string, dailyLimitUSD float64) error {
-	if dailyLimitUSD < 0 {
-		return errors.New("router: dailyLimitUsd must be >= 0")
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for k, v := range routes {
-		if strings.TrimSpace(v) != "" {
-			r.state.Config.Routes[k] = strings.TrimSpace(v)
-		}
-	}
-	r.state.Config.DailyLimitUSD = dailyLimitUSD
-	if r.store != nil {
-		return r.store.SaveJSON(ledgerStateFile, &r.state)
-	}
-	return nil
+	return r.PatchConfig(routes, &dailyLimitUSD, nil)
 }
 
 func (r *Router) UpdateConfigWithEffort(routes map[Role]string, dailyLimitUSD float64, effort string) error {
-	if dailyLimitUSD < 0 {
+	return r.PatchConfig(routes, &dailyLimitUSD, &effort)
+}
+
+// PatchConfig updates only what is given: routes are merged per role (blank values are ignored),
+// and a nil limit or effort leaves the current value. Nothing changes if the save fails.
+func (r *Router) PatchConfig(routes map[Role]string, dailyLimitUSD *float64, effort *string) error {
+	if dailyLimitUSD != nil && (*dailyLimitUSD < 0 || math.IsNaN(*dailyLimitUSD) || math.IsInf(*dailyLimitUSD, 0)) {
 		return errors.New("router: dailyLimitUsd must be >= 0")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	prev := r.state.Config
+	next := cloneConfig(prev)
 	for k, v := range routes {
-		if strings.TrimSpace(v) != "" {
-			r.state.Config.Routes[k] = strings.TrimSpace(v)
+		if v = strings.TrimSpace(v); v != "" {
+			next.Routes[k] = v
 		}
 	}
-	r.state.Config.DailyLimitUSD = dailyLimitUSD
-	r.state.Config.ReasoningEffort = llm.NormalizeReasoningEffort(effort)
-	if r.store != nil {
-		return r.store.SaveJSON(ledgerStateFile, &r.state)
+	if dailyLimitUSD != nil {
+		next.DailyLimitUSD = *dailyLimitUSD
+	}
+	if effort != nil {
+		next.ReasoningEffort = llm.NormalizeReasoningEffort(*effort)
+	}
+	r.state.Config = next
+	if err := r.saveLocked(); err != nil {
+		r.state.Config = prev
+		return err
 	}
 	return nil
 }
@@ -287,9 +307,7 @@ func (r *Router) reserveHold(day, projectID, route string, holdUSD, projectLimit
 		CreatedAt: time.Now().UnixMilli(),
 	}
 	r.state.Holds = append(r.state.Holds, h)
-	if r.store != nil {
-		_ = r.store.SaveJSON(ledgerStateFile, &r.state)
-	}
+	_ = r.saveLocked()
 	return &h, nil
 }
 
@@ -302,9 +320,7 @@ func (r *Router) cancelHold(holdID string) {
 	for i := range r.state.Holds {
 		if r.state.Holds[i].ID == holdID {
 			r.state.Holds = append(r.state.Holds[:i], r.state.Holds[i+1:]...)
-			if r.store != nil {
-				_ = r.store.SaveJSON(ledgerStateFile, &r.state)
-			}
+			_ = r.saveLocked()
 			return
 		}
 	}
@@ -337,9 +353,7 @@ func (r *Router) settleHold(holdID, day, projectID, route string, usage llm.Usag
 	if len(r.state.Records) > 5000 {
 		r.state.Records = r.state.Records[len(r.state.Records)-5000:]
 	}
-	if r.store != nil {
-		_ = r.store.SaveJSON(ledgerStateFile, &r.state)
-	}
+	_ = r.saveLocked()
 	return cost
 }
 
@@ -393,8 +407,15 @@ func (r *Router) ProjectSpentUSD(projectID string) float64 {
 	return spent + held
 }
 
+// RunProjectID is the ledger ID for a budget that covers one run of a session, not the session's lifetime.
+func RunProjectID(sessionID, runID string) string { return sessionID + "#" + runID }
+
 // Stream routes an LLM call through the SpendHold firewall, guaranteeing hold release on HTTP 429/5xx
 // or settlement on mid-stream abort via `defer` (zero leaked holds!).
+//
+// projectLimitUSD caps everything ever booked under req.ProjectID, so the ID must cover exactly what the cap covers:
+// a per-run cap needs a run-unique ID (see RunProjectID); a project-lifetime cap uses the plain project ID.
+// The returned cost is the amount booked in the ledger, also when err != nil.
 func (r *Router) Stream(ctx context.Context, role Role, req llm.StreamRequest, projectLimitUSD float64, onEvent func(llm.StreamEvent)) (llm.CompleteResult, float64, error) {
 	if req.Route == "" {
 		req.Route = r.RouteFor(role)
@@ -425,36 +446,38 @@ func (r *Router) Stream(ctx context.Context, role Role, req llm.StreamRequest, p
 	streamedChars := 0
 	settled := false
 	defer func() {
-		if settled || holdID == "" {
-			return
-		}
-		if streamedChars == 0 {
-			// Pre-inference error (HTTP 429/5xx/DNS/cancel before any output): release hold cleanly!
+		if !settled { // driver panic
 			r.cancelHold(holdID)
-		} else {
-			// Mid-stream abort/disconnect: settle estimated usage so hold never leaks!
-			r.settleHold(holdID, day, req.ProjectID, req.Route, llm.Usage{
-				InputTokens:  llm.EstimatePromptTokens(req),
-				OutputTokens: streamedChars/3 + 1,
-			})
 		}
 	}()
 
 	res, err := r.gateway.Stream(ctx, req, func(ev llm.StreamEvent) {
-		if ev.Type == "text-delta" || ev.Type == "thinking-delta" {
+		switch ev.Type {
+		case "text-delta", "thinking-delta":
 			streamedChars += len(ev.Delta)
+		case "tool-call":
+			if ev.ToolCall != nil {
+				streamedChars += len(ev.ToolCall.Name) + len(ev.ToolCall.Arguments)
+			}
 		}
 		if onEvent != nil {
 			onEvent(ev)
 		}
 	})
+	settled = true
 	if err != nil {
-		var httpErr *llm.HTTPError
-		if errors.As(err, &httpErr) && streamedChars == 0 {
+		reported := res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0
+		if streamedChars == 0 && !reported {
+			// Nothing was generated (HTTP 429/5xx/DNS/cancel before any output): release the hold.
 			r.cancelHold(holdID)
-			settled = true
+			return res, 0, err
 		}
-		return res, 0, err
+		// Aborted mid-stream: the provider bills what was generated, so book an estimate and tell the caller.
+		usage := res.Usage
+		if !reported {
+			usage = llm.Usage{InputTokens: llm.EstimatePromptTokens(req), OutputTokens: streamedChars/3 + 1}
+		}
+		return res, r.settleHold(holdID, day, req.ProjectID, req.Route, usage), err
 	}
 	usage := res.Usage
 	if usage.InputTokens == 0 && usage.OutputTokens == 0 {
@@ -466,6 +489,5 @@ func (r *Router) Stream(ctx context.Context, role Role, req llm.StreamRequest, p
 		routeUsed = req.Route
 	}
 	cost := r.settleHold(holdID, day, req.ProjectID, routeUsed, usage)
-	settled = true
 	return res, cost, nil
 }
