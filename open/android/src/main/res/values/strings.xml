@@ -31,4 +31,6 @@
     <string name="alert_approval_title">Sentinel PQ Approval Needed</string>
     <string name="alert_cairn_title">Cairn Assessment Updated</string>
     <string name="alert_coding_title">Isolated Patch Job Finished</string>
+    <string name="download_started">Download started. Find it in Downloads.</string>
+    <string name="download_failed">This file could not be downloaded.</string>
 </resources>

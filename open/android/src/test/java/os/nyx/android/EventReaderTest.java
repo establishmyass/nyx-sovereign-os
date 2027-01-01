@@ -23,4 +23,33 @@ public final class EventReaderTest {
 
         assertNull(reader.next());
     }
+
+    private static EventReader read(String stream) {
+        return new EventReader(new ByteArrayInputStream(stream.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    public void skipsOversizedFramesAndKeepsTheConnection() throws Exception {
+        String big = "x".repeat(700_000);
+        EventReader reader = read("event: browser-frame\nid: 7\ndata: " + big
+                + "\n\nevent: approval\nid: 8\ndata: {\"toolName\":\"mail_send\"}\n\n");
+
+        EventReader.Event skipped = reader.next();
+        assertEquals("browser-frame", skipped.name);
+        assertEquals("7", skipped.id);
+        assertEquals("", skipped.data);
+
+        EventReader.Event approval = reader.next();
+        assertEquals("approval", approval.name);
+        assertEquals("8", approval.id);
+        assertEquals("{\"toolName\":\"mail_send\"}", approval.data);
+        assertNull(reader.next());
+    }
+
+    @Test
+    public void readsFramesAboveTheOldLimitAndJoinsDataLines() throws Exception {
+        String text = "y".repeat(100_000);
+        assertEquals(text, read("event: approval\ndata: " + text + "\n\n").next().data);
+        assertEquals("a\nb", read("data: a\r\ndata: b\r\n\r\n").next().data);
+    }
 }

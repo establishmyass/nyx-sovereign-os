@@ -11,7 +11,7 @@
     configurable: false,
     value: Object.freeze({
       shell: 'android-apk',
-      version: '6.0.0',
+      version: '__NYX_VERSION__',
       openSettings: () => send({ op: 'settings' })
     })
   });

@@ -7,6 +7,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -17,6 +18,8 @@ public final class AlertService extends Service {
     private volatile boolean stopped;
     private Thread worker;
     private volatile HttpURLConnection activeConn;
+    private volatile String streamServer = "";
+    private final Object wake = new Object();
 
     static void sync(Context ctx) {
         Prefs prefs = new Prefs(ctx);
@@ -40,6 +43,9 @@ public final class AlertService extends Service {
             stopped = false;
             worker = new Thread(this::loop, "nyx-sse");
             worker.start();
+        } else if (!new Prefs(this).server().equals(streamServer)) {
+            // The owner switched servers: leave the old stream and connect to the new one now.
+            dropConnection();
         }
         return START_STICKY;
     }
@@ -47,10 +53,17 @@ public final class AlertService extends Service {
     @Override
     public void onDestroy() {
         stopped = true;
-        HttpURLConnection c = activeConn;
-        if (c != null) c.disconnect();
-        if (worker != null) worker.interrupt();
+        dropConnection();
         super.onDestroy();
+    }
+
+    private void dropConnection() {
+        HttpURLConnection c = activeConn;
+        // Closing a TLS connection can touch the network, which the main thread must not do.
+        if (c != null) new Thread(c::disconnect, "nyx-sse-close").start();
+        synchronized (wake) {
+            wake.notifyAll();
+        }
     }
 
     @Override
@@ -63,6 +76,7 @@ public final class AlertService extends Service {
         long backoff = 2000;
         while (!stopped) {
             String server = prefs.server();
+            streamServer = server;
             String cookie = Server.sessionCookie(server);
             if (server.isEmpty() || cookie == null) {
                 updateLine(R.string.line_signed_out);
@@ -71,10 +85,12 @@ public final class AlertService extends Service {
             }
             HttpURLConnection conn = null;
             try {
-                conn = Server.open(server, "/api/v1/events", cookie);
+                StreamPosition pos = prefs.streamPosition();
+                conn = Server.open(server, pos.path(), cookie);
                 conn.setReadTimeout(65_000);
                 conn.setRequestProperty("Accept", "text/event-stream");
                 activeConn = conn;
+                if (!server.equals(prefs.server())) continue; // switched while connecting
                 int code = conn.getResponseCode();
                 if (code == 401 || code == 403) {
                     Alerts.clearAlerts(this);
@@ -88,7 +104,16 @@ public final class AlertService extends Service {
 
                 EventReader reader = new EventReader(conn.getInputStream());
                 for (EventReader.Event ev = reader.next(); !stopped && ev != null; ev = reader.next()) {
-                    handleEvent(ev);
+                    if (!server.equals(prefs.server())) break;
+                    if ("ready".equals(ev.name)) {
+                        JSONObject info = new JSONObject(ev.data.isEmpty() ? "{}" : ev.data);
+                        boolean lost = pos.onReady(info.optString("bootId"), info.optLong("seq", -1), info.optBoolean("gap"));
+                        if (lost) announcePending(server, cookie);
+                    } else {
+                        pos.onEvent(ev.id);
+                        handleEvent(ev);
+                    }
+                    if (!"ping".equals(ev.name)) prefs.saveStreamPosition(pos);
                 }
             } catch (Exception ignored) {
                 if (!stopped) updateLine(R.string.line_waiting);
@@ -103,8 +128,22 @@ public final class AlertService extends Service {
         }
     }
 
-    private void handleEvent(EventReader.Event ev) {
+    /** Events were lost, so ask which approvals are still waiting. */
+    private void announcePending(String server, String cookie) {
         if (MainActivity.isInFront) return;
+        try {
+            JSONArray list = Server.getJson(server, "/api/v1/sentinel/approvals", cookie).optJSONArray("approvals");
+            if (list == null || list.length() == 0) return;
+            JSONObject first = list.optJSONObject(0);
+            String tool = first == null ? "" : first.optString("toolName", first.optString("tool", ""));
+            Alerts.push(this, getString(R.string.alert_approval_title), list.length() == 1 ? tool : list.length() + " × " + tool);
+        } catch (Exception ignored) {
+            // the next event or reconnect gets another chance
+        }
+    }
+
+    private void handleEvent(EventReader.Event ev) {
+        if (MainActivity.isInFront || ev.data.isEmpty()) return;
         try {
             JSONObject obj = new JSONObject(ev.data);
             if ("approval".equals(ev.name) || "sentinel-approval".equals(ev.name)) {
@@ -130,11 +169,15 @@ public final class AlertService extends Service {
         }
     }
 
-    private static void sleepQuiet(long ms) {
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException ignored) {
-            Thread.currentThread().interrupt();
+    /** Waits, but wakes at once when the service stops or the server changes. */
+    private void sleepQuiet(long ms) {
+        synchronized (wake) {
+            if (stopped || !new Prefs(this).server().equals(streamServer)) return;
+            try {
+                wake.wait(ms);
+            } catch (InterruptedException ignored) {
+                // the loop checks the stop flag
+            }
         }
     }
 }
