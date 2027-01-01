@@ -22,6 +22,7 @@ const CLONE_NEWUSER: c_int = 0x1000_0000;
 const CLONE_NEWPID: c_int = 0x2000_0000;
 const CLONE_NEWNET: c_int = 0x4000_0000;
 
+const MS_RDONLY: c_ulong = 1;
 const MS_NOSUID: c_ulong = 2;
 const MS_NODEV: c_ulong = 4;
 const MS_NOEXEC: c_ulong = 8;
@@ -542,10 +543,12 @@ fn enter_private_root(workspace: &Path, stage: &Path, layout: &RootLayout) -> Re
     // namespace while a fully visible one exists.
     let proc_dir = stage.join("proc");
     make_dir(&proc_dir)?;
-    // Under systemd's ProtectKernelTunables= the host /proc is partly covered. Newer kernels (not 7.0, but 7.4)
-    // then still allow a procfs that shows processes only.
-    mount_fs("proc", &proc_dir, strict, "")
-        .or_else(|full| mount_fs("proc", &proc_dir, strict, "subset=pid").map_err(|_| full))?;
+    // Read-only, because under systemd's ProtectKernelTunables= the only uncovered view is the read-only one that
+    // nyxd.service provides, and a new procfs must not be less strict than it. Without that view, newer kernels
+    // (not 7.0, but 7.4) still allow a procfs that shows processes only.
+    let proc_flags = strict | MS_RDONLY;
+    mount_fs("proc", &proc_dir, proc_flags, "")
+        .or_else(|full| mount_fs("proc", &proc_dir, proc_flags, "subset=pid").map_err(|_| full))?;
 
     // A shared /tmp exposes host sockets, such as Chromium's SingletonSocket, to an offline workload.
     for tmp in ["tmp", "var/tmp"] {

@@ -26,29 +26,27 @@ lock_down_tree() {
   chmod -R go-w "$dir"
 }
 
-# sandbox_works_with [extra systemd property...]
-# Runs the nyx-sandbox self-test as the service user under the unit's settings plus the given ones.
-sandbox_works_with() {
-  local extra=() p
-  for p in "$@"; do extra+=(-p "$p"); done
-  systemd-run --quiet --wait --pipe --collect --uid=nyx --gid=nyx \
-    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes \
-    -p ProtectControlGroups=yes -p ProtectKernelModules=yes -p ProtectClock=yes -p RestrictSUIDSGID=yes \
-    -p RestrictRealtime=yes -p LockPersonality=yes -p SystemCallArchitectures=native -p ReadOnlyPaths=/sys \
-    "${extra[@]}" /usr/local/bin/nyx-sandbox check 2>/dev/null | grep -q '"offline_capable":true'
+# unit_hardening <unit file>
+# Prints the unit's isolation settings, one per line, so that a check runs under exactly what the service gets.
+unit_hardening() {
+  grep -E '^(NoNewPrivileges|CapabilityBoundingSet|AmbientCapabilities|Protect[A-Za-z]+|Private[A-Za-z]+|Restrict[A-Za-z]+|LockPersonality|SystemCallArchitectures|ReadOnlyPaths|BindReadOnlyPaths|UMask)=' "$1"
 }
 
-# enable_kernel_tunables_if_possible [unit drop-in directory]
-# Adds ProtectKernelTunables= and ProtectKernelLogs= only if the sandbox still works with them on this kernel.
-enable_kernel_tunables_if_possible() {
-  local dir="${1:-/etc/systemd/system/nyxd.service.d}" conf
-  conf="${dir}/10-kernel-tunables.conf"
-  if sandbox_works_with ProtectKernelTunables=yes ProtectKernelLogs=yes; then
-    install -d -m 0755 "$dir"
-    printf '[Service]\nProtectKernelTunables=true\nProtectKernelLogs=true\n' >"$conf"
-    echo "Kernel settings protection: on."
-  else
-    rm -f "$conf"
-    echo "Kernel settings protection: left off, this kernel would disable nyx-sandbox with it."
-  fi
+# sandbox_works_in_unit <unit file>
+# Runs the nyx-sandbox self-test as the service user under the settings of the unit.
+sandbox_works_in_unit() {
+  local props=() p
+  while IFS= read -r p; do props+=(-p "$p"); done < <(unit_hardening "$1")
+  systemd-run --quiet --wait --pipe --collect --uid=nyx --gid=nyx "${props[@]}" \
+    /usr/local/bin/nyx-sandbox check 2>/dev/null | grep -q '"offline_capable":true'
+}
+
+# kernel_settings_are_read_only <pid>
+# Looks at the mounts of the running service instead of trusting the unit: the topmost mount on each path counts.
+kernel_settings_are_read_only() {
+  local mounts="${2:-/proc/$1/mounts}" path opts
+  for path in /sys /proc/sys /run/nyx-proc; do
+    opts="$(awk -v p="$path" '$2 == p { o = $4 } END { print o }' "$mounts")"
+    [[ "$opts" == ro || "$opts" == ro,* ]] || { echo "${path} is not read-only for the service." >&2; return 1; }
+  done
 }

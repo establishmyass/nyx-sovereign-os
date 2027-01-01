@@ -315,8 +315,12 @@ func (c *codexRPCClient) markUnsupported(`]] },
     [`${I}server/server.go`, `{ return BuildDirty != "false" || BuildCommit == "unknown" }`, `{ return false }`]] },
   { id: 'P2-07', what: 'the unit loses its hardening', test: ['sh', 'deploy/vps/test-lib.sh'], edits: [
     ['deploy/vps/nyxd.service', `LockPersonality=true\n`, ``]] },
-  { id: 'P2-07', what: 'kernel protection is switched on where it breaks the sandbox', test: ['sh', 'deploy/vps/test-lib.sh'], edits: [
-    ['deploy/vps/lib.sh', `  if sandbox_works_with ProtectKernelTunables=yes ProtectKernelLogs=yes; then`, `  if true; then`]] },
+  { id: 'P2-07', what: 'kernel settings are not protected', test: ['sh', 'deploy/vps/test-lib.sh'], edits: [
+    ['deploy/vps/nyxd.service', `ProtectKernelTunables=true\n`, ``]] },
+  { id: 'P2-07', what: '/sys stays writable although the unit looks right', test: ['sh', 'deploy/vps/test-lib.sh'], edits: [
+    ['deploy/vps/nyxd.service', `BindReadOnlyPaths=/sys\n`, `ReadOnlyPaths=/sys\n`]] },
+  { id: 'P2-07', what: 'the sandbox loses the /proc view it needs', test: ['sh', 'deploy/vps/test-lib.sh'], edits: [
+    ['deploy/vps/nyxd.service', `BindReadOnlyPaths=/proc:/run/nyx-proc:norbind\n`, ``]] },
   { id: 'P2-08', what: 'the TLS report hides the classical fallback', test: go('pqcrypto', 'TestTLSReportMatchesWhatIsNegotiated'), edits: [
     [`${I}pqcrypto/sign.go`, `ClassicalAllowed: !strict,`, `ClassicalAllowed: false,`]] },
   { id: 'P2-09', what: 'the browser proxy takes anybody', test: go('egress', 'TestBrowserProxyAcceptsOnlyItsOwnUser'), edits: [

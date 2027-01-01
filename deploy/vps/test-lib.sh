@@ -34,30 +34,29 @@ grep -q '^lock_down_tree /opt/nyx$' "${HERE}/install.sh" || fail "/opt/nyx is no
 bash -n "${HERE}/install.sh" "${HERE}/uninstall.sh"
 
 # Settings that stop nyx-sandbox from working must not enter the unit (reasons are in the unit).
-if grep -Eq '^(ProtectKernelTunables|ProtectKernelLogs|RestrictNamespaces)=' "${HERE}/nyxd.service"; then
+if grep -q '^RestrictNamespaces=' "${HERE}/nyxd.service"; then
   fail "nyxd.service contains a setting that breaks nyx-sandbox"
 fi
-
 for setting in NoNewPrivileges=true CapabilityBoundingSet= ProtectClock=true ProtectControlGroups=true \
   ProtectKernelModules=true RestrictSUIDSGID=true LockPersonality=true SystemCallArchitectures=native \
-  "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" ReadOnlyPaths=/sys ProtectSystem=strict; do
+  "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" BindReadOnlyPaths=/sys ProtectSystem=strict \
+  ProtectKernelTunables=true ProtectKernelLogs=true BindReadOnlyPaths=/proc:/run/nyx-proc:norbind; do
   grep -qxF "$setting" "${HERE}/nyxd.service" || fail "nyxd.service lost ${setting}"
 done
 
-# The probe decides: on only if the sandbox passes with the settings, and off again after a kernel change.
-probe_ok=1
-systemd-run() {
-  if [[ "$*" == *ProtectKernelTunables=yes* && $probe_ok == 0 ]]; then
-    echo '{"ok":true,"offline_capable":false}'
-  else
-    echo '{"ok":true,"offline_capable":true}'
-  fi
-}
-conf="${TMP}/dropin/10-kernel-tunables.conf"
-enable_kernel_tunables_if_possible "${TMP}/dropin" >/dev/null
-grep -q '^ProtectKernelTunables=true$' "$conf" || fail "tunables protection not enabled although it works"
-probe_ok=0
-enable_kernel_tunables_if_possible "${TMP}/dropin" >/dev/null
-[[ ! -e "$conf" ]] || fail "tunables protection kept although it breaks the sandbox"
+# The self-test runs under every isolation setting of the unit, and its answer decides.
+answer='"offline_capable":true'
+systemd-run() { printf '%s\n' "$@" >"${TMP}/args"; echo "{${answer}}"; }
+sandbox_works_in_unit "${HERE}/nyxd.service" || fail "a working sandbox was rejected"
+for setting in ProtectKernelTunables=true BindReadOnlyPaths=/proc:/run/nyx-proc:norbind NoNewPrivileges=true PrivateTmp=true; do
+  grep -qxF "$setting" "${TMP}/args" || fail "the self-test ran without ${setting}"
+done
+answer='"offline_capable":false'
+if sandbox_works_in_unit "${HERE}/nyxd.service"; then fail "a broken sandbox was accepted"; fi
 unset -f systemd-run
+
+printf 'sysfs /sys sysfs rw 0 0\nproc /proc/sys proc ro,nosuid 0 0\nproc /run/nyx-proc proc ro 0 0\n' >"${TMP}/mounts"
+if kernel_settings_are_read_only 1 "${TMP}/mounts" 2>/dev/null; then fail "a writable /sys was accepted"; fi
+printf 'sysfs /sys sysfs ro,nosuid 0 0\n' >>"${TMP}/mounts"
+kernel_settings_are_read_only 1 "${TMP}/mounts" || fail "a read-only bind over /sys was not recognised"
 echo "deploy/vps: ok"

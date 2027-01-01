@@ -42,14 +42,16 @@ RestrictRealtime=true
 LockPersonality=true
 SystemCallArchitectures=native
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
-# Left out on purpose, because nyx-sandbox and the browser need user namespaces:
-# - RestrictNamespaces= blocks the namespaces themselves.
-# - ProtectKernelTunables= and ProtectKernelLogs= mount over parts of /proc. Kernels up to at least 7.0
-#   then refuse a fresh /proc in a user namespace (EPERM), and nyx-sandbox fails closed for every command.
-#   install.sh probes this server and adds both in nyxd.service.d/10-kernel-tunables.conf where they work.
-#   Without them the user nyx, which has no capabilities, still cannot write /proc/sys or read the kernel
-#   log, and /sys is read-only here as well.
-ReadOnlyPaths=/sys
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+# ReadOnlyPaths=/sys has no effect here: systemd 259 drops it together with ProtectControlGroups= or
+# ProtectKernelTunables=, and neither makes /sys read-only itself. A read-only bind does work.
+BindReadOnlyPaths=/sys
+# ProtectKernelTunables= and ProtectKernelLogs= cover parts of /proc. The kernel then refuses the fresh /proc that nyx-sandbox needs in
+# its own namespace, unless the service can also see an uncovered one. This is that view, and it is read-only,
+# so kernel settings stay protected there too.
+BindReadOnlyPaths=/proc:/run/nyx-proc:norbind
+# RestrictNamespaces= is left out on purpose: nyx-sandbox and the browser need user namespaces.
 
 LimitNOFILE=65536
 MemoryMax=4G

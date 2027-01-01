@@ -136,9 +136,8 @@ ufw --force enable >/dev/null
 echo "==> [6/7] Installing and starting hardened nyxd.service..."
 install -m 0644 "${REPO_DIR}/deploy/vps/nyxd.service" /etc/systemd/system/nyxd.service
 # The unit must leave nyx-sandbox its namespaces. Ask the sandbox itself, under the same settings.
-if sandbox_works_with; then
-  enable_kernel_tunables_if_possible
-else
+rm -f /etc/systemd/system/nyxd.service.d/10-kernel-tunables.conf
+if ! sandbox_works_in_unit /etc/systemd/system/nyxd.service; then
   echo "WARNING: nyx-sandbox cannot isolate commands on this server. Nyx will refuse to run them." >&2
 fi
 systemctl daemon-reload
@@ -152,6 +151,10 @@ for i in $(seq 1 30); do
   fi
   sleep 0.5
 done
+
+if ! kernel_settings_are_read_only "$(systemctl show -p MainPID --value nyxd.service)"; then
+  echo "WARNING: kernel settings are not fully protected from nyxd on this system." >&2
+fi
 
 echo "==> [7/7] Configuring Caddy TLS 1.3 reverse proxy for ${DOMAIN}..."
 sed "s|__NYX_DOMAIN__|${DOMAIN}|g" "${REPO_DIR}/deploy/vps/Caddyfile" >/etc/caddy/Caddyfile
