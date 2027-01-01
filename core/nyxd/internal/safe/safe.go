@@ -3,6 +3,7 @@ package safe
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -57,6 +58,8 @@ type storedItem struct {
 	BillingZip   string `json:"billingZip,omitempty"`
 	SealedNumber string `json:"sealedNumber,omitempty"`
 	SealedCVC    string `json:"sealedCvc,omitempty"`
+	// AllowedSites lists the hosts Nyx may fill this card into without the owner driving the fill.
+	AllowedSites []string `json:"allowedSites,omitempty"`
 
 	// Note fields (body sealed)
 	SealedNoteBody string `json:"sealedNoteBody,omitempty"`
@@ -91,6 +94,8 @@ type ItemView struct {
 	ExpYear        string   `json:"expYear,omitempty"`
 	BillingZip     string   `json:"billingZip,omitempty"`
 	HasCVC         bool     `json:"hasCvc,omitempty"`
+	HasNumber      bool     `json:"hasNumber,omitempty"`
+	AllowedSites   []string `json:"allowedSites,omitempty"`
 	UpdatedAt      int64    `json:"updatedAt"`
 }
 
@@ -119,6 +124,8 @@ type SaveRequest struct {
 	CVC         string   `json:"cvc,omitempty"`
 	BillingZip  string   `json:"billingZip,omitempty"`
 	NoteBody    string   `json:"noteBody,omitempty"`
+	// AllowedSites: absent keeps the stored list, an empty list clears it.
+	AllowedSites []string `json:"allowedSites"`
 }
 
 type Safe struct {
@@ -241,11 +248,11 @@ func (s *Safe) Save(req SaveRequest) (ItemView, error) {
 			cur.SealedPassword = sealed
 		}
 		if strings.TrimSpace(req.TOTPSecret) != "" {
-			clean := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(req.TOTPSecret), " ", ""))
-			if _, err := auth.CurrentTOTP(clean, time.Now()); err != nil {
-				return ItemView{}, errors.New("safe: invalid Base32 TOTP secret")
+			params, err := auth.ParseSiteTOTP(req.TOTPSecret)
+			if err != nil {
+				return ItemView{}, fmt.Errorf("safe: invalid authenticator secret: %w", err)
 			}
-			sealed, err := s.sealField(id, "totp", clean)
+			sealed, err := s.sealField(id, "totp", params.Canonical())
 			if err != nil {
 				return ItemView{}, err
 			}
@@ -287,7 +294,17 @@ func (s *Safe) Save(req SaveRequest) (ItemView, error) {
 			cur.Last4 = digits[len(digits)-4:]
 			cur.Brand = detectBrand(digits)
 		}
+		if req.AllowedSites != nil {
+			sites, err := normalizeSites(req.AllowedSites)
+			if err != nil {
+				return ItemView{}, err
+			}
+			cur.AllowedSites = sites
+		}
 		if cvc := onlyDigits(req.CVC); cvc != "" {
+			if len(cvc) < 3 || len(cvc) > 4 {
+				return ItemView{}, errors.New("safe: invalid CVC length")
+			}
 			sealed, err := s.sealField(id, "cvc", cvc)
 			if err != nil {
 				return ItemView{}, err
@@ -305,9 +322,15 @@ func (s *Safe) Save(req SaveRequest) (ItemView, error) {
 		}
 	}
 
+	prev, existed := s.items[id]
 	s.items[id] = cur
 	if err := s.saveLocked(); err != nil {
-		return ItemView{}, err
+		if existed {
+			s.items[id] = prev
+		} else {
+			delete(s.items, id)
+		}
+		return ItemView{}, fmt.Errorf("%w: %v", ErrPersist, err)
 	}
 	if s.store != nil {
 		_, _ = s.store.AppendAudit("owner", "safe.save", id, "allowed", string(cur.Kind)+":"+cur.Label)
@@ -315,18 +338,24 @@ func (s *Safe) Save(req SaveRequest) (ItemView, error) {
 	return toView(cur), nil
 }
 
-func (s *Safe) Delete(id string) bool {
+// Delete removes an item. It reports (false, nil) for an unknown id; if the change cannot be written
+// to disk the item stays and an error wrapping ErrPersist is returned.
+func (s *Safe) Delete(id string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.items[id]; !ok {
-		return false
+	prev, ok := s.items[id]
+	if !ok {
+		return false, nil
 	}
 	delete(s.items, id)
-	_ = s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		s.items[id] = prev
+		return false, fmt.Errorf("%w: %v", ErrPersist, err)
+	}
 	if s.store != nil {
 		_, _ = s.store.AppendAudit("owner", "safe.delete", id, "allowed", "deleted safe item")
 	}
-	return true
+	return true, nil
 }
 
 func (s *Safe) ListOwner() []ItemView {
@@ -349,7 +378,12 @@ func (s *Safe) ListForAI() []ItemView {
 		if it.Kind == KindNote && !it.AIReadable {
 			continue
 		}
-		out = append(out, toView(it))
+		v := toView(it)
+		if it.Kind == KindCard {
+			// The model picks a card by label, brand and last four digits; the rest is filled, never told.
+			v.Holder, v.ExpMonth, v.ExpYear, v.BillingZip = "", "", "", ""
+		}
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt > out[j].UpdatedAt })
 	return out
@@ -379,7 +413,7 @@ func (s *Safe) ReadNoteForAI(id string) (string, error) {
 	return s.unsealField(id, "noteBody", it.SealedNoteBody)
 }
 
-// GenerateOwnerTOTP computes the live 6-digit RFC 6238 code for a stored website login.
+// GenerateOwnerTOTP computes the live RFC 6238 code for a stored website login and how long it stays valid.
 func (s *Safe) GenerateOwnerTOTP(id string, now time.Time) (string, int, error) {
 	s.mu.RLock()
 	it, ok := s.items[id]
@@ -391,12 +425,11 @@ func (s *Safe) GenerateOwnerTOTP(id string, now time.Time) (string, int, error) 
 	if err != nil {
 		return "", 0, err
 	}
-	code, err := auth.CurrentTOTP(sec, now)
+	params, err := auth.ParseSiteTOTP(sec)
 	if err != nil {
 		return "", 0, err
 	}
-	rem := 30 - int(now.Unix()%30)
-	return code, rem, nil
+	return params.Code(now)
 }
 
 // ResolveLoginSecret unseals login credentials strictly inside Go memory for blind-fill engines (never exposed to LLM).
@@ -407,16 +440,16 @@ func (s *Safe) ResolveLoginSecret(id string) (username, password, totpCode strin
 	if !ok || it.Kind != KindLogin {
 		return "", "", "", errors.New("safe: login not found")
 	}
-	pw, err := s.unsealField(id, "password", it.SealedPassword)
-	if err != nil {
-		return "", "", "", err
+	if it.SealedPassword != "" {
+		if password, err = s.unsealField(id, "password", it.SealedPassword); err != nil {
+			return "", "", "", err
+		}
+		s.registerSensitive(password)
 	}
 	if it.SealedTOTPSecret != "" {
-		if sec, err := s.unsealField(id, "totp", it.SealedTOTPSecret); err == nil {
-			totpCode, _ = auth.CurrentTOTP(sec, time.Now())
-		}
+		totpCode, _, _ = s.GenerateOwnerTOTP(id, time.Now()) // an unusable seed must not block the password
 	}
-	return it.Username, pw, totpCode, nil
+	return it.Username, password, totpCode, nil
 }
 
 func toView(it storedItem) ItemView {
@@ -446,6 +479,8 @@ func toView(it storedItem) ItemView {
 		ExpYear:        it.ExpYear,
 		BillingZip:     it.BillingZip,
 		HasCVC:         it.SealedCVC != "",
+		HasNumber:      it.SealedNumber != "",
+		AllowedSites:   append([]string(nil), it.AllowedSites...),
 		UpdatedAt:      it.UpdatedAt,
 	}
 }

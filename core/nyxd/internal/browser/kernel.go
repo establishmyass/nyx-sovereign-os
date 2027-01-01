@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,8 +95,9 @@ func probeBinaryVersion(bin string) string {
 // in true headful mode (eliminating --headless artifacts and leaking HeadlessChrome traits).
 type xvfbHandle struct {
 	display  string
+	num      int
 	authFile string
-	cmd      *exec.Cmd
+	proc     *childProc
 }
 
 // writeXAuthCookie writes a minimal MIT-MAGIC-COOKIE-1 Xauthority file (mode 0600) so Xvfb never needs `-ac`.
@@ -139,7 +141,55 @@ func writeXAuthCookie(dir string, displayNum int) (string, error) {
 	return path, nil
 }
 
-func startXvfb(width, height int, authDir string) (*xvfbHandle, error) {
+// Where X servers keep their lock files and sockets. Fixed by the X11 protocol; variables for tests.
+var (
+	xLockPath   = func(num int) string { return fmt.Sprintf("/tmp/.X%d-lock", num) }
+	xSocketPath = func(num int) string { return fmt.Sprintf("/tmp/.X11-unix/X%d", num) }
+)
+
+// xLockOwner returns the PID recorded in a display's lock file, or 0 if there is none or it is unreadable.
+func xLockOwner(num int) int {
+	raw, err := os.ReadFile(xLockPath(num))
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// pidAlive errs on the side of "alive": only ESRCH proves that a process is gone.
+func pidAlive(pid int) bool {
+	return !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+func xSocketAnswers(num int) bool {
+	c, err := net.DialTimeout("unix", xSocketPath(num), 300*time.Millisecond)
+	if err != nil {
+		return !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist)
+	}
+	_ = c.Close()
+	return true
+}
+
+// displayFree reports whether a display number can be used. A lock whose owner is dead counts as free:
+// Xvfb itself replaces such a lock atomically, so we never delete a lock that another server might have
+// just taken over. Anything that cannot be proven stale is treated as in use.
+func displayFree(num int) bool {
+	if _, err := os.Lstat(xLockPath(num)); err == nil {
+		pid := xLockOwner(num)
+		if pid == 0 || pidAlive(pid) {
+			return false
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return !xSocketAnswers(num)
+}
+
+func startXvfb(ctx context.Context, width, height int, authDir string) (*xvfbHandle, error) {
 	if strings.TrimSpace(os.Getenv("NYX_BROWSER_FORCE_HEADLESS")) == "1" {
 		return nil, errors.New("headless forced via NYX_BROWSER_FORCE_HEADLESS")
 	}
@@ -156,65 +206,68 @@ func startXvfb(width, height int, authDir string) (*xvfbHandle, error) {
 	_ = os.MkdirAll("/tmp/.X11-unix", 0o1777)
 
 	for num := 95; num <= 180; num++ {
-		lockFile := fmt.Sprintf("/tmp/.X%d-lock", num)
-		sockFile := fmt.Sprintf("/tmp/.X11-unix/X%d", num)
-		if _, err := os.Stat(lockFile); err == nil {
-			continue
-		}
-		if _, err := os.Stat(sockFile); err == nil {
-			continue
-		}
-		disp := fmt.Sprintf(":%d", num)
-		screenSpec := fmt.Sprintf("%dx%dx24", width, height)
-		authFile := ""
-		xArgs := []string{disp, "-screen", "0", screenSpec, "-nolisten", "tcp", "-noreset"}
-		if authDir != "" {
-			if af, err := writeXAuthCookie(authDir, num); err == nil {
-				authFile = af
-				xArgs = append(xArgs, "-auth", authFile)
-			}
-		}
-		cmd := exec.Command(xvfbBin, xArgs...)
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			if authFile != "" {
-				_ = os.Remove(authFile)
-			}
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-
-		// Wait up to 2s for the X11 unix socket to appear.
-		deadline := time.Now().Add(2 * time.Second)
-		ready := false
-		for time.Now().Before(deadline) {
-			if _, err := os.Stat(sockFile); err == nil {
-				ready = true
-				break
-			}
-			// Check if Xvfb exited early (e.g. display race).
-			if cmd.Process != nil && syscall.Kill(cmd.Process.Pid, 0) != nil {
-				break
-			}
-			time.Sleep(40 * time.Millisecond)
+		if !displayFree(num) {
+			continue
 		}
-		if ready {
-			return &xvfbHandle{display: disp, authFile: authFile, cmd: cmd}, nil
+		xv, err := startXvfbOn(ctx, xvfbBin, num, width, height, authDir)
+		if err != nil {
+			return nil, err
 		}
-		killProcessGroup(cmd)
-		if authFile != "" {
-			_ = os.Remove(authFile)
+		if xv != nil {
+			return xv, nil
 		}
 	}
 	return nil, errors.New("no free Xvfb display available in :95..:180")
 }
 
+// startXvfbOn returns (nil, nil) if the server did not come up on this display (e.g. it lost a race).
+func startXvfbOn(ctx context.Context, bin string, num, width, height int, authDir string) (*xvfbHandle, error) {
+	x := &xvfbHandle{display: fmt.Sprintf(":%d", num), num: num}
+	args := []string{x.display, "-screen", "0", fmt.Sprintf("%dx%dx24", width, height), "-nolisten", "tcp", "-noreset"}
+	if authDir != "" {
+		// Without a cookie the display would be open to every local process, so a failure is final.
+		af, err := writeXAuthCookie(authDir, num)
+		if err != nil {
+			return nil, err
+		}
+		x.authFile = af
+		args = append(args, "-auth", af)
+	}
+	proc, err := startChild(exec.Command(bin, args...))
+	if err != nil {
+		x.Close()
+		return nil, err
+	}
+	x.proc = proc
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && !proc.exited(); {
+		if xLockOwner(num) == proc.pid() && xSocketAnswers(num) {
+			return x, nil
+		}
+		if err := sleepCtx(ctx, 40*time.Millisecond); err != nil {
+			x.Close()
+			return nil, err
+		}
+	}
+	x.Close()
+	return nil, nil
+}
+
+// Close ends the server gracefully so it removes its own lock and socket. If it had to be killed, the
+// files are removed here, but only while the lock still names our process.
 func (x *xvfbHandle) Close() {
 	if x == nil {
 		return
 	}
-	if x.cmd != nil {
-		killProcessGroup(x.cmd)
-		x.cmd = nil
+	if x.proc != nil {
+		x.proc.terminate(3 * time.Second)
+		if xLockOwner(x.num) == x.proc.pid() {
+			_ = os.Remove(xSocketPath(x.num))
+			_ = os.Remove(xLockPath(x.num))
+		}
+		x.proc = nil
 	}
 	if x.authFile != "" {
 		_ = os.Remove(x.authFile)

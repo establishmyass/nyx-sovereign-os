@@ -490,7 +490,7 @@
       "post": { "summary": "Forward direct human owner pointer/keyboard input during Take-Over", "responses": { "200": { "description": "Updated state" } } }
     },
     "/api/v1/browser/blind-fill": {
-      "post": { "summary": "Host-bound Personal Safe credential blind-fill strictly inside Go memory", "responses": { "200": { "description": "Filled fields summary" } } }
+      "post": { "summary": "Host-bound Personal Safe blind-fill of a login (step: auto, username, password, totp) or payment card strictly inside Go memory; for cards, host is the site the owner confirmed", "responses": { "200": { "description": "Filled fields summary" } } }
     },
     "/api/v1/browser/takeover": {
       "post": { "summary": "Toggle Owner Take-Over (suspend AI automation or hand back control)", "responses": { "200": { "description": "Updated state" } } }
@@ -567,6 +567,18 @@
     },
     "/api/v1/safe/items/{id}/note": {
       "get": { "summary": "Owner-authenticated decryption of a private note", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Decrypted note" } } }
+    },
+    "/api/v1/safe/items/{id}/card-reveal": {
+      "post": {
+        "summary": "Show the owner a saved payment card after a fresh step-up authenticator code; never cached, audited without values",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["stepUpCode"], "properties": { "stepUpCode": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "cardholder, number, expiry (MM/YY), cvc, billingZip" },
+          "403": { "description": "Missing, wrong or reused step-up code (code: step_up_required)" },
+          "404": { "description": "No such card" }
+        }
+      }
     },
     "/api/v1/safe/items/{id}/totp": {
       "post": { "summary": "Generate a live 6-digit RFC 6238 TOTP code for a saved website login", "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }], "responses": { "200": { "description": "Live TOTP code" } } }
