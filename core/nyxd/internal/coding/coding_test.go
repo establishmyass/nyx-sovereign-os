@@ -77,7 +77,7 @@ func TestConcurrentCodingPatchAndMLDSA87SignedReceipt(t *testing.T) {
 	if !strings.Contains(done.Patch, "-    os.system(x)") || !strings.Contains(done.Patch, "+    subprocess.run") {
 		t.Fatalf("unexpected patch:\n%s", done.Patch)
 	}
-	if err := VerifyReceiptSignature(*done.Receipt, done.Patch); err != nil {
+	if err := VerifyReceiptSignature(signer.PublicKeyBase64(), *done.Receipt, done.Patch); err != nil {
 		t.Fatalf("ML-DSA-87 receipt signature invalid: %v", err)
 	}
 	// Ensure original repo was NOT modified in place!

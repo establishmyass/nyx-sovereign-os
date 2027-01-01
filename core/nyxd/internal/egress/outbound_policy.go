@@ -62,6 +62,8 @@ type ProxyTestResult struct {
 	Org       string `json:"org,omitempty"`
 	LatencyMs int64  `json:"latencyMs"`
 	Error     string `json:"error,omitempty"`
+	// TLSGroup is the key exchange that the probe really negotiated, e.g. "X25519MLKEM768".
+	TLSGroup string `json:"tlsGroup,omitempty"`
 }
 
 var builtinPresets = map[string][]string{
@@ -135,12 +137,18 @@ func (r *Router) SetVault(v *pqcrypto.Vault) {
 }
 
 // Reload refreshes the persisted outbound proxy policy from store (e.g., on boot or backup restore).
+// When a stored policy exists but cannot be read, the owner may have required a proxy that is now
+// unknown. The router then refuses external connections until a policy loads or the owner saves one.
 func (r *Router) Reload() error {
 	pol := DefaultOutboundPolicy()
 	if r.store != nil {
 		var saved OutboundPolicy
 		ok, err := r.store.LoadJSON(OutboundPolicyFile, &saved)
 		if err != nil {
+			r.mu.Lock()
+			r.policyErr = "the saved outbound proxy policy cannot be read: " + err.Error()
+			r.mu.Unlock()
+			_, _ = r.store.AppendAudit("egress", "outbound_policy.load", OutboundPolicyFile, "error", err.Error())
 			return err
 		}
 		if ok {
@@ -149,8 +157,27 @@ func (r *Router) Reload() error {
 	}
 	r.mu.Lock()
 	r.outbound = pol
+	r.policyErr = ""
 	r.mu.Unlock()
 	return nil
+}
+
+// PolicyError is non-empty while external connections are blocked because the saved outbound policy
+// could not be read. Saving a policy clears it.
+func (r *Router) PolicyError() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.policyErr
+}
+
+// activePolicy returns the policy that a dialer must follow, or an error when it is unknown.
+func (r *Router) activePolicy() (OutboundPolicy, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.policyErr != "" {
+		return OutboundPolicy{}, fmt.Errorf("egress fail-closed: %s; save the outbound proxy settings again to restore connections", r.policyErr)
+	}
+	return cloneOutboundPolicy(r.outbound), nil
 }
 
 func (r *Router) SmartProxyURL() string {
@@ -187,9 +214,10 @@ func (r *Router) BrowserProxyURL() string {
 }
 
 func (r *Router) IsOutboundEnabled() bool {
-	r.mu.RLock()
-	pol := r.outbound
-	r.mu.RUnlock()
+	pol, err := r.activePolicy()
+	if err != nil {
+		return true
+	}
 	return pol.Enabled && pol.Host != "" && pol.Port > 0
 }
 
@@ -256,14 +284,17 @@ func (r *Router) SaveOutboundPolicy(in OutboundPolicy, plainPassword string, cle
 	}
 
 	pol.PasswordSet = false // never stored as truth in JSON; always derived from Vault
-	r.mu.Lock()
-	r.outbound = cloneOutboundPolicy(pol)
-	r.mu.Unlock()
-
 	if r.store != nil {
 		if err := r.store.SaveJSON(OutboundPolicyFile, pol); err != nil {
 			return OutboundPolicy{}, err
 		}
+	}
+	r.mu.Lock()
+	r.outbound = cloneOutboundPolicy(pol)
+	r.policyErr = ""
+	r.mu.Unlock()
+
+	if r.store != nil {
 		status := "disabled"
 		if pol.Enabled {
 			status = fmt.Sprintf("enabled mode=%s %s://%s:%d presets=%s", pol.Mode, pol.Protocol, pol.Host, pol.Port, strings.Join(pol.Presets, ","))
@@ -388,9 +419,10 @@ func (r *Router) ShouldProxyHost(host string) bool {
 	if clean == "" || isLoopbackHost(clean) {
 		return false
 	}
-	r.mu.RLock()
-	pol := r.outbound
-	r.mu.RUnlock()
+	pol, err := r.activePolicy()
+	if err != nil {
+		return true
+	}
 	if !pol.Enabled || pol.Host == "" || pol.Port <= 0 {
 		return false
 	}
@@ -418,8 +450,11 @@ func (r *Router) ShouldProxyHost(host string) bool {
 }
 
 func (r *Router) upstreamFromOutbound() (UpstreamProxy, OutboundPolicy, error) {
+	pol, err := r.activePolicy()
+	if err != nil {
+		return UpstreamProxy{}, pol, err
+	}
 	r.mu.RLock()
-	pol := cloneOutboundPolicy(r.outbound)
 	v := r.vault
 	r.mu.RUnlock()
 	if pol.Host == "" || pol.Port <= 0 {
@@ -442,9 +477,14 @@ func (r *Router) upstreamFromOutbound() (UpstreamProxy, OutboundPolicy, error) {
 // SmartDialContext routes matching AI / high-risk domains through the configured upstream proxy (fail-closed),
 // while allowing loopback connections (such as local Ollama/vLLM) to connect directly and blocking private/IMDS SSRF.
 func (r *Router) SmartDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	r.mu.RLock()
-	pol := r.outbound
-	r.mu.RUnlock()
+	if h, _, err := net.SplitHostPort(addr); err == nil && isLoopbackHost(cleanTargetHost(h)) && !strings.HasPrefix(strings.ToLower(network), "udp") {
+		d := &net.Dialer{Timeout: 15 * time.Second}
+		return d.DialContext(ctx, network, addr)
+	}
+	pol, err := r.activePolicy()
+	if err != nil {
+		return nil, err
+	}
 	if pol.Enabled && pol.BlockUDP && strings.HasPrefix(strings.ToLower(network), "udp") {
 		return nil, errors.New("egress fail-closed: UDP/QUIC blocked by outbound proxy policy")
 	}
@@ -457,10 +497,6 @@ func (r *Router) SmartDialContext(ctx context.Context, network, addr string) (ne
 		return nil, fmt.Errorf("egress: invalid port %q", portStr)
 	}
 	clean := cleanTargetHost(host)
-	if isLoopbackHost(clean) {
-		d := &net.Dialer{Timeout: 15 * time.Second}
-		return d.DialContext(ctx, network, addr)
-	}
 	if r.ShouldProxyHost(clean) {
 		up, _, err := r.upstreamFromOutbound()
 		if err != nil {
@@ -502,9 +538,10 @@ func (r *Router) LLMDialContext(ctx context.Context, network, addr string) (net.
 // SmartExternalDialContext enforces BOTH SSRF/private/IMDS blocking AND Kokoro fail-closed selective proxying.
 // Used for web_fetch, AI Isolated Browser, and Code Plan CLIs.
 func (r *Router) SmartExternalDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	r.mu.RLock()
-	pol := r.outbound
-	r.mu.RUnlock()
+	pol, err := r.activePolicy()
+	if err != nil {
+		return nil, err
+	}
 	if pol.Enabled && pol.BlockUDP && strings.HasPrefix(strings.ToLower(network), "udp") {
 		return nil, errors.New("egress fail-closed: UDP/QUIC blocked by outbound proxy policy")
 	}
@@ -591,6 +628,7 @@ func (r *Router) TestOutboundPolicyCandidate(ctx context.Context, cand OutboundP
 	}
 	r.mu.RLock()
 	saved := r.outbound
+	readable := r.policyErr == ""
 	v := r.vault
 	r.mu.RUnlock()
 	pass := plainPassword
@@ -605,7 +643,7 @@ func (r *Router) TestOutboundPolicyCandidate(ctx context.Context, cand OutboundP
 		User:     pol.Username,
 		Password: pass,
 	}
-	persist := saved.Host == pol.Host && saved.Port == pol.Port && saved.Protocol == pol.Protocol
+	persist := readable && saved.Host == pol.Host && saved.Port == pol.Port && saved.Protocol == pol.Protocol
 	return r.testUpstreamProxy(ctx, up, persist)
 }
 
@@ -650,6 +688,10 @@ func (r *Router) testUpstreamProxy(ctx context.Context, up UpstreamProxy, persis
 		return ProxyTestResult{OK: false, LatencyMs: latency, Error: err.Error()}
 	}
 	defer resp.Body.Close()
+	tlsGroup := ""
+	if resp.TLS != nil {
+		tlsGroup = resp.TLS.CurveID.String()
+	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return ProxyTestResult{
@@ -666,7 +708,7 @@ func (r *Router) testUpstreamProxy(ctx context.Context, up UpstreamProxy, persis
 		Org      string `json:"org"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return ProxyTestResult{OK: true, IP: strings.TrimSpace(string(body)), LatencyMs: latency}
+		return ProxyTestResult{OK: true, IP: strings.TrimSpace(string(body)), LatencyMs: latency, TLSGroup: tlsGroup}
 	}
 	country := strings.ToUpper(strings.TrimSpace(parsed.Country))
 	tz := strings.TrimSpace(parsed.Timezone)
@@ -705,6 +747,7 @@ func (r *Router) testUpstreamProxy(ctx context.Context, up UpstreamProxy, persis
 		City:      parsed.City,
 		Org:       parsed.Org,
 		LatencyMs: latency,
+		TLSGroup:  tlsGroup,
 	}
 }
 
@@ -733,9 +776,10 @@ func (r *Router) AllTrafficExternalDialContext(ctx context.Context, network, add
 // upstream proxy whenever outbound proxy is enabled (with remote DNS and fail-closed semantics),
 // unless explicitly listed in BypassDomains, preventing IP-vs-timezone mismatch on non-preset sites.
 func (r *Router) BrowserDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	r.mu.RLock()
-	pol := cloneOutboundPolicy(r.outbound)
-	r.mu.RUnlock()
+	pol, err := r.activePolicy()
+	if err != nil {
+		return nil, err
+	}
 	if pol.Enabled && pol.BlockUDP && strings.HasPrefix(strings.ToLower(network), "udp") {
 		return nil, errors.New("egress fail-closed: UDP/QUIC blocked by outbound proxy policy")
 	}
@@ -794,7 +838,26 @@ func (r *Router) checkLocalProxyAuth(req *http.Request, expectedUser string) boo
 	return ok && user == expectedUser && pqcrypto.EqualConstantTime(pass, r.localProxySecret)
 }
 
+// RequireBrowserProxyAuth turns on password authentication for the browser proxy and returns the
+// credentials. They change at every start of nyxd. Chromium takes no proxy password on its command
+// line, so call this only when the browser answers CDP Fetch.authRequired events of source "Proxy".
+func (r *Router) RequireBrowserProxyAuth() (user, password string) {
+	r.browserAuth.Store(true)
+	return "nyx-browser", r.localProxySecret
+}
+
+// handleBrowserProxy serves the browser. Other users of this server must not reach the owner's
+// upstream proxy through it, so a client has to run under the user ID of nyxd.
 func (r *Router) handleBrowserProxy(w http.ResponseWriter, req *http.Request) {
+	if err := verifyPeer(req.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	if r.browserAuth.Load() && !r.checkLocalProxyAuth(req, "nyx-browser") {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="nyx-browser"`)
+		http.Error(w, "proxy authentication required", http.StatusProxyAuthRequired)
+		return
+	}
 	r.serveLoopbackProxy(w, req, r.BrowserDialContext)
 }
 

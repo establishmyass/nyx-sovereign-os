@@ -226,8 +226,9 @@
     },
     "/api/v1/coding/jobs/{id}/apply": {
       "post": {
-        "summary": "Verify ML-DSA-87 receipt and SHA3-512 patch digest, dry-run git apply --check, and apply patch cleanly to workspace",
+        "summary": "Verify ML-DSA-87 receipt and SHA3-512 patch digest, dry-run git apply --check, and apply patch cleanly to workspace. A job with status 'unverified' needs acceptUnverified.",
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object", "properties": { "acceptUnverified": { "type": "boolean" } } } } } },
         "responses": { "200": { "description": "Patch applied" }, "409": { "description": "Receipt verification or git apply conflict" } }
       }
     },
@@ -342,7 +343,7 @@
     "/api/v1/egress/outbound-policy": {
       "get": {
         "summary": "Fetch Kokoro-inspired smart outbound proxy policy and available AI / high-risk presets",
-        "responses": { "200": { "description": "Outbound proxy policy" } }
+        "responses": { "200": { "description": "Outbound proxy policy. A non-empty policyError means that the saved policy is unreadable and external connections are blocked until a policy is saved." } }
       },
       "post": {
         "summary": "Save smart outbound proxy policy (upstream password sealed write-only in Vault v4-PQ)",

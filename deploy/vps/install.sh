@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# shellcheck source=deploy/vps/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
 DOMAIN=""
 REPO_DIR="/opt/nyx"
 PREBUILT_BIN_DIR=""
@@ -41,32 +44,48 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq ca-certificates curl git python3 ufw caddy apparmor apparmor-utils rustc cargo xz-utils xvfb fonts-liberation fonts-liberation2 fonts-crosextra-carlito fonts-crosextra-caladea fonts-noto-cjk libnss3 libatk-bridge2.0-0 libdrm2 libxkbcommon0 libgbm1 >/dev/null
 
+# The service runs from /opt/nyx, so that is where the web files have to be. Lock the tree down before
+# anything in it is built or executed as root.
+if [[ "$(realpath "$REPO_DIR")" != "/opt/nyx" ]]; then
+  install -d -m 0755 /opt/nyx/open
+  rm -rf /opt/nyx/open/web
+  cp -R "${REPO_DIR}/open/web" /opt/nyx/open/web
+fi
+lock_down_tree /opt/nyx
+chmod -R a+rX /opt/nyx/open/web
+
+# Digest of the release asset as published by GitHub for this tag. Change it together with the version.
 FP_CHROME_VER="158.0.8127.107"
+FP_CHROME_SHA256="c2a1f0aae7e04b66a9e3603275399a15c56fc701658fd9a563e0e075c8050963"
 FP_CHROME_DIR="/opt/nyx-fp-chromium"
-FP_CHROME_SHA256="${NYX_FP_CHROME_SHA256:-}"
 if [[ "$(uname -m)" == "x86_64" && ! -x "${FP_CHROME_DIR}/chrome" ]]; then
   echo "==> [1b/7] Installing C++ fingerprint-chromium ${FP_CHROME_VER} (Ungoogled Chromium anti-detect kernel)..."
   FP_URL="https://github.com/adryfish/fingerprint-chromium/releases/download/${FP_CHROME_VER}/ungoogled-chromium-${FP_CHROME_VER}-1-x86_64_linux.tar.xz"
   FP_TMP="$(mktemp -d /tmp/nyx-fp-chrome.XXXXXX)"
-  if curl -fsSL "$FP_URL" -o "${FP_TMP}/fp.tar.xz"; then
-    if [[ -n "$FP_CHROME_SHA256" ]]; then
-      echo "${FP_CHROME_SHA256}  ${FP_TMP}/fp.tar.xz" | sha256sum -c -
-    elif curl -fsSL "${FP_URL}.sha256" -o "${FP_TMP}/fp.tar.xz.sha256" 2>/dev/null; then
-      WANT_SUM="$(awk '{print $1}' "${FP_TMP}/fp.tar.xz.sha256")"
-      [[ -n "$WANT_SUM" ]] && echo "${WANT_SUM}  ${FP_TMP}/fp.tar.xz" | sha256sum -c -
-    fi
+  trap 'rm -rf "$FP_TMP"' EXIT
+  if ! curl -fsSL "$FP_URL" -o "${FP_TMP}/fp.tar.xz"; then
+    echo "Could not download fingerprint-chromium. Nyx works without it; run this script again to add the AI browser." >&2
+  elif ! verify_sha256 "${FP_TMP}/fp.tar.xz" "$FP_CHROME_SHA256"; then
+    echo "The downloaded browser is not the expected file. Installation stopped; nothing was unpacked." >&2
+    exit 1
+  else
     mkdir -p "$FP_CHROME_DIR"
-    tar -xJf "${FP_TMP}/fp.tar.xz" --strip-components=1 -C "$FP_CHROME_DIR"
+    tar -xJf "${FP_TMP}/fp.tar.xz" --no-same-owner --strip-components=1 -C "$FP_CHROME_DIR"
     chmod -R a+rX "$FP_CHROME_DIR"
     ln -sfn "${FP_CHROME_DIR}/chrome" /usr/local/bin/fingerprint-chromium
   fi
   rm -rf "$FP_TMP"
+  trap - EXIT
+fi
+if [[ -d "$FP_CHROME_DIR" ]]; then
+  lock_down_tree "$FP_CHROME_DIR"
 fi
 
 echo "==> [2/7] Building Rust nyx-sandbox natively against host glibc..."
-CARGO_TARGET_DIR="/tmp/nyx-sandbox-build" cargo build --release --manifest-path "${REPO_DIR}/core/nyx-sandbox/Cargo.toml"
-install -m 0755 "/tmp/nyx-sandbox-build/release/nyx-sandbox" /usr/local/bin/nyx-sandbox
-rm -rf /tmp/nyx-sandbox-build
+SB_BUILD="$(mktemp -d /tmp/nyx-sandbox-build.XXXXXX)"
+CARGO_TARGET_DIR="$SB_BUILD" cargo build --release --manifest-path "${REPO_DIR}/core/nyx-sandbox/Cargo.toml"
+install -m 0755 "${SB_BUILD}/release/nyx-sandbox" /usr/local/bin/nyx-sandbox
+rm -rf "$SB_BUILD"
 
 echo "==> [3/7] Installing static Post-Quantum Go binaries (nyxd, nyx)..."
 if [[ -n "$PREBUILT_BIN_DIR" && -x "${PREBUILT_BIN_DIR}/nyxd" && -x "${PREBUILT_BIN_DIR}/nyx" ]]; then
@@ -116,7 +135,16 @@ ufw --force enable >/dev/null
 echo "==> [6/7] Installing and starting hardened nyxd.service..."
 install -m 0644 "${REPO_DIR}/deploy/vps/nyxd.service" /etc/systemd/system/nyxd.service
 systemctl daemon-reload
-systemctl enable --now nyxd.service
+systemctl enable nyxd.service
+systemctl restart nyxd.service # also picks up new binaries and unit settings on an update
+
+# The unit must leave nyx-sandbox its namespaces. Ask the sandbox itself, under the same settings.
+if ! systemd-run --quiet --wait --pipe --collect --uid=nyx --gid=nyx \
+  -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p ProtectSystem=strict -p PrivateTmp=yes \
+  -p ProtectControlGroups=yes -p ProtectKernelModules=yes -p ProtectClock=yes -p RestrictSUIDSGID=yes \
+  /usr/local/bin/nyx-sandbox check | grep -q '"offline_capable":true'; then
+  echo "WARNING: nyx-sandbox cannot isolate commands on this server. Nyx will refuse to run them." >&2
+fi
 
 # Wait for nyxd admin socket & HTTP listener
 for i in $(seq 1 30); do

@@ -2,6 +2,7 @@ use std::ffi::{c_char, c_int, c_long, c_ulong, c_void, CString};
 use std::fs;
 use std::io::{self, Read};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::FromRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -29,6 +30,18 @@ const MS_REC: c_ulong = 16384;
 const MS_PRIVATE: c_ulong = 1 << 18;
 const MNT_DETACH: c_int = 2;
 
+const AT_FDCWD: c_int = -100;
+const AT_RECURSIVE: c_int = 0x8000;
+const MOUNT_ATTR_RDONLY: u64 = 0x1;
+const MOUNT_ATTR_NOSUID: u64 = 0x2;
+const MOUNT_ATTR_NODEV: u64 = 0x4;
+// mount_setattr(2) uses the same number on every architecture that got it after Linux 5.12.
+const SYS_MOUNT_SETATTR: c_long = 442;
+#[cfg(target_arch = "x86_64")]
+const SYS_PIVOT_ROOT: c_long = 155;
+#[cfg(target_arch = "aarch64")]
+const SYS_PIVOT_ROOT: c_long = 41;
+
 const PR_SET_PDEATHSIG: c_int = 1;
 const PR_SET_SECCOMP: c_int = 22;
 const PR_SET_CHILD_SUBREAPER: c_int = 36;
@@ -37,9 +50,18 @@ const SECCOMP_MODE_FILTER: c_ulong = 2;
 
 const RLIMIT_CPU: c_int = 0;
 const RLIMIT_FSIZE: c_int = 1;
+const RLIMIT_DATA: c_int = 2;
+const RLIMIT_CORE: c_int = 4;
 const RLIMIT_NPROC: c_int = 6;
 const RLIMIT_NOFILE: c_int = 7;
-const RLIMIT_AS: c_int = 9;
+
+/// Default ceiling for writable private memory of one sandboxed process.
+pub const DEFAULT_MEM_MB: u64 = 2048;
+/// Default ceiling for processes and threads of one sandbox. A parallel `go test` needs a few hundred.
+pub const DEFAULT_MAX_PIDS: u64 = 512;
+/// Private writable area for HOME, TMPDIR and toolchain caches. Unlike /tmp it allows execution,
+/// because `go test`, `go run` and cargo run the programs they build from their temp directory.
+const RUN_DIR: &str = "/run/sandbox";
 
 const AF_NETLINK: c_int = 16;
 const SOCK_RAW: c_int = 3;
@@ -54,6 +76,12 @@ const SYS_CLOSE_RANGE: c_long = 436;
 
 const SIGKILL: c_int = 9;
 const WNOHANG: c_int = 1;
+
+const F_DUPFD: c_int = 0;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
+/// Descriptor on which the child reports a failed isolation step. It closes on a successful exec.
+const SETUP_FD: c_int = 3;
 
 const MAX_CAPTURE_BYTES: usize = 512 * 1024;
 
@@ -70,6 +98,14 @@ struct SockFilter {
     jt: u8,
     jf: u8,
     k: u32,
+}
+
+#[repr(C)]
+struct MountAttr {
+    attr_set: u64,
+    attr_clr: u64,
+    propagation: u64,
+    userns_fd: u64,
 }
 
 #[repr(C)]
@@ -117,8 +153,11 @@ extern "C" {
     ) -> c_int;
     fn umount2(target: *const c_char, flags: c_int) -> c_int;
     fn prctl(option: c_int, arg2: c_ulong, arg3: c_ulong, arg4: c_ulong, arg5: c_ulong) -> c_int;
+    fn getrlimit(resource: c_int, rlim: *mut RLimit) -> c_int;
     fn setrlimit(resource: c_int, rlim: *const RLimit) -> c_int;
     fn chdir(path: *const c_char) -> c_int;
+    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    fn sethostname(name: *const c_char, len: usize) -> c_int;
     fn execvpe(
         file: *const c_char,
         argv: *const *const c_char,
@@ -225,150 +264,343 @@ pub fn probe_capabilities() -> Capabilities {
     }
 }
 
-fn collect_secret_mask_dirs(root_canon: &Path, extra_mask: Option<&Path>) -> Vec<PathBuf> {
-    let mut targets: Vec<PathBuf> = Vec::new();
-    let mut push_if_dir = |p: PathBuf| {
-        if let Ok(c) = fs::canonicalize(&p) {
-            if c.is_dir() && !targets.contains(&c) {
-                targets.push(c);
-            }
-        }
-    };
-    push_if_dir(PathBuf::from("/var/lib/nyx"));
-    push_if_dir(PathBuf::from("/run/nyx"));
-    if let Some(ex) = extra_mask {
-        push_if_dir(ex.to_path_buf());
-    }
-    if let Ok(extra) = std::env::var("NYX_MASK_DIR") {
-        let trimmed = extra.trim();
-        if !trimmed.is_empty() {
-            push_if_dir(PathBuf::from(trimmed));
-        }
-    }
-    // Also auto-detect any ancestor of root_canon containing Nyx vault secrets (.master.key or vault.pq.json).
-    let mut cur = root_canon.parent();
-    while let Some(anc) = cur {
-        if anc.join(".master.key").exists() || anc.join("vault.pq.json").exists() {
-            push_if_dir(anc.to_path_buf());
-        }
-        cur = anc.parent();
-    }
-    // Sort shortest path first so parent mounts happen before any nested mounts.
-    targets.sort_by_key(|p| p.as_os_str().len());
-    targets
+/// Files and directories of /etc that programs need. Everything else in /etc stays invisible.
+const ETC_ESSENTIALS: &[&str] = &[
+    "alternatives",
+    "ca-certificates",
+    "crypto-policies",
+    "gai.conf",
+    "host.conf",
+    "ld.so.cache",
+    "ld.so.conf",
+    "ld.so.conf.d",
+    "localtime",
+    "mime.types",
+    "nsswitch.conf",
+    "os-release",
+    "perl",
+    "pki/ca-trust",
+    "pki/tls",
+    "protocols",
+    "python3",
+    "services",
+    "ssl/cert.pem",
+    "ssl/certs",
+    "ssl/openssl.cnf",
+    "timezone",
+];
+
+/// Common homes of toolchains installed outside /usr. Their `bin` joins PATH when it exists.
+const TOOLCHAIN_ROOTS: &[&str] = &["/opt/go", "/opt/node", "/opt/nodejs", "/opt/rust"];
+
+fn os_err(what: &str) -> String {
+    format!("{what}: {}", io::Error::last_os_error())
 }
 
-/// Mask Nyx daemon data, socket, and proxy-bridge directories inside the child's private mount
-/// namespace while preserving bind-mounted access to `root_canon`. Returns false on any mount failure
-/// so the caller fails closed.
-fn mask_sensitive_mounts(root_canon: &Path, ws_stage: &Path, mask_targets: &[PathBuf]) -> bool {
-    let Ok(c_root_slash) = CString::new("/") else {
-        return false;
-    };
-    let Ok(c_root_canon) = CString::new(root_canon.to_string_lossy().as_bytes()) else {
-        return false;
-    };
-    let Ok(c_stage) = CString::new(ws_stage.to_string_lossy().as_bytes()) else {
-        return false;
-    };
-    let Ok(c_tmpfs) = CString::new("tmpfs") else {
-        return false;
-    };
-    let Ok(c_opts_rw) = CString::new("size=64k,mode=0755") else {
-        return false;
-    };
-    let Ok(c_opts_zero) = CString::new("size=4k,mode=0000") else {
-        return false;
-    };
-
-    unsafe {
-        // Always detach mount propagation from host namespace so private mounts never leak.
-        if mount(
-            std::ptr::null(),
-            c_root_slash.as_ptr(),
-            std::ptr::null(),
-            MS_REC | MS_PRIVATE,
-            std::ptr::null(),
-        ) != 0
-        {
-            return false;
-        }
-        if mask_targets.is_empty() {
-            return true;
-        }
-        let need_rebind = mask_targets.iter().any(|t| root_canon.starts_with(t));
-        if need_rebind {
-            if mount(
-                c_root_canon.as_ptr(),
-                c_stage.as_ptr(),
-                std::ptr::null(),
-                MS_BIND | MS_REC,
-                std::ptr::null(),
-            ) != 0
-            {
-                return false;
-            }
-        }
-        for target in mask_targets {
-            let Ok(c_target) = CString::new(target.to_string_lossy().as_bytes()) else {
-                return false;
-            };
-            let contains_ws = root_canon.starts_with(target);
-            let opts = if contains_ws {
-                c_opts_rw.as_ptr()
-            } else {
-                c_opts_zero.as_ptr()
-            };
-            if mount(
-                c_tmpfs.as_ptr(),
-                c_target.as_ptr(),
-                c_tmpfs.as_ptr(),
-                MS_NOSUID | MS_NODEV | MS_NOEXEC,
-                opts,
-            ) != 0
-            {
-                return false;
-            }
-            if contains_ws {
-                if fs::create_dir_all(root_canon).is_err() {
-                    return false;
-                }
-                if mount(
-                    c_stage.as_ptr(),
-                    c_root_canon.as_ptr(),
-                    std::ptr::null(),
-                    MS_BIND | MS_REC,
-                    std::ptr::null(),
-                ) != 0
-                {
-                    return false;
-                }
-            }
-        }
-        if need_rebind {
-            let _ = umount2(c_stage.as_ptr(), MNT_DETACH);
-            let _ = fs::remove_dir(ws_stage);
-        }
-    }
-    true
+/// Reports a failed isolation step to the parent and ends the child before any workload can start.
+fn setup_failed(msg: &str) -> ! {
+    let mut pipe = unsafe { fs::File::from_raw_fd(SETUP_FD) };
+    let _ = io::Write::write_all(&mut pipe, msg.as_bytes());
+    unsafe { _exit(126) }
 }
 
-/// Remounts `/proc` inside the child's private PID + mount namespace so host PIDs are invisible.
-fn mount_private_proc() -> bool {
-    let Ok(c_proc) = CString::new("proc") else {
-        return false;
+fn c_path(p: &Path) -> Result<CString, String> {
+    CString::new(p.as_os_str().as_bytes()).map_err(|_| "null byte in mount path".to_string())
+}
+
+fn mount_fs(fstype: &str, target: &Path, flags: c_ulong, data: &str) -> Result<(), String> {
+    let (c_type, c_data) = (
+        CString::new(fstype).map_err(|e| e.to_string())?,
+        CString::new(data).map_err(|e| e.to_string())?,
+    );
+    let c_target = c_path(target)?;
+    let rc = unsafe {
+        mount(c_type.as_ptr(), c_target.as_ptr(), c_type.as_ptr(), flags, c_data.as_ptr())
     };
-    let Ok(c_proc_dir) = CString::new("/proc") else {
-        return false;
+    if rc != 0 {
+        return Err(os_err(&format!("mount {fstype} on {}", target.display())));
+    }
+    Ok(())
+}
+
+/// Adds mount attributes to a whole mount tree. Unlike MS_REMOUNT this keeps the flags that the
+/// kernel locks for unprivileged user namespaces, and it reaches every submount.
+fn set_mount_attrs(target: &Path, attrs: u64, recursive: bool) -> Result<(), String> {
+    let c_target = c_path(target)?;
+    let attr = MountAttr { attr_set: attrs, attr_clr: 0, propagation: 0, userns_fd: 0 };
+    let rc = unsafe {
+        syscall(
+            SYS_MOUNT_SETATTR,
+            AT_FDCWD,
+            c_target.as_ptr(),
+            if recursive { AT_RECURSIVE } else { 0 },
+            &attr as *const MountAttr,
+            std::mem::size_of::<MountAttr>(),
+        )
     };
-    unsafe {
+    if rc != 0 {
+        return Err(os_err(&format!("mount_setattr on {} (Linux 5.12+ is required)", target.display())));
+    }
+    Ok(())
+}
+
+fn bind(source: &Path, target: &Path) -> Result<(), String> {
+    let (c_source, c_target) = (c_path(source)?, c_path(target)?);
+    let rc = unsafe {
         mount(
-            c_proc.as_ptr(),
-            c_proc_dir.as_ptr(),
-            c_proc.as_ptr(),
-            MS_NOSUID | MS_NODEV | MS_NOEXEC,
+            c_source.as_ptr(),
+            c_target.as_ptr(),
             std::ptr::null(),
-        ) == 0
+            MS_BIND | MS_REC,
+            std::ptr::null(),
+        )
+    };
+    if rc != 0 {
+        return Err(os_err(&format!("bind {}", source.display())));
+    }
+    Ok(())
+}
+
+fn make_dir(p: &Path) -> Result<(), String> {
+    fs::create_dir_all(p).map_err(|e| format!("mkdir {}: {e}", p.display()))
+}
+
+/// Location of an absolute host path below the new root.
+fn under(stage: &Path, abs: &Path) -> PathBuf {
+    stage.join(abs.strip_prefix("/").unwrap_or(abs))
+}
+
+/// Shows one host path read-only at the same place in the new root. Missing paths are skipped and
+/// symlinks are copied as symlinks, so merged-/usr layouts keep working.
+fn expose_read_only(stage: &Path, host: &Path) -> Result<(), String> {
+    let Ok(meta) = fs::symlink_metadata(host) else {
+        return Ok(());
+    };
+    let target = under(stage, host);
+    if let Some(parent) = target.parent() {
+        make_dir(parent)?;
+    }
+    if meta.file_type().is_symlink() {
+        let link = fs::read_link(host).map_err(|e| format!("readlink {}: {e}", host.display()))?;
+        return std::os::unix::fs::symlink(link, &target)
+            .map_err(|e| format!("symlink {}: {e}", target.display()));
+    }
+    if meta.is_dir() {
+        make_dir(&target)?;
+    } else {
+        fs::write(&target, b"").map_err(|e| format!("create {}: {e}", target.display()))?;
+    }
+    bind(host, &target)?;
+    set_mount_attrs(&target, MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, true)
+}
+
+/// What the new root shows besides the fixed system directories. Computed before the fork.
+#[derive(Debug)]
+struct RootLayout {
+    toolchains: Vec<PathBuf>,
+    path_dirs: Vec<PathBuf>,
+    /// Nyx data directories that lie inside the workspace and must be hidden there.
+    masked: Vec<PathBuf>,
+}
+
+impl RootLayout {
+    fn plan(root: &Path) -> Result<Self, String> {
+        // Binding one of these as the workspace would bring back the host paths (and the sockets in
+        // /tmp or /run) that the private root exists to hide.
+        for shared in ["/tmp", "/var/tmp", "/run", "/etc", "/usr", "/dev", "/proc", "/sys", "/home"] {
+            if Path::new(shared).starts_with(root) {
+                return Err(format!("workspace root {} is or contains {shared}", root.display()));
+            }
+        }
+        for kernel in ["/dev", "/proc", "/sys"] {
+            if root.starts_with(kernel) {
+                return Err(format!("workspace root must not be inside {kernel}"));
+            }
+        }
+        for secret in [".master.key", "vault.pq.json"] {
+            if root.join(secret).exists() {
+                return Err("workspace root is a Nyx data directory".to_string());
+            }
+        }
+
+        let mut toolchains: Vec<PathBuf> = Vec::new();
+        let mut path_dirs: Vec<PathBuf> =
+            ["/usr/local/bin", "/usr/bin", "/bin"].iter().map(PathBuf::from).collect();
+        if Path::new("/usr/local/go/bin").is_dir() {
+            path_dirs.push(PathBuf::from("/usr/local/go/bin"));
+        }
+        for dir in TOOLCHAIN_ROOTS.iter().map(PathBuf::from) {
+            if dir.join("bin").is_dir() {
+                path_dirs.push(dir.join("bin"));
+                toolchains.push(dir);
+            }
+        }
+        // Commands in /usr/local/bin are often links into /opt/<package>.
+        for entry in fs::read_dir("/usr/local/bin").into_iter().flatten().flatten() {
+            let Ok(real) = fs::canonicalize(entry.path()) else {
+                continue;
+            };
+            let Ok(rest) = real.strip_prefix("/opt") else {
+                continue;
+            };
+            let Some(package) = rest.components().next() else {
+                continue;
+            };
+            if package.as_os_str().to_string_lossy().starts_with("nyx") {
+                continue;
+            }
+            let dir = Path::new("/opt").join(package);
+            if dir.is_dir() && !toolchains.contains(&dir) {
+                toolchains.push(dir);
+            }
+        }
+
+        let mut candidates = vec![PathBuf::from("/var/lib/nyx"), PathBuf::from("/opt/nyx/core")];
+        if let Some(extra) = std::env::var_os("NYX_MASK_DIR").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(extra));
+        }
+        let mut masked = Vec::new();
+        for dir in candidates {
+            if let Ok(real) = fs::canonicalize(&dir) {
+                if real == root {
+                    return Err("workspace root is a masked directory".to_string());
+                }
+                if real.is_dir() && real.starts_with(root) {
+                    masked.push(real);
+                }
+            }
+        }
+        Ok(RootLayout { toolchains, path_dirs, masked })
+    }
+
+    fn path_env(&self) -> String {
+        let dirs: Vec<String> =
+            self.path_dirs.iter().map(|p| p.to_string_lossy().to_string()).collect();
+        dirs.join(":")
+    }
+}
+
+/// Builds a minimal root on `stage` and pivots into it. The workload sees read-only system
+/// directories, a private /tmp, /var/tmp, /dev and /proc, and its workspace at the usual path.
+/// Nothing else of the host is mounted, so there is no list of secrets that could be incomplete.
+fn enter_private_root(workspace: &Path, stage: &Path, layout: &RootLayout) -> Result<(), String> {
+    let rc = unsafe {
+        mount(std::ptr::null(), b"/\0".as_ptr() as *const c_char, std::ptr::null(), MS_REC | MS_PRIVATE, std::ptr::null())
+    };
+    if rc != 0 {
+        return Err(os_err("detach mount propagation"));
+    }
+    let strict = MS_NOSUID | MS_NODEV | MS_NOEXEC;
+    mount_fs("tmpfs", stage, MS_NOSUID | MS_NODEV, "size=1m,mode=0755")?;
+
+    if !Path::new("/usr/bin").is_dir() {
+        return Err("host has no /usr/bin".to_string());
+    }
+    for dir in ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32"] {
+        expose_read_only(stage, Path::new(dir))?;
+    }
+    for dir in &layout.toolchains {
+        expose_read_only(stage, dir)?;
+    }
+
+    let etc = stage.join("etc");
+    make_dir(&etc)?;
+    for name in ETC_ESSENTIALS {
+        expose_read_only(stage, &Path::new("/etc").join(name))?;
+    }
+    // Generated, so that account names and host names of the server stay private.
+    for (name, text) in [
+        ("passwd", format!("root:x:0:0:root:/:/usr/sbin/nologin\nsandbox:x:1000:1000:sandbox:{RUN_DIR}/home:/bin/sh\n")),
+        ("group", "root:x:0:\nsandbox:x:1000:\n".to_string()),
+        ("hosts", "127.0.0.1 localhost sandbox\n::1 localhost\n".to_string()),
+    ] {
+        fs::write(etc.join(name), text).map_err(|e| format!("write /etc/{name}: {e}"))?;
+    }
+
+    let dev = stage.join("dev");
+    make_dir(&dev)?;
+    for node in ["null", "zero", "full", "random", "urandom", "tty"] {
+        let target = dev.join(node);
+        fs::write(&target, b"").map_err(|e| format!("create /dev/{node}: {e}"))?;
+        bind(&Path::new("/dev").join(node), &target)?;
+    }
+    for (name, target) in [
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+        ("ptmx", "pts/ptmx"),
+    ] {
+        std::os::unix::fs::symlink(target, dev.join(name)).map_err(|e| format!("/dev/{name}: {e}"))?;
+    }
+    make_dir(&dev.join("shm"))?;
+    mount_fs("tmpfs", &dev.join("shm"), strict, "size=256m,mode=1777")?;
+    make_dir(&dev.join("pts"))?;
+    mount_fs("devpts", &dev.join("pts"), MS_NOSUID | MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620")?;
+
+    // The host /proc must still be mounted here: the kernel only allows a fresh procfs in a user
+    // namespace while a fully visible one exists.
+    let proc_dir = stage.join("proc");
+    make_dir(&proc_dir)?;
+    mount_fs("proc", &proc_dir, strict, "")?;
+
+    // A shared /tmp exposes host sockets, such as Chromium's SingletonSocket, to an offline workload.
+    for tmp in ["tmp", "var/tmp"] {
+        make_dir(&stage.join(tmp))?;
+        mount_fs("tmpfs", &stage.join(tmp), strict, "size=256m,mode=1777")?;
+    }
+    let run = under(stage, Path::new(RUN_DIR));
+    make_dir(&run)?;
+    mount_fs("tmpfs", &run, MS_NOSUID | MS_NODEV, "size=1g,mode=0700")?;
+    make_dir(&run.join("home"))?;
+    make_dir(&run.join("tmp"))?;
+
+    let ws = under(stage, workspace);
+    make_dir(&ws)?;
+    bind(workspace, &ws)?;
+    set_mount_attrs(&ws, MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, true)?;
+    for dir in &layout.masked {
+        mount_fs("tmpfs", &under(stage, dir), strict, "size=4k,mode=0000")?;
+    }
+    set_mount_attrs(stage, MOUNT_ATTR_RDONLY, false)?;
+
+    let c_stage = c_path(stage)?;
+    unsafe {
+        // pivot_root(".", ".") stacks the old root on top of the new one, so one unmount removes it.
+        if chdir(c_stage.as_ptr()) != 0 {
+            return Err(os_err("chdir to the new root"));
+        }
+        if syscall(SYS_PIVOT_ROOT, b".\0".as_ptr() as *const c_char, b".\0".as_ptr() as *const c_char) != 0 {
+            return Err(os_err("pivot_root"));
+        }
+        if umount2(b".\0".as_ptr() as *const c_char, MNT_DETACH) != 0 {
+            return Err(os_err("detach the host root"));
+        }
+        if chdir(b"/\0".as_ptr() as *const c_char) != 0 {
+            return Err(os_err("chdir /"));
+        }
+    }
+    Ok(())
+}
+
+/// Runs a trivial command through the complete isolation path.
+pub fn self_test() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("nyx-sb-check-{}", process::id()));
+    fs::create_dir_all(&dir).map_err(|e| format!("self-test directory: {e}"))?;
+    let res = exec_sandboxed(&ExecOptions {
+        root: dir.clone(),
+        cwd: ".".to_string(),
+        mode: NetMode::Offline,
+        timeout_ms: 5000,
+        mem_mb: DEFAULT_MEM_MB,
+        max_pids: DEFAULT_MAX_PIDS,
+        command: vec!["/bin/sh".to_string(), "-c".to_string(), "exit 0".to_string()],
+    });
+    let _ = fs::remove_dir(&dir);
+    match res? {
+        r if r.exit_code == 0 => Ok(()),
+        r if r.timed_out => Err("self-test timed out".to_string()),
+        r => Err(r.stderr),
     }
 }
 
@@ -413,24 +645,21 @@ fn bring_loopback_up() -> bool {
     }
 }
 
-/// Installs a baseline seccomp-bpf filter blocking kernel escape & namespace-nesting syscalls.
-fn install_seccomp_filter() -> bool {
-    const BPF_LD: u16 = 0x00;
-    const BPF_W: u16 = 0x00;
-    const BPF_ABS: u16 = 0x20;
-    const BPF_JMP: u16 = 0x05;
-    const BPF_JEQ: u16 = 0x10;
-    const BPF_K: u16 = 0x00;
-    const BPF_RET: u16 = 0x06;
+/// Syscall numbers the filter needs for one architecture.
+struct SeccompArch {
+    audit_arch: u32,
+    clone: u32,
+    /// x86_64 also accepts x32 calls: same audit arch, numbers offset by 0x4000_0000.
+    has_x32: bool,
+    denied: &'static [u32],
+}
 
-    const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
-    const SECCOMP_RET_ERRNO_EPERM: u32 = 0x0005_0001;
-    const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
-
-    #[cfg(target_arch = "x86_64")]
-    const AUDIT_ARCH: u32 = 0xc000_003e;
-    #[cfg(target_arch = "x86_64")]
-    const DENIED: &[u32] = &[
+#[cfg(any(target_arch = "x86_64", test))]
+const SECCOMP_X86_64: SeccompArch = SeccompArch {
+    audit_arch: 0xc000_003e,
+    clone: 56,
+    has_x32: true,
+    denied: &[
         101, // ptrace
         155, // pivot_root
         161, // chroot
@@ -449,15 +678,15 @@ fn install_seccomp_filter() -> bool {
         320, // kexec_file_load
         321, // bpf
         323, // userfaultfd
-        425, // io_uring_setup
-        426, // io_uring_enter
-        427, // io_uring_register
-    ];
+    ],
+};
 
-    #[cfg(target_arch = "aarch64")]
-    const AUDIT_ARCH: u32 = 0xc000_00b7;
-    #[cfg(target_arch = "aarch64")]
-    const DENIED: &[u32] = &[
+#[cfg(any(target_arch = "aarch64", test))]
+const SECCOMP_AARCH64: SeccompArch = SeccompArch {
+    audit_arch: 0xc000_00b7,
+    clone: 220,
+    has_x32: false,
+    denied: &[
         39,  // umount2
         40,  // mount
         41,  // pivot_root
@@ -476,64 +705,75 @@ fn install_seccomp_filter() -> bool {
         280, // bpf
         282, // userfaultfd
         294, // kexec_file_load
-        425, // io_uring_setup
-        426, // io_uring_enter
-        427, // io_uring_register
-    ];
+    ],
+};
 
-    let n = DENIED.len();
-    let mut filter = Vec::with_capacity(n + 6);
-    // 0: load seccomp_data.arch (offset 4)
-    filter.push(SockFilter {
-        code: BPF_LD | BPF_W | BPF_ABS,
-        jt: 0,
-        jf: 0,
-        k: 4,
-    });
-    // 1: if arch == AUDIT_ARCH skip kill
-    filter.push(SockFilter {
-        code: BPF_JMP | BPF_JEQ | BPF_K,
-        jt: 1,
-        jf: 0,
-        k: AUDIT_ARCH,
-    });
-    // 2: kill compat/foreign arch attempts
-    filter.push(SockFilter {
-        code: BPF_RET | BPF_K,
-        jt: 0,
-        jf: 0,
-        k: SECCOMP_RET_KILL_PROCESS,
-    });
-    // 3: load seccomp_data.nr (offset 0)
-    filter.push(SockFilter {
-        code: BPF_LD | BPF_W | BPF_ABS,
-        jt: 0,
-        jf: 0,
-        k: 0,
-    });
-    // 4..4+n: check denied syscalls; jt jumps directly to index 4+n+1 (DENY)
-    for (i, &nr) in DENIED.iter().enumerate() {
-        filter.push(SockFilter {
-            code: BPF_JMP | BPF_JEQ | BPF_K,
-            jt: (n - i) as u8,
-            jf: 0,
-            k: nr,
-        });
+/// Calls added after the syscall tables were unified: one number on both architectures.
+const DENIED_COMMON: &[u32] = &[
+    425, // io_uring_setup
+    426, // io_uring_enter
+    427, // io_uring_register
+    428, // open_tree
+    429, // move_mount
+    430, // fsopen
+    431, // fsconfig
+    432, // fsmount
+    433, // fspick
+    438, // pidfd_getfd
+    442, // mount_setattr
+];
+const NR_CLONE3: u32 = 435;
+/// CLONE_NEWNS | NEWCGROUP | NEWUTS | NEWIPC | NEWUSER | NEWPID | NEWNET
+const CLONE_NS_MASK: u32 = 0x7e02_0000;
+
+const BPF_LD_W_ABS: u16 = 0x20;
+const BPF_JEQ_K: u16 = 0x15;
+const BPF_JGE_K: u16 = 0x35;
+const BPF_JSET_K: u16 = 0x45;
+const BPF_RET_K: u16 = 0x06;
+
+const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+const SECCOMP_RET_ALLOW: u32 = 0x7fff_0000;
+const SECCOMP_RET_EPERM: u32 = 0x0005_0001;
+const SECCOMP_RET_ENOSYS: u32 = 0x0005_0026;
+
+/// Builds the seccomp-bpf program that blocks kernel escape and namespace nesting.
+///
+/// `clone` keeps its flags in the first argument on both architectures, so namespace flags can be
+/// refused there. `clone3` passes them through a pointer that BPF cannot follow, so the call reports
+/// ENOSYS and libc falls back to `clone`.
+fn build_seccomp_filter(arch: &SeccompArch) -> Vec<SockFilter> {
+    let op = |code: u16, jt: u8, jf: u8, k: u32| SockFilter { code, jt, jf, k };
+    let denied: Vec<u32> = arch.denied.iter().chain(DENIED_COMMON).copied().collect();
+
+    let mut f = vec![
+        op(BPF_LD_W_ABS, 0, 0, 4), // seccomp_data.arch
+        op(BPF_JEQ_K, 1, 0, arch.audit_arch),
+        op(BPF_RET_K, 0, 0, SECCOMP_RET_KILL_PROCESS),
+        op(BPF_LD_W_ABS, 0, 0, 0), // seccomp_data.nr
+        op(BPF_JEQ_K, 0, 1, NR_CLONE3),
+        op(BPF_RET_K, 0, 0, SECCOMP_RET_ENOSYS),
+    ];
+    // The tail after the last comparison is: ld args[0], jset, ALLOW, EPERM.
+    if arch.has_x32 {
+        f.push(op(BPF_JGE_K, (denied.len() + 4) as u8, 0, 0x4000_0000));
     }
-    // 4+n: allow
-    filter.push(SockFilter {
-        code: BPF_RET | BPF_K,
-        jt: 0,
-        jf: 0,
-        k: SECCOMP_RET_ALLOW,
-    });
-    // 4+n+1: deny with EPERM
-    filter.push(SockFilter {
-        code: BPF_RET | BPF_K,
-        jt: 0,
-        jf: 0,
-        k: SECCOMP_RET_ERRNO_EPERM,
-    });
+    for (i, &nr) in denied.iter().enumerate() {
+        f.push(op(BPF_JEQ_K, (denied.len() - i + 3) as u8, 0, nr));
+    }
+    f.push(op(BPF_JEQ_K, 0, 2, arch.clone));
+    f.push(op(BPF_LD_W_ABS, 0, 0, 16)); // low half of seccomp_data.args[0], little endian
+    f.push(op(BPF_JSET_K, 1, 0, CLONE_NS_MASK));
+    f.push(op(BPF_RET_K, 0, 0, SECCOMP_RET_ALLOW));
+    f.push(op(BPF_RET_K, 0, 0, SECCOMP_RET_EPERM));
+    f
+}
+
+fn install_seccomp_filter() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let filter = build_seccomp_filter(&SECCOMP_X86_64);
+    #[cfg(target_arch = "aarch64")]
+    let filter = build_seccomp_filter(&SECCOMP_AARCH64);
 
     let prog = SockFprog {
         len: filter.len() as u16,
@@ -568,32 +808,31 @@ fn close_extra_fds(keep_max: c_int) {
     }
 }
 
-fn apply_rlimits(timeout_ms: u64, mem_mb: u64, max_pids: u64, in_userns: bool) {
-    let cpu_secs = ((timeout_ms + 999) / 1000).max(1) + 5;
+/// Per-process limits. Memory is limited through RLIMIT_DATA, which counts writable private memory.
+/// RLIMIT_AS is left alone on purpose: Go and V8 reserve many GiB of address space that they never
+/// touch, so an address-space limit breaks them without saving any memory.
+fn apply_rlimits(timeout_ms: u64, mem_mb: u64, max_pids: u64) -> bool {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    let cpu_secs = timeout_ms.div_ceil(1000).max(1).saturating_mul(cpus) + 5;
     let limits = [
         (RLIMIT_CPU, cpu_secs),
         (RLIMIT_FSIZE, 256 * 1024 * 1024),
-        (RLIMIT_NOFILE, 256),
-        (RLIMIT_AS, mem_mb.max(256) * 1024 * 1024),
+        (RLIMIT_DATA, mem_mb.max(256).saturating_mul(1024 * 1024)),
+        (RLIMIT_CORE, 0),
+        (RLIMIT_NPROC, max_pids.max(64)),
+        (RLIMIT_NOFILE, 1024),
     ];
-    for (res, val) in limits {
-        let rl = RLimit {
-            rlim_cur: val,
-            rlim_max: val,
+    limits.iter().all(|&(res, val)| {
+        // A lower hard limit set by the caller stays in force.
+        let mut cur = RLimit { rlim_cur: 0, rlim_max: 0 };
+        let hard = if unsafe { getrlimit(res, &mut cur) } == 0 {
+            val.min(cur.rlim_max)
+        } else {
+            val
         };
-        unsafe {
-            let _ = setrlimit(res, &rl);
-        }
-    }
-    if in_userns {
-        let rl = RLimit {
-            rlim_cur: max_pids.max(64),
-            rlim_max: max_pids.max(64),
-        };
-        unsafe {
-            let _ = setrlimit(RLIMIT_NPROC, &rl);
-        }
-    }
+        let rl = RLimit { rlim_cur: hard, rlim_max: hard };
+        unsafe { setrlimit(res, &rl) == 0 }
+    })
 }
 
 fn reap_descendants_under(root_pid: c_int) {
@@ -744,25 +983,17 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let ephemeral_home = std::env::temp_dir().join(format!(
-        "nyx-sb-{}-{}",
-        process::id(),
-        stamp
-    ));
-    fs::create_dir_all(&ephemeral_home)
-        .map_err(|e| format!("failed to create ephemeral sandbox home: {e}"))?;
-    let _ = fs::set_permissions(&ephemeral_home, fs::Permissions::from_mode(0o700));
-
     let root_canon = fs::canonicalize(&opts.root)
         .map_err(|e| format!("failed to canonicalize root: {e}"))?;
-    let ws_stage = ephemeral_home.join(".ws_stage");
-    fs::create_dir_all(&ws_stage)
-        .map_err(|e| format!("failed to create sandbox mount stage: {e}"))?;
-    let _ = fs::set_permissions(&ws_stage, fs::Permissions::from_mode(0o700));
+    let layout = RootLayout::plan(&root_canon)?;
+    // Empty host directory on which the child mounts its new root. Nothing is ever written to it.
+    let stage = std::env::temp_dir().join(format!("nyx-sb-{}-{}", process::id(), stamp));
+    fs::create_dir_all(&stage).map_err(|e| format!("failed to create sandbox stage: {e}"))?;
+    let _ = fs::set_permissions(&stage, fs::Permissions::from_mode(0o700));
 
     // In Proxy mode, run a host-netns AF_UNIX -> host egress TCP relay outside the child's CLONE_NEWNET.
-    // The bridge directory is mounted over with a mode=0000 tmpfs inside the child's CLONE_NEWNS so the
-    // sandboxed workload can ONLY reach the single approved egress proxy through supervisor's in-netns 127.0.0.1!
+    // The bridge directory does not exist in the child's private root, so the sandboxed workload can
+    // ONLY reach the single approved egress proxy through supervisor's in-netns 127.0.0.1!
     let mut bridge_dir: Option<PathBuf> = None;
     let mut bridge_sock: Option<PathBuf> = None;
     let mut bridge_listener: Option<(UnixListener, String)> = None;
@@ -784,12 +1015,13 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
         bridge_listener = Some((ulistener, host_addr));
     }
 
-    let mask_targets = collect_secret_mask_dirs(&root_canon, bridge_dir.as_deref());
-
-    let base_env = vec![
-        format!("HOME={}", ephemeral_home.display()),
-        format!("TMPDIR={}", ephemeral_home.display()),
-        "PATH=/usr/local/bin:/usr/bin:/bin".to_string(),
+    let mut base_env = vec![
+        format!("HOME={RUN_DIR}/home"),
+        format!("TMPDIR={RUN_DIR}/tmp"),
+        format!("GOTMPDIR={RUN_DIR}/tmp"),
+        "GOTOOLCHAIN=local".to_string(),
+        "GOTELEMETRY=off".to_string(),
+        format!("PATH={}", layout.path_env()),
         "LANG=C.UTF-8".to_string(),
         "TERM=dumb".to_string(),
         "PYTHONUNBUFFERED=1".to_string(),
@@ -798,6 +1030,9 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
         "GIT_CONFIG_GLOBAL=/dev/null".to_string(),
         "NYX_SANDBOX=1".to_string(),
     ];
+    if opts.mode == NetMode::Offline {
+        base_env.push("GOPROXY=off".to_string());
+    }
 
     let c_cmd = CString::new(opts.command[0].as_str()).map_err(|_| "invalid command")?;
     let c_args: Vec<CString> = opts
@@ -811,28 +1046,26 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
     let c_cwd = CString::new(work_dir.to_string_lossy().as_bytes())
         .map_err(|_| "invalid working directory")?;
 
-    let mut out_pipe = [0 as c_int; 2];
-    let mut err_pipe = [0 as c_int; 2];
-    unsafe {
-        if pipe(out_pipe.as_mut_ptr()) != 0 {
-            drop(bridge_listener);
-            if let Some(ref bd) = bridge_dir {
-                let _ = fs::remove_dir_all(bd);
-            }
-            let _ = fs::remove_dir_all(&ephemeral_home);
-            return Err("stdout pipe failed".to_string());
+    let cleanup = |bridge_dir: &Option<PathBuf>| {
+        if let Some(bd) = bridge_dir {
+            let _ = fs::remove_dir_all(bd);
         }
-        if pipe(err_pipe.as_mut_ptr()) != 0 {
-            close(out_pipe[0]);
-            close(out_pipe[1]);
-            drop(bridge_listener);
-            if let Some(ref bd) = bridge_dir {
-                let _ = fs::remove_dir_all(bd);
+        let _ = fs::remove_dir(&stage);
+    };
+
+    // stdout, stderr, setup report
+    let mut pipes = [[-1 as c_int; 2]; 3];
+    for i in 0..pipes.len() {
+        if unsafe { pipe(pipes[i].as_mut_ptr()) } != 0 {
+            for fd in pipes.iter().take(i).flatten() {
+                unsafe { close(*fd) };
             }
-            let _ = fs::remove_dir_all(&ephemeral_home);
-            return Err("stderr pipe failed".to_string());
+            drop(bridge_listener);
+            cleanup(&bridge_dir);
+            return Err("pipe failed".to_string());
         }
     }
+    let [out_pipe, err_pipe, setup_pipe] = pipes;
 
     let outer_uid = unsafe { getuid() };
     let outer_gid = unsafe { getgid() };
@@ -840,17 +1073,11 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
 
     let supervisor_pid = unsafe { fork() };
     if supervisor_pid < 0 {
-        unsafe {
-            close(out_pipe[0]);
-            close(out_pipe[1]);
-            close(err_pipe[0]);
-            close(err_pipe[1]);
+        for fd in pipes.iter().flatten() {
+            unsafe { close(*fd) };
         }
         drop(bridge_listener);
-        if let Some(ref bd) = bridge_dir {
-            let _ = fs::remove_dir_all(bd);
-        }
-        let _ = fs::remove_dir_all(&ephemeral_home);
+        cleanup(&bridge_dir);
         return Err("fork failed".to_string());
     }
 
@@ -860,27 +1087,37 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
             let _ = prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0);
             let _ = prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
             let _ = setsid();
-            close(out_pipe[0]);
-            close(err_pipe[0]);
-            let _ = dup2(out_pipe[1], 1);
-            let _ = dup2(err_pipe[1], 2);
-            close(out_pipe[1]);
-            close(err_pipe[1]);
-            close_extra_fds(2);
+            // Move the three write ends to 1, 2 and SETUP_FD. Go through high numbers first, so no
+            // dup2 can overwrite an end that is still needed.
+            let high = [
+                fcntl(out_pipe[1], F_DUPFD, 64 as c_int),
+                fcntl(err_pipe[1], F_DUPFD, 64 as c_int),
+                fcntl(setup_pipe[1], F_DUPFD, 64 as c_int),
+            ];
+            if high.iter().any(|&fd| fd < 0)
+                || dup2(high[0], 1) < 0
+                || dup2(high[1], 2) < 0
+                || dup2(high[2], SETUP_FD) < 0
+                || fcntl(SETUP_FD, F_SETFD, FD_CLOEXEC) != 0
+            {
+                _exit(126);
+            }
+            close_extra_fds(SETUP_FD);
 
             // Step 1: Enter isolated user/IPC/UTS/network namespaces (ALWAYS CLONE_NEWNET!).
             // Note: CLONE_NEWPID is unshared AFTER spawning proxy_relay because Linux forbids
             // creating threads inside a process after unshare(CLONE_NEWPID).
             let flags = CLONE_NEWUSER | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNET;
             if unshare(flags) != 0 {
-                _exit(126);
+                setup_failed(&os_err("unshare user/ipc/uts/net namespaces"));
             }
             if !write_proc_map(outer_uid, outer_gid) {
-                _exit(126);
+                setup_failed("writing the uid/gid map failed");
             }
             if !bring_loopback_up() {
-                _exit(126);
+                setup_failed("bringing up loopback failed");
             }
+            let _ = sethostname(b"sandbox\0".as_ptr() as *const c_char, 7);
 
             let mut env_vec = base_env;
             let mut proxy_relay_pid: c_int = -1;
@@ -914,10 +1151,11 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
                 }
                 if rpid == 0 {
                     let _ = prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0);
-                    // Close stdout/stderr pipes so proxy_relay never blocks parent's pipe EOF.
+                    // Close the pipes so proxy_relay never blocks parent's pipe EOF.
                     close(0);
                     close(1);
                     close(2);
+                    close(SETUP_FD);
                     for incoming in listener.incoming() {
                         if let Ok(tcp) = incoming {
                             let sp = spath.clone();
@@ -962,31 +1200,35 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
             }
             if inner == 0 {
                 let _ = prctl(PR_SET_PDEATHSIG, SIGKILL as c_ulong, 0, 0, 0);
-                // Isolate mount namespace inside inner (so bridge_dir can be masked away from inner
-                // while proxy_relay still dials bridge_dir/egress.sock).
+                // Under memory pressure the kernel must pick the workload, never nyxd.
+                let _ = fs::write("/proc/self/oom_score_adj", "1000");
+                // The mount namespace is private to inner, so proxy_relay can still dial the bridge
+                // socket, which does not exist in the new root.
                 if unshare(CLONE_NEWNS) != 0 {
-                    _exit(126);
+                    setup_failed(&os_err("unshare mount namespace"));
                 }
-                if !mask_sensitive_mounts(&root_canon, &ws_stage, &mask_targets) {
-                    _exit(126);
-                }
-                if !mount_private_proc() {
-                    _exit(126);
-                }
-                close_extra_fds(2);
-                if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
-                    _exit(126);
-                }
-                apply_rlimits(opts.timeout_ms, opts.mem_mb, opts.max_pids, true);
-                if !install_seccomp_filter() {
-                    _exit(126);
+                if let Err(e) = enter_private_root(&root_canon, &stage, &layout) {
+                    setup_failed(&e);
                 }
                 if chdir(c_cwd.as_ptr()) != 0 {
-                    _exit(126);
+                    setup_failed(&os_err("chdir to the working directory"));
+                }
+                if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    setup_failed(&os_err("no_new_privs"));
+                }
+                if !apply_rlimits(opts.timeout_ms, opts.mem_mb, opts.max_pids) {
+                    setup_failed(&os_err("setrlimit"));
+                }
+                if !install_seccomp_filter() {
+                    setup_failed(&os_err("seccomp filter"));
                 }
                 execvpe(c_cmd.as_ptr(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+                let msg = format!("nyx-sandbox: {}\n", os_err(&opts.command[0]));
+                let _ = io::Write::write_all(&mut io::stderr(), msg.as_bytes());
                 _exit(127);
             }
+            // Only inner may hold the report pipe open now.
+            close(SETUP_FD);
 
             let mut st: c_int = 0;
             while waitpid(inner, &mut st, 0) < 0 {}
@@ -1024,12 +1266,15 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
     unsafe {
         close(out_pipe[1]);
         close(err_pipe[1]);
+        close(setup_pipe[1]);
     }
     let out_fd = out_pipe[0];
     let err_fd = err_pipe[0];
+    let setup_fd = setup_pipe[0];
 
     let t_out = std::thread::spawn(move || read_fd_bounded(out_fd));
     let t_err = std::thread::spawn(move || read_fd_bounded(err_fd));
+    let t_setup = std::thread::spawn(move || read_fd_bounded(setup_fd));
 
     let deadline = Duration::from_millis(opts.timeout_ms.max(100));
     let mut timed_out = false;
@@ -1064,13 +1309,22 @@ pub fn exec_sandboxed(opts: &ExecOptions) -> Result<ExecResult, String> {
     if let Some(h) = bridge_thread {
         let _ = h.join();
     }
-    if let Some(ref bd) = bridge_dir {
-        let _ = fs::remove_dir_all(bd);
-    }
+    cleanup(&bridge_dir);
 
     let (stdout, out_trunc) = t_out.join().unwrap_or_default();
     let (stderr, err_trunc) = t_err.join().unwrap_or_default();
-    let _ = fs::remove_dir_all(&ephemeral_home);
+    let (setup_error, _) = t_setup.join().unwrap_or_default();
+    if !setup_error.is_empty() {
+        return Ok(ExecResult {
+            exit_code: 126,
+            timed_out: false,
+            isolated_namespaces: false,
+            stdout: String::new(),
+            stderr: format!("fail-closed: sandbox setup failed: {setup_error}"),
+            truncated: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+        });
+    }
 
     let exit_code = if timed_out {
         124
@@ -1285,5 +1539,220 @@ print(f'PIDS={{len(pids)}}|BODY={{body}}')\n"
 
         assert_eq!(res.exit_code, 0, "stdout={} stderr={}", res.stdout, res.stderr);
         assert!(res.stdout.contains("BODY=PROXY_OK!"), "stdout={}", res.stdout);
+    }
+
+    fn test_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nyx-sbt-{label}-{}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Runs a shell script offline in `root`, or returns None on hosts without user namespaces.
+    fn run_offline(root: &Path, timeout_ms: u64, script: &str) -> Option<ExecResult> {
+        if !probe_capabilities().offline_capable {
+            return None;
+        }
+        let opts = ExecOptions {
+            root: root.to_path_buf(),
+            cwd: ".".to_string(),
+            mode: NetMode::Offline,
+            timeout_ms,
+            mem_mb: DEFAULT_MEM_MB,
+            max_pids: DEFAULT_MAX_PIDS,
+            command: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
+        };
+        Some(exec_sandboxed(&opts).unwrap())
+    }
+
+    #[test]
+    fn private_tmp_hides_host_files_and_sockets() {
+        let dir = test_dir("tmp");
+        // Stands in for Chromium's SingletonSocket, which a network namespace does not block.
+        let sock_dir = test_dir("sock");
+        let _listener = UnixListener::bind(sock_dir.join("SingletonSocket")).unwrap();
+        let var_tmp = PathBuf::from(format!("/var/tmp/nyx-sbt-{}", process::id()));
+        fs::write(&var_tmp, "host").unwrap();
+        let leak = PathBuf::from(format!("/tmp/nyx-sbt-leak-{}", process::id()));
+
+        let script = format!(
+            "[ -e '{sock}' ] && echo SOCKET_VISIBLE\n\
+             [ -e '{var_tmp}' ] && echo VAR_TMP_VISIBLE\n\
+             echo x > '{leak}' || echo TMP_NOT_WRITABLE\n\
+             echo x > /var/tmp/a || echo VAR_TMP_NOT_WRITABLE\n\
+             printf '#!/bin/sh\\necho TMP_EXEC_ALLOWED\\n' > /tmp/x; chmod +x /tmp/x; /tmp/x 2>/dev/null\n\
+             printf '#!/bin/sh\\necho TMPDIR_EXEC_OK\\n' > $TMPDIR/x; chmod +x $TMPDIR/x; $TMPDIR/x\n",
+            sock = sock_dir.join("SingletonSocket").display(),
+            var_tmp = var_tmp.display(),
+            leak = leak.display(),
+        );
+        let res = run_offline(&dir, 5000, &script);
+        let leaked = leak.exists();
+        let _ = fs::remove_file(&leak);
+        let _ = fs::remove_file(&var_tmp);
+        let _ = fs::remove_dir_all(&sock_dir);
+        let _ = fs::remove_dir_all(&dir);
+        let Some(res) = res else { return };
+        assert_eq!(res.stdout.trim(), "TMPDIR_EXEC_OK", "stderr={}", res.stderr);
+        assert!(!leaked, "a write to /tmp reached the host");
+    }
+
+    #[test]
+    fn root_shows_only_system_directories_and_workspace() {
+        let dir = test_dir("root");
+        fs::write(dir.join("in.txt"), "input").unwrap();
+        let Some(res) = run_offline(
+            &dir,
+            5000,
+            "ls / | tr '\\n' ' '; echo\n\
+             for p in /home /root /boot /sys /srv /mnt /var/lib /var/log /opt/nyx /run/user /run/dbus \
+                      /etc/shadow /etc/hostname /etc/machine-id /etc/ssh /etc/nyx; do\n\
+               [ -e $p ] && echo VISIBLE $p\n\
+             done\n\
+             touch /usr/nyx-probe /etc/nyx-probe /nyx-probe 2>/dev/null && echo SYSTEM_WRITABLE\n\
+             cp in.txt out.txt && echo DONE",
+        ) else {
+            return;
+        };
+        let copied = fs::read_to_string(dir.join("out.txt")).unwrap_or_default();
+        let _ = fs::remove_dir_all(&dir);
+        let lines: Vec<&str> = res.stdout.trim().lines().collect();
+        assert_eq!(lines.len(), 2, "stdout={} stderr={}", res.stdout, res.stderr);
+        for name in lines[0].split_whitespace() {
+            assert!(
+                ["bin", "dev", "etc", "lib", "lib32", "lib64", "libx32", "opt", "proc", "run", "sbin", "tmp", "usr", "var"]
+                    .contains(&name),
+                "unexpected root entry {name}"
+            );
+        }
+        assert_eq!(lines[1], "DONE");
+        assert_eq!(copied, "input");
+    }
+
+    #[test]
+    fn go_and_node_run_under_sandbox_limits() {
+        let dir = test_dir("tools");
+        fs::write(dir.join("go.mod"), "module probe\n\ngo 1.21\n").unwrap();
+        fs::write(
+            dir.join("a_test.go"),
+            "package probe\n\nimport \"testing\"\n\nfunc TestAlloc(t *testing.T) {\n\tif b := make([]byte, 64<<20); len(b) == 0 {\n\t\tt.Fatal()\n\t}\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("n.js"),
+            "const {Worker}=require('worker_threads');Buffer.alloc(64<<20,1);\
+             new Worker('1',{eval:true}).on('exit',c=>console.log('NODE_OK',c));",
+        )
+        .unwrap();
+        for (tool, script, want) in [
+            ("go", "go test ./...", "ok"),
+            ("node", "node n.js", "NODE_OK 0"),
+        ] {
+            let Some(found) = run_offline(&dir, 5000, &format!("command -v {tool}")) else {
+                break;
+            };
+            if found.exit_code != 0 {
+                eprintln!("{tool} is not installed in a system directory; not tested");
+                continue;
+            }
+            let res = run_offline(&dir, 180_000, script).unwrap();
+            assert!(
+                res.exit_code == 0 && res.stdout.contains(want),
+                "{tool}: exit={} stdout={} stderr={}",
+                res.exit_code,
+                res.stdout,
+                res.stderr
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn nested_namespaces_are_refused_but_threads_work() {
+        let dir = test_dir("nest");
+        let clone_nr = if cfg!(target_arch = "aarch64") { 220 } else { 56 };
+        let script = format!(
+            "python3 - <<'EOF'\n\
+import ctypes, threading\n\
+libc = ctypes.CDLL(None, use_errno=True)\n\
+for name, flag in (('user', 0x10000000), ('mnt', 0x20000), ('net', 0x40000000), ('pid', 0x20000000)):\n\
+\x20\x20rc = libc.syscall({clone_nr}, flag | 17, 0, 0, 0, 0)\n\
+\x20\x20if rc == 0: libc._exit(0)\n\
+\x20\x20print(name, rc, ctypes.get_errno())\n\
+print('clone3', libc.syscall(435, 0, 0), ctypes.get_errno())\n\
+t = threading.Thread(target=lambda: print('thread ok')); t.start(); t.join()\n\
+EOF"
+        );
+        let res = run_offline(&dir, 8000, &script);
+        let _ = fs::remove_dir_all(&dir);
+        let Some(res) = res else { return };
+        assert_eq!(
+            res.stdout.trim(),
+            "user -1 1\nmnt -1 1\nnet -1 1\npid -1 1\nclone3 -1 38\nthread ok",
+            "stderr={}",
+            res.stderr
+        );
+    }
+
+    /// Interprets the few BPF instructions that the filter uses.
+    fn eval_filter(f: &[SockFilter], arch: u32, nr: u32, arg0: u64) -> u32 {
+        let (mut pc, mut acc) = (0usize, 0u32);
+        loop {
+            let i = f[pc];
+            pc += 1;
+            let hit = match i.code {
+                BPF_RET_K => return i.k,
+                BPF_LD_W_ABS => {
+                    acc = match i.k {
+                        0 => nr,
+                        4 => arch,
+                        16 => arg0 as u32,
+                        other => panic!("unexpected load offset {other}"),
+                    };
+                    continue;
+                }
+                BPF_JEQ_K => acc == i.k,
+                BPF_JGE_K => acc >= i.k,
+                BPF_JSET_K => acc & i.k != 0,
+                other => panic!("unexpected opcode {other:#x}"),
+            };
+            pc += if hit { i.jt } else { i.jf } as usize;
+        }
+    }
+
+    #[test]
+    fn seccomp_filter_decides_correctly_on_both_architectures() {
+        for (arch, read_nr) in [(&SECCOMP_X86_64, 0), (&SECCOMP_AARCH64, 63)] {
+            let f = build_seccomp_filter(arch);
+            let run = |nr: u32, arg0: u64| eval_filter(&f, arch.audit_arch, nr, arg0);
+            assert_eq!(eval_filter(&f, 0x4000_0003, read_nr, 0), SECCOMP_RET_KILL_PROCESS);
+            assert_eq!(run(read_nr, u64::MAX), SECCOMP_RET_ALLOW);
+            assert_eq!(run(NR_CLONE3, 0), SECCOMP_RET_ENOSYS);
+            for &nr in arch.denied.iter().chain(DENIED_COMMON) {
+                assert_eq!(run(nr, 0), SECCOMP_RET_EPERM, "syscall {nr}");
+            }
+            // fork, and the flags glibc uses for threads
+            assert_eq!(run(arch.clone, 17), SECCOMP_RET_ALLOW);
+            assert_eq!(run(arch.clone, 0x003d_0f00), SECCOMP_RET_ALLOW);
+            for ns in [CLONE_NEWNS, CLONE_NEWIPC, CLONE_NEWUTS, CLONE_NEWUSER, CLONE_NEWPID, CLONE_NEWNET, 0x0200_0000] {
+                assert_eq!(run(arch.clone, ns as u64 | 17), SECCOMP_RET_EPERM, "flag {ns:#x}");
+            }
+        }
+        let f = build_seccomp_filter(&SECCOMP_X86_64);
+        let x32_mount = 0x4000_0000 | 165;
+        assert_eq!(eval_filter(&f, SECCOMP_X86_64.audit_arch, x32_mount, 0), SECCOMP_RET_EPERM);
+    }
+
+    #[test]
+    fn refuses_workspace_roots_that_would_expose_the_host() {
+        for root in ["/", "/tmp", "/var", "/run", "/home", "/proc/self"] {
+            assert!(RootLayout::plan(Path::new(root)).is_err(), "{root} accepted");
+        }
+        let dir = test_dir("vault");
+        fs::write(dir.join(".master.key"), "k").unwrap();
+        assert!(RootLayout::plan(&dir).is_err());
+        fs::create_dir(dir.join("workspace")).unwrap();
+        assert!(RootLayout::plan(&dir.join("workspace")).is_ok());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -30,8 +30,28 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/var/lib/nyx /run/nyx
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectClock=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Left out on purpose, because nyx-sandbox and the browser need user namespaces:
+# - RestrictNamespaces= blocks the namespaces themselves.
+# - ProtectKernelTunables= and ProtectKernelLogs= mount over parts of /proc. The kernel then refuses
+#   a fresh /proc in a user namespace (EPERM), and nyx-sandbox fails closed for every command. The
+#   user nyx has no capabilities, so it cannot write kernel settings or read the kernel log anyway.
+
 LimitNOFILE=65536
 MemoryMax=4G
+# Sandboxed commands are the first to go when memory runs out. That must not stop nyxd.
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

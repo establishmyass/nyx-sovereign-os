@@ -221,6 +221,12 @@ func FormatMessagesForCli(systemPrompt string, msgs []llm.Message) string {
 }
 
 func FormatMessagesForCliWithNonce(systemPrompt string, msgs []llm.Message, nonce string) string {
+	return formatTranscript(systemPrompt, msgs, nonce, 0)
+}
+
+// formatTranscript renders the conversation as text. Images of messages before imagesFrom are not
+// sent, and the transcript says so instead of hiding it from the model.
+func formatTranscript(systemPrompt string, msgs []llm.Message, nonce string, imagesFrom int) string {
 	openTag, closeTag := toolTagsForNonce(nonce)
 	var sb strings.Builder
 	if strings.TrimSpace(systemPrompt) != "" {
@@ -228,11 +234,15 @@ func FormatMessagesForCliWithNonce(systemPrompt string, msgs []llm.Message, nonc
 		sb.WriteString(strings.TrimSpace(systemPrompt))
 		sb.WriteString("\n\n")
 	}
-	for _, m := range msgs {
+	for i, m := range msgs {
+		note := ""
+		if i < imagesFrom && len(m.Images) > 0 {
+			note = fmt.Sprintf("\n[%d image(s) not included here]", len(m.Images))
+		}
 		switch m.Role {
 		case "user":
 			sb.WriteString("[User]\n")
-			sb.WriteString(m.Content)
+			sb.WriteString(m.Content + note)
 			sb.WriteString("\n\n")
 		case "assistant":
 			sb.WriteString("[Assistant]\n")
@@ -250,7 +260,7 @@ func FormatMessagesForCliWithNonce(systemPrompt string, msgs []llm.Message, nonc
 			if name == "" {
 				name = m.ToolCallID
 			}
-			sb.WriteString(fmt.Sprintf("[Tool Result: %s]\n%s\n\n", name, m.Content))
+			sb.WriteString(fmt.Sprintf("[Tool Result: %s]\n%s\n\n", name, m.Content+note))
 		}
 	}
 	sb.WriteString("[Assistant]\n")
